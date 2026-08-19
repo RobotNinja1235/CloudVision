@@ -16,7 +16,7 @@ from app.core.logging import (
     request_id_ctx,
 )
 
-VALID_DSN = "postgresql+psycopg://user:s3cr3t-pw@db.internal:5432/cloudvision"
+VALID_DSN = "postgresql+psycopg://fake-user:not-a-real-password@db.invalid:5432/cloudvision"
 
 
 def make_record(**extra: object) -> logging.LogRecord:
@@ -63,18 +63,18 @@ def test_request_id_from_context_is_attached() -> None:
 def test_sensitive_extra_fields_are_redacted_in_both_formatters() -> None:
     secrets = {
         "database_url": VALID_DSN,
-        "servicenow_password": "real-password",
-        "grafana_service_account_token": "real-token",
-        "authorization": "Bearer real-token",
+        "servicenow_password": "not-a-real-servicenow-password",
+        "grafana_service_account_token": "not-a-real-grafana-token",
+        "authorization": "Bearer not-a-real-bearer-token",
     }
 
     json_line = JsonFormatter().format(make_record(**secrets))
     human_line = HumanFormatter().format(make_record(**secrets))
 
     for line in (json_line, human_line):
-        assert "s3cr3t-pw" not in line
-        assert "real-password" not in line
-        assert "real-token" not in line
+        assert "not-a-real-password" not in line
+        assert "not-a-real-servicenow-password" not in line
+        assert "not-a-real-grafana-token" not in line
         assert REDACTED in line
 
 

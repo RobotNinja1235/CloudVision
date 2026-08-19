@@ -14,7 +14,7 @@ import pytest
 # Must be set before `app.core.config` is imported anywhere.
 os.environ.setdefault(
     "DATABASE_URL",
-    "postgresql+psycopg://test-user:test-password@localhost:5432/cloudvision_unit_tests",
+    "postgresql+psycopg://fake-user:not-a-real-password@127.0.0.1:5432/cloudvision_unit_tests",
 )
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("FRONTEND_ORIGIN", "http://localhost:5173")

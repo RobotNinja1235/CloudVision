@@ -21,15 +21,14 @@ def engine_options(settings: Settings) -> dict[str, object]:
     Separated from :func:`create_database_engine` so the connection policy can
     be asserted in tests without opening a connection.
     """
-    timeout = settings.database_connect_timeout_seconds
     return {
         "pool_pre_ping": True,
         "pool_recycle": 1800,
-        "pool_timeout": timeout,
+        "pool_timeout": settings.database_pool_timeout_seconds,
         "echo": settings.database_echo,
         "future": True,
         # libpq parameter: caps how long a single connection attempt may take.
-        "connect_args": {"connect_timeout": timeout},
+        "connect_args": {"connect_timeout": settings.database_connect_timeout_seconds},
     }
 
 

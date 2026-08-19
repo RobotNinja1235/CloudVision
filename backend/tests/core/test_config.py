@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings, get_settings, reset_settings_cache
 
-VALID_DSN = "postgresql+psycopg://user:s3cr3t-pw@db.internal:5432/cloudvision"
+VALID_DSN = "postgresql+psycopg://fake-user:not-a-real-password@db.invalid:5432/cloudvision"
 
 #: Variables the test session itself exports; cleared when defaults are asserted.
 CONFIG_ENV_VARS = (
@@ -76,28 +76,28 @@ def test_get_settings_is_cached() -> None:
 
 def test_secrets_are_not_rendered_in_string_representations() -> None:
     settings = make_settings(
-        servicenow_password="servicenow-real-password",
-        grafana_service_account_token="grafana-real-token",
+        servicenow_password="not-a-real-servicenow-password",
+        grafana_service_account_token="not-a-real-grafana-token",
     )
 
     rendered = f"{settings!r} {settings!s} {settings.model_dump()}"
 
-    assert "s3cr3t-pw" not in rendered
-    assert "servicenow-real-password" not in rendered
-    assert "grafana-real-token" not in rendered
+    assert "not-a-real-password" not in rendered
+    assert "not-a-real-servicenow-password" not in rendered
+    assert "not-a-real-grafana-token" not in rendered
     # The real values remain retrievable through the explicit accessor.
     assert settings.servicenow_password is not None
-    assert settings.servicenow_password.get_secret_value() == "servicenow-real-password"
+    assert settings.servicenow_password.get_secret_value() == "not-a-real-servicenow-password"
 
 
 def test_safe_summary_excludes_credentials() -> None:
-    settings = make_settings(servicenow_password="servicenow-real-password")
+    settings = make_settings(servicenow_password="not-a-real-servicenow-password")
 
     summary = settings.safe_summary()
 
     assert summary["database_configured"] is True
-    assert "s3cr3t-pw" not in str(summary)
-    assert "servicenow-real-password" not in str(summary)
+    assert "not-a-real-password" not in str(summary)
+    assert "not-a-real-servicenow-password" not in str(summary)
     assert not any("password" in key or "token" in key for key in summary)
 
 

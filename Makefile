@@ -9,7 +9,7 @@ FRONTEND := frontend
 
 .PHONY: help db-up db-down db-logs db-reset \
         backend-install backend-dev backend-test backend-test-integration \
-        backend-lint backend-format migrate migrate-status \
+        backend-lint backend-format backend-lock migrate migrate-status \
         frontend-install frontend-dev frontend-build frontend-test frontend-lint \
         frontend-format test lint
 
@@ -52,6 +52,10 @@ backend-lint:
 
 backend-format:
 	cd $(BACKEND) && .venv/Scripts/ruff format .
+
+# Regenerate the pinned dependency lock from the current environment.
+backend-lock:
+	$(BACKEND)/.venv/Scripts/python scripts/lock_backend_deps.py
 
 migrate:
 	cd $(BACKEND) && .venv/Scripts/alembic upgrade head

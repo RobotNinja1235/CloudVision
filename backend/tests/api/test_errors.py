@@ -10,8 +10,8 @@ from app.core.errors import INTERNAL_ERROR_DETAIL
 from app.core.middleware import REQUEST_ID_HEADER
 
 LEAKY_MESSAGE = (
-    "connection failed: postgresql+psycopg://cloudvision:super-secret-password"
-    "@db.internal:5432/cloudvision"
+    "connection failed: postgresql+psycopg://fake-user:not-a-real-password"
+    "@db.invalid:5432/cloudvision"
 )
 
 
@@ -32,7 +32,7 @@ def test_unhandled_error_returns_generic_payload_without_secrets(app: FastAPI) -
     assert body["request_id"]
 
     raw = response.text
-    assert "super-secret-password" not in raw
+    assert "not-a-real-password" not in raw
     assert "postgresql+psycopg" not in raw
     assert "Traceback" not in raw
     assert "RuntimeError" not in raw

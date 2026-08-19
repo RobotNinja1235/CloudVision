@@ -10,7 +10,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-cloudvision}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # host port : container port. The container keeps PostgreSQL on its
+      # normal 5432; only the published host port differs. Services joining
+      # this compose network connect to `db:5432`, not to the host port.
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - cloudvision-db-data:/var/lib/postgresql/data
       - ./docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/10-init-test-db.sql:ro

@@ -58,8 +58,9 @@ runtime.
 
 ## Prerequisites
 
-- Python 3.12 or newer (verified on 3.14)
-- Node.js 20 or newer (verified on 22)
+- Python `>=3.12,<3.15`, as declared in `backend/pyproject.toml`.
+  Currently developed and tested on **CPython 3.14.6**.
+- Node.js 20 or newer. Currently tested on **Node 22.21** with npm 10.9.
 - Docker Desktop, for the local PostgreSQL container
 - `make` is optional; Windows users can use `scripts/dev.ps1` or the raw
   commands below
@@ -68,26 +69,52 @@ runtime.
 
 ## Environment setup
 
-Copy the example environment file and adjust it if needed:
+CloudVision keeps **two separate environment scopes**, and this separation is a
+security boundary rather than a convenience:
+
+| File | Read by | Contains |
+|---|---|---|
+| `.env` (repository root) | backend, `docker compose` | database DSN, ServiceNow and Grafana credentials, app settings |
+| `frontend/.env` | Vite | `VITE_*` only |
+
+Vite inlines every `VITE_*` variable into the browser bundle and loads its env
+file from the `frontend/` directory. It is therefore never pointed at the root
+`.env`: doing so would pull `DATABASE_URL`, `SERVICENOW_PASSWORD` and
+`GRAFANA_SERVICE_ACCOUNT_TOKEN` into the frontend build's environment scope.
+Never give a backend secret a `VITE_` prefix.
+
+Create both files:
 
 ```bash
 cp .env.example .env
+cp frontend/.env.example frontend/.env
 ```
 
 ```powershell
 Copy-Item .env.example .env
+Copy-Item frontend/.env.example frontend/.env
 ```
 
-`.env` is git-ignored and must never be committed. `.env.example` contains
-placeholders and clearly non-production local development values only.
+`.env` files are git-ignored and must never be committed. Only the
+`.env.example` files are tracked, and they hold placeholders and clearly
+non-production local development values.
 
-The backend reads `.env` from the repository root, and Vite is configured with
-`envDir: ".."` so `VITE_*` variables live in the same file.
+`frontend/.env` is optional: the API client falls back to
+`http://localhost:8000/api` when `VITE_API_BASE_URL` is unset.
 
-> **Database port.** CloudVision's container publishes PostgreSQL on host port
-> **5433**, not 5432. A natively installed PostgreSQL commonly owns 5432, and
-> the application would then silently connect to the wrong server. If you change
-> `POSTGRES_PORT`, change the port inside `DATABASE_URL` to match.
+> **Database port.** The container publishes PostgreSQL on host port
+> **5433** (`POSTGRES_HOST_PORT`), not 5432. A natively installed PostgreSQL
+> commonly owns 5432, and the application would then silently connect to the
+> wrong server.
+>
+> Inside Docker, PostgreSQL keeps its normal port. Processes on the **host**
+> connect to `127.0.0.1:5433`; a future containerised service joining the
+> compose network connects to `db:5432` and ignores the host port entirely.
+>
+> `DATABASE_URL` uses the IPv4 literal `127.0.0.1` rather than `localhost`.
+> `localhost` resolves to both `::1` and `127.0.0.1`, so an unreachable
+> database is attempted twice, doubling the time before `/api/health` reports
+> it as down.
 
 > **Password.** `POSTGRES_PASSWORD=local-development-only` is an illustrative
 > value for a disposable local database. Change it for anything that is not
@@ -137,6 +164,17 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
+For a byte-for-byte reproducible environment, install from the pinned lock
+instead:
+
+```bash
+python -m pip install -r requirements.lock.txt
+python -m pip install --no-deps -e .
+```
+
+See [Dependency reproducibility](#dependency-reproducibility) for the
+closed-network installation flow.
+
 ## Run database migrations
 
 Migrations are always an explicit step. The application never runs them on
@@ -172,7 +210,7 @@ uvicorn app.main:app --reload
 
 ```bash
 cd frontend
-npm install
+npm ci        # `npm install` also works; `npm ci` honours package-lock.json exactly
 npm run dev
 ```
 
@@ -195,12 +233,12 @@ points at a disposable database:
 
 ```bash
 cd backend
-TEST_DATABASE_URL=postgresql+psycopg://cloudvision:local-development-only@localhost:5433/cloudvision_test pytest -m integration
+TEST_DATABASE_URL=postgresql+psycopg://cloudvision:local-development-only@127.0.0.1:5433/cloudvision_test pytest -m integration
 ```
 
 ```powershell
 cd backend
-$env:TEST_DATABASE_URL = "postgresql+psycopg://cloudvision:local-development-only@localhost:5433/cloudvision_test"
+$env:TEST_DATABASE_URL = "postgresql+psycopg://cloudvision:local-development-only@127.0.0.1:5433/cloudvision_test"
 pytest -m integration
 ```
 
@@ -225,6 +263,51 @@ npm run lint
 npm run format
 npm run typecheck
 ```
+
+## Dependency reproducibility
+
+CloudVision must eventually be installed on a host with no internet access, so
+both halves of the stack pin their dependency graph.
+
+**Frontend** - `frontend/package-lock.json` is committed. Use `npm ci`, which
+installs exactly the locked tree and fails if `package.json` and the lock file
+disagree.
+
+**Backend** - `backend/requirements.lock.txt` is committed: a fully pinned
+`pip freeze` of the verified environment, covering runtime and dev
+dependencies. `pyproject.toml` remains the source of truth for version ranges;
+the lock records one resolved, tested set. Regenerate it after changing
+dependencies:
+
+```bash
+make backend-lock
+```
+
+```powershell
+./scripts/dev.ps1 backend-lock
+```
+
+### Closed-network installation
+
+On a machine with internet access, matching the target host's OS and CPython
+version, mirror the wheels:
+
+```bash
+cd backend
+pip download -r requirements.lock.txt -d wheelhouse
+```
+
+Transfer `wheelhouse/` to the closed-network host, then:
+
+```bash
+pip install --no-index --find-links wheelhouse -r requirements.lock.txt
+pip install --no-deps --no-index -e .
+```
+
+Wheels are interpreter- and platform-specific, so the wheelhouse must be built
+for the same OS and Python version as the target.
+
+Locking uses nothing but `pip` and `npm`; no additional tooling is required.
 
 ## Task shortcuts
 
@@ -269,7 +352,8 @@ Without `make`, on Windows:
 │   ├── alembic/             # migration environment and versions
 │   ├── tests/               # api / core / db test suites
 │   ├── alembic.ini
-│   └── pyproject.toml
+│   ├── pyproject.toml       # dependency ranges, tooling config
+│   └── requirements.lock.txt
 ├── frontend/
 │   ├── src/
 │   │   ├── api/             # typed API client and queries
@@ -278,14 +362,16 @@ Without `make`, on Windows:
 │   │   ├── pages/           # route components
 │   │   ├── styles/
 │   │   └── types/
-│   └── tests/
+│   ├── tests/
+│   ├── .env.example         # VITE_* only - no backend secrets
+│   └── package-lock.json
 ├── docker/postgres/         # container initialisation SQL
 ├── docs/                    # project specification, phase plan, phase contracts
 ├── export-input/            # WhatsApp exports (git-ignored, later phases)
 ├── scripts/                 # developer helper scripts
 ├── docker-compose.yml
 ├── Makefile
-└── .env.example
+└── .env.example             # backend / infrastructure environment
 ```
 
 ---
@@ -303,6 +389,9 @@ Without `make`, on Windows:
   stack trace and no connection details.
 - CORS is an explicit allow-list from `FRONTEND_ORIGIN`; wildcard origins are
   discarded, and production refuses to start without an explicit origin.
+- The frontend has its own environment scope. Vite loads `frontend/.env` and is
+  never pointed at the repository-root `.env`, so backend secrets cannot enter
+  the browser build. No backend secret may carry a `VITE_` prefix.
 - The browser bundle contains no source-system credentials. All adapters stay
   server-side.
 - Authentication and RBAC are deferred to the production-hardening phase.

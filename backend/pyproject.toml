@@ -6,7 +6,12 @@ build-backend = "hatchling.build"
 name = "cloudvision-backend"
 version = "0.1.0"
 description = "CloudVision - local-first cloud operations intelligence backend"
-requires-python = ">=3.12"
+# Supported range. The floor is 3.12 (PEP 695 generics, tomllib, the typing
+# features the codebase relies on); the ceiling excludes an unreleased 3.15
+# that no dependency has been validated against yet. Raise the ceiling only
+# after the full suite passes on that interpreter.
+# Currently developed and tested on CPython 3.14.
+requires-python = ">=3.12,<3.15"
 license = { text = "Proprietary" }
 
 dependencies = [

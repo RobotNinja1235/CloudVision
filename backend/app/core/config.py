@@ -57,9 +57,18 @@ class Settings(BaseSettings):
     # embeds credentials and must never reach logs or API responses.
     database_url: SecretStr
     database_echo: bool = False
-    # Bounded so an unreachable or hung database degrades `/api/health` to 503
-    # instead of blocking the request until the OS TCP timeout.
-    database_connect_timeout_seconds: int = 5
+    # How long a single TCP/startup handshake may take. Bounded so an
+    # unreachable or hung database degrades `/api/health` to 503 rather than
+    # blocking the request until the OS TCP timeout.
+    #
+    # This is per resolved address: a host name that resolves to both IPv6 and
+    # IPv4 is tried twice, so the worst case is a multiple of this value. The
+    # shipped DSN uses an IPv4 literal to keep it to a single attempt.
+    database_connect_timeout_seconds: int = 3
+    # How long a request may wait for a free connection from the pool. Kept
+    # separate from - and larger than - the connect timeout: pool exhaustion
+    # under load is a queueing delay, not a sign that the database is down.
+    database_pool_timeout_seconds: int = 10
     test_database_url: SecretStr | None = None
 
     # --- Frontend / CORS ---------------------------------------------------

@@ -37,7 +37,7 @@ def test_degraded_health_response_leaks_no_connection_details(
 ) -> None:
     body = degraded_client.get(HEALTH_URL).text.lower()
 
-    for leaked in ("postgresql", "psycopg", "password", "traceback", "5432", "test-user"):
+    for leaked in ("postgresql", "psycopg", "password", "traceback", "5432", "fake-user"):
         assert leaked not in body
 
 

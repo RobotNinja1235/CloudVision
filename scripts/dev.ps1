@@ -19,7 +19,7 @@ param(
         'help', 'setup',
         'db-up', 'db-down', 'db-logs', 'db-reset',
         'backend-install', 'backend-dev', 'backend-test', 'backend-test-integration',
-        'backend-lint', 'backend-format', 'migrate', 'migrate-status',
+        'backend-lint', 'backend-format', 'backend-lock', 'migrate', 'migrate-status',
         'frontend-install', 'frontend-dev', 'frontend-build', 'frontend-test',
         'frontend-lint', 'frontend-format',
         'test', 'lint'
@@ -83,6 +83,7 @@ switch ($Task) {
             'backend-test-integration  Run backend tests marked `integration`',
             'backend-lint              Ruff check + format check',
             'backend-format            Ruff format',
+            'backend-lock              Regenerate backend/requirements.lock.txt',
             'migrate / migrate-status  Apply migrations / show the current revision',
             'frontend-install          npm install',
             'frontend-dev              Run Vite on http://localhost:5173',
@@ -116,6 +117,11 @@ switch ($Task) {
         Invoke-Backend @('-m', 'ruff', 'format', '--check', '.')
     }
     'backend-format' { Invoke-Backend @('-m', 'ruff', 'format', '.') }
+    'backend-lock' {
+        Assert-Venv
+        Invoke-Step -Directory $RepoRoot -Command $VenvPython `
+            -CommandArgs @((Join-Path $PSScriptRoot 'lock_backend_deps.py'))
+    }
     'migrate' { Invoke-Backend @('-m', 'alembic', 'upgrade', 'head') }
     'migrate-status' { Invoke-Backend @('-m', 'alembic', 'current') }
 

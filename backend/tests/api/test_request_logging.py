@@ -26,9 +26,12 @@ def test_request_headers_and_bodies_are_not_logged(healthy_client: TestClient, c
     with caplog.at_level(logging.INFO):
         healthy_client.get(
             "/api/health",
-            headers={"Authorization": "Bearer super-secret-token", "Cookie": "session=abc"},
+            headers={
+                "Authorization": "Bearer not-a-real-bearer-token",
+                "Cookie": "session=not-a-real-session-id",
+            },
         )
 
     text = caplog.text
-    assert "super-secret-token" not in text
-    assert "session=abc" not in text
+    assert "not-a-real-bearer-token" not in text
+    assert "not-a-real-session-id" not in text
