@@ -31,6 +31,7 @@ from app.services.servicenow.exceptions import (
     ServiceNowAuthenticationError,
     ServiceNowAuthorizationError,
     ServiceNowConnectionError,
+    ServiceNowError,
     ServiceNowNotFoundError,
     ServiceNowRateLimitError,
     ServiceNowReadOnlyViolation,
@@ -364,11 +365,78 @@ class ServiceNowClient:
         )
         return records[0] if records else None
 
-    def get_dictionary_entries(self, table: str) -> list[dict[str, Any]]:
-        """Read ``sys_dictionary`` metadata describing the columns of a table."""
+    def get_table_hierarchy(self, table: str, *, max_depth: int = 10) -> list[str]:
+        """Return the table plus its ancestors, nearest first.
+
+        ServiceNow records a column in ``sys_dictionary`` against the table
+        that *declares* it. Most operational tables extend ``task``, so a
+        query for ``change_request`` alone returns only change-specific
+        columns and misses ``state``, ``number``, ``sys_updated_on`` and the
+        rest. Walking ``sys_db_object.super_class`` is what makes inherited
+        columns discoverable.
+
+        Falls back to the table alone when the schema tables are unreadable.
+        """
+        names = [validate_table_name(table)]
+        current = names[0]
+        for _ in range(max_depth):
+            try:
+                rows = self.get_records(
+                    "sys_db_object",
+                    query=f"name={current}",
+                    fields=["name", "super_class"],
+                    limit=1,
+                )
+            except ServiceNowError:
+                break
+            if not rows:
+                break
+
+            parent_id = rows[0].get("super_class")
+            if isinstance(parent_id, dict):
+                parent_id = parent_id.get("value")
+            if not parent_id:
+                break
+
+            try:
+                parents = self.get_records(
+                    "sys_db_object",
+                    query=f"sys_id={parent_id}",
+                    fields=["name"],
+                    limit=1,
+                )
+            except ServiceNowError:
+                break
+            if not parents:
+                break
+
+            parent_name = parents[0].get("name")
+            if isinstance(parent_name, dict):
+                parent_name = parent_name.get("value")
+            parent_name = str(parent_name or "")
+            # Guard against a cyclic or self-referencing hierarchy.
+            if not parent_name or parent_name in names:
+                break
+
+            names.append(parent_name)
+            current = parent_name
+
+        return names
+
+    def get_dictionary_entries(
+        self, table: str, *, include_inherited: bool = True
+    ) -> list[dict[str, Any]]:
+        """Read ``sys_dictionary`` metadata describing the columns of a table.
+
+        Inherited columns are included by default; see
+        :meth:`get_table_hierarchy` for why that matters.
+        """
+        tables = (
+            self.get_table_hierarchy(table) if include_inherited else [validate_table_name(table)]
+        )
         return self.get_records(
             "sys_dictionary",
-            query=f"name={validate_table_name(table)}^ORDERBYelement",
+            query=f"nameIN{','.join(tables)}^ORDERBYelement",
             fields=[
                 "name",
                 "element",
@@ -378,7 +446,7 @@ class ServiceNowClient:
                 "max_length",
                 "active",
             ],
-            limit=500,
+            limit=2000,
             display_value="all",
         )
 

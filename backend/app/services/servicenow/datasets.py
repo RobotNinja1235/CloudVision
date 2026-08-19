@@ -88,7 +88,31 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec(
         "planned_duration",
         ("duration", "work_duration", "u_duration"),
-        description="Planned duration as reported by the source",
+        description=(
+            "A distinct planned-duration column, if the instance defines one. "
+            "Otherwise the planned window is planned_end - planned_start."
+        ),
+    ),
+    FieldSpec(
+        "source_duration",
+        ("calendar_duration", "business_duration"),
+        description=(
+            "Duration computed by ServiceNow itself. Recorded for provenance; "
+            "it is NOT a planned value and must not be used as one."
+        ),
+    ),
+    FieldSpec(
+        "work_start",
+        ("work_start",),
+        description=(
+            "ServiceNow actual start. CloudVision still derives its own "
+            "date_start_actual_db from state transitions."
+        ),
+    ),
+    FieldSpec(
+        "work_end",
+        ("work_end",),
+        description="ServiceNow actual end. See work_start.",
     ),
     FieldSpec(
         "implementation_plan",

@@ -278,8 +278,14 @@ class DiscoveryEngine:
                 field.status = "verified"
                 field.evidence.append("dictionary")
                 field.label = _display_of(entry.get("column_label"))
-                field.internal_type = _display_of(entry.get("internal_type"))
-                field.reference = _display_of(entry.get("reference"))
+                # Raw values drive Phase 03 column typing; the labels are
+                # recorded only so a human can read the report.
+                raw_type = _raw_of(entry.get("internal_type"))
+                field.internal_type = str(raw_type) if raw_type not in (None, "") else None
+                field.internal_type_label = _display_if_present(entry.get("internal_type"))
+                raw_reference = _raw_of(entry.get("reference"))
+                field.reference = str(raw_reference) if raw_reference not in (None, "") else None
+                field.reference_label = _display_if_present(entry.get("reference"))
                 max_length = _raw_of(entry.get("max_length"))
                 field.max_length = int(max_length) if str(max_length or "").isdigit() else None
                 active = _truthy(_raw_of(entry.get("active")))

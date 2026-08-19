@@ -58,8 +58,14 @@ class DiscoveredField(BaseModel):
     logical_name: str
     internal_name: str | None = None
     label: str | None = None
+    #: Raw ServiceNow internal type, e.g. "glide_date_time", "integer",
+    #: "reference". Phase 03 maps PostgreSQL column types from this, never
+    #: from the human label.
     internal_type: str | None = None
+    internal_type_label: str | None = None
+    #: Raw internal name of the referenced table, e.g. "sys_user_group".
     reference: str | None = None
+    reference_label: str | None = None
     max_length: int | None = None
     required: bool = False
     status: FieldStatus = "unresolved"

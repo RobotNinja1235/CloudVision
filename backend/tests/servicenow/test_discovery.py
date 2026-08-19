@@ -61,22 +61,44 @@ class InstanceSimulator:
         choices: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
         dictionary_status: int = 200,
         choice_status: int = 200,
+        parents: dict[str, str] | None = None,
     ) -> None:
         self.tables = tables
         self.dictionary = dictionary or {}
         self.choices = choices or {}
         self.dictionary_status = dictionary_status
         self.choice_status = choice_status
+        # child table -> parent table, mirroring sys_db_object.super_class
+        self.parents = parents or {}
+
+    def _db_object_rows(self, query: str) -> list[dict[str, Any]]:
+        """Model sys_db_object well enough to walk super_class."""
+        if query.startswith("sys_id="):
+            wanted = query.split("sys_id=", 1)[1].split("^", 1)[0]
+            name = wanted.removeprefix("id-")
+            return [{"name": name}] if name in self.parents.values() else []
+        name = query.split("name=", 1)[-1].split("^", 1)[0]
+        parent = self.parents.get(name)
+        return [{"name": name, "super_class": f"id-{parent}" if parent else ""}]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         table = table_of(request)
         query = request.url.params.get("sysparm_query", "")
 
+        if table == "sys_db_object":
+            return result_response(self._db_object_rows(query))
+
         if table == "sys_dictionary":
             if self.dictionary_status != 200:
                 return json_response({"error": "forbidden"}, self.dictionary_status)
-            name = query.split("name=", 1)[-1].split("^", 1)[0]
-            return result_response(self.dictionary.get(name, []))
+            if query.startswith("nameIN"):
+                names = query.split("nameIN", 1)[1].split("^", 1)[0].split(",")
+            else:
+                names = [query.split("name=", 1)[-1].split("^", 1)[0]]
+            entries: list[dict[str, Any]] = []
+            for name in names:
+                entries.extend(self.dictionary.get(name, []))
+            return result_response(entries)
 
         if table == "sys_choice":
             if self.choice_status != 200:
@@ -481,3 +503,107 @@ class TestFullRun:
             if "/table/change_request" in r.url.path
         ]
         assert limits and max(limits) <= 50
+
+
+class TestInheritedColumns:
+    """ServiceNow records a column against the table that declares it.
+
+    Most operational tables extend `task`, so querying the child table alone
+    misses state, number, sys_updated_on and the rest. These are regression
+    tests: without the hierarchy walk every such field degrades to
+    sample-only `candidate` and the dataset never reaches `verified`.
+    """
+
+    @staticmethod
+    def _split_dictionary() -> dict[str, list[dict[str, Any]]]:
+        child_columns = {"start_date", "end_date"}
+        return {
+            "change_request": [e for e in CHANGE_DICTIONARY if e["element"] in child_columns],
+            "task": [e for e in CHANGE_DICTIONARY if e["element"] not in child_columns],
+        }
+
+    def test_columns_declared_on_a_parent_table_are_verified(
+        self, make_client: ClientFactory
+    ) -> None:
+        table = run_discovery(
+            make_client,
+            InstanceSimulator(
+                tables={"change_request": [CHANGE_RECORD]},
+                dictionary=self._split_dictionary(),
+                parents={"change_request": "task"},
+            ),
+        )
+
+        # Declared on `task`, not on `change_request`.
+        assert table.fields["state"].status == "verified"
+        assert table.fields["sys_updated_on"].status == "verified"
+        assert "dictionary" in table.fields["state"].evidence
+        # Declared on the child table itself.
+        assert table.fields["planned_start"].status == "verified"
+        assert table.status == "verified"
+
+    def test_without_inheritance_those_columns_would_only_be_candidates(
+        self, make_client: ClientFactory
+    ) -> None:
+        """The pre-fix behaviour, reproduced by omitting the parent link."""
+        table = run_discovery(
+            make_client,
+            InstanceSimulator(
+                tables={"change_request": [CHANGE_RECORD]},
+                dictionary=self._split_dictionary(),
+                parents={},
+            ),
+        )
+
+        assert table.fields["state"].status == "candidate"
+        assert table.status == "needs_review"
+
+    def test_hierarchy_walk_stops_on_a_cycle(self, make_client: ClientFactory) -> None:
+        client = make_client(
+            InstanceSimulator(
+                tables={"change_request": [CHANGE_RECORD]},
+                dictionary={"change_request": CHANGE_DICTIONARY},
+                parents={"change_request": "task", "task": "change_request"},
+            )
+        )
+
+        hierarchy = client.get_table_hierarchy("change_request")
+
+        assert hierarchy == ["change_request", "task"]
+
+    def test_unreadable_schema_tables_fall_back_to_the_table_alone(
+        self, status_client: ClientFactory
+    ) -> None:
+        client = status_client(403)
+
+        assert client.get_table_hierarchy("change_request") == ["change_request"]
+
+
+class TestRawMetadataValues:
+    """Phase 03 types columns from raw metadata, never from display labels."""
+
+    def test_raw_type_and_reference_are_preferred_over_labels(
+        self, make_client: ClientFactory
+    ) -> None:
+        dictionary = [e for e in CHANGE_DICTIONARY if e["element"] != "assignment_group"]
+        dictionary.append(
+            dictionary_entry(
+                "assignment_group",
+                internal_type={"value": "reference", "display_value": "Reference"},
+                reference={"value": "sys_user_group", "display_value": "Group"},
+            )
+        )
+
+        table = run_discovery(
+            make_client,
+            InstanceSimulator(
+                tables={"change_request": [CHANGE_RECORD]},
+                dictionary={"change_request": dictionary},
+            ),
+        )
+
+        group = table.fields["assignment_group"]
+        assert group.internal_type == "reference"
+        assert group.internal_type_label == "Reference"
+        assert group.reference == "sys_user_group"
+        assert group.reference_label == "Group"
