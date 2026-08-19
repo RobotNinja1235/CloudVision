@@ -175,10 +175,14 @@ class TestSourceVersusDerived:
         assert "work_start" in columns and "work_end" in columns
         assert "date_start_actual_db" in columns and "date_end_actual_db" in columns
 
-    def test_servicenow_computed_duration_is_not_modelled_as_planned_duration(
+    def test_no_source_duration_column_is_treated_as_planned_duration(
         self, discovery: dict[str, Any]
     ) -> None:
-        """Discovery found no planned-duration column; none may be invented."""
+        """Discovery found no planned-duration column; none may be invented.
+
+        CloudVision derives planned duration from end_date - start_date, so no
+        source duration field is its planned-duration authority.
+        """
         fields = discovery["tables"]["changes"]["fields"]
 
         assert fields["planned_duration"]["internal_name"] is None
@@ -186,6 +190,9 @@ class TestSourceVersusDerived:
         # calendar_duration is mirrored, but only under its own source name.
         assert fields["source_duration"]["internal_name"] == "calendar_duration"
         assert "calendar_duration" in Base.metadata.tables[CHANGE_TABLE].columns
+        # The planned window it is derived from is present.
+        assert "start_date" in Base.metadata.tables[CHANGE_TABLE].columns
+        assert "end_date" in Base.metadata.tables[CHANGE_TABLE].columns
 
 
 class TestSourceIdentity:

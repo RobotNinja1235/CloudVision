@@ -97,8 +97,9 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         "source_duration",
         ("calendar_duration", "business_duration"),
         description=(
-            "Duration computed by ServiceNow itself. Recorded for provenance; "
-            "it is NOT a planned value and must not be used as one."
+            "ServiceNow source duration field, mirrored as a raw source fact. "
+            "CloudVision does not use this field as its planned-duration or "
+            "actual-duration authority."
         ),
     ),
     FieldSpec(

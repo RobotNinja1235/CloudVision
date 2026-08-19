@@ -18,13 +18,28 @@ Both files are generated. Do not edit them by hand - re-run discovery instead,
 and record any human decision discovery could not make in
 `config/servicenow_source_overrides.toml`.
 
+## Before production deployment
+
+The committed artifact reflects the CloudVision **development PDI**, not the
+company's production ServiceNow instance. Re-run discovery against the real
+instance before deploying, compare the result with the committed artifact,
+and apply any required schema change through a reviewed Alembic migration.
+Never let the application modify the database in response to drift. See
+[`../DATABASE_MODEL.md`](../DATABASE_MODEL.md#5-schema-drift-before-production-deployment).
+
 ## Current state
 
-**No discovery run has been performed yet.** The command requires
-`SERVICENOW_URL`, `SERVICENOW_USERNAME` and `SERVICENOW_PASSWORD` in the
-repository-root `.env`, and those are not configured. Until discovery runs
-against the real instance, CloudVision has no validated ServiceNow table or
-field names, and Phase 03 cannot generate the mirror schema.
+Discovery has run against the CloudVision development PDI. All four logical
+datasets resolved to verified internal tables:
+
+| Logical dataset | Internal table |
+|---|---|
+| Problems | `problem` |
+| Change activities | `change_request` |
+| Incidents | `incident` |
+| Request items | `sc_req_item` |
+
+The Phase 03 mirror schema was generated from this artifact.
 
 Discovery results are never written by hand. An artifact in this directory
 always reflects what a real instance reported.

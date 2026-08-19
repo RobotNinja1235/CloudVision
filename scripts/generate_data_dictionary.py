@@ -204,9 +204,10 @@ def render() -> str:
                 lines.append(f"- `{constraint.name}` on {cols}")
             lines.append("")
 
-        checks = [
-            c for c in table.constraints if c.__class__.__name__ == "CheckConstraint"
-        ]
+        checks = sorted(
+            (c for c in table.constraints if c.__class__.__name__ == "CheckConstraint"),
+            key=lambda c: c.name or "",
+        )
         if checks:
             lines.append("**Check constraints:**")
             lines.append("")

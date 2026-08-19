@@ -117,16 +117,22 @@ class ChangeRequest(ServiceNowMirror, Base):
     This resolves the planning document's ``request_change`` /
     ``change_request`` inconsistency: the instance has ``change_request``.
 
-    Planned window is ``start_date`` / ``end_date``. There is no dedicated
-    planned-duration column on this instance, so planned duration is derived
-    from that window in a later phase. ``calendar_duration`` is a
-    ServiceNow-computed value and is mirrored as a source fact only - it is
-    not a planned duration.
+    CloudVision duration semantics are fixed and do not depend on any source
+    duration column::
 
-    ``work_start`` / ``work_end`` are ServiceNow's own actual timestamps and
-    are likewise source facts. CloudVision derives its own
-    ``date_start_actual_db`` / ``date_end_actual_db`` from observed state
-    transitions instead, so the two never get conflated.
+        planned duration = end_date - start_date
+        actual duration  = date_end_actual_db - date_start_actual_db
+
+    where the actual timestamps are derived, in a later phase, from observed
+    Implement/Closed state transitions.
+
+    ``calendar_duration`` is mirrored as a raw source fact. Discovery verified
+    only that it exists and is of type ``glide_duration``; its business
+    semantics were not established and CloudVision does not rely on them.
+
+    ``work_start`` / ``work_end`` are ServiceNow timestamp fields, likewise
+    mirrored as source facts. They are not CloudVision's actual-timing
+    authority, so the two never get conflated.
     """
 
     __tablename__ = CHANGE_TABLE
@@ -155,7 +161,10 @@ class ChangeRequest(ServiceNowMirror, Base):
     # --- ServiceNow source fields ----------------------------------------
     start_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    #: ServiceNow-computed duration, raw source text. See app.db.source_types.
+    #: ServiceNow source duration field, mirrored as a raw source fact.
+    #: CloudVision does not use this field as its planned-duration or
+    #: actual-duration authority. See app.db.source_types for why the raw
+    #: text is preserved rather than converted.
     calendar_duration: Mapped[str | None] = mapped_column(
         String(GLIDE_DURATION_LENGTH), nullable=True
     )

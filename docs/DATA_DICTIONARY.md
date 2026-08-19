@@ -101,10 +101,10 @@ Mirror of the ServiceNow `change_request` table: planned operational change acti
 
 **Check constraints:**
 
-- `ck_change_request_unused_percent_non_negative`: `unused_percent_actual_db IS NULL OR unused_percent_actual_db >= 0`
-- `ck_change_request_exceeded_percent_non_negative`: `exceeded_percent_actual_db IS NULL OR exceeded_percent_actual_db >= 0`
-- `ck_change_request_duration_delay_non_negative`: `duration_delay_db IS NULL OR duration_delay_db >= INTERVAL '0'`
 - `ck_change_request_duration_actual_non_negative`: `duration_actual_db IS NULL OR duration_actual_db >= INTERVAL '0'`
+- `ck_change_request_duration_delay_non_negative`: `duration_delay_db IS NULL OR duration_delay_db >= INTERVAL '0'`
+- `ck_change_request_exceeded_percent_non_negative`: `exceeded_percent_actual_db IS NULL OR exceeded_percent_actual_db >= 0`
+- `ck_change_request_unused_percent_non_negative`: `unused_percent_actual_db IS NULL OR unused_percent_actual_db >= 0`
 
 **Indexes:**
 
@@ -250,8 +250,8 @@ One DCI circuit between two sites.
 
 **Check constraints:**
 
-- `ck_dci_links_sites_differ`: `site_a_id <> site_b_id`
 - `ck_dci_links_link_type_allowed`: `link_type IN ('data', 'OOB')`
+- `ck_dci_links_sites_differ`: `site_a_id <> site_b_id`
 
 **Indexes:**
 
@@ -389,8 +389,8 @@ Link between one canonical WhatsApp message and one source record. One row per p
 
 **Check constraints:**
 
-- `ck_message_record_links_correlation_status_allowed`: `correlation_status IN ('candidate', 'confirmed', 'rejected')`
 - `ck_message_record_links_confidence_between_zero_and_one`: `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`
+- `ck_message_record_links_correlation_status_allowed`: `correlation_status IN ('candidate', 'confirmed', 'rejected')`
 
 **Indexes:**
 
@@ -658,8 +658,8 @@ One execution of an import or synchronisation job, with its counters.
 
 **Check constraints:**
 
-- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync')`
 - `ck_sync_runs_records_seen_non_negative`: `records_seen >= 0`
+- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync')`
 - `ck_sync_runs_status_allowed`: `status IN ('running', 'succeeded', 'failed', 'partial')`
 
 **Indexes:**

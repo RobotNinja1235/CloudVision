@@ -59,14 +59,31 @@ This matters most where source and derived facts look alike:
 
 | Source fact | CloudVision-derived |
 |---|---|
-| `work_start`, `work_end` — ServiceNow's own actual times | `date_start_actual_db`, `date_end_actual_db` — derived from observed state transitions |
-| `calendar_duration` — ServiceNow-computed | `duration_actual_db` — derived |
+| `work_start`, `work_end` — ServiceNow timestamp fields | `date_start_actual_db`, `date_end_actual_db` — derived from observed state transitions |
+| `calendar_duration` — ServiceNow source duration field | `duration_actual_db` — derived |
 | `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
 
-Discovery found **no** dedicated planned-duration column on the instance.
-None was invented. Planned duration is `end_date - start_date`, computed in a
-later phase. `calendar_duration` is mirrored only as a source fact and must
-never be used as a planned value.
+#### Duration semantics
+
+CloudVision's duration definitions are fixed and depend on **no** source
+duration column:
+
+```text
+planned duration = end_date - start_date
+actual duration  = date_end_actual_db - date_start_actual_db
+```
+
+`date_start_actual_db` / `date_end_actual_db` are derived, in a later phase,
+from the observed Implement (`-1`) and Closed (`3`) state transitions
+recorded in `change_state_history`.
+
+Discovery found no dedicated planned-duration column on the instance, and
+none was invented.
+
+`calendar_duration` is a ServiceNow source duration field, mirrored as a raw
+source fact. Discovery verified only that it exists and is of type
+`glide_duration`; its business semantics were not established, and CloudVision
+does not use it as its planned-duration or actual-duration authority.
 
 ### 1.4 Identity is table-scoped
 
@@ -152,8 +169,9 @@ erDiagram
         timestamptz start_date "planned start"
         timestamptz end_date "planned end"
         varchar assignment_group "sys_user_group sys_id"
-        timestamptz work_start "SOURCE actual start"
-        timestamptz date_start_actual_db "DERIVED actual start"
+        varchar calendar_duration "SOURCE duration field, raw"
+        timestamptz work_start "SOURCE timestamp field"
+        timestamptz date_start_actual_db "DERIVED from state transitions"
         interval duration_actual_db "DERIVED"
         varchar change_type_db "DERIVED, FK lookup"
     }
@@ -289,8 +307,9 @@ of a quietly wrong column.
 
 `glide_duration` arrives as an epoch-offset datetime string
 (`1970-01-01 08:00:00`), not an ISO duration. Converting it to `INTERVAL` on
-import would be a transformation, not a mirror, so the raw value is preserved
-and parsed only if a later phase needs it.
+import would be a transformation, not a mirror, so the raw value is preserved.
+Nothing in CloudVision depends on parsing it: see
+[Duration semantics](#duration-semantics).
 
 ### 3.7 Journal fields are shallow
 
@@ -322,7 +341,51 @@ proves models and migrations agree.
 
 ---
 
-## 5. Related documents
+## 5. Schema drift before production deployment
+
+This schema was verified against the **CloudVision development PDI**
+(`dev436519.service-now.com`), not against the company's production
+ServiceNow instance. Table names, field names, field types and state choice
+values can legitimately differ between instances — a production instance may
+carry custom `u_*` columns, a different state choice list, or a customised
+request-item model.
+
+Before deploying CloudVision against the real company instance:
+
+1. **Re-run schema discovery** against that instance:
+
+   ```bash
+   cd backend
+   python -m app.jobs.servicenow_discover --output-dir ../docs/servicenow/production
+   ```
+
+2. **Compare** the new artifact with the current
+   `docs/servicenow/discovery.json`: table names, field internal names, field
+   types, required-field status, and change state choice values.
+
+3. **Report the differences** for review. Treat any of the following as
+   blocking until decided by a human:
+   - a different internal table name for a logical dataset
+   - a missing or renamed required field (`sys_id`, `sys_updated_on`,
+     `state`, planned start/end)
+   - different raw state codes for Implement / Closed / Cancelled
+   - a type change that alters the PostgreSQL column type
+
+4. **Do not modify the database automatically.** No startup migration, no
+   auto-`alembic upgrade`, no dynamic table creation. Schema drift is never
+   resolved by inference.
+
+5. **Apply required differences through a reviewed Alembic migration**, the
+   same way `0002`–`0004` were applied.
+
+Automated drift detection is deliberately **not** implemented. Comparing two
+discovery artifacts is a manual review step, because the decision that
+matters — whether a difference is a rename, a new field, or a genuine
+semantic change — is a judgement call, not a diff.
+
+---
+
+## 6. Related documents
 
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md) — every table and column
 - [`servicenow/SCHEMA_DISCOVERY.md`](servicenow/SCHEMA_DISCOVERY.md) — the verified source schema

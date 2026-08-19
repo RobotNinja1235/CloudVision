@@ -20,7 +20,11 @@ SYS_ID_LENGTH = 32
 #: Raw glide_duration values arrive as an epoch-offset datetime string
 #: (for example "1970-01-01 08:00:00"), not as an ISO duration. Converting
 #: that to INTERVAL during import would be a transformation, not a mirror, so
-#: the raw source text is preserved and parsed later if it is ever needed.
+#: the raw source text is preserved.
+#:
+#: No CloudVision duration is derived from a source duration column. Planned
+#: duration is end_date - start_date; actual duration is
+#: date_end_actual_db - date_start_actual_db.
 GLIDE_DURATION_LENGTH = 40
 
 

@@ -345,6 +345,31 @@ rather than `on_updated_sys`.
 No ServiceNow field ends in `_db`, so the suffix is unambiguous. Phase 03
 creates the derived columns but never populates them.
 
+### Duration semantics
+
+CloudVision's durations depend on no source duration column:
+
+```text
+planned duration = end_date - start_date
+actual duration  = date_end_actual_db - date_start_actual_db
+```
+
+The actual timestamps are derived, in a later phase, from observed
+Implement/Closed state transitions.
+
+`calendar_duration` is a ServiceNow source duration field, mirrored as a raw
+source fact. CloudVision does not use it as its planned-duration or
+actual-duration authority.
+
+### Before deploying against the company ServiceNow instance
+
+The schema was verified against the development PDI, not production. Re-run
+schema discovery against the real instance, compare it with the committed
+`docs/servicenow/discovery.json`, report the differences, and apply any
+required change through a reviewed Alembic migration. The database is never
+modified automatically. See
+[`docs/DATABASE_MODEL.md`](docs/DATABASE_MODEL.md#5-schema-drift-before-production-deployment).
+
 ### Duplicate protection
 
 Enforced by PostgreSQL, not by application code: unique `sys_id` per mirror,
