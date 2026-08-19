@@ -22,6 +22,10 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
+    # Scheduler for the recurring ServiceNow synchronisation. Runs in-process
+    # in a dedicated command - deliberately not Celery/Redis/Kafka, which the
+    # closed-network target would have to carry for no benefit.
+    "apscheduler>=3.10,<4",
     # Installed now so that later phases can add read-only source adapters
     # without changing the dependency baseline. Not used in Phase 01.
     "httpx>=0.27",

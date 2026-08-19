@@ -48,6 +48,15 @@ class ServiceNowResponseError(ServiceNowError):
     """The response body was not a well-formed Table API payload."""
 
 
+class ServiceNowSchemaMismatchError(ServiceNowError):
+    """The instance no longer returns the shape discovery recorded.
+
+    Lives here rather than with the importer because both the one-time import
+    and the recurring sync have to react to it, and each treats it as a
+    source-side failure of one table rather than a bug in its own logic.
+    """
+
+
 class ServiceNowReadOnlyViolation(ServiceNowError):
     """A non-GET request was attempted.
 
@@ -66,6 +75,7 @@ __all__ = [
     "ServiceNowRateLimitError",
     "ServiceNowReadOnlyViolation",
     "ServiceNowResponseError",
+    "ServiceNowSchemaMismatchError",
     "ServiceNowTimeoutError",
     "ServiceNowUnavailableError",
 ]

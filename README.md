@@ -15,8 +15,19 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-04 are complete. The ServiceNow historical baseline can be
-imported manually; nothing keeps it current yet, and no dashboards exist.**
+**Phases 01-05 are complete. The ServiceNow mirror is imported once and then
+kept current on a 30-minute schedule; no derived metrics or dashboards exist
+yet.**
+
+Implemented in Phase 05:
+
+- Watermark-driven incremental synchronisation - never `now - 30 minutes`
+- One shared upper boundary per cycle, and a read-time overlap applied once
+- Dedicated scheduler process, never started by the FastAPI application
+- Overlap prevention in-process and across processes (advisory lock)
+- Per-table failure isolation, with global failures aborting the cycle
+- Observed `change_request` state transitions recorded without duplication
+- Read-only `GET /api/sync/servicenow/status`; no sync-trigger endpoint
 
 Implemented in Phase 04:
 
@@ -55,7 +66,7 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): incremental synchronisation, derived
+Not implemented yet (later phases): derived
 change metric calculation, AI classification, WhatsApp parsing and
 correlation logic, embeddings and RAG, the Hebrew assistant, dashboards, the
 activity coordination calendar, Grafana ingestion, and the cloud teams
@@ -413,7 +424,7 @@ Full operational detail lives in
 
 ### Prerequisites
 
-- PostgreSQL migrated to head (`alembic current` reports `0005_sync_run_parent_link`)
+- PostgreSQL migrated to head (`alembic current` reports `0006_calendar_duration_interval`)
 - `SERVICENOW_URL`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD` in the
   repository-root `.env`
 - A resolved discovery artifact at `docs/servicenow/discovery.json`
@@ -473,6 +484,106 @@ The importer writes source facts and provenance only. It never computes
 actual start/end, durations, unused or exceeded percentages, delay, or the
 AI change type - those belong to Phases 06 and 07. Values already set in
 `*_db` columns survive a re-import untouched.
+
+## Incremental ServiceNow synchronisation
+
+Keeps the mirror current by re-reading only what changed, every 30 minutes.
+**Reads ServiceNow only. It never modifies ServiceNow.**
+
+Full operational detail lives in
+[`docs/operations/SERVICENOW_INCREMENTAL_SYNC.md`](docs/operations/SERVICENOW_INCREMENTAL_SYNC.md).
+
+### The window is never "now minus 30 minutes"
+
+The cadence is 30 minutes; the query is not. Each table resumes from its
+persisted watermark:
+
+```
+query_from = sync_state.last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS
+sync_to    = one timestamp captured once per cycle, shared by every table
+```
+
+A clock-based window looks equivalent and is not: two hours of downtime, a
+failed cycle or a cycle that overran its interval would each leave a permanent
+hole, and nothing about the following run would look unhealthy. The watermark
+window simply covers more ground instead. A table with no watermark fails
+loudly rather than defaulting - it needs the historical import first.
+
+### Run the scheduler
+
+A dedicated long-running process, deliberately **not** started by the FastAPI
+application: uvicorn with several workers would otherwise run one scheduler per
+worker, each believing it was the only one.
+
+```bash
+cd backend
+python -m app.jobs.servicenow_sync_scheduler
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.servicenow_sync_scheduler
+```
+
+### Run one cycle by hand
+
+```bash
+cd backend
+python -m app.jobs.servicenow_sync --dry-run               # writes nothing
+python -m app.jobs.servicenow_sync --once                  # all four datasets
+python -m app.jobs.servicenow_sync --once --table changes  # one dataset
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.servicenow_sync --dry-run
+.venv\Scripts\python -m app.jobs.servicenow_sync --once
+.venv\Scripts\python -m app.jobs.servicenow_sync --once --table changes
+```
+
+Both paths call the same service, including the advisory lock, so a manual run
+alongside the scheduler cannot produce two overlapping cycles. Exit code `0`
+also covers "another cycle already holds the lock" - that is normal on a
+30-minute schedule, not a failure.
+
+### Check freshness
+
+```bash
+curl http://localhost:8000/api/sync/servicenow/status
+```
+
+Read-only, and it never contacts ServiceNow: everything comes from
+`sync_state` and `sync_runs`, so a source outage cannot also take down the
+endpoint that reports it. Each table is reported as `fresh`, `delayed`,
+`stale` or `never_synced`, with `overall` as the worst case.
+
+There is deliberately **no** endpoint that triggers a sync. The API has no
+authentication yet, so an unauthenticated trigger would let anyone who can
+reach CloudVision drive request traffic at the ServiceNow instance.
+
+### Overlap prevention
+
+| Guard | Covers |
+|---|---|
+| APScheduler `max_instances=1` | a cycle in this process overrunning its interval |
+| PostgreSQL `pg_try_advisory_lock` | a second process: a manual run, another host, a stale container |
+
+### Failure isolation
+
+Authentication, connectivity, throttling and 5xx failures abort the cycle -
+the remaining tables would fail identically, and retrying a rejected
+credential risks locking the account. Everything else is table-specific: a
+403, a missing table, schema drift or a conversion error fails that table
+while the others still sync. A table that does not complete keeps its previous
+watermark, so the next cycle re-reads the same window.
+
+### What is deliberately not calculated
+
+State transitions are recorded in `change_state_history`; no timing metric is
+derived from them. `date_start_actual_db`, `date_end_actual_db`,
+`duration_actual_db`, `duration_delay_db`, `unused_percent_actual_db` and
+`exceeded_percent_actual_db` belong to Phase 06 and stay NULL. Values already
+set in `*_db` columns survive a resync untouched.
 
 ## Run tests
 
@@ -606,14 +717,15 @@ Without `make`, on Windows:
 │   │   ├── api/             # router, routes, shared dependencies
 │   │   ├── core/            # config, logging, middleware, error handling
 │   │   ├── db/              # declarative base, engine/session, health probe
-│   │   ├── models/          # ORM models (empty until Phase 03)
+│   │   ├── models/          # ORM models
 │   │   ├── schemas/         # Pydantic request/response models
 │   │   ├── services/
-│   │   │   └── servicenow/  # read-only adapter, discovery, source mapping
-│   │   ├── jobs/            # manually launched commands (servicenow_discover)
+│   │   │   ├── servicenow/  # read-only adapter, discovery, source mapping
+│   │   │   └── sync/        # watermark, locking, incremental sync, status
+│   │   ├── jobs/            # commands and the sync scheduler process
 │   │   └── main.py
 │   ├── alembic/             # migration environment and versions
-│   ├── tests/               # api / core / db test suites
+│   ├── tests/               # api / core / db / servicenow / sync / schema suites
 │   ├── alembic.ini
 │   ├── pyproject.toml       # dependency ranges, tooling config
 │   └── requirements.lock.txt
@@ -631,6 +743,7 @@ Without `make`, on Windows:
 ├── config/                  # approved source mapping overrides (no secrets)
 ├── docker/postgres/         # container initialisation SQL
 ├── docs/                    # project specification, phase plan, phase contracts
+│   ├── operations/          # runbooks (historical import, incremental sync)
 │   └── servicenow/          # generated discovery artifacts
 ├── input-export/            # WhatsApp exports (git-ignored, later phases)
 ├── scripts/                 # developer helper scripts

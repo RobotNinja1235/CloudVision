@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -100,6 +100,48 @@ class Settings(BaseSettings):
     # stored watermark - applying it in both places would compound. It covers
     # boundary precision and query-timing tolerance, not missed records.
     servicenow_sync_overlap_seconds: int = 300
+    #: Production cadence. Tests and development may override it.
+    servicenow_sync_interval_minutes: int = 30
+    #: Run one catch-up sync when the scheduler starts, so downtime is not
+    #: carried for a whole interval.
+    servicenow_sync_run_on_start: bool = True
+    #: A table whose watermark is older than this is reported as stale.
+    servicenow_sync_stale_after_minutes: int = 90
+    #: Below this a table is fresh; between the two it is delayed.
+    servicenow_sync_delayed_after_minutes: int = 45
+
+    @field_validator(
+        "servicenow_sync_interval_minutes",
+        "servicenow_sync_stale_after_minutes",
+        "servicenow_sync_delayed_after_minutes",
+    )
+    @classmethod
+    def _must_be_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1 minute")
+        return value
+
+    @field_validator("servicenow_sync_overlap_seconds")
+    @classmethod
+    def _must_not_be_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must not be negative")
+        return value
+
+    @model_validator(mode="after")
+    def _freshness_thresholds_are_ordered(self) -> Settings:
+        """Reject the inversion at start-up, not on the first status request.
+
+        A stale threshold earlier than the delayed one describes no coherent
+        classification, and discovering that from a 500 on a monitoring
+        endpoint is the worst possible moment.
+        """
+        if self.servicenow_sync_stale_after_minutes < self.servicenow_sync_delayed_after_minutes:
+            raise ValueError(
+                "SERVICENOW_SYNC_STALE_AFTER_MINUTES must not be earlier than "
+                "SERVICENOW_SYNC_DELAYED_AFTER_MINUTES"
+            )
+        return self
 
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None

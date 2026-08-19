@@ -44,7 +44,10 @@ from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
     convert_record,
 )
-from app.services.servicenow.exceptions import ServiceNowError
+from app.services.servicenow.exceptions import (
+    ServiceNowError,
+    ServiceNowSchemaMismatchError,
+)
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.source_schema import ResolvedServiceNowSchema, ResolvedTable
 from app.services.sync import audit, watermark
@@ -74,10 +77,6 @@ class InitialImportAlreadyCompletedError(InitialImportError):
 
 class InitialImportPreflightError(InitialImportError):
     """A precondition failed before any ServiceNow request was made."""
-
-
-class ServiceNowSchemaMismatchError(InitialImportError):
-    """The response no longer matches the schema discovery this build assumes."""
 
 
 @dataclass(frozen=True)

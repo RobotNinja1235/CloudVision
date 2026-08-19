@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_session_factory
+from app.jobs.dataset_selection import resolve_datasets
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import (
@@ -49,7 +50,6 @@ from app.services.servicenow.importer import (
     InitialServiceNowImporter,
     resolve_initial_import_window,
 )
-from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.sanitizer import sanitize_message
 from app.services.servicenow.source_schema import load_resolved_schema
 from app.services.sync import audit
@@ -108,41 +108,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Records per ServiceNow request. Defaults to SERVICENOW_IMPORT_PAGE_SIZE.",
     )
     return parser
-
-
-def resolve_datasets(
-    requested: list[str] | None, schema_tables: dict[LogicalDataset, str]
-) -> tuple[LogicalDataset, ...]:
-    """Map ``--table`` values to logical datasets.
-
-    Accepts either the logical name or the internal ServiceNow table name, so
-    an operator reading a failure log can paste back what they saw.
-    """
-    if not requested:
-        return IMPORT_ORDER
-
-    by_internal = {internal: dataset for dataset, internal in schema_tables.items()}
-    selected: list[LogicalDataset] = []
-    for value in requested:
-        key = value.strip()
-        matched: LogicalDataset | None = None
-        for dataset in LogicalDataset:
-            if key == dataset.value:
-                matched = dataset
-                break
-        if matched is None:
-            matched = by_internal.get(key)
-        if matched is None:
-            known = ", ".join(d.value for d in LogicalDataset)
-            internals = ", ".join(sorted(by_internal))
-            raise SystemExit(
-                f"Unknown --table {value!r}. Logical datasets: {known}. "
-                f"Internal tables: {internals}."
-            )
-        if matched not in selected:
-            selected.append(matched)
-    # Preserve the deterministic import order regardless of flag order.
-    return tuple(d for d in IMPORT_ORDER if d in selected)
 
 
 def application_now(settings: Settings) -> datetime:
@@ -215,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
         print(sanitize_message(exc), file=sys.stderr)
         return EXIT_PREFLIGHT_FAILED
 
-    datasets = resolve_datasets(args.table, {d: t.internal_name for d, t in schema.tables.items()})
+    datasets = resolve_datasets(
+        args.table, {d: t.internal_name for d, t in schema.tables.items()}, IMPORT_ORDER
+    )
     # `or` would treat an explicit --page-size 0 as "unset" and silently use
     # the configured default, so the fallback is keyed on None.
     page_size = settings.servicenow_import_page_size if args.page_size is None else args.page_size

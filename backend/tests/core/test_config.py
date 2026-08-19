@@ -119,3 +119,44 @@ def test_source_system_credentials_are_optional_in_phase_01() -> None:
     assert settings.servicenow_password is None
     assert settings.grafana_service_account_token is None
     assert settings.local_llm_base_url is None
+
+
+class TestSynchronisationSettings:
+    """Phase 05 cadence and freshness configuration."""
+
+    def test_the_production_cadence_is_thirty_minutes(self) -> None:
+        assert Settings().servicenow_sync_interval_minutes == 30
+
+    def test_the_overlap_is_five_minutes(self) -> None:
+        assert Settings().servicenow_sync_overlap_seconds == 300
+
+    def test_a_catch_up_cycle_runs_at_scheduler_start_by_default(self) -> None:
+        # Otherwise the downtime gap is carried for a whole interval.
+        assert Settings().servicenow_sync_run_on_start is True
+
+    def test_a_zero_interval_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1 minute"):
+            Settings(servicenow_sync_interval_minutes=0)
+
+    def test_a_negative_overlap_is_rejected(self) -> None:
+        # It would move the window forwards, skipping records.
+        with pytest.raises(ValidationError, match="must not be negative"):
+            Settings(servicenow_sync_overlap_seconds=-1)
+
+    def test_a_zero_overlap_is_allowed(self) -> None:
+        assert Settings(servicenow_sync_overlap_seconds=0).servicenow_sync_overlap_seconds == 0
+
+    def test_inverted_freshness_thresholds_are_rejected_at_startup(self) -> None:
+        """Not on the first request to the monitoring endpoint."""
+        with pytest.raises(ValidationError, match="must not be earlier than"):
+            Settings(
+                servicenow_sync_delayed_after_minutes=90,
+                servicenow_sync_stale_after_minutes=45,
+            )
+
+    def test_equal_thresholds_are_allowed(self) -> None:
+        settings = Settings(
+            servicenow_sync_delayed_after_minutes=60,
+            servicenow_sync_stale_after_minutes=60,
+        )
+        assert settings.servicenow_sync_stale_after_minutes == 60

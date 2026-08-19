@@ -36,6 +36,39 @@ from app.models.common import SOURCE_SERVICENOW
 from app.models.sync import SyncState
 
 
+class SyncWatermarkMissingError(RuntimeError):
+    """A table has no watermark, so there is no safe place to resume from.
+
+    Never resolved by defaulting. "Now" would silently skip every record
+    since the last real sync; the epoch would re-read the entire instance.
+    Both hide the actual problem, which is that the historical import has not
+    established a baseline for this table.
+    """
+
+    def __init__(self, source_table: str) -> None:
+        self.source_table = source_table
+        super().__init__(
+            f"No synchronisation watermark for {source_table!r}. The one-time "
+            "historical import must complete for this table first: "
+            "python -m app.jobs.initial_servicenow_import --confirm. "
+            "Alternatively an explicit starting watermark must be approved and "
+            "written to sync_state deliberately."
+        )
+
+
+def require_watermark(
+    session: Session,
+    *,
+    source_table: str,
+    source_name: str = SOURCE_SERVICENOW,
+) -> datetime:
+    """Return the stored watermark, or raise if the table has none."""
+    watermark = get_watermark(session, source_table=source_table, source_name=source_name)
+    if watermark is None:
+        raise SyncWatermarkMissingError(source_table)
+    return watermark
+
+
 def resolve_sync_query_start(watermark: datetime, overlap_seconds: int) -> datetime:
     """Where the next synchronisation should begin reading.
 
@@ -95,4 +128,10 @@ def get_watermark(
     return state.last_successful_watermark if state else None
 
 
-__all__ = ["get_watermark", "resolve_sync_query_start", "set_watermark"]
+__all__ = [
+    "SyncWatermarkMissingError",
+    "get_watermark",
+    "require_watermark",
+    "resolve_sync_query_start",
+    "set_watermark",
+]

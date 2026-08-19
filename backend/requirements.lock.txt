@@ -24,6 +24,7 @@
 # `pyproject.toml` remains the source of truth for version ranges; this file
 # records one resolved, tested set. Regenerate after changing dependencies.
 
+APScheduler==3.11.3
 Mako==1.4.1
 MarkupSafe==3.0.3
 PyYAML==6.0.3
@@ -60,6 +61,7 @@ starlette==1.6.0
 typing-inspection==0.4.4
 typing_extensions==4.16.0
 tzdata==2026.3
+tzlocal==5.4.4
 uvicorn==0.52.3
 watchfiles==1.2.0
 websockets==17.0.1

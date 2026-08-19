@@ -1,0 +1,724 @@
+"""Incremental ServiceNow synchronisation.
+
+The cadence is every 30 minutes, but the *query* is never
+``sys_updated_on >= now - 30 minutes``. A missed run, an outage or a restart
+would then leave a permanent hole in the mirror. The window comes from the
+persisted watermark instead, so a late run simply covers more ground.
+
+One cycle:
+
+.. code-block:: text
+
+    cycle_sync_to = now()                 one upper boundary for every table
+      └─ per table
+           watermark_from = sync_state    raises if the table has none
+           query_from     = watermark_from - overlap
+           └─ page: GET → convert
+                    → read the stored version of every sys_id in ONE query
+                    → classify inserted / updated / unchanged / stale
+                    → record observed state transitions
+                    → upsert mirror + source_records
+                    → commit
+           watermark ← cycle_sync_to      only after every page succeeded
+
+The watermark advances per *table*, never per page. If page 5 of 10 fails the
+next run re-reads pages 1-4, which is cheap and idempotent - whereas a
+half-advanced watermark would skip real records permanently.
+
+Phase 05 records state transitions but computes no timing metric; that is
+Phase 06's work. This phase only has to make the history it will rely on
+trustworthy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import Engine, Table, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.logging import get_logger
+from app.db.base import Base
+from app.db.upsert import upsert_rows
+from app.models.change_analysis import ChangeStateHistory
+from app.models.common import SOURCE_SERVICENOW
+from app.models.servicenow import CHANGE_TABLE
+from app.models.sync import SourceRecord, SyncRun
+from app.services.servicenow.client import ServiceNowClient
+from app.services.servicenow.conversion import (
+    ServiceNowRecordConversionError,
+    convert_record,
+)
+from app.services.servicenow.exceptions import (
+    ServiceNowAuthenticationError,
+    ServiceNowConnectionError,
+    ServiceNowError,
+    ServiceNowRateLimitError,
+    ServiceNowSchemaMismatchError,
+    ServiceNowUnavailableError,
+)
+from app.services.servicenow.importer import (
+    IMPORT_ORDER,
+    REQUIRED_RESPONSE_FIELDS,
+    format_servicenow_timestamp,
+    get_importable_source_columns,
+)
+from app.services.servicenow.models import LogicalDataset
+from app.services.servicenow.sanitizer import sanitize_message
+from app.services.servicenow.source_schema import ResolvedServiceNowSchema, ResolvedTable
+from app.services.sync import audit, watermark
+from app.services.sync.locking import servicenow_sync_lock
+from app.services.sync.results import (
+    STATUS_FAILED,
+    STATUS_SKIPPED,
+    STATUS_SUCCEEDED,
+    RecordCounts,
+    SyncResult,
+    TableSyncResult,
+)
+
+logger = get_logger(__name__)
+
+RUN_TYPE_INCREMENTAL = "incremental_sync"
+
+#: Same deterministic order as the historical import.
+SYNC_ORDER: tuple[LogicalDataset, ...] = IMPORT_ORDER
+
+#: Failures that make continuing to the remaining tables pointless or harmful.
+#: A 401 will be rejected identically for every table, and repeating it risks
+#: locking the account; an unreachable or 5xx instance stays unreachable; and
+#: continuing to poll a throttled instance is what produced the 429.
+#:
+#: 403 is deliberately *not* here: read access is granted per table, so one
+#: forbidden table must not stop the other three from syncing.
+GLOBAL_FAILURES = (
+    ServiceNowAuthenticationError,
+    ServiceNowConnectionError,
+    ServiceNowRateLimitError,
+    ServiceNowUnavailableError,
+)
+
+Clock = Callable[[], datetime]
+
+
+def utc_now() -> datetime:
+    return datetime.now(tz=UTC)
+
+
+class SyncAborted(RuntimeError):
+    """A global failure; the rest of the cycle is abandoned rather than retried."""
+
+
+def build_sync_query(date_field: str, query_from: datetime, sync_to: datetime) -> str:
+    """Bounded, stably ordered incremental query.
+
+    Both bounds are inclusive - verified against the instance. Inclusive at
+    the lower edge re-reads the overlap window, which is safe because every
+    write is an idempotent upsert, and far safer than an exclusive bound that
+    could drop a record sharing the boundary second.
+
+    The ordering is what makes offset pagination correct: without it
+    ServiceNow may return rows in an order that shifts between pages, silently
+    skipping or repeating records.
+    """
+    return (
+        f"{date_field}>={format_servicenow_timestamp(query_from)}"
+        f"^{date_field}<={format_servicenow_timestamp(sync_to)}"
+        f"^ORDERBY{date_field}^ORDERBYsys_id"
+    )
+
+
+class ServiceNowSyncService:
+    """Keeps the PostgreSQL mirror aligned with ServiceNow.
+
+    The scheduler and the manual CLI both call :meth:`run_cycle`. There is
+    deliberately no second implementation path: a "quick" alternative would
+    drift from this one on exactly the details that matter - the watermark,
+    the lock and the transition capture.
+    """
+
+    def __init__(
+        self,
+        client: ServiceNowClient,
+        session_factory: sessionmaker[Session],
+        schema: ResolvedServiceNowSchema,
+        *,
+        engine: Engine | None = None,
+        page_size: int = 500,
+        overlap_seconds: int = 300,
+        clock: Clock = utc_now,
+    ) -> None:
+        self._client = client
+        self._session_factory = session_factory
+        self._schema = schema
+        self._engine = engine
+        self._page_size = page_size
+        self._overlap_seconds = overlap_seconds
+        self._clock = clock
+
+    # -- entry point -------------------------------------------------------
+
+    def run_cycle(
+        self,
+        *,
+        datasets: Sequence[LogicalDataset] | None = None,
+        dry_run: bool = False,
+    ) -> SyncResult:
+        """One cycle, guarded by the cross-process advisory lock.
+
+        A dry run takes no lock: it writes nothing, so it cannot conflict with
+        a real cycle, and blocking it would make the diagnostic unavailable at
+        exactly the moment an operator wants to use it.
+        """
+        if dry_run or self._engine is None:
+            return self.sync_all(datasets=datasets, dry_run=dry_run)
+
+        with servicenow_sync_lock(self._engine) as acquired:
+            if not acquired:
+                # Not a failure. On a 30-minute schedule an overrunning cycle
+                # is already covering this window.
+                return SyncResult.already_running(self._clock())
+            return self.sync_all(datasets=datasets)
+
+    # -- cycle -------------------------------------------------------------
+
+    def sync_all(
+        self,
+        *,
+        datasets: Sequence[LogicalDataset] | None = None,
+        dry_run: bool = False,
+    ) -> SyncResult:
+        """Run one synchronisation cycle across the selected tables."""
+        selected = tuple(datasets) if datasets else SYNC_ORDER
+        started_at = self._clock()
+        # Captured once. Every table shares this upper boundary, so a cycle
+        # describes one coherent moment of the source rather than a smear
+        # across however long the cycle happened to take.
+        cycle_sync_to = started_at
+        result = SyncResult(started_at=started_at, sync_to=cycle_sync_to, dry_run=dry_run)
+
+        if dry_run:
+            for dataset in selected:
+                result.tables.append(self._dry_run_table(dataset, cycle_sync_to))
+            result.status = result.resolve_status()
+            result.finished_at = self._clock()
+            return result
+
+        result.run_id = self._open_parent_run(cycle_sync_to, selected)
+        logger.info(
+            "servicenow_sync_started",
+            extra={
+                "component": "servicenow_sync",
+                "run_id": result.run_id,
+                "sync_to": cycle_sync_to.isoformat(),
+                "datasets": [d.value for d in selected],
+            },
+        )
+
+        aborted: str | None = None
+        for dataset in selected:
+            if aborted is not None:
+                # Never contacted. "Skipped" rather than "failed" so the
+                # operator can see which table actually broke.
+                result.tables.append(
+                    TableSyncResult(
+                        dataset=dataset,
+                        source_table=self._schema.table(dataset).internal_name,
+                        sync_to=cycle_sync_to,
+                        status=STATUS_SKIPPED,
+                        error_summary=f"cycle aborted before this table: {aborted}",
+                    )
+                )
+                continue
+            try:
+                result.tables.append(self._sync_table(dataset, cycle_sync_to, result.run_id))
+            except SyncAborted as exc:
+                aborted = str(exc)
+                result.tables.append(
+                    TableSyncResult(
+                        dataset=dataset,
+                        source_table=self._schema.table(dataset).internal_name,
+                        sync_to=cycle_sync_to,
+                        status=STATUS_FAILED,
+                        error_summary=aborted,
+                    )
+                )
+
+        result.status = result.resolve_status()
+        result.error_summary = aborted
+        result.finished_at = self._clock()
+        self._close_parent_run(result)
+        logger.info(
+            "servicenow_sync_finished",
+            extra={
+                "component": "servicenow_sync",
+                "run_id": result.run_id,
+                "status": result.status,
+                "records_seen": result.counts.seen,
+                "records_inserted": result.counts.inserted,
+                "records_updated": result.counts.updated,
+                "records_unchanged": result.counts.unchanged,
+                "records_stale": result.counts.stale,
+                "transitions": result.transitions_recorded,
+            },
+        )
+        return result
+
+    def _open_parent_run(self, sync_to: datetime, selected: Sequence[LogicalDataset]) -> int:
+        with self._session_factory() as session:
+            parent = audit.start_run(
+                session,
+                run_type=RUN_TYPE_INCREMENTAL,
+                watermark_to=sync_to,
+                metadata={
+                    "sync_to": sync_to.isoformat(),
+                    "overlap_seconds": self._overlap_seconds,
+                    "page_size": self._page_size,
+                    "datasets": [d.value for d in selected],
+                },
+            )
+            session.commit()
+            return parent.id
+
+    def _close_parent_run(self, result: SyncResult) -> None:
+        with self._session_factory() as session:
+            parent = session.execute(
+                select(SyncRun).where(SyncRun.id == result.run_id)
+            ).scalar_one()
+            counts = result.counts
+            audit.update_run_counts(
+                parent,
+                seen=counts.seen,
+                inserted=counts.inserted,
+                updated=counts.updated,
+                unchanged=counts.unchanged,
+            )
+            parent.extra = {
+                **(parent.extra or {}),
+                "records_stale": counts.stale,
+                "transitions_recorded": result.transitions_recorded,
+            }
+            unhealthy = [table for table in result.tables if not table.succeeded]
+            summary = result.error_summary or (
+                "; ".join(f"{t.source_table}: {t.error_summary}" for t in unhealthy) or None
+            )
+            audit.finish_run(parent, result.status, error_summary=summary)
+            session.commit()
+
+    # -- one table ---------------------------------------------------------
+
+    def _dry_run_table(self, dataset: LogicalDataset, sync_to: datetime) -> TableSyncResult:
+        """Resolve the window and validate the first page. Writes nothing."""
+        resolved = self._schema.table(dataset)
+        outcome = TableSyncResult(
+            dataset=dataset, source_table=resolved.internal_name, sync_to=sync_to
+        )
+        try:
+            with self._session_factory() as session:
+                outcome.watermark_from = watermark.require_watermark(
+                    session, source_table=resolved.internal_name
+                )
+            outcome.query_from = watermark.resolve_sync_query_start(
+                outcome.watermark_from, self._overlap_seconds
+            )
+            outcome.query = build_sync_query(
+                resolved.import_date_field, outcome.query_from, sync_to
+            )
+            column_types = self._column_types(resolved)
+            page = self._client.get_records(
+                resolved.internal_name,
+                query=outcome.query,
+                fields=list(get_importable_source_columns(resolved.internal_name)),
+                limit=self._page_size,
+            )
+            self._validate_page(resolved.internal_name, page)
+            for record in page:
+                convert_record(resolved.internal_name, record, column_types)
+            outcome.counts = RecordCounts(seen=len(page))
+            outcome.pages = 1 if page else 0
+        except (
+            ServiceNowError,
+            ServiceNowRecordConversionError,
+            watermark.SyncWatermarkMissingError,
+        ) as exc:
+            outcome.status = STATUS_FAILED
+            outcome.error_summary = sanitize_message(exc)
+        return outcome
+
+    def _sync_table(
+        self,
+        dataset: LogicalDataset,
+        sync_to: datetime,
+        parent_run_id: int | None,
+    ) -> TableSyncResult:
+        resolved = self._schema.table(dataset)
+        outcome = TableSyncResult(
+            dataset=dataset, source_table=resolved.internal_name, sync_to=sync_to
+        )
+
+        try:
+            with self._session_factory() as session:
+                outcome.watermark_from = watermark.require_watermark(
+                    session, source_table=resolved.internal_name
+                )
+        except watermark.SyncWatermarkMissingError as exc:
+            # Table-specific, and not something syncing can fix: the
+            # historical import owns this. The other tables are unaffected.
+            outcome.status = STATUS_FAILED
+            outcome.error_summary = str(exc)
+            logger.error(
+                "servicenow_sync_watermark_missing",
+                extra={"component": "servicenow_sync", "sn_table": resolved.internal_name},
+            )
+            return outcome
+
+        outcome.query_from = watermark.resolve_sync_query_start(
+            outcome.watermark_from, self._overlap_seconds
+        )
+        outcome.query = build_sync_query(resolved.import_date_field, outcome.query_from, sync_to)
+        outcome.run_id = self._open_table_run(resolved, outcome, sync_to, parent_run_id)
+
+        try:
+            for page_number, page in enumerate(self._iter_pages(resolved, outcome.query), 1):
+                counts, transitions = self._process_page(resolved, page, outcome.run_id)
+                outcome.counts = outcome.counts + counts
+                outcome.transitions_recorded += transitions
+                outcome.pages = page_number
+                logger.info(
+                    "servicenow_sync_page",
+                    extra={
+                        "component": "servicenow_sync",
+                        "run_id": outcome.run_id,
+                        "sn_table": resolved.internal_name,
+                        "page": page_number,
+                        "records_seen": counts.seen,
+                        "records_inserted": counts.inserted,
+                        "records_updated": counts.updated,
+                        "records_unchanged": counts.unchanged,
+                        "records_stale": counts.stale,
+                        "transitions": transitions,
+                    },
+                )
+        except GLOBAL_FAILURES as exc:
+            message = sanitize_message(exc)
+            self._close_table_run(outcome, STATUS_FAILED, message)
+            raise SyncAborted(message) from exc
+        except (ServiceNowError, ServiceNowRecordConversionError) as exc:
+            # Table-specific: a missing table, a malformed payload, schema
+            # drift, or a value this table alone cannot convert. The remaining
+            # tables still get their chance.
+            message = sanitize_message(exc)
+            outcome.status = STATUS_FAILED
+            outcome.error_summary = message
+            self._close_table_run(outcome, STATUS_FAILED, message)
+            logger.error(
+                "servicenow_sync_table_failed",
+                extra={
+                    "component": "servicenow_sync",
+                    "run_id": outcome.run_id,
+                    "sn_table": resolved.internal_name,
+                    "pages_completed": outcome.pages,
+                },
+            )
+            return outcome
+
+        outcome.status = STATUS_SUCCEEDED
+        outcome.watermark_advanced_to = sync_to
+        self._close_table_run(outcome, STATUS_SUCCEEDED, None)
+        return outcome
+
+    def _open_table_run(
+        self,
+        resolved: ResolvedTable,
+        outcome: TableSyncResult,
+        sync_to: datetime,
+        parent_run_id: int | None,
+    ) -> int:
+        with self._session_factory() as session:
+            run = audit.start_run(
+                session,
+                run_type=RUN_TYPE_INCREMENTAL,
+                source_table=resolved.internal_name,
+                parent_run_id=parent_run_id,
+                watermark_from=outcome.watermark_from,
+                watermark_to=sync_to,
+                metadata={
+                    "query": outcome.query,
+                    "query_from": outcome.query_from.isoformat() if outcome.query_from else None,
+                    "sync_to": sync_to.isoformat(),
+                    "overlap_seconds": self._overlap_seconds,
+                    "date_field": resolved.import_date_field,
+                },
+            )
+            session.commit()
+            return run.id
+
+    def _close_table_run(self, outcome: TableSyncResult, status: str, error: str | None) -> None:
+        """Close the table run and, only on success, advance the watermark.
+
+        Both happen in one transaction. If the watermark write fails the run
+        is not recorded as succeeded either, so the audit never claims ground
+        the watermark does not actually cover.
+        """
+        with self._session_factory() as session:
+            run = session.execute(select(SyncRun).where(SyncRun.id == outcome.run_id)).scalar_one()
+            counts = outcome.counts
+            audit.update_run_counts(
+                run,
+                seen=counts.seen,
+                inserted=counts.inserted,
+                updated=counts.updated,
+                unchanged=counts.unchanged,
+            )
+            run.extra = {
+                **(run.extra or {}),
+                "pages": outcome.pages,
+                "records_stale": counts.stale,
+                "transitions_recorded": outcome.transitions_recorded,
+            }
+            audit.finish_run(run, status, error_summary=error)
+            if status == STATUS_SUCCEEDED and outcome.watermark_advanced_to is not None:
+                watermark.set_watermark(
+                    session,
+                    source_table=outcome.source_table,
+                    watermark=outcome.watermark_advanced_to,
+                    run_id=outcome.run_id,
+                )
+            session.commit()
+
+    # -- pages -------------------------------------------------------------
+
+    def _iter_pages(self, resolved: ResolvedTable, query: str) -> Iterator[list[dict[str, Any]]]:
+        columns = list(get_importable_source_columns(resolved.internal_name))
+        offset = 0
+        while True:
+            page = self._client.get_records(
+                resolved.internal_name,
+                query=query,
+                fields=columns,
+                limit=self._page_size,
+                offset=offset,
+            )
+            if not page:
+                return
+            self._validate_page(resolved.internal_name, page)
+            yield page
+            # A short page is the last one. Requesting another would cost a
+            # round trip to learn what this one already told us.
+            if len(page) < self._page_size:
+                return
+            offset += self._page_size
+
+    @staticmethod
+    def _validate_page(table_name: str, page: Sequence[dict[str, Any]]) -> None:
+        """Fail loudly on schema drift rather than writing a half-record."""
+        for record in page:
+            missing = [name for name in REQUIRED_RESPONSE_FIELDS if name not in record]
+            if missing:
+                raise ServiceNowSchemaMismatchError(
+                    f"{table_name}: response is missing required field(s) "
+                    f"{', '.join(missing)}. Re-run "
+                    "`python -m app.jobs.servicenow_discover` and review the "
+                    "differences before syncing this table again."
+                )
+
+    def _column_types(self, resolved: ResolvedTable) -> dict[str, str]:
+        """Mirror column name -> ServiceNow internal type.
+
+        A column with no discovered type raises rather than defaulting to
+        text: reading a timestamp as a string would fail later, at the
+        database, with a far less useful message.
+        """
+        types: dict[str, str] = {}
+        unknown: list[str] = []
+        for column in get_importable_source_columns(resolved.internal_name):
+            servicenow_type = resolved.field_types.get(column)
+            if servicenow_type is None:
+                unknown.append(column)
+            else:
+                types[column] = servicenow_type
+        if unknown:
+            raise ServiceNowSchemaMismatchError(
+                f"{resolved.internal_name}: no discovered ServiceNow type for "
+                f"column(s) {', '.join(sorted(unknown))}. Re-run "
+                "`python -m app.jobs.servicenow_discover`."
+            )
+        return types
+
+    def _process_page(
+        self,
+        resolved: ResolvedTable,
+        page: Sequence[dict[str, Any]],
+        run_id: int | None,
+    ) -> tuple[RecordCounts, int]:
+        """Convert, classify and persist one page in a single transaction.
+
+        Mirror rows, cross-source identities and observed transitions commit
+        together. A partial commit would leave history describing a record the
+        mirror never received.
+        """
+        column_types = self._column_types(resolved)
+        rows = [convert_record(resolved.internal_name, record, column_types) for record in page]
+        rows = [row for row in rows if row.get("sys_id")]
+        if not rows:
+            return RecordCounts(), 0
+
+        mirror: Table = Base.metadata.tables[resolved.internal_name]
+        tracks_state = resolved.internal_name == CHANGE_TABLE
+
+        with self._session_factory() as session:
+            existing = self._load_existing(session, mirror, [row["sys_id"] for row in rows])
+            counts, writable, transitions = self._classify(rows, existing, tracks_state)
+
+            if writable:
+                upsert_rows(
+                    session,
+                    mirror,
+                    writable,
+                    conflict_columns=["sys_id"],
+                    update_columns=list(get_importable_source_columns(resolved.internal_name)),
+                    # Belt and braces. The classification already dropped
+                    # stale rows; this makes it impossible for one to slip
+                    # through and overwrite newer data.
+                    only_if_newer_column="sys_updated_on",
+                )
+                self._register_source_records(session, resolved.internal_name, writable)
+
+            recorded = self._record_transitions(session, transitions, run_id) if transitions else 0
+            session.commit()
+        return counts, recorded
+
+    @staticmethod
+    def _load_existing(
+        session: Session, mirror: Table, sys_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Read the stored version of every incoming record in one query.
+
+        One statement per page, never one per record: a 500-record page would
+        otherwise cost 500 round trips to the database.
+        """
+        columns = [mirror.c.sys_id, mirror.c.sys_updated_on]
+        if "state" in mirror.c:
+            columns.append(mirror.c.state)
+        rows = session.execute(
+            select(*columns).where(mirror.c.sys_id.in_(list(sys_ids)))
+        ).mappings()
+        return {row["sys_id"]: dict(row) for row in rows}
+
+    @staticmethod
+    def _classify(
+        rows: Sequence[dict[str, Any]],
+        existing: dict[str, dict[str, Any]],
+        tracks_state: bool,
+    ) -> tuple[RecordCounts, list[dict[str, Any]], list[dict[str, Any]]]:
+        """Split incoming rows into inserted / updated / unchanged / stale.
+
+        ``stale`` exists because the overlap window and offset pagination can
+        hand back a version older than the one already stored. Writing it
+        would move the mirror *backwards* and, worse, invent a reversed state
+        transition that never happened.
+        """
+        counts = RecordCounts(seen=len(rows))
+        writable: list[dict[str, Any]] = []
+        transitions: list[dict[str, Any]] = []
+
+        for row in rows:
+            stored = existing.get(row["sys_id"])
+            if stored is None:
+                counts.inserted += 1
+                writable.append(row)
+                # No transition recorded. The previous state is genuinely
+                # unknown, and "NULL -> state" here would be a fabricated
+                # observation of a change CloudVision never saw.
+                continue
+
+            incoming_updated = row.get("sys_updated_on")
+            stored_updated = stored.get("sys_updated_on")
+            if incoming_updated is not None and stored_updated is not None:
+                if incoming_updated < stored_updated:
+                    counts.stale += 1
+                    continue
+                if incoming_updated == stored_updated:
+                    # Same source version. The overlap window replays these
+                    # every cycle; rewriting them would be pure churn.
+                    counts.unchanged += 1
+                    continue
+
+            counts.updated += 1
+            writable.append(row)
+
+            if tracks_state:
+                previous_state = stored.get("state")
+                new_state = row.get("state")
+                if new_state is not None and previous_state != new_state:
+                    transitions.append(
+                        {
+                            "change_sys_id": row["sys_id"],
+                            "previous_state": previous_state,
+                            "new_state": new_state,
+                            "source_sys_updated_on": incoming_updated,
+                        }
+                    )
+
+        return counts, writable, transitions
+
+    @staticmethod
+    def _record_transitions(
+        session: Session, transitions: Sequence[dict[str, Any]], run_id: int | None
+    ) -> int:
+        """Insert observed transitions, ignoring any already recorded.
+
+        Replay protection has two layers: the classification above skips a
+        record whose stored version has not advanced, and this insert defers
+        to ``uq_change_state_history_transition``. Either alone covers the
+        common case; both together also cover two observers racing.
+        """
+        history = ChangeStateHistory.__table__
+        observed_at = audit.utcnow()
+        payload = [
+            {**transition, "sync_run_id": run_id, "observed_at": observed_at, "metadata": {}}
+            for transition in transitions
+        ]
+        statement = (
+            insert(history)
+            .values(payload)
+            .on_conflict_do_nothing(constraint="uq_change_state_history_transition")
+            .returning(history.c.id)
+        )
+        return len(session.execute(statement).scalars().all())
+
+    @staticmethod
+    def _register_source_records(
+        session: Session, table_name: str, rows: Sequence[dict[str, Any]]
+    ) -> None:
+        """Keep the cross-source identity table in step with the mirror."""
+        identities = [
+            {
+                "source_name": SOURCE_SERVICENOW,
+                "source_table": table_name,
+                "source_record_id": row["sys_id"],
+                "source_record_number": row.get("number"),
+            }
+            for row in rows
+        ]
+        upsert_rows(
+            session,
+            SourceRecord.__table__,
+            identities,
+            conflict_columns=["source_name", "source_table", "source_record_id"],
+            update_columns=["source_record_number", "updated_at"],
+        )
+
+
+__all__ = [
+    "GLOBAL_FAILURES",
+    "RUN_TYPE_INCREMENTAL",
+    "SYNC_ORDER",
+    "ServiceNowSyncService",
+    "SyncAborted",
+    "build_sync_query",
+    "utc_now",
+]
