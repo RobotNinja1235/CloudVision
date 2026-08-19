@@ -32,6 +32,10 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_DISCOVERY_PATH = REPO_ROOT / "docs" / "servicenow" / "discovery.json"
 DEFAULT_OVERRIDES_PATH = REPO_ROOT / "config" / "servicenow_source_overrides.toml"
 
+#: Timestamp column the historical import and the incremental sync both
+#: filter on. Overridable per dataset in the approved overrides file.
+DEFAULT_IMPORT_DATE_FIELD = "sys_updated_on"
+
 
 @dataclass(frozen=True)
 class ResolvedTable:
@@ -41,9 +45,18 @@ class ResolvedTable:
     internal_name: str
     #: logical field name -> ServiceNow internal column name
     fields: dict[str, str]
+    #: ServiceNow internal column name -> ServiceNow internal type. Drives
+    #: both the PostgreSQL column type and the import-time conversion.
+    field_types: dict[str, str] = field(default_factory=dict)
     state_field: str | None = None
     #: raw state value -> display label, as observed on the instance
     state_values: dict[str, str] = field(default_factory=dict)
+    #: Timestamp column the historical import filters on. `sys_updated_on`
+    #: for every dataset: it is the one field guaranteed present on all of
+    #: them, and it is the same field incremental sync will use, so the
+    #: handoff between the two is expressed in one consistent dimension.
+    #: This is an ingestion boundary, not a business date filter.
+    import_date_field: str = DEFAULT_IMPORT_DATE_FIELD
 
     def column(self, logical_name: str) -> str:
         """Return the internal column for a logical field, or raise."""
@@ -157,12 +170,32 @@ def resolve_schema(
             {str(k): str(v) for k, v in (override.get("state_values") or {}).items()}
         )
 
+        field_types: dict[str, str] = {}
+        if table is not None:
+            for discovered in table.fields.values():
+                if discovered.internal_name and discovered.internal_type:
+                    field_types[discovered.internal_name] = discovered.internal_type
+        field_types.update({str(k): str(v) for k, v in (override.get("field_types") or {}).items()})
+
+        import_date_field = str(override.get("import_date_field") or DEFAULT_IMPORT_DATE_FIELD)
+        # The import boundary must be a column the mapping actually resolves,
+        # otherwise the historical query would filter on a field that is not
+        # mirrored. Its *type* is validated separately, by the importer.
+        if table is not None and import_date_field not in set(field_map.values()):
+            problems.append(
+                f"{dataset.value}: import_date_field {import_date_field!r} is not a "
+                "resolved column on this table"
+            )
+            continue
+
         resolved[dataset] = ResolvedTable(
             logical_dataset=dataset,
             internal_name=str(internal_name),
             fields=field_map,
+            field_types=field_types,
             state_field=override.get("state_field") or (table.state_field if table else None),
             state_values=state_values,
+            import_date_field=import_date_field,
         )
 
     if problems:
@@ -193,6 +226,7 @@ def load_resolved_schema(
 
 __all__ = [
     "DEFAULT_DISCOVERY_PATH",
+    "DEFAULT_IMPORT_DATE_FIELD",
     "DEFAULT_OVERRIDES_PATH",
     "ResolvedServiceNowSchema",
     "ResolvedTable",

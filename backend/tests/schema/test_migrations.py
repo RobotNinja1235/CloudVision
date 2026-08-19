@@ -77,7 +77,13 @@ class TestMigratedSchema:
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-        assert revision == "0004_whatsapp_org_dci"
+        assert revision == "0005_sync_run_parent_link"
+
+    def test_sync_runs_can_reference_a_parent_run(self, schema_engine: Engine) -> None:
+        """Without this a partial multi-table import collapses into one status."""
+        columns = {c["name"] for c in inspect(schema_engine).get_columns("sync_runs")}
+
+        assert "parent_run_id" in columns
 
     def test_pgvector_is_still_available(self, schema_engine: Engine) -> None:
         """Phase 01's extension must survive the Phase 03 migrations."""

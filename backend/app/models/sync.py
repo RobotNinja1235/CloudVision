@@ -60,6 +60,7 @@ class SyncRun(Base):
         Index("ix_sync_runs_source_name_source_table", "source_name", "source_table"),
         Index("ix_sync_runs_started_at", "started_at"),
         Index("ix_sync_runs_status", "status"),
+        Index("ix_sync_runs_parent_run_id", "parent_run_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -68,6 +69,12 @@ class SyncRun(Base):
     source_table: Mapped[str | None] = mapped_column(String(128), nullable=True)
     run_type: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: A multi-table import records one parent run plus one child per table,
+    #: so a partial failure shows exactly which table failed rather than
+    #: collapsing into a single opaque status.
+    parent_run_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("sync_runs.id", ondelete="CASCADE"), nullable=True
+    )
 
     started_at: Mapped[datetime] = utc_now_column()
     finished_at: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)

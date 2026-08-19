@@ -91,6 +91,14 @@ class Settings(BaseSettings):
     # structure, it does not ingest data.
     servicenow_discovery_limit: int = 1
     servicenow_verify_tls: bool = True
+    # Page size for the historical import. Large enough to be efficient,
+    # small enough that one page stays comfortably in memory.
+    servicenow_import_page_size: int = 500
+    # How far back the one-time historical import reaches.
+    servicenow_import_years: int = 1
+    # The incremental sync resumes this far before the import boundary.
+    # Re-reading a small overlap is idempotent; a gap is permanent.
+    sync_safety_overlap_seconds: int = 300
 
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None

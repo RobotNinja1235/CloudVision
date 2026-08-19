@@ -1,0 +1,235 @@
+"""Convert raw ServiceNow Table API values into PostgreSQL values.
+
+Every rule here was established empirically against the instance, not
+assumed. With ``sysparm_display_value=false`` the API returns:
+
+======================  ==========================================
+Kind                    Raw form
+======================  ==========================================
+``glide_date_time``     ``"2015-07-06 18:59:27"`` - naive, **UTC**
+``integer``             ``"3"`` - a string
+``boolean``             ``"true"`` / ``"false"`` - a string
+``reference`` (set)     ``{"link": "...", "value": "<sys_id>"}``
+``reference`` (unset)   ``""`` - an empty string, not a dict
+unset anything          ``""``
+======================  ==========================================
+
+Two rules follow from that:
+
+* An empty string means "unset" and becomes ``None``. ServiceNow does not
+  distinguish empty from null for these columns.
+* Booleans are mapped explicitly. ``bool("false")`` is ``True`` in Python,
+  so truthiness must never be used here.
+
+Conversion failures raise. A record that cannot be converted is a signal that
+the source changed, and importing "most of" a record silently would corrupt
+the mirror.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+#: ServiceNow serialises glide_date_time as a naive string in UTC.
+SERVICENOW_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+SERVICENOW_DATE_FORMAT = "%Y-%m-%d"
+
+#: Explicit mapping. Never Python truthiness.
+_BOOLEAN_VALUES: dict[str, bool] = {
+    "true": True,
+    "false": False,
+    "1": True,
+    "0": False,
+}
+
+
+class ServiceNowRecordConversionError(ValueError):
+    """A raw value could not be converted to its PostgreSQL type.
+
+    The message names the table and field but never includes the record
+    payload, which can carry customer-identifying description text.
+    """
+
+    def __init__(self, table: str, field: str, reason: str) -> None:
+        self.table = table
+        self.field = field
+        super().__init__(f"{table}.{field}: {reason}")
+
+
+def is_unset(value: Any) -> bool:
+    """ServiceNow represents an unset value as an empty string."""
+    return value is None or value == ""
+
+
+def parse_servicenow_datetime(value: Any) -> datetime | None:
+    """Parse a glide_date_time into a timezone-aware UTC datetime.
+
+    The raw form is naive but is UTC - verified against the instance, where
+    the raw value read ``2035-10-05 12:30:56`` while the display value for
+    the same record read ``2035-10-05 05:30:56`` (UTC-7). The local machine
+    timezone is never consulted.
+    """
+    if is_unset(value):
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    try:
+        naive = datetime.strptime(str(value), SERVICENOW_DATETIME_FORMAT)
+    except ValueError as exc:
+        raise ValueError(f"not a ServiceNow datetime: {value!r}") from exc
+    return naive.replace(tzinfo=UTC)
+
+
+def parse_servicenow_date(value: Any) -> datetime | None:
+    """Parse a glide_date (no time component) as midnight UTC."""
+    if is_unset(value):
+        return None
+    try:
+        naive = datetime.strptime(str(value), SERVICENOW_DATE_FORMAT)
+    except ValueError as exc:
+        raise ValueError(f"not a ServiceNow date: {value!r}") from exc
+    return naive.replace(tzinfo=UTC)
+
+
+def parse_servicenow_boolean(value: Any) -> bool | None:
+    """Map an explicit raw boolean. Anything unrecognised raises."""
+    if is_unset(value):
+        return None
+    if isinstance(value, bool):
+        return value
+    key = str(value).strip().lower()
+    if key not in _BOOLEAN_VALUES:
+        raise ValueError(f"not a ServiceNow boolean: {value!r}")
+    return _BOOLEAN_VALUES[key]
+
+
+def parse_servicenow_integer(value: Any) -> int | None:
+    if is_unset(value):
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"boolean where an integer was expected: {value!r}")
+    try:
+        return int(str(value).strip())
+    except ValueError as exc:
+        raise ValueError(f"not an integer: {value!r}") from exc
+
+
+def parse_servicenow_decimal(value: Any) -> Decimal | None:
+    if is_unset(value):
+        return None
+    try:
+        return Decimal(str(value).strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"not a decimal: {value!r}") from exc
+
+
+def extract_reference_raw_value(value: Any) -> str | None:
+    """Return the referenced ``sys_id``.
+
+    A set reference arrives as ``{"link": ..., "value": ...}``; the link is an
+    API URL, not an identity, and is discarded. An unset reference arrives as
+    an empty string.
+    """
+    if is_unset(value):
+        return None
+    if isinstance(value, dict):
+        inner = value.get("value")
+        return None if is_unset(inner) else str(inner)
+    return str(value)
+
+
+def parse_servicenow_text(value: Any) -> str | None:
+    if is_unset(value):
+        return None
+    if isinstance(value, dict):
+        # A journal or reference-shaped payload where text was expected.
+        inner = value.get("value")
+        return None if is_unset(inner) else str(inner)
+    return str(value)
+
+
+def parse_servicenow_duration(value: Any) -> str | None:
+    """Preserve a glide_duration exactly as the source sent it.
+
+    The raw form is an epoch-offset datetime string, not an ISO duration, and
+    its business semantics were never established. Converting it would be a
+    transformation rather than a mirror, so the raw text is stored verbatim.
+    """
+    if is_unset(value):
+        return None
+    return str(value)
+
+
+#: ServiceNow internal type -> converter. Mirrors app.db.source_types, which
+#: maps the same types to PostgreSQL column types.
+CONVERTERS: dict[str, Any] = {
+    "GUID": parse_servicenow_text,
+    "reference": extract_reference_raw_value,
+    "glide_date_time": parse_servicenow_datetime,
+    "glide_date": parse_servicenow_date,
+    "integer": parse_servicenow_integer,
+    "decimal": parse_servicenow_decimal,
+    "float": parse_servicenow_decimal,
+    "boolean": parse_servicenow_boolean,
+    "string": parse_servicenow_text,
+    "html": parse_servicenow_text,
+    "journal_input": parse_servicenow_text,
+    "translated_text": parse_servicenow_text,
+    "glide_duration": parse_servicenow_duration,
+}
+
+
+def convert_value(table: str, field: str, servicenow_type: str, value: Any) -> Any:
+    """Convert one raw value, raising a typed error on failure."""
+    converter = CONVERTERS.get(servicenow_type)
+    if converter is None:
+        raise ServiceNowRecordConversionError(
+            table, field, f"no converter for ServiceNow type {servicenow_type!r}"
+        )
+    try:
+        return converter(value)
+    except ServiceNowRecordConversionError:
+        raise
+    except (ValueError, TypeError, InvalidOperation) as exc:
+        # The reason is derived from the exception, which by construction
+        # quotes only the offending value - never the whole record.
+        raise ServiceNowRecordConversionError(table, field, str(exc)) from exc
+
+
+def convert_record(
+    table: str,
+    record: dict[str, Any],
+    column_types: dict[str, str],
+) -> dict[str, Any]:
+    """Convert one raw record into a row keyed by mirror column name.
+
+    Fields present in the response but absent from ``column_types`` are
+    ignored: the mirror schema is authoritative and is never widened at
+    import time.
+    """
+    row: dict[str, Any] = {}
+    for column, servicenow_type in column_types.items():
+        if column not in record:
+            continue
+        row[column] = convert_value(table, column, servicenow_type, record[column])
+    return row
+
+
+__all__ = [
+    "CONVERTERS",
+    "SERVICENOW_DATETIME_FORMAT",
+    "ServiceNowRecordConversionError",
+    "convert_record",
+    "convert_value",
+    "extract_reference_raw_value",
+    "is_unset",
+    "parse_servicenow_boolean",
+    "parse_servicenow_date",
+    "parse_servicenow_datetime",
+    "parse_servicenow_decimal",
+    "parse_servicenow_duration",
+    "parse_servicenow_integer",
+    "parse_servicenow_text",
+]

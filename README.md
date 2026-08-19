@@ -15,8 +15,16 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-03 are complete. Product dashboards are not implemented yet, and
-no source data has been imported.**
+**Phases 01-04 are complete. The ServiceNow historical baseline can be
+imported manually; nothing keeps it current yet, and no dashboards exist.**
+
+Implemented in Phase 04:
+
+- Manual one-time historical import command, read-only toward ServiceNow
+- Calendar-aware one-year ingestion window, recorded in the audit
+- Stable paginated reads with batch upsert by `sys_id`
+- CloudVision-derived columns preserved across re-imports
+- Parent/child run audit and per-table watermark handoff
 
 Implemented in Phase 03:
 
@@ -47,12 +55,11 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): the one-year historical import,
-incremental synchronisation, derived change metric calculation, AI
-classification, WhatsApp parsing and correlation logic, embeddings and RAG,
-the Hebrew assistant, dashboards, the activity coordination calendar, Grafana
-ingestion, and the cloud teams editor. Phase 03 created their schema, not
-their behaviour.
+Not implemented yet (later phases): incremental synchronisation, derived
+change metric calculation, AI classification, WhatsApp parsing and
+correlation logic, embeddings and RAG, the Hebrew assistant, dashboards, the
+activity coordination calendar, Grafana ingestion, and the cloud teams
+editor. Their schema exists; their behaviour does not.
 
 ---
 
@@ -383,6 +390,71 @@ and one correlation row per `(message, record)` pair. See
 ```bash
 backend/.venv/Scripts/python scripts/generate_data_dictionary.py
 ```
+
+## One-time ServiceNow historical import
+
+Imports the previous year of ServiceNow records into PostgreSQL. **This
+command reads ServiceNow only. It never modifies ServiceNow.**
+
+Full operational detail lives in
+[`docs/operations/SERVICENOW_INITIAL_IMPORT.md`](docs/operations/SERVICENOW_INITIAL_IMPORT.md).
+
+### Prerequisites
+
+- PostgreSQL migrated to head (`alembic current` reports `0005_sync_run_parent_link`)
+- `SERVICENOW_URL`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD` in the
+  repository-root `.env`
+- A resolved discovery artifact at `docs/servicenow/discovery.json`
+
+### Run it
+
+```bash
+cd backend
+python -m app.jobs.initial_servicenow_import --dry-run     # validate, writes nothing
+python -m app.jobs.initial_servicenow_import --confirm     # import
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.initial_servicenow_import --dry-run
+.venv\Scripts\python -m app.jobs.initial_servicenow_import --confirm
+```
+
+Manual only. It never runs from application startup, a migration, the
+scheduler, a container entrypoint, or the test suite. Without `--confirm`
+nothing is contacted and nothing is written.
+
+### Scope of the import
+
+One calendar year back from the current time in `APP_TIMEZONE`, filtered on
+`sys_updated_on` for all four datasets. That is an **ingestion boundary** -
+which source rows get mirrored - not a business or dashboard date filter;
+dashboards filter the mirrored data separately.
+
+### Rerun and idempotency
+
+Records are upserted by `sys_id`, so a rerun cannot duplicate them. After a
+successful import the command refuses to run again without `--allow-rerun`:
+
+```bash
+python -m app.jobs.initial_servicenow_import --confirm --allow-rerun
+```
+
+A rerun over unchanged data reports `inserted: 0, updated: 0, unchanged: N`,
+because a row is rewritten only when the incoming `sys_updated_on` is newer.
+
+### Audit
+
+Each run writes one parent `sync_runs` row plus one child per table, with the
+exact window, counters and status, so a partial failure shows which table
+failed. On success each table's watermark is written to `sync_state`.
+
+### What is deliberately not calculated
+
+The importer writes source facts and provenance only. It never computes
+actual start/end, durations, unused or exceeded percentages, delay, or the
+AI change type - those belong to Phases 06 and 07. Values already set in
+`*_db` columns survive a re-import untouched.
 
 ## Run tests
 
