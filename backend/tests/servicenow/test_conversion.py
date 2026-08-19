@@ -6,7 +6,7 @@ the module docstring of ``app.services.servicenow.conversion``.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -34,6 +34,14 @@ class TestDatetime:
         assert parsed == datetime(2015, 7, 6, 18, 59, 27, tzinfo=UTC)
         assert parsed.tzinfo is UTC
 
+    def test_the_documented_example_has_a_zero_utc_offset(self) -> None:
+        parsed = parse_servicenow_datetime("2026-06-13 02:38:20")
+
+        assert parsed == datetime(2026, 6, 13, 2, 38, 20, tzinfo=UTC)
+        assert parsed.utcoffset() == timedelta(0)
+        # No local-time shift: the wall clock is preserved exactly.
+        assert (parsed.hour, parsed.minute, parsed.second) == (2, 38, 20)
+
     def test_empty_string_is_none(self) -> None:
         assert parse_servicenow_datetime("") is None
 
@@ -58,8 +66,16 @@ class TestDatetime:
         with pytest.raises(ValueError):
             parse_servicenow_datetime("06-07-2015 18:59:27 PDT")
 
-    def test_date_only_values_use_the_date_parser(self) -> None:
-        assert parse_servicenow_date("2026-08-19") == datetime(2026, 8, 19, tzinfo=UTC)
+    def test_date_only_values_become_a_real_date(self) -> None:
+        """A calendar date has no instant, so it carries no timezone."""
+        parsed = parse_servicenow_date("2026-06-13")
+
+        assert parsed == date(2026, 6, 13)
+        assert not isinstance(parsed, datetime)
+
+    def test_an_invalid_date_raises(self) -> None:
+        with pytest.raises(ValueError):
+            parse_servicenow_date("13/06/2026")
 
 
 class TestBoolean:
@@ -129,12 +145,55 @@ class TestReference:
 
 
 class TestDuration:
-    def test_raw_text_is_preserved_verbatim(self) -> None:
-        """glide_duration semantics were never established; do not transform."""
-        assert parse_servicenow_duration("1970-01-01 08:00:00") == "1970-01-01 08:00:00"
+    """A glide_duration is an offset from 1970-01-01, not a timestamp."""
+
+    def test_the_zero_epoch_is_zero_duration(self) -> None:
+        assert parse_servicenow_duration("1970-01-01 00:00:00") == timedelta(0)
+
+    def test_four_days_three_hours_two_minutes_one_second(self) -> None:
+        parsed = parse_servicenow_duration("1970-01-05 03:02:01")
+
+        assert parsed == timedelta(days=4, hours=3, minutes=2, seconds=1)
+        assert parsed.total_seconds() == 356521
+
+    def test_seven_days_six_hours_fiftyfive_minutes_fortyfour_seconds(self) -> None:
+        parsed = parse_servicenow_duration("1970-01-08 06:55:44")
+
+        assert parsed == timedelta(days=7, hours=6, minutes=55, seconds=44)
+        assert parsed.total_seconds() == 629744
+
+    def test_precision_is_kept_to_the_second(self) -> None:
+        """Never float hours or days: that is a presentation concern."""
+        assert parse_servicenow_duration("1970-01-01 00:00:01") == timedelta(seconds=1)
+
+    def test_none_is_none(self) -> None:
+        assert parse_servicenow_duration(None) is None
 
     def test_empty_is_none(self) -> None:
         assert parse_servicenow_duration("") is None
+
+    @pytest.mark.parametrize("value", ["4 days", "03:02:01", "not-a-duration", "1970-01-05"])
+    def test_an_invalid_format_raises(self, value: str) -> None:
+        with pytest.raises(ValueError):
+            parse_servicenow_duration(value)
+
+    def test_a_value_before_the_epoch_raises(self) -> None:
+        """A negative elapsed time is not a duration."""
+        with pytest.raises(ValueError):
+            parse_servicenow_duration("1969-12-31 23:00:00")
+
+    def test_an_invalid_value_raises_a_typed_conversion_error(self) -> None:
+        with pytest.raises(ServiceNowRecordConversionError) as excinfo:
+            convert_value("change_request", "calendar_duration", "glide_duration", "nonsense")
+
+        assert "change_request.calendar_duration" in str(excinfo.value)
+
+    def test_it_is_never_mistaken_for_a_timestamp(self) -> None:
+        """The 1970 prefix is a wire encoding, not a business date."""
+        parsed = parse_servicenow_duration("1970-01-08 06:55:44")
+
+        assert isinstance(parsed, timedelta)
+        assert not isinstance(parsed, datetime)
 
 
 class TestConvertValue:
@@ -192,6 +251,19 @@ class TestConvertRecord:
             "assignment_group": "b" * 32,
             "calendar_duration": None,
         }
+
+    def test_a_record_carrying_a_duration_decodes_it(self) -> None:
+        row = convert_record(
+            "change_request",
+            {
+                "sys_id": "a" * 32,
+                "sys_updated_on": "2026-01-01 00:00:00",
+                "calendar_duration": "1970-01-08 06:55:44",
+            },
+            self.COLUMN_TYPES,
+        )
+
+        assert row["calendar_duration"] == timedelta(days=7, hours=6, minutes=55, seconds=44)
 
     def test_fields_absent_from_the_response_are_omitted(self) -> None:
         row = convert_record(

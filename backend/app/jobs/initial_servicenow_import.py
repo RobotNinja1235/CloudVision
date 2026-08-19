@@ -246,7 +246,6 @@ def main(argv: list[str] | None = None) -> int:
             get_session_factory(),
             schema,
             page_size=page_size,
-            safety_overlap_seconds=settings.sync_safety_overlap_seconds,
         )
 
         try:

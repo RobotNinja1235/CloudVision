@@ -205,13 +205,11 @@ class InitialServiceNowImporter:
         schema: ResolvedServiceNowSchema,
         *,
         page_size: int = 500,
-        safety_overlap_seconds: int = 300,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
         self._schema = schema
         self._page_size = page_size
-        self._safety_overlap_seconds = safety_overlap_seconds
 
     # -- preflight ---------------------------------------------------------
 
@@ -449,9 +447,10 @@ class InitialServiceNowImporter:
             raise
 
         outcome.status = audit.STATUS_SUCCEEDED
-        outcome.watermark = watermark.resolve_handoff_watermark(
-            window.to_timestamp, self._safety_overlap_seconds
-        )
+        # The exact upper boundary of the window that just succeeded. No
+        # overlap subtraction: Phase 05 applies overlap when it reads, and
+        # doing it in both places would compound.
+        outcome.watermark = window.to_timestamp
         self._close_table_run(outcome, audit.STATUS_SUCCEEDED, None)
         return outcome
 

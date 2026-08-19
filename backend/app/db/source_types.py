@@ -11,21 +11,22 @@ mutable string rather than a stable identity.
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Integer, Interval, String, Text
 from sqlalchemy.types import TypeEngine
 
 #: Width of a ServiceNow sys_id.
 SYS_ID_LENGTH = 32
 
-#: Raw glide_duration values arrive as an epoch-offset datetime string
-#: (for example "1970-01-01 08:00:00"), not as an ISO duration. Converting
-#: that to INTERVAL during import would be a transformation, not a mirror, so
-#: the raw source text is preserved.
+#: CloudVision is an analytics system: durations must support SUM, AVG,
+#: comparison and timestamp arithmetic. A glide_duration arrives encoded as an
+#: offset from 1970-01-01 00:00:00 ("1970-01-08 06:55:44" is 7 days 6:55:44),
+#: so it is decoded at the boundary and stored as a real INTERVAL. Storing the
+#: raw string, or a TIMESTAMP, would make every duration aggregate wrong.
 #:
-#: No CloudVision duration is derived from a source duration column. Planned
-#: duration is end_date - start_date; actual duration is
-#: date_end_actual_db - date_start_actual_db.
-GLIDE_DURATION_LENGTH = 40
+#: This is independent of CloudVision's own duration semantics, which derive
+#: from columns rather than from any source duration field:
+#:     planned duration = end_date - start_date
+#:     actual duration  = date_end_actual_db - date_start_actual_db
 
 
 class UnknownServiceNowType(ValueError):
@@ -42,9 +43,10 @@ SERVICENOW_TYPE_MAP: dict[str, object] = {
     "GUID": lambda: String(SYS_ID_LENGTH),
     # A reference stores the sys_id of the referenced record.
     "reference": lambda: String(SYS_ID_LENGTH),
-    # Timestamps are stored timezone-aware; ServiceNow serves UTC.
+    # An instant: stored timezone-aware. The raw value is UTC.
     "glide_date_time": lambda: DateTime(timezone=True),
-    "glide_date": lambda: DateTime(timezone=True),
+    # A calendar date carries no instant, so it gets no timezone.
+    "glide_date": Date,
     # Scalars
     "integer": Integer,
     "boolean": Boolean,
@@ -54,8 +56,8 @@ SERVICENOW_TYPE_MAP: dict[str, object] = {
     "html": _text,
     "journal_input": _text,
     "translated_text": _text,
-    # See GLIDE_DURATION_LENGTH.
-    "glide_duration": lambda: String(GLIDE_DURATION_LENGTH),
+    # An elapsed duration, decoded from its epoch-offset encoding.
+    "glide_duration": Interval,
 }
 
 
@@ -80,7 +82,6 @@ def column_type(servicenow_type: str | None) -> TypeEngine[object]:
 
 
 __all__ = [
-    "GLIDE_DURATION_LENGTH",
     "SERVICENOW_TYPE_MAP",
     "SYS_ID_LENGTH",
     "UnknownServiceNowType",

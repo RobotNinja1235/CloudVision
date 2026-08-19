@@ -77,7 +77,7 @@ class TestMigratedSchema:
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-        assert revision == "0005_sync_run_parent_link"
+        assert revision == "0006_calendar_duration_interval"
 
     def test_sync_runs_can_reference_a_parent_run(self, schema_engine: Engine) -> None:
         """Without this a partial multi-table import collapses into one status."""

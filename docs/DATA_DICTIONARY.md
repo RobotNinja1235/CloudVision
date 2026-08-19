@@ -73,7 +73,7 @@ Mirror of the ServiceNow `change_request` table: planned operational change acti
 |---|---|---|---|---|
 | `start_date` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | planned_start |
 | `end_date` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | planned_end |
-| `calendar_duration` | VARCHAR(40) | yes | ServiceNow source field | source_duration |
+| `calendar_duration` | INTERVAL | yes | ServiceNow source field | source_duration |
 | `work_start` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_start |
 | `work_end` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_end |
 | `implementation_plan` | TEXT | yes | ServiceNow source field | implementation_plan |
@@ -645,6 +645,7 @@ One execution of an import or synchronisation job, with its counters.
 | `source_table` | VARCHAR(128) | yes | CloudVision metadata |
 | `run_type` | VARCHAR(32) | no | CloudVision metadata |
 | `status` | VARCHAR(16) | no | CloudVision metadata |
+| `parent_run_id` | BIGINT | yes | CloudVision metadata |
 | `started_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
 | `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
 | `watermark_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
@@ -664,9 +665,14 @@ One execution of an import or synchronisation job, with its counters.
 
 **Indexes:**
 
+- `ix_sync_runs_parent_run_id` on `parent_run_id`
 - `ix_sync_runs_source_name_source_table` on `source_name`, `source_table`
 - `ix_sync_runs_started_at` on `started_at`
 - `ix_sync_runs_status` on `status`
+
+**Foreign keys:**
+
+- `parent_run_id` -> `sync_runs.id`
 
 ### `sync_state`
 

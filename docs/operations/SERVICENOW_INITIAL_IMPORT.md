@@ -38,7 +38,7 @@ It does **not** keep the data current. Nothing runs on a schedule yet.
 
    ```bash
    docker compose up -d db
-   cd backend && alembic current      # expect 0005_sync_run_parent_link
+   cd backend && alembic current      # expect 0006_calendar_duration_interval
    ```
 
 2. ServiceNow credentials in the repository-root `.env`:
@@ -116,7 +116,7 @@ change_request  [succeeded]
   inserted:   74
   updated:    0
   unchanged:  0
-  watermark:  2026-08-19T18:26:08.742126+03:00
+  watermark:  2026-08-19T18:31:08.742126+03:00   # == import_to
 ```
 
 ## 8. Exit codes
@@ -239,16 +239,49 @@ interrupted run is not marked succeeded.
 
 ## 17. Handoff to incremental sync
 
-On success, each table's watermark is set to:
+On success, each table's watermark is set to the **exact** import boundary:
 
 ```text
-import_to - SYNC_SAFETY_OVERLAP_SECONDS      (default 300s)
+last_successful_watermark = import_to
 ```
 
-Deliberately earlier than the import boundary. A record updated *during* the
-import would otherwise fall between the frozen query boundary and completion
-time and be missed permanently. Re-reading a few minutes is harmless because
-every write is an idempotent upsert on `sys_id`.
+No overlap is subtracted when storing. The watermark means one thing: the
+upper boundary of the window that succeeded.
 
-Phase 05 will read `sync_state.last_successful_watermark` and query
-`sys_updated_on > watermark`. Nothing is scheduled yet.
+Phase 05 applies overlap when it *reads*:
+
+```text
+query_from = last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS
+```
+
+Keeping storage and reading separate prevents the overlap being applied
+twice, which would make each sync reach further back than the one before it.
+
+The overlap is not there to rescue records updated after the boundary — those
+are newer than the watermark and are collected by the next run anyway. It
+covers boundary precision (inclusive/exclusive comparison at the edge) and
+clock/query-timing tolerance, and it is safe because every write is an
+idempotent upsert on `sys_id`.
+
+Nothing is scheduled yet.
+
+## 18. ServiceNow temporal formats
+
+| ServiceNow type | Raw value | Semantic | Stored as |
+|---|---|---|---|
+| `glide_date_time` | `2026-06-13 02:38:20` | a UTC instant | `TIMESTAMPTZ` |
+| `glide_date` | `2026-06-13` | a calendar date | `DATE` |
+| `glide_duration` | `1970-01-08 06:55:44` | elapsed duration | `INTERVAL` |
+
+The `1970-...` prefix on a duration is a **wire encoding, not a business
+timestamp**. `1970-01-08 06:55:44` means 7 days 6 hours 55 minutes 44 seconds.
+It is decoded on import so `SUM`, `AVG` and comparisons are correct.
+
+`change_request.calendar_duration` uses this encoding. Query it as an interval,
+and convert to numeric only for presentation:
+
+```sql
+SELECT EXTRACT(EPOCH FROM AVG(calendar_duration)) / 3600.0 AS avg_hours
+FROM change_request
+WHERE calendar_duration IS NOT NULL;
+```

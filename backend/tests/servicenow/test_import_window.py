@@ -14,7 +14,7 @@ from app.services.servicenow.importer import (
     resolve_initial_import_window,
     subtract_years,
 )
-from app.services.sync.watermark import resolve_handoff_watermark
+from app.services.sync.watermark import resolve_sync_query_start
 
 JERUSALEM = ZoneInfo("Asia/Jerusalem")
 
@@ -129,18 +129,28 @@ class TestQueryConstruction:
         assert "2026-08-19 07:00:00" in query
 
 
-class TestWatermarkHandoff:
-    def test_the_handoff_sits_before_the_import_boundary(self) -> None:
-        """Records updated during the import must not fall into a gap."""
-        import_to = datetime(2026, 8, 19, 7, 0, tzinfo=UTC)
+class TestSyncQueryStart:
+    """Overlap is applied when reading, never baked into the watermark."""
 
-        assert resolve_handoff_watermark(import_to, 300) == datetime(2026, 8, 19, 6, 55, tzinfo=UTC)
+    def test_reading_starts_one_overlap_before_the_watermark(self) -> None:
+        watermark = datetime(2026, 8, 19, 7, 0, tzinfo=UTC)
 
-    def test_a_zero_overlap_is_allowed(self) -> None:
-        import_to = datetime(2026, 8, 19, 7, 0, tzinfo=UTC)
+        assert resolve_sync_query_start(watermark, 300) == datetime(2026, 8, 19, 6, 55, tzinfo=UTC)
 
-        assert resolve_handoff_watermark(import_to, 0) == import_to
+    def test_a_zero_overlap_reads_from_the_watermark(self) -> None:
+        watermark = datetime(2026, 8, 19, 7, 0, tzinfo=UTC)
+
+        assert resolve_sync_query_start(watermark, 0) == watermark
 
     def test_a_negative_overlap_is_rejected(self) -> None:
         with pytest.raises(ValueError):
-            resolve_handoff_watermark(datetime.now(tz=UTC), -1)
+            resolve_sync_query_start(datetime.now(tz=UTC), -1)
+
+    def test_applying_it_twice_would_compound(self) -> None:
+        """Why the stored watermark must stay unadjusted."""
+        watermark = datetime(2026, 8, 19, 7, 0, tzinfo=UTC)
+
+        once = resolve_sync_query_start(watermark, 300)
+        twice = resolve_sync_query_start(once, 300)
+
+        assert twice < once, "an adjusted watermark would reach further back each run"

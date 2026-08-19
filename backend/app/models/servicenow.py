@@ -41,7 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.db.source_types import GLIDE_DURATION_LENGTH, SYS_ID_LENGTH
+from app.db.source_types import SYS_ID_LENGTH
 
 #: Discovered internal table names. Imported by later phases so that no other
 #: module has to hard-code a ServiceNow table name.
@@ -161,13 +161,11 @@ class ChangeRequest(ServiceNowMirror, Base):
     # --- ServiceNow source fields ----------------------------------------
     start_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    #: ServiceNow source duration field, mirrored as a raw source fact.
-    #: CloudVision does not use this field as its planned-duration or
-    #: actual-duration authority. See app.db.source_types for why the raw
-    #: text is preserved rather than converted.
-    calendar_duration: Mapped[str | None] = mapped_column(
-        String(GLIDE_DURATION_LENGTH), nullable=True
-    )
+    #: ServiceNow source duration field, mirrored as a source fact. The wire
+    #: form is an offset from 1970-01-01, decoded on import and stored as a
+    #: real INTERVAL so it aggregates correctly. CloudVision does not use it
+    #: as its planned-duration or actual-duration authority.
+    calendar_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
     #: ServiceNow actual times - source facts, not CloudVision-derived.
     work_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     work_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

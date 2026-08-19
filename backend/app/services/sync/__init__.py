@@ -20,7 +20,7 @@ from app.services.sync.audit import (
 )
 from app.services.sync.watermark import (
     get_watermark,
-    resolve_handoff_watermark,
+    resolve_sync_query_start,
     set_watermark,
 )
 
@@ -35,7 +35,7 @@ __all__ = [
     "mark_run_failed",
     "mark_run_partial",
     "mark_run_succeeded",
-    "resolve_handoff_watermark",
+    "resolve_sync_query_start",
     "set_watermark",
     "start_run",
     "update_run_counts",

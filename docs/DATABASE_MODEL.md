@@ -60,7 +60,7 @@ This matters most where source and derived facts look alike:
 | Source fact | CloudVision-derived |
 |---|---|
 | `work_start`, `work_end` — ServiceNow timestamp fields | `date_start_actual_db`, `date_end_actual_db` — derived from observed state transitions |
-| `calendar_duration` — ServiceNow source duration field | `duration_actual_db` — derived |
+| `calendar_duration` — ServiceNow source duration field (`INTERVAL`) | `duration_actual_db` — derived (`INTERVAL`) |
 | `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
 
 #### Duration semantics
@@ -80,10 +80,11 @@ recorded in `change_state_history`.
 Discovery found no dedicated planned-duration column on the instance, and
 none was invented.
 
-`calendar_duration` is a ServiceNow source duration field, mirrored as a raw
-source fact. Discovery verified only that it exists and is of type
-`glide_duration`; its business semantics were not established, and CloudVision
-does not use it as its planned-duration or actual-duration authority.
+`calendar_duration` is a ServiceNow source duration field, mirrored as a
+source fact and stored as a real `INTERVAL`. Discovery verified that it exists
+and is of type `glide_duration`; its business semantics were not established,
+and CloudVision does not use it as its planned-duration or actual-duration
+authority. It remains an independent mirrored source fact.
 
 ### 1.4 Identity is table-scoped
 
@@ -288,6 +289,33 @@ up or down.
 timestamp would make the first incremental sync skip every record older than
 the deployment — a silent, permanent data gap.
 
+### 3.5a What a watermark means
+
+`sync_state.last_successful_watermark` means exactly one thing:
+
+> the upper boundary of the last successfully completed source window
+
+It is stored **unadjusted**. The historical import writes its own `import_to`;
+the incremental sync will write its `sync_to`. It is written only after the
+work commits, and it never moves backwards.
+
+Overlap is applied when **reading**, not when storing:
+
+```text
+query_from = last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS
+```
+
+Keeping the two apart is what prevents the overlap being applied twice — once
+on write and again on read — which would make each sync reach further back
+than the one before it.
+
+The overlap is not there to rescue records updated after the boundary. A
+record updated at `15:31:20` when the boundary is `15:31:08` is simply newer
+than the watermark and is picked up by the next run in the ordinary way. The
+overlap covers boundary precision — inclusive/exclusive comparison at the
+edge, and clock or query-timing tolerance between CloudVision and the source
+— and it is safe because every write is an idempotent upsert on `sys_id`.
+
 ### 3.6 Type mapping is explicit and total
 
 `app/db/source_types.py` maps each ServiceNow internal type to a PostgreSQL
@@ -299,17 +327,56 @@ of a quietly wrong column.
 |---|---|---|
 | `GUID` | `VARCHAR(32)` | `sys_id` |
 | `reference` | `VARCHAR(32)` | referenced `sys_id`, never a label |
-| `glide_date_time` | `TIMESTAMPTZ` | |
+| `glide_date_time` | `TIMESTAMPTZ` | an instant; raw value is UTC |
+| `glide_date` | `DATE` | a calendar date; no timezone |
+| `glide_duration` | `INTERVAL` | an elapsed duration; decoded on import |
 | `integer` | `INTEGER` | raw state codes |
 | `boolean` | `BOOLEAN` | |
 | `string`, `html`, `journal_input` | `TEXT` | no truncation risk |
-| `glide_duration` | `VARCHAR(40)` | raw source text — see below |
 
-`glide_duration` arrives as an epoch-offset datetime string
-(`1970-01-01 08:00:00`), not an ISO duration. Converting it to `INTERVAL` on
-import would be a transformation, not a mirror, so the raw value is preserved.
-Nothing in CloudVision depends on parsing it: see
-[Duration semantics](#duration-semantics).
+### ServiceNow temporal wire formats
+
+Three formats that look similar and mean entirely different things:
+
+| ServiceNow type | Raw wire value | Semantic | PostgreSQL |
+|---|---|---|---|
+| `glide_date_time` | `2026-06-13 02:38:20` | a UTC instant | `TIMESTAMPTZ` |
+| `glide_date` | `2026-06-13` | a calendar date | `DATE` |
+| `glide_duration` | `1970-01-08 06:55:44` | **elapsed duration** from a zero epoch | `INTERVAL` |
+
+The `glide_duration` encoding is the trap. `1970-01-08 06:55:44` is **not a
+date in 1970** — it is an offset from `1970-01-01 00:00:00`, meaning
+7 days 6 hours 55 minutes 44 seconds (629,744 seconds). Likewise
+`1970-01-05 03:02:01` is 4 days 3 hours 2 minutes 1 second (356,521 seconds).
+
+It is decoded at the ingestion boundary and stored as an `INTERVAL`, because
+CloudVision is an analytics system: `SUM`, `AVG`, comparison and timestamp
+arithmetic all have to be correct. Text storage would give lexical ordering
+(`'10:00:00' < '2:00:00'`), and a `TIMESTAMP` would make every duration
+aggregate meaningless.
+
+Precision is kept to the second. Durations are never stored as float hours or
+days — numeric hours are a presentation value, computed at query time:
+
+```sql
+-- Average duration per month, as an interval
+SELECT date_trunc('month', start_date) AS month,
+       AVG(calendar_duration)          AS avg_duration
+FROM change_request
+WHERE start_date >= :from_ts AND start_date < :to_ts
+  AND calendar_duration IS NOT NULL
+GROUP BY 1 ORDER BY 1;
+
+-- Chart-friendly decimal hours
+SELECT date_trunc('month', start_date) AS month,
+       EXTRACT(EPOCH FROM AVG(calendar_duration)) / 3600.0 AS avg_duration_hours
+FROM change_request
+WHERE calendar_duration IS NOT NULL
+GROUP BY 1 ORDER BY 1;
+```
+
+An unset duration stays `NULL`, never zero: an unknown duration is not a
+duration of zero, and coercing it would drag every average down.
 
 ### 3.7 Journal fields are shallow
 
@@ -328,6 +395,8 @@ gives and defers the history decision.
 | `0002_sync_and_provenance` | `sync_runs`, `sync_state`, `source_imports`, `source_records` |
 | `0003_servicenow_mirror` | mirror tables, change `*_db` columns, state history, classifications, change-type seed |
 | `0004_whatsapp_org_dci` | WhatsApp, conversation groups, correlation, organisation, DCI |
+| `0005_sync_run_parent_link` | `sync_runs.parent_run_id`, so a multi-table import shows per-table status |
+| `0006_calendar_duration_interval` | `change_request.calendar_duration` becomes `INTERVAL`, decoding existing values losslessly |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.

@@ -150,9 +150,7 @@ def make_importer(
     client = ServiceNowClient(
         config, transport=httpx.MockTransport(instance), sleep=lambda _s: None
     )
-    return InitialServiceNowImporter(
-        client, session_factory, import_schema, page_size=page_size, safety_overlap_seconds=300
-    )
+    return InitialServiceNowImporter(client, session_factory, import_schema, page_size=page_size)
 
 
 def count(db: Session, table: str) -> int:
@@ -442,9 +440,15 @@ class TestAuditAndWatermark:
         assert parent[6] == WINDOW.to_timestamp
         assert result.status == audit.STATUS_SUCCEEDED
 
-    def test_the_watermark_is_set_before_the_import_boundary(
+    def test_the_watermark_is_the_exact_import_boundary(
         self, session_factory: sessionmaker[Session], import_schema: Any, db: Session
     ) -> None:
+        """No overlap subtraction is persisted.
+
+        The watermark means "the upper boundary of the window that
+        succeeded". Phase 05 applies overlap when it reads; baking it in here
+        as well would compound, reaching further back on every run.
+        """
         importer = make_importer(
             PagedInstance(
                 {CHANGE_TABLE: [[change_record("1", updated="2026-01-01 10:00:00", number="CHG1")]]}
@@ -455,8 +459,27 @@ class TestAuditAndWatermark:
         importer.run(WINDOW, datasets=[LogicalDataset.CHANGES])
 
         stored = get_watermark(db, source_table=CHANGE_TABLE)
-        assert stored == datetime(2026, 8, 19, 6, 55, tzinfo=UTC)
-        assert stored < WINDOW.to_timestamp, "a gap would lose records updated mid-import"
+        assert stored == WINDOW.to_timestamp
+        assert stored == datetime(2026, 8, 19, 7, 0, tzinfo=UTC)
+
+    def test_the_watermark_never_moves_backwards(
+        self, session_factory: sessionmaker[Session], import_schema: Any, db: Session
+    ) -> None:
+        """Re-running an older window must not undo covered ground."""
+        pages = {CHANGE_TABLE: [[]]}
+        make_importer(PagedInstance(pages), session_factory, import_schema).run(
+            WINDOW, datasets=[LogicalDataset.CHANGES]
+        )
+        earlier = ImportWindow(
+            from_timestamp=datetime(2024, 8, 19, 7, 0, tzinfo=UTC),
+            to_timestamp=datetime(2025, 8, 19, 7, 0, tzinfo=UTC),
+        )
+
+        make_importer(PagedInstance(pages), session_factory, import_schema).run(
+            earlier, datasets=[LogicalDataset.CHANGES]
+        )
+
+        assert get_watermark(db, source_table=CHANGE_TABLE) == WINDOW.to_timestamp
 
     def test_a_failed_table_does_not_set_a_watermark(
         self, session_factory: sessionmaker[Session], import_schema: Any, db: Session

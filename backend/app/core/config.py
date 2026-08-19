@@ -96,9 +96,10 @@ class Settings(BaseSettings):
     servicenow_import_page_size: int = 500
     # How far back the one-time historical import reaches.
     servicenow_import_years: int = 1
-    # The incremental sync resumes this far before the import boundary.
-    # Re-reading a small overlap is idempotent; a gap is permanent.
-    sync_safety_overlap_seconds: int = 300
+    # Applied by the incremental sync when it READS, never baked into the
+    # stored watermark - applying it in both places would compound. It covers
+    # boundary precision and query-timing tolerance, not missed records.
+    servicenow_sync_overlap_seconds: int = 300
 
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None

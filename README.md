@@ -352,6 +352,18 @@ rather than `on_updated_sys`.
 No ServiceNow field ends in `_db`, so the suffix is unambiguous. Phase 03
 creates the derived columns but never populates them.
 
+### ServiceNow temporal formats
+
+| ServiceNow type | Raw value | Semantic | Stored as |
+|---|---|---|---|
+| `glide_date_time` | `2026-06-13 02:38:20` | a UTC instant | `TIMESTAMPTZ` |
+| `glide_date` | `2026-06-13` | a calendar date | `DATE` |
+| `glide_duration` | `1970-01-08 06:55:44` | elapsed duration | `INTERVAL` |
+
+The `1970-...` prefix on a duration is a wire encoding, **not a business
+timestamp**: it means 7 days 6 hours 55 minutes 44 seconds. It is decoded at
+ingestion and stored as an `INTERVAL` so `SUM`, `AVG` and comparisons work.
+
 ### Duration semantics
 
 CloudVision's durations depend on no source duration column:
@@ -364,8 +376,8 @@ actual duration  = date_end_actual_db - date_start_actual_db
 The actual timestamps are derived, in a later phase, from observed
 Implement/Closed state transitions.
 
-`calendar_duration` is a ServiceNow source duration field, mirrored as a raw
-source fact. CloudVision does not use it as its planned-duration or
+`calendar_duration` is a ServiceNow source duration field, mirrored as an
+`INTERVAL`. CloudVision does not use it as its planned-duration or
 actual-duration authority.
 
 ### Before deploying against the company ServiceNow instance
@@ -443,11 +455,17 @@ python -m app.jobs.initial_servicenow_import --confirm --allow-rerun
 A rerun over unchanged data reports `inserted: 0, updated: 0, unchanged: N`,
 because a row is rewritten only when the incoming `sys_updated_on` is newer.
 
-### Audit
+### Audit and watermark
 
 Each run writes one parent `sync_runs` row plus one child per table, with the
 exact window, counters and status, so a partial failure shows which table
-failed. On success each table's watermark is written to `sync_state`.
+failed.
+
+On success each table's watermark is written to `sync_state` as the **exact**
+import boundary, with no overlap subtracted. Overlap is a read-time concern:
+the incremental sync will start from
+`last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS`. Applying it in
+both places would compound.
 
 ### What is deliberately not calculated
 

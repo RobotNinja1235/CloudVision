@@ -1,18 +1,28 @@
 """Synchronisation watermark handoff.
 
-The watermark is the single fact that decides what the next incremental sync
-reads. Two rules protect it:
+``last_successful_watermark`` means exactly one thing:
 
-* It is written **only after** a table's import has fully committed. A failed
-  table leaves its previous watermark untouched, so the next run re-reads
-  that window rather than skipping it.
-* It is set to ``import_to - safety_overlap``, not to the time the command
-  happened to finish. Records updated *during* the import would otherwise
-  fall into the gap between the frozen query boundary and completion time,
-  and be missed forever.
+    the upper boundary of the last successfully completed source window
 
-The overlap makes the next sync re-read a few minutes it has already seen.
-That is harmless: every write is an idempotent upsert keyed on ``sys_id``.
+Nothing else. It is written **only after** a table's work has committed, so a
+failed table keeps its previous value and the next run re-reads that window
+rather than skipping it. It is never set to the time a command happened to
+finish, and it never moves backwards.
+
+The boundary is stored unadjusted. Overlap is applied when *reading*::
+
+    query_from = last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS
+
+Keeping the two separate is what stops the overlap being applied twice - once
+when stored and again when read - which would make each sync reach further
+back than the one before it.
+
+The overlap is not there to rescue records updated after the boundary: those
+are newer than the stored watermark and are picked up naturally by the next
+run. It exists for boundary precision - inclusive/exclusive comparison at the
+edge, clock and query-timing tolerance between CloudVision and the source -
+and it is safe because every write is an idempotent upsert keyed on
+``sys_id``.
 """
 
 from __future__ import annotations
@@ -26,15 +36,16 @@ from app.models.common import SOURCE_SERVICENOW
 from app.models.sync import SyncState
 
 
-def resolve_handoff_watermark(import_to: datetime, safety_overlap_seconds: int) -> datetime:
-    """Watermark to hand to the incremental sync.
+def resolve_sync_query_start(watermark: datetime, overlap_seconds: int) -> datetime:
+    """Where the next synchronisation should begin reading.
 
-    Deliberately earlier than ``import_to``: re-reading a small overlap is
-    cheap and idempotent, while a gap is silent and permanent.
+    Applied at read time, never baked into the stored watermark. Phase 05
+    calls this; Phase 04 does not, because the historical import defines the
+    boundary rather than resuming from one.
     """
-    if safety_overlap_seconds < 0:
-        raise ValueError("safety overlap must not be negative")
-    return import_to - timedelta(seconds=safety_overlap_seconds)
+    if overlap_seconds < 0:
+        raise ValueError("sync overlap must not be negative")
+    return watermark - timedelta(seconds=overlap_seconds)
 
 
 def set_watermark(
@@ -84,4 +95,4 @@ def get_watermark(
     return state.last_successful_watermark if state else None
 
 
-__all__ = ["get_watermark", "resolve_handoff_watermark", "set_watermark"]
+__all__ = ["get_watermark", "resolve_sync_query_start", "set_watermark"]
