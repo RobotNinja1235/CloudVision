@@ -1,0 +1,140 @@
+:root {
+  --color-background: #f4f6fa;
+  --color-surface: #ffffff;
+  --color-border: #d8dee9;
+  --color-text: #1c2333;
+  --color-text-muted: #5a647a;
+  --color-accent: #12356b;
+  --color-ok: #1a7f47;
+  --color-ok-surface: #e6f4ec;
+  --color-warn: #8a6100;
+  --color-warn-surface: #fdf3dd;
+  --color-error: #a32020;
+  --color-error-surface: #fbeaea;
+
+  color-scheme: light;
+  font-family:
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    "Helvetica Neue",
+    Arial,
+    sans-serif;
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--color-background);
+  color: var(--color-text);
+}
+
+.page {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 4rem 1.5rem;
+}
+
+.page__title {
+  margin: 0;
+  font-size: 2.5rem;
+  letter-spacing: -0.02em;
+  color: var(--color-accent);
+}
+
+.page__subtitle {
+  margin: 0.25rem 0 2.5rem;
+  font-size: 1.05rem;
+  color: var(--color-text-muted);
+}
+
+.card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 1.5rem;
+}
+
+.card__title {
+  margin: 0 0 1rem;
+  font-size: 1.1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-text-muted);
+}
+
+.status-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.status-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 0.75rem;
+}
+
+.status-list__item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.status-list__label {
+  color: var(--color-text-muted);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 999px;
+  padding: 0.2rem 0.75rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.badge--ok {
+  background-color: var(--color-ok-surface);
+  color: var(--color-ok);
+  border-color: var(--color-ok);
+}
+
+.badge--pending {
+  background-color: var(--color-warn-surface);
+  color: var(--color-warn);
+  border-color: var(--color-warn);
+}
+
+.badge--error {
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+  border-color: var(--color-error);
+}
+
+.message {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.message--error {
+  color: var(--color-error);
+  font-weight: 600;
+}
+
+.phase-note {
+  margin-top: 2rem;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}

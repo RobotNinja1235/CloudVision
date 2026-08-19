@@ -1,0 +1,11 @@
+CloudVision database migrations.
+
+Run from the `backend/` directory:
+
+    alembic upgrade head        # apply all migrations
+    alembic current             # show the applied revision
+    alembic history             # list revisions
+    alembic downgrade -1        # revert the latest revision
+
+The connection string is read from DATABASE_URL via app.core.config; it is
+never stored in alembic.ini.

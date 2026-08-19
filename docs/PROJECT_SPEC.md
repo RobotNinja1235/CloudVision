@@ -1,0 +1,1150 @@
+# CloudVision — PROJECT_SPEC.md
+
+## 1. Purpose
+
+CloudVision is an internal, local-first cloud operations intelligence platform that consolidates operational knowledge from ServiceNow, WhatsApp exports, and Grafana into one searchable database and one web application.
+
+The platform must help users understand:
+
+- What happened in the cloud environment.
+- Which team performed which activity.
+- Which customer-facing incidents and urgent requests occurred.
+- Which operational problems were reported and how they progressed.
+- Which DCI links were up or down.
+- How planned activity durations compare with actual execution.
+- What changes belong to the long-running "Big Project".
+- How the organization, teams, managers, and team leaders are structured.
+- What the most important operational trends are over a selected time range.
+- How to ask questions in Hebrew and receive answers based only on local company data.
+
+The final production environment is expected to be a closed network. Therefore, the production architecture must not depend on public internet access or external knowledge sources at runtime.
+
+---
+
+## 2. Core Design Principles
+
+### 2.1 ServiceNow is read-only
+
+CloudVision must never create, update, or delete records in ServiceNow.
+
+All ServiceNow integrations are read-only.
+
+### 2.2 Source facts and derived facts must be separated
+
+Data copied from ServiceNow must remain distinguishable from values calculated by CloudVision.
+
+Source columns keep their ServiceNow internal column names.
+
+CloudVision-only columns must use explicit names that make it obvious that they are derived locally.
+
+### 2.3 Deterministic ingestion before AI
+
+Critical synchronization, deduplication, timestamps, durations, and calculations must be deterministic code.
+
+AI must not be responsible for core database synchronization.
+
+AI should only be used where text understanding is actually required, such as activity classification, semantic summarization, relationship discovery, and natural-language question answering.
+
+### 2.4 No duplicated facts
+
+The same operational event may be mentioned both in ServiceNow and WhatsApp.
+
+CloudVision must preserve provenance and avoid counting the same real-world event twice.
+
+### 2.5 Local-first AI
+
+The production question-answering system must use local models and local indexed company information.
+
+It must not answer using public web knowledge unless a future explicit feature enables that behavior.
+
+### 2.6 Easy to operate
+
+The architecture should be professional but not unnecessarily complex.
+
+Prefer a small number of clearly separated services over a distributed microservice architecture.
+
+---
+
+## 3. Recommended Technology Stack
+
+This stack is intentionally simple enough for one project while still being production-friendly.
+
+### Backend
+
+- Python 3.12+
+- FastAPI
+- SQLAlchemy 2.x
+- Alembic for migrations
+- Pydantic
+- HTTPX for outbound read-only API calls
+- APScheduler or a dedicated scheduler process for periodic synchronization
+
+### Database
+
+- PostgreSQL
+- pgvector extension for semantic search and local RAG embeddings
+
+### Frontend
+
+- React
+- TypeScript
+- Vite
+- React Router
+- TanStack Query
+- A charting library such as Apache ECharts or Recharts
+- CSS Modules, Tailwind, or a small design-system layer
+
+### Local AI
+
+Preferred abstraction:
+
+- `LocalLLMProvider` interface
+- Initial implementation via Ollama or llama.cpp compatible local endpoint
+- Local embedding model
+- PostgreSQL + pgvector as the vector store
+
+No application code should depend directly on one specific local model vendor.
+
+### Testing
+
+- Pytest
+- Testcontainers or disposable PostgreSQL test database
+- Frontend unit tests
+- API integration tests
+- Deterministic fixtures for ServiceNow, WhatsApp, and Grafana
+
+---
+
+## 4. High-Level Architecture
+
+```text
+ServiceNow --------\
+                    \
+WhatsApp exports ----> Ingestion / Sync Layer ---> PostgreSQL
+                    /          |                       |
+Grafana -----------/           |                       |
+                               v                       v
+                         Derived Metrics          Local Search Index
+                               |                       |
+                               +----------+------------+
+                                          |
+                                      FastAPI
+                                          |
+                                 React Web Application
+                                          |
+                                   Local AI Assistant
+```
+
+The ingestion layer should be divided into source adapters:
+
+- `ServiceNowAdapter`
+- `WhatsAppExportAdapter`
+- `GrafanaAdapter`
+
+A central `SyncOrchestrator` coordinates scheduled jobs, writes audit information, and makes sure only one instance of a sync job runs at a time.
+
+This is preferable to autonomous "agents" for synchronization because synchronization must be predictable, repeatable, testable, and idempotent.
+
+AI-style agents may be used later for analysis, but not for primary data correctness.
+
+---
+
+## 5. Source Systems
+
+## 5.1 ServiceNow
+
+ServiceNow is the main authoritative source for operational records.
+
+The uploaded project description refers to these logical datasets:
+
+- `problem`
+- change activities, referred to in different places as `request_change` and `change_request`
+- `incident`
+- request items, referred to as `item_req_sc`
+
+Because the document contains naming inconsistencies, the implementation must not guess the final internal ServiceNow table names.
+
+Before importing production data, CloudVision must validate the exact internal table names and columns through ServiceNow metadata/API inspection.
+
+The database table name must match the validated ServiceNow internal table name.
+
+The database source column name must match the ServiceNow internal column name, not the label.
+
+### Required source timestamp
+
+Every imported ServiceNow table must include the ServiceNow update timestamp (`sys_updated_on`) using its real internal field name.
+
+The project document also refers to `on_updated_sys`; this must be treated as a naming inconsistency and resolved during schema discovery instead of creating an incorrect duplicate source field.
+
+### Initial import
+
+There must be one explicit one-time initial import command.
+
+It must:
+
+1. Be launched manually.
+2. Import only records from the previous one year, according to the project's agreed date filter.
+3. Create/update the required database mirror tables.
+4. Preserve ServiceNow internal table names and field names.
+5. Be idempotent so accidental re-execution cannot duplicate data.
+6. Record import execution metadata.
+7. Never write to ServiceNow.
+
+The command must not run automatically after setup.
+
+Suggested command:
+
+```bash
+python -m cloudvision.jobs.initial_servicenow_import
+```
+
+It should require an explicit confirmation flag in non-test environments, for example:
+
+```bash
+python -m cloudvision.jobs.initial_servicenow_import --confirm
+```
+
+### Incremental synchronization
+
+Every 30 minutes, CloudVision must check each configured ServiceNow table for records created or updated since the previous successful synchronization watermark.
+
+Do not rely only on "current time minus 30 minutes".
+
+Instead, persist a per-source/per-table synchronization watermark.
+
+Flow:
+
+1. Read last successful watermark.
+2. Query ServiceNow for records where `sys_updated_on > watermark`.
+3. Upsert records by stable ServiceNow identity (`sys_id`).
+4. Recompute only affected derived fields.
+5. Commit transaction.
+6. Advance watermark only after successful commit.
+
+This prevents gaps after outages or temporary failures.
+
+ServiceNow records are not expected to be physically deleted; cancelled/closed state changes are synchronized as normal updates.
+
+---
+
+## 5.2 WhatsApp Exports
+
+Project directory:
+
+```text
+export-input/
+```
+
+CloudVision must inspect this directory and process the newest supported WhatsApp export.
+
+The application must not blindly delete older files before the new file is successfully parsed and stored.
+
+Recommended flow:
+
+1. Discover exports.
+2. Select newest valid export.
+3. Parse.
+4. Calculate canonical message fingerprints.
+5. Store canonical messages and import occurrences.
+6. Reconcile/correlate messages with known ServiceNow records.
+7. Mark import successful.
+8. Only then archive or remove superseded export files according to configuration.
+
+### Duplicate protection
+
+WhatsApp exports can overlap.
+
+Use two layers:
+
+- Canonical message identity/fingerprint.
+- Import occurrence/provenance.
+
+A repeated export must not create a second logical message.
+
+### Conversation understanding
+
+The parser/analysis pipeline must account for:
+
+- Multiple people discussing the same service.
+- Replies that do not repeat the service name.
+- Several consecutive messages belonging to one incident/problem/activity.
+- Short operational messages that are not useful by themselves.
+
+Low-value messages such as "activity started", "activity ended", opening a bridge, or a daily activity list should not automatically become standalone insights.
+
+They may still be useful as supporting evidence when correlated with a ServiceNow record.
+
+### Correlation with ServiceNow
+
+The same event may appear in both WhatsApp and ServiceNow.
+
+CloudVision must attempt to link WhatsApp messages to ServiceNow records using evidence such as:
+
+- ticket/change/problem number
+- service name
+- customer name
+- activity title
+- timestamps
+- team names
+- textual similarity
+- message thread context
+
+Correlation must produce a link/evidence record instead of duplicating the event.
+
+---
+
+## 5.3 Grafana
+
+Grafana is the operational source for DCI line status.
+
+Credentials/tokens must be loaded from environment variables.
+
+No token or password may be committed to Git.
+
+The system should use a `GrafanaAdapter` and query the required dashboard/data through supported Grafana APIs or the configured underlying datasource route.
+
+The exact query structure should be discovered and validated during implementation.
+
+Required DCI concepts:
+
+- Data center/site
+- Peer data center/site
+- DCI line
+- DCI line type: `data` or `OOB`
+- Status: `up` or `down`
+- Observation timestamp
+
+The project currently expects four data centers in the final demo configuration.
+
+Each site may have one or more DCI links to every other site.
+
+---
+
+## 6. Database Strategy
+
+## 6.1 ServiceNow mirror tables
+
+For each imported ServiceNow table:
+
+- Database table name = validated ServiceNow internal table name.
+- Source columns = validated ServiceNow internal column names.
+- `sys_id` is the stable logical identity.
+- `sys_updated_on` is preserved.
+- Source values are not silently renamed.
+
+Additional CloudVision-only columns may exist in the same table if required by the project, but they must be clearly documented and migrated through Alembic.
+
+A metadata table should also track sync behavior.
+
+Suggested tables:
+
+```text
+sync_state
+sync_runs
+source_imports
+```
+
+---
+
+## 6.2 Derived fields for change activities
+
+The project description requests the following local-only fields for the change activity table.
+
+Because the document alternates between `request_change` and `change_request`, apply these fields to the validated activity table selected during schema discovery.
+
+Canonical CloudVision names:
+
+```text
+date_start_actual_db
+date_end_actual_db
+duration_actual_db
+unused_percent_actual_db
+exceeded_percent_actual_db
+duration_delay_db
+change_type_db
+```
+
+If compatibility with an already-created schema requires the original spelling, add a migration/alias layer rather than silently creating multiple conflicting columns.
+
+### Actual start
+
+When the activity state transitions into the configured "Implement / in progress" state:
+
+- If `date_start_actual_db` is empty, set it to the ServiceNow update timestamp associated with that transition.
+- If `date_end_actual_db` is already populated because the activity was reopened, clear the previous end timestamp before starting the new execution interval.
+
+Do not use the timestamp from a later unrelated sync update.
+
+To make this reliable, CloudVision should keep state-transition history locally.
+
+### Actual end
+
+When the state transitions into the configured "Closed" state:
+
+- Set `date_end_actual_db` to the ServiceNow update timestamp associated with the closing transition.
+- If `date_start_actual_db` is empty, fall back to the planned start field only as the project explicitly requires.
+
+### Actual duration
+
+When both actual timestamps exist:
+
+```text
+duration_actual_db = date_end_actual_db - date_start_actual_db
+```
+
+Store duration in a database-native duration representation where possible, preferably PostgreSQL `INTERVAL`.
+
+Expose formatted duration through the API/UI.
+
+### Unused planned time percentage
+
+Goal: show how much planned duration was not used when the activity finished earlier than planned.
+
+Recommended mathematically consistent formula:
+
+```text
+if actual_duration >= planned_duration:
+    unused_percent_actual_db = 0
+else:
+    unused_percent_actual_db =
+        ((planned_duration - actual_duration) / planned_duration) * 100
+```
+
+Guard against zero/null planned duration.
+
+### Exceeded planned time percentage
+
+Goal: show how much the actual duration exceeded the planned duration.
+
+```text
+if actual_duration <= planned_duration:
+    exceeded_percent_actual_db = 0
+else:
+    exceeded_percent_actual_db =
+        ((actual_duration - planned_duration) / planned_duration) * 100
+```
+
+Guard against zero/null planned duration.
+
+### Delay duration
+
+Goal: show how late the activity actually finished compared with the planned end.
+
+```text
+if actual_end <= planned_end:
+    duration_delay_db = 0
+else:
+    duration_delay_db = actual_end - planned_end
+```
+
+Store as `INTERVAL`.
+
+### Change type classification
+
+`change_type_db` is local AI-derived metadata.
+
+Allowed values:
+
+- Maintenance
+- Upgrade
+- Backup and Restore
+- Migration
+- Decommissioning
+- Certificate Renewal
+- Incident Remediation
+
+The classifier should inspect activity title, short description, description, implementation steps, and other relevant local fields.
+
+Classification rules from the project description include:
+
+- Decommissioning: application deletion or physical component decommissioning.
+- Maintenance: new system/service/component installation, validation/testing, load testing, DR/failover, deployment, or similar operational maintenance.
+- Migration: moving data/system/server to another environment, data center, region, or system.
+- Upgrade: patching, server updates, version upgrades.
+- Backup and Restore: backup/restore related activities.
+- Certificate Renewal: certificate renewal activities.
+- Incident Remediation: activity whose purpose is fixing an operational failure.
+
+The classifier must return:
+
+- selected type
+- confidence
+- brief evidence/reason
+- classifier/model version
+
+Low-confidence cases should be reviewable in the UI.
+
+---
+
+## 6.3 State transition history
+
+A mirror of only the latest ServiceNow row is not enough to reconstruct the exact time a state changed after the fact.
+
+Therefore CloudVision should maintain local transition history for synchronized activity records.
+
+Suggested table:
+
+```text
+change_state_history
+```
+
+Fields:
+
+```text
+id
+change_sys_id
+previous_state
+new_state
+observed_sys_updated_on
+observed_at
+source_sync_run_id
+```
+
+This supports reliable actual start/end tracking and future analytics.
+
+---
+
+## 7. Local Knowledge and AI Architecture
+
+## 7.1 Goal
+
+The AI home page should behave like a company-aware GPT-style assistant in Hebrew.
+
+It must understand CloudVision's local operational history, particularly change activities and their descriptions.
+
+It should be able to answer questions such as:
+
+- What changed in a service recently?
+- Which team worked on a given platform?
+- What happened during a specific period?
+- Which upgrades or migrations were performed?
+- What is the current/latest known sequence of activities for a service?
+- What operational issues have repeatedly occurred?
+- What happened in the Big Project recently?
+
+## 7.2 No public web knowledge at runtime
+
+Production answers must be grounded only in indexed local sources.
+
+The assistant should explicitly distinguish:
+
+- verified database facts
+- inferred relationships
+- AI summaries
+
+It must not invent missing operational facts.
+
+## 7.3 RAG pipeline
+
+Recommended pipeline:
+
+1. Normalize source records.
+2. Build searchable text documents from relevant fields.
+3. Chunk long descriptions when necessary.
+4. Create local embeddings.
+5. Store embeddings in pgvector.
+6. Retrieve by semantic similarity plus metadata filters.
+7. Re-rank locally if needed.
+8. Generate the Hebrew answer with citations/references to internal records.
+
+Metadata filters should include:
+
+- source table
+- sys_id
+- record number
+- team
+- service
+- customer
+- status/state
+- timestamps
+- activity type
+
+## 7.4 Incremental indexing
+
+When a source record changes:
+
+- update the normalized searchable document
+- delete/replace outdated embeddings
+- re-index only the affected record
+- preserve index version information
+
+---
+
+## 8. Application Navigation
+
+Main header/navigation:
+
+1. AI / Home
+2. Cloud Statistics
+   - Change Activity Dashboard
+   - Ticket Dashboard
+   - Request Dashboard
+   - Problem Dashboard
+3. Big Project
+4. Activity Coordination
+5. DCI
+6. Cloud Teams
+
+Navigation text should be Hebrew in the actual product.
+
+---
+
+## 9. Shared Time Filter
+
+Dashboard/statistics pages should include one visually consistent time-range control.
+
+Required options:
+
+- Custom date range
+- Today
+- Yesterday
+- Last week
+- Last month
+- Last 2 months
+- Last 3 months
+- Last 6 months
+- Last year
+
+Changing the selection must update all graphs and statistics on that page.
+
+Use one normalized API representation:
+
+```json
+{
+  "from": "ISO-8601 timestamp",
+  "to": "ISO-8601 timestamp",
+  "timezone": "configured application timezone"
+}
+```
+
+---
+
+## 10. Change Activity Dashboard
+
+Required analytics include:
+
+- Average `unused_percent_actual_db` by team.
+- Average `exceeded_percent_actual_db` by team.
+- Average `duration_delay_db` by team.
+- Count by `change_type_db`.
+- Additional useful analytics chosen during implementation.
+
+Recommended additional analytics:
+
+- Planned vs actual duration distribution.
+- Percentage of activities completed on time.
+- Activities by team over time.
+- Activity type trend over time.
+- Top services by number of changes.
+- Longest delayed activities.
+- Reopened activity rate, if state history supports it.
+
+All statistics must honor the shared time filter.
+
+---
+
+## 11. Ticket / Incident Dashboard
+
+Primary source: incident data, enriched by correlated WhatsApp context when useful.
+
+Required goals:
+
+- Average first meaningful response time for urgent/high tickets by responsible team.
+- Identify teams with the longest response time.
+- Identify tickets incorrectly opened as urgent when later evidence indicates a lower priority.
+- Identify customers with the highest count/rate of incorrect urgent ticket creation.
+- Add additional useful graphs.
+
+Priority-misuse classification should be explainable and should not overwrite the original ServiceNow priority.
+
+---
+
+## 12. Request Dashboard
+
+Primary source: request items.
+
+Required goals:
+
+- Detect requests opened as urgent that should have been normal/non-urgent.
+- Identify customers that do this most often.
+- Add useful trend and distribution graphs.
+
+Again, AI-derived classification must be stored separately from original ServiceNow values.
+
+---
+
+## 13. Problem Dashboard
+
+Required goals:
+
+- Number of server outages/problems this week/month/selected range.
+- Combine structured ServiceNow problem data with relevant WhatsApp context without double-counting.
+- Extract useful text-derived categories and graph them.
+- Add additional operationally useful statistics.
+
+All charts must remain explainable back to source records.
+
+---
+
+## 14. Big Project Page
+
+The "Big Project" is a long-running organizational migration/change initiative.
+
+The page should contain two distinct sections.
+
+### 14.1 Timeline updates
+
+Use relevant WhatsApp messages that explicitly or confidently refer to the Big Project.
+
+Show chronologically ordered meaningful updates.
+
+Avoid duplicate events when a message corresponds to a known ServiceNow activity.
+
+### 14.2 ServiceNow activities
+
+List all activity/change records whose relevant searchable text includes the Big Project phrase or an approved equivalent.
+
+The page should support:
+
+- timeline ordering
+- filtering
+- links to related source records
+- team/service labels
+- summarized recent progress
+
+---
+
+## 15. Activity Coordination Page
+
+This page is a weekly timeline/calendar inspired by the supplied reference image.
+
+### 15.1 Main layout
+
+- Hebrew RTL layout.
+- Dark blue top header.
+- Centered product/company logo area.
+- Centered date picker.
+- Previous/next week arrows.
+- "Today" button.
+- Seven day headers from Sunday through Saturday.
+- Dark blue day-header cells.
+- White centered text.
+- Main weekly calendar occupying most of the page width.
+- Soft neutral page background.
+- Rounded activity bars/cards.
+- Clean spacing and thin borders.
+
+### 15.2 Activity source
+
+Use the validated ServiceNow activity/change table.
+
+Each activity must be positioned using its planned:
+
+- start date/time
+- end date/time
+
+Do not place an activity only under its start day.
+
+### 15.3 Weekly overlap logic
+
+An activity appears when:
+
+```text
+activity.start <= visible_week_end
+AND
+activity.end >= visible_week_start
+```
+
+Display bounds:
+
+```text
+display_start = max(activity.start, visible_week_start)
+display_end = min(activity.end, visible_week_end)
+```
+
+### 15.4 Time-accurate horizontal placement
+
+Within each day, horizontal position should reflect the time of day.
+
+For example:
+
+- 12:00 is approximately the middle of a day column.
+- 18:00 is approximately three quarters of the day column.
+
+The rendered bar should therefore visually represent the full actual planned time span, not only whole-day blocks.
+
+### 15.5 Card content
+
+Each colored activity bar must include at minimum:
+
+- team name
+- activity name/title
+
+Useful optional details:
+
+- change number
+- planned start/end
+- state
+- tooltip with description
+
+### 15.6 Dynamic collision handling
+
+There may be 2, 10, or more activities on the same day/time.
+
+Cards must never overlap visually.
+
+Use a deterministic interval-lane allocation algorithm:
+
+1. Sort visible activities by display start.
+2. Assign each activity to the first lane whose prior activity ends before this one starts.
+3. Create additional lanes as required.
+4. Grow page/calendar height dynamically.
+
+### 15.7 Cancellation filtering
+
+The project notes that cancelled activities should eventually not appear.
+
+Implement this as configurable state filtering instead of hard-coding a URL-only rule.
+
+---
+
+## 16. DCI Page
+
+The DCI page visualizes live/current link architecture and historical status.
+
+### 16.1 Topology
+
+Final demo expects four data centers.
+
+Render them as four circular nodes positioned at the corners of a square.
+
+Every site should have connections to every other site.
+
+There may be multiple DCI lines between the same pair.
+
+Line status:
+
+- green = up
+- red = down
+
+Line types:
+
+- data
+- OOB
+
+The visualization should make multiple parallel links readable.
+
+### 16.2 Data source
+
+DCI state comes from Grafana-derived data.
+
+Do not use WhatsApp as the primary DCI status source.
+
+### 16.3 Historical graphs
+
+Below the topology, show one graph per site representing the number of DCI line failures for the selected time period.
+
+The page should support the shared time filter.
+
+### 16.4 Demo dashboard model
+
+The Grafana demo requirement also describes:
+
+- first selector: one Data Center
+- second selector: one or more Peer Data Centers
+- site list includes all configured data centers
+- right side: statuses for `data` DCI lines
+- left side: statuses for `OOB` DCI lines
+
+CloudVision's own DCI page should preserve the same concepts even if its visual design is custom.
+
+---
+
+## 17. Cloud Teams Page
+
+Model the organization separately from operational data.
+
+Hierarchy:
+
+```text
+CEO
+  -> Managers
+      -> Teams
+          -> Team Leaders
+```
+
+Project assumptions:
+
+- 5 managers.
+- Each manager is responsible for approximately 7 teams.
+- CEO is above all managers.
+
+The UI should present:
+
+- manager name
+- department name
+- teams under that department
+- team name
+- team leader name
+
+The organization data must be editable from the website.
+
+Edits affect only CloudVision's local organizational model, not ServiceNow.
+
+Recommended tables:
+
+```text
+people
+org_units
+org_relationships
+teams
+team_memberships
+```
+
+Avoid creating a separate person row for the same human in multiple roles.
+
+---
+
+## 18. API Design
+
+Suggested API groups:
+
+```text
+/api/health
+/api/sync/*
+/api/changes/*
+/api/incidents/*
+/api/requests/*
+/api/problems/*
+/api/dci/*
+/api/teams/*
+/api/big-project/*
+/api/ai/*
+```
+
+Use server-side filtering and pagination.
+
+The browser must not fetch entire ServiceNow mirror tables and filter them locally.
+
+---
+
+## 19. Time Handling
+
+Use timezone-aware timestamps throughout the backend.
+
+Rules:
+
+- Store absolute timestamps in UTC where possible.
+- Preserve source raw timestamp if required for audit.
+- Convert to configured application timezone for UI.
+- Never perform duration calculations using formatted strings.
+- Use datetime/interval database types.
+- Explicitly test daylight-saving transitions.
+
+The UI date format may be Hebrew-friendly, e.g. `DD/MM/YYYY`, but the API should use ISO-8601.
+
+---
+
+## 20. Credentials and Secrets
+
+All secrets must be environment variables.
+
+Examples:
+
+```text
+SERVICENOW_URL
+SERVICENOW_USERNAME
+SERVICENOW_PASSWORD
+GRAFANA_URL
+GRAFANA_SERVICE_ACCOUNT_TOKEN
+DATABASE_URL
+LOCAL_LLM_BASE_URL
+LOCAL_LLM_MODEL
+LOCAL_EMBEDDING_MODEL
+```
+
+Never:
+
+- commit credentials to Git
+- hard-code passwords
+- log secrets
+- return secrets in API responses
+- embed ServiceNow/Grafana credentials in frontend JavaScript
+
+Provide:
+
+- `.env.example` with placeholders only
+- `.gitignore` rules for `.env`
+- startup validation for required variables
+
+The credentials contained in the source planning document must not be copied into project files.
+
+---
+
+## 21. Observability and Auditability
+
+CloudVision must keep enough metadata to explain what happened.
+
+Recommended:
+
+- sync run history
+- import history
+- record provenance
+- AI classifier version
+- classification confidence/evidence
+- RAG document/index version
+- correlation evidence between WhatsApp and ServiceNow
+
+Application logs should be structured.
+
+Do not log full sensitive message bodies by default.
+
+---
+
+## 22. Error Handling
+
+A failed source must not corrupt another source.
+
+Examples:
+
+- ServiceNow sync failure: keep old watermark and retry later.
+- WhatsApp parse failure: keep previous successful import.
+- Grafana temporary failure: show stale/unknown state clearly instead of inventing status.
+- Local LLM unavailable: structured dashboards must continue working.
+
+---
+
+## 23. Testing Requirements
+
+At minimum test:
+
+### ServiceNow
+
+- Initial one-year import.
+- Re-running initial import does not duplicate data.
+- 30-minute incremental sync.
+- Watermark recovery after failed run.
+- Existing record update.
+- New record insert.
+- Cancelled/closed state update.
+- Read-only enforcement.
+
+### Derived activity fields
+
+- Implement transition.
+- Closed transition.
+- Reopen.
+- Missing planned duration.
+- Zero planned duration.
+- Early finish.
+- Late finish.
+- Planned-end delay.
+- Null values.
+- Duration formatting.
+
+### WhatsApp
+
+- Same export imported twice.
+- Overlapping exports.
+- Repeated text from different timestamps.
+- Multi-message discussion.
+- Correlation to ServiceNow.
+- Low-value standalone message suppression.
+
+### Calendar
+
+- One-day activity.
+- Multi-day activity.
+- Activity beginning before the week.
+- Activity ending after the week.
+- Activity spanning the entire week.
+- Multiple overlapping activities.
+- Ten or more activities on one day.
+- Cancelled activity filtering.
+- Mid-day start/end.
+- Previous/next week.
+- Today.
+- Manual date selection.
+
+### DCI
+
+- Up/down lines.
+- Multiple links between same sites.
+- Data vs OOB.
+- Four-site topology.
+- Historical failure counts.
+- Missing/stale Grafana data.
+
+### AI
+
+- Hebrew question.
+- Time-filtered question.
+- Service-specific question.
+- No-evidence question.
+- Local-only retrieval.
+- Citation/provenance to internal source records.
+
+---
+
+## 24. Suggested Repository Structure
+
+```text
+cloudvision/
+├─ backend/
+│  ├─ app/
+│  │  ├─ api/
+│  │  ├─ core/
+│  │  ├─ db/
+│  │  ├─ models/
+│  │  ├─ schemas/
+│  │  ├─ services/
+│  │  │  ├─ servicenow/
+│  │  │  ├─ whatsapp/
+│  │  │  ├─ grafana/
+│  │  │  ├─ sync/
+│  │  │  ├─ analytics/
+│  │  │  └─ ai/
+│  │  ├─ jobs/
+│  │  └─ main.py
+│  ├─ alembic/
+│  └─ tests/
+├─ frontend/
+│  ├─ src/
+│  │  ├─ api/
+│  │  ├─ components/
+│  │  ├─ features/
+│  │  ├─ pages/
+│  │  ├─ hooks/
+│  │  ├─ types/
+│  │  └─ styles/
+│  └─ tests/
+├─ export-input/
+├─ docs/
+│  ├─ PROJECT_SPEC.md
+│  └─ PHASES.md
+├─ scripts/
+├─ .env.example
+├─ .gitignore
+└─ README.md
+```
+
+---
+
+## 25. Definition of Done for the Full Project
+
+CloudVision is considered functionally complete when:
+
+1. ServiceNow source data is mirrored read-only and synchronized reliably.
+2. Initial historical import is manual and idempotent.
+3. Incremental synchronization runs every 30 minutes without gaps.
+4. Derived change metrics are accurate and tested.
+5. WhatsApp exports are deduplicated and correlated to ServiceNow.
+6. DCI status is sourced from Grafana and visualized.
+7. The Hebrew local AI assistant answers from internal data only.
+8. The change calendar renders activities by start/end time dynamically.
+9. Dashboard time filters update all analytics consistently.
+10. Big Project history is presented without duplicate events.
+11. Cloud organization structure can be edited locally.
+12. Secrets are externalized.
+13. All core flows have automated tests.
+14. The system can operate in the intended closed-network environment.

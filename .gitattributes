@@ -1,0 +1,26 @@
+* text=auto eol=lf
+
+# Files consumed inside Linux containers or by shell tooling must stay LF
+*.sh text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf
+*.mako text eol=lf
+Makefile text eol=lf
+Dockerfile text eol=lf
+.env.example text eol=lf
+
+# Windows-native helper scripts
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.docx binary

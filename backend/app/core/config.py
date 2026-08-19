@@ -1,0 +1,139 @@
+"""Central application configuration.
+
+Every environment variable used by the backend flows through :class:`Settings`.
+Modules must not read ``os.environ`` directly.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_DIR.parent
+
+AppEnv = Literal["development", "test", "production"]
+
+#: Environment variable names whose values must never be logged or serialised.
+SECRET_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "DATABASE_URL",
+        "TEST_DATABASE_URL",
+        "SERVICENOW_PASSWORD",
+        "SERVICENOW_USERNAME",
+        "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+    }
+)
+
+
+class Settings(BaseSettings):
+    """Typed view over the CloudVision environment configuration."""
+
+    model_config = SettingsConfigDict(
+        # Repo-root `.env` first, backend-local `.env` may override it.
+        # Real OS environment variables always win over both.
+        env_file=(REPO_ROOT / ".env", BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- Application -------------------------------------------------------
+    app_name: str = "CloudVision"
+    app_env: AppEnv = "development"
+    app_host: str = "0.0.0.0"
+    app_port: int = 8000
+    app_log_level: str = "INFO"
+    app_timezone: str = "Asia/Jerusalem"
+    app_version: str = "0.1.0"
+    service_name: str = "cloudvision-api"
+
+    # --- Database ----------------------------------------------------------
+    # Required for normal backend operation. Held as a secret because the DSN
+    # embeds credentials and must never reach logs or API responses.
+    database_url: SecretStr
+    database_echo: bool = False
+    # Bounded so an unreachable or hung database degrades `/api/health` to 503
+    # instead of blocking the request until the OS TCP timeout.
+    database_connect_timeout_seconds: int = 5
+    test_database_url: SecretStr | None = None
+
+    # --- Frontend / CORS ---------------------------------------------------
+    frontend_origin: str = "http://localhost:5173"
+
+    # --- Future read-only source systems (inactive in Phase 01) ------------
+    servicenow_url: str | None = None
+    servicenow_username: SecretStr | None = None
+    servicenow_password: SecretStr | None = None
+
+    grafana_url: str | None = None
+    grafana_service_account_token: SecretStr | None = None
+
+    # --- Future local AI (inactive in Phase 01) ----------------------------
+    local_llm_base_url: str | None = None
+    local_llm_model: str | None = None
+    local_embedding_model: str | None = None
+
+    @field_validator("app_log_level", mode="before")
+    @classmethod
+    def _normalise_log_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        """Explicit CORS origin allow-list.
+
+        A wildcard origin is never produced. Production must configure at least
+        one concrete origin.
+        """
+        origins = [origin.strip() for origin in self.frontend_origin.split(",")]
+        return [origin for origin in origins if origin and origin != "*"]
+
+    def safe_summary(self) -> dict[str, str | int | bool]:
+        """Non-secret configuration snapshot that is safe to log.
+
+        The full settings object is deliberately never serialised: it carries
+        database and source-system credentials.
+        """
+        return {
+            "app_name": self.app_name,
+            "app_env": self.app_env,
+            "app_version": self.app_version,
+            "app_log_level": self.app_log_level,
+            "app_timezone": self.app_timezone,
+            "service_name": self.service_name,
+            "database_configured": bool(self.database_url.get_secret_value()),
+            "allowed_origin_count": len(self.allowed_origins),
+        }
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the cached application settings instance."""
+    return Settings()  # type: ignore[call-arg]  # values come from the environment
+
+
+def reset_settings_cache() -> None:
+    """Clear the cached settings. Intended for tests only."""
+    get_settings.cache_clear()
+
+
+__all__ = [
+    "BACKEND_DIR",
+    "REPO_ROOT",
+    "SECRET_ENV_KEYS",
+    "AppEnv",
+    "Settings",
+    "get_settings",
+    "reset_settings_cache",
+]

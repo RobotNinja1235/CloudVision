@@ -1,0 +1,30 @@
+services:
+  db:
+    # pgvector-ready PostgreSQL. The `vector` extension is enabled by Alembic
+    # migration 0001; the image only has to make it available.
+    image: pgvector/pgvector:pg16
+    container_name: cloudvision-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cloudvision}
+      POSTGRES_USER: ${POSTGRES_USER:-cloudvision}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - cloudvision-db-data:/var/lib/postgresql/data
+      - ./docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/10-init-test-db.sql:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-cloudvision} -d ${POSTGRES_DB:-cloudvision}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  cloudvision-db-data:
+    name: cloudvision-db-data
