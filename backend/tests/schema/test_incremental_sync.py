@@ -49,7 +49,15 @@ def sys_id(seed: str) -> str:
     return seed * (32 // len(seed)) + seed[: 32 % len(seed)]
 
 
-def change_record(seed: str, *, updated: str, number: str, state: str = "-1") -> dict[str, Any]:
+def change_record(
+    seed: str,
+    *,
+    updated: str,
+    number: str,
+    state: str = "-1",
+    calendar_duration: str = "",
+    start_date: str = "2026-01-05 09:00:00",
+) -> dict[str, Any]:
     """A raw ServiceNow payload in the exact shape the instance returns."""
     return {
         "sys_id": sys_id(seed),
@@ -62,9 +70,9 @@ def change_record(seed: str, *, updated: str, number: str, state: str = "-1") ->
         "description": "",
         "assignment_group": {"link": "https://x.invalid/g/1", "value": sys_id("b")},
         "assigned_to": "",
-        "start_date": "2026-01-05 09:00:00",
+        "start_date": start_date,
         "end_date": "2026-01-05 17:00:00",
-        "calendar_duration": "",
+        "calendar_duration": calendar_duration,
         "work_start": "",
         "work_end": "",
         "implementation_plan": "fake plan",
@@ -981,3 +989,229 @@ class TestAdvisoryLock:
         assert result.dry_run is True
         assert count(db, CHANGE_TABLE) == 0
         assert count(db, "sync_runs") == 0
+
+
+class TestTemporalConversionReuse:
+    """The sync must reuse the Phase 04 converters, not reimplement them.
+
+    A second parser is the classic way these two paths drift: the import
+    would store a real INTERVAL while the sync quietly stored text, and the
+    difference would only surface later, in Phase 06 arithmetic.
+    """
+
+    def test_the_sync_calls_the_phase_04_converter(self) -> None:
+        from app.services.servicenow import conversion
+        from app.services.sync import servicenow_sync as service_module
+
+        assert service_module.convert_record is conversion.convert_record
+
+    def test_the_sync_module_contains_no_parsing_of_its_own(self) -> None:
+        import inspect
+
+        from app.services.sync import servicenow_sync as service_module
+
+        source = inspect.getsource(service_module)
+        for primitive in ("strptime", "fromisoformat", "SERVICENOW_DATETIME_FORMAT"):
+            assert primitive not in source, f"{primitive} suggests a duplicate parser"
+
+    def test_a_glide_duration_is_stored_as_a_real_interval(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """1970-01-08 06:55:44 is an offset from the epoch, not a timestamp.
+
+        Read literally it is a date in 1970; read correctly it is 7 days,
+        6 hours, 55 minutes and 44 seconds.
+        """
+        seed_watermark(session_factory, CHANGE_TABLE)
+        make_service(
+            PagedInstance(
+                {
+                    CHANGE_TABLE: [
+                        [
+                            change_record(
+                                "1",
+                                updated="2026-08-19 12:01:00",
+                                number="CHG1",
+                                calendar_duration="1970-01-08 06:55:44",
+                            )
+                        ]
+                    ]
+                }
+            ),
+            session_factory,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        stored = db.execute(
+            text("SELECT calendar_duration FROM change_request WHERE sys_id = :sys_id"),
+            {"sys_id": sys_id("1")},
+        ).scalar_one()
+        assert stored == timedelta(days=7, hours=6, minutes=55, seconds=44)
+        assert stored.total_seconds() == 629744
+
+    def test_the_column_really_is_an_interval(self, db: Session) -> None:
+        # The value assertion above would also pass against a text column
+        # holding something Python happened to coerce; this pins the type.
+        data_type = db.execute(
+            text(
+                "SELECT data_type FROM information_schema.columns "
+                "WHERE table_name = 'change_request' AND column_name = 'calendar_duration'"
+            )
+        ).scalar_one()
+        assert data_type == "interval"
+
+    def test_a_glide_date_time_is_stored_as_utc_without_a_local_shift(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """Raw ServiceNow timestamps are UTC - verified against the instance.
+
+        APP_TIMEZONE is Asia/Jerusalem, so a local-time shift would move this
+        by two or three hours and still look like a plausible timestamp.
+        """
+        seed_watermark(session_factory, CHANGE_TABLE)
+        make_service(
+            PagedInstance(
+                {
+                    CHANGE_TABLE: [
+                        [
+                            change_record(
+                                "1",
+                                updated="2026-08-19 12:01:00",
+                                number="CHG1",
+                                start_date="2026-06-13 02:38:20",
+                            )
+                        ]
+                    ]
+                }
+            ),
+            session_factory,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        row = db.execute(
+            text(
+                "SELECT start_date, "
+                "to_char(start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS utc_text "
+                "FROM change_request WHERE sys_id = :sys_id"
+            ),
+            {"sys_id": sys_id("1")},
+        ).one()
+
+        assert row.start_date == datetime(2026, 6, 13, 2, 38, 20, tzinfo=UTC)
+        # The wall clock stored in UTC is the raw value, unshifted.
+        assert row.utc_text == "2026-06-13 02:38:20"
+
+    def test_sys_updated_on_is_also_utc_aware(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        # The watermark comparison depends on this one being right.
+        seed_watermark(session_factory, CHANGE_TABLE)
+        make_service(
+            PagedInstance(
+                {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:01:00", number="CHG1")]]}
+            ),
+            session_factory,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        stored = db.execute(
+            text("SELECT sys_updated_on FROM change_request WHERE sys_id = :sys_id"),
+            {"sys_id": sys_id("1")},
+        ).scalar_one()
+        assert stored == datetime(2026, 8, 19, 12, 1, 0, tzinfo=UTC)
+        assert stored.utcoffset() == timedelta(0)
+
+
+class TestAcceptedStateTransition:
+    """The acceptance scenario: Implement (-1) to Closed (3), then a replay."""
+
+    IMPLEMENT = "-1"
+    CLOSED = "3"
+    FIRST_SEEN = "2026-08-19 12:01:00"
+    CLOSED_AT = "2026-08-19 12:20:00"
+
+    def _cycle(
+        self,
+        session_factory: sessionmaker[Session],
+        sync_schema: Any,
+        *,
+        updated: str,
+        state: str,
+    ) -> Any:
+        return make_service(
+            PagedInstance(
+                {CHANGE_TABLE: [[change_record("1", updated=updated, number="CHG1", state=state)]]}
+            ),
+            session_factory,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+    def test_the_transition_is_recorded_exactly_once(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        seed_watermark(session_factory, CHANGE_TABLE)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
+        assert stored_state(db, "1") == -1
+        assert count(db, "change_state_history") == 0  # first sighting invents nothing
+
+        result = self._cycle(
+            session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED
+        )
+
+        assert result.tables[0].counts.updated == 1
+        assert result.tables[0].transitions_recorded == 1
+        rows = db.execute(
+            text(
+                "SELECT previous_state, new_state, source_sys_updated_on FROM change_state_history"
+            )
+        ).all()
+        assert len(rows) == 1
+        assert rows[0].previous_state == -1
+        assert rows[0].new_state == 3
+        assert rows[0].source_sys_updated_on == datetime(2026, 8, 19, 12, 20, 0, tzinfo=UTC)
+        assert stored_state(db, "1") == 3
+
+    def test_the_overlap_replay_creates_no_second_row(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """The same source record comes back every cycle inside the overlap."""
+        seed_watermark(session_factory, CHANGE_TABLE)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
+        self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
+
+        replay = self._cycle(
+            session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED
+        )
+
+        assert replay.tables[0].counts.unchanged == 1
+        assert replay.tables[0].counts.updated == 0
+        assert replay.tables[0].transitions_recorded == 0
+        assert count(db, "change_state_history") == 1
+
+    def test_many_replays_still_leave_one_row(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        seed_watermark(session_factory, CHANGE_TABLE)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
+        for _ in range(4):
+            self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
+
+        assert count(db, "change_state_history") == 1
+
+    def test_no_phase_06_field_is_populated_by_the_transition(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """Phase 05 records that it happened; Phase 06 decides what it means."""
+        seed_watermark(session_factory, CHANGE_TABLE)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
+        self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
+
+        row = db.execute(
+            text(
+                "SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
+                "duration_delay_db, unused_percent_actual_db, exceeded_percent_actual_db, "
+                "change_type_db FROM change_request WHERE sys_id = :sys_id"
+            ),
+            {"sys_id": sys_id("1")},
+        ).one()
+        assert all(value is None for value in row)
