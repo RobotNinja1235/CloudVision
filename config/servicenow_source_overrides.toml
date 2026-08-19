@@ -1,0 +1,29 @@
+# CloudVision - approved ServiceNow source mapping overrides.
+#
+# Schema mapping ONLY. Never put a URL, username, password or token in this
+# file; the loader rejects it if a credential-like key appears.
+#
+# Discovery writes docs/servicenow/discovery.json automatically. This file is
+# the place to record a human decision that discovery could not make on its
+# own - for example when two tables are equally plausible, or when the
+# instance exposes a field under a name CloudVision did not probe.
+#
+# Overrides win over discovery. Everything is optional; delete what you do not
+# need. Keys are the CloudVision logical dataset identifiers:
+#
+#     problems | changes | incidents | request_items
+#
+# Example (commented out - do not enable without verifying on the instance):
+#
+# [changes]
+# table = "change_request"
+# state_field = "state"
+#
+# [changes.fields]
+# planned_start = "start_date"
+# planned_end = "end_date"
+#
+# [changes.state_values]
+# "-1" = "Implement"
+# "3" = "Closed"
+# "4" = "Cancelled"

@@ -1,0 +1,203 @@
+"""Resolved source mapping consumed by later phases.
+
+Phase 03 must never parse the Markdown report. It reads ``discovery.json``,
+optionally layered with a hand-approved override file, and gets back a
+:class:`ResolvedServiceNowSchema` whose required mappings are guaranteed
+present.
+
+The override file exists for the case discovery cannot settle on its own: two
+plausible tables, or a field the instance exposes under a name CloudVision did
+not think to probe. It carries schema mapping only, never credentials.
+
+TOML is used rather than YAML because ``tomllib`` is in the standard library:
+the closed-network deployment gains no new dependency.
+"""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from app.services.servicenow.exceptions import ServiceNowConfigurationError
+from app.services.servicenow.models import (
+    DISCOVERY_SCHEMA_VERSION,
+    LogicalDataset,
+    ServiceNowDiscoveryResult,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_DISCOVERY_PATH = REPO_ROOT / "docs" / "servicenow" / "discovery.json"
+DEFAULT_OVERRIDES_PATH = REPO_ROOT / "config" / "servicenow_source_overrides.toml"
+
+
+@dataclass(frozen=True)
+class ResolvedTable:
+    """One logical dataset bound to a concrete ServiceNow table and columns."""
+
+    logical_dataset: LogicalDataset
+    internal_name: str
+    #: logical field name -> ServiceNow internal column name
+    fields: dict[str, str]
+    state_field: str | None = None
+    #: raw state value -> display label, as observed on the instance
+    state_values: dict[str, str] = field(default_factory=dict)
+
+    def column(self, logical_name: str) -> str:
+        """Return the internal column for a logical field, or raise."""
+        try:
+            return self.fields[logical_name]
+        except KeyError as exc:
+            raise ServiceNowConfigurationError(
+                f"Logical field {logical_name!r} is not mapped for {self.logical_dataset.value}."
+            ) from exc
+
+
+@dataclass(frozen=True)
+class ResolvedServiceNowSchema:
+    """The validated mapping later phases build the mirror schema from."""
+
+    source_mapping_version: int
+    instance_host: str
+    tables: dict[LogicalDataset, ResolvedTable]
+
+    def table(self, dataset: LogicalDataset) -> ResolvedTable:
+        try:
+            return self.tables[dataset]
+        except KeyError as exc:
+            raise ServiceNowConfigurationError(
+                f"Logical dataset {dataset.value!r} has no resolved mapping."
+            ) from exc
+
+
+def load_discovery_result(path: Path | None = None) -> ServiceNowDiscoveryResult:
+    """Read and validate a discovery artifact."""
+    target = path or DEFAULT_DISCOVERY_PATH
+    if not target.exists():
+        raise ServiceNowConfigurationError(
+            f"No discovery artifact at {target}. Run: python -m app.jobs.servicenow_discover"
+        )
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    version = payload.get("discovery_schema_version")
+    if version != DISCOVERY_SCHEMA_VERSION:
+        raise ServiceNowConfigurationError(
+            f"Discovery artifact uses schema version {version!r}, "
+            f"this build understands {DISCOVERY_SCHEMA_VERSION}. Re-run discovery."
+        )
+    return ServiceNowDiscoveryResult.model_validate(payload)
+
+
+def load_overrides(path: Path | None = None) -> dict[str, Any]:
+    """Read the optional approved override file."""
+    target = path or DEFAULT_OVERRIDES_PATH
+    if not target.exists():
+        return {}
+    with target.open("rb") as handle:
+        data = tomllib.load(handle)
+    # A mapping file must never carry credentials; fail loudly if one appears.
+    for forbidden in ("password", "token", "username", "secret"):
+        if forbidden in json.dumps(data).lower():
+            raise ServiceNowConfigurationError(
+                f"{target.name} appears to contain a credential-like key "
+                f"({forbidden!r}). This file holds schema mapping only."
+            )
+    return data
+
+
+def resolve_schema(
+    discovery: ServiceNowDiscoveryResult,
+    overrides: dict[str, Any] | None = None,
+    *,
+    required_datasets: set[LogicalDataset] | None = None,
+) -> ResolvedServiceNowSchema:
+    """Combine discovery output with approved overrides into a final mapping.
+
+    Raises when a required dataset or a required field is still unresolved:
+    later phases must never mirror a guessed column name.
+    """
+    overrides = overrides or {}
+    wanted = required_datasets if required_datasets is not None else set(discovery.tables)
+    resolved: dict[LogicalDataset, ResolvedTable] = {}
+    problems: list[str] = []
+
+    for dataset in sorted(wanted, key=lambda d: d.value):
+        table = discovery.tables.get(dataset)
+        override = overrides.get(dataset.value, {})
+
+        internal_name = override.get("table") or (table.internal_name if table else None)
+        if not internal_name:
+            problems.append(f"{dataset.value}: no internal table resolved")
+            continue
+
+        field_map: dict[str, str] = {}
+        unresolved_required: list[str] = []
+        if table is not None:
+            for logical_name, discovered in table.fields.items():
+                if discovered.internal_name:
+                    field_map[logical_name] = discovered.internal_name
+                elif discovered.required:
+                    unresolved_required.append(logical_name)
+
+        # Overrides win: a human reviewed the instance and decided.
+        field_map.update({str(k): str(v) for k, v in (override.get("fields") or {}).items()})
+        still_missing = [name for name in unresolved_required if name not in field_map]
+        if still_missing:
+            problems.append(
+                f"{dataset.value}: required field(s) unresolved: {', '.join(sorted(still_missing))}"
+            )
+            continue
+
+        state_values = {
+            choice.raw_value: choice.display_value or ""
+            for choice in (table.state_choices if table else [])
+        }
+        state_values.update(
+            {str(k): str(v) for k, v in (override.get("state_values") or {}).items()}
+        )
+
+        resolved[dataset] = ResolvedTable(
+            logical_dataset=dataset,
+            internal_name=str(internal_name),
+            fields=field_map,
+            state_field=override.get("state_field") or (table.state_field if table else None),
+            state_values=state_values,
+        )
+
+    if problems:
+        raise ServiceNowConfigurationError(
+            "ServiceNow source mapping is not ready:\n  - " + "\n  - ".join(problems)
+        )
+
+    return ResolvedServiceNowSchema(
+        source_mapping_version=discovery.source_mapping_version,
+        instance_host=discovery.instance_host,
+        tables=resolved,
+    )
+
+
+def load_resolved_schema(
+    discovery_path: Path | None = None,
+    overrides_path: Path | None = None,
+    *,
+    required_datasets: set[LogicalDataset] | None = None,
+) -> ResolvedServiceNowSchema:
+    """Load discovery plus overrides and return the validated mapping."""
+    return resolve_schema(
+        load_discovery_result(discovery_path),
+        load_overrides(overrides_path),
+        required_datasets=required_datasets,
+    )
+
+
+__all__ = [
+    "DEFAULT_DISCOVERY_PATH",
+    "DEFAULT_OVERRIDES_PATH",
+    "ResolvedServiceNowSchema",
+    "ResolvedTable",
+    "load_discovery_result",
+    "load_overrides",
+    "load_resolved_schema",
+    "resolve_schema",
+]

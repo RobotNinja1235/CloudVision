@@ -74,10 +74,23 @@ class Settings(BaseSettings):
     # --- Frontend / CORS ---------------------------------------------------
     frontend_origin: str = "http://localhost:5173"
 
-    # --- Future read-only source systems (inactive in Phase 01) ------------
+    # --- ServiceNow (read-only source; discovery lands in Phase 02) --------
     servicenow_url: str | None = None
     servicenow_username: SecretStr | None = None
     servicenow_password: SecretStr | None = None
+    # HTTPX still needs a write timeout to transmit GET request bytes.
+    servicenow_connect_timeout_seconds: float = 10.0
+    servicenow_read_timeout_seconds: float = 30.0
+    # Total additional attempts after the first for retryable GET failures.
+    servicenow_max_retries: int = 2
+    servicenow_retry_backoff_seconds: float = 0.5
+    # Page size used by the pagination helper. Later import phases tune this;
+    # discovery itself never fetches a full page.
+    servicenow_page_size: int = 100
+    # Records pulled per table during discovery. Keep tiny: discovery inspects
+    # structure, it does not ingest data.
+    servicenow_discovery_limit: int = 1
+    servicenow_verify_tls: bool = True
 
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
@@ -108,6 +121,17 @@ class Settings(BaseSettings):
         origins = [origin.strip() for origin in self.frontend_origin.split(",")]
         return [origin for origin in origins if origin and origin != "*"]
 
+    @property
+    def servicenow_is_configured(self) -> bool:
+        """True when every value required to reach ServiceNow is present."""
+        return bool(
+            self.servicenow_url
+            and self.servicenow_username
+            and self.servicenow_username.get_secret_value()
+            and self.servicenow_password
+            and self.servicenow_password.get_secret_value()
+        )
+
     def safe_summary(self) -> dict[str, str | int | bool]:
         """Non-secret configuration snapshot that is safe to log.
 
@@ -123,6 +147,7 @@ class Settings(BaseSettings):
             "service_name": self.service_name,
             "database_configured": bool(self.database_url.get_secret_value()),
             "allowed_origin_count": len(self.allowed_origins),
+            "servicenow_configured": self.servicenow_is_configured,
         }
 
 

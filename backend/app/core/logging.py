@@ -155,6 +155,12 @@ def configure_logging(settings: Settings) -> None:
         logging.INFO if settings.database_echo else logging.WARNING
     )
 
+    # HTTPX logs every request URL at INFO, query string included. ServiceNow
+    # `sysparm_query` values can carry customer identifiers, so this logger is
+    # silenced; adapters emit their own record with a sanitised path instead.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 
 def get_logger(name: str) -> logging.Logger:
     """Return a module logger."""

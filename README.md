@@ -15,8 +15,15 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phase 01 implements project infrastructure only.**
-**Source-system ingestion and product dashboards are not implemented yet.**
+**Phases 01-02 are complete. Product dashboards are not implemented yet, and
+no ServiceNow data has been imported.**
+
+Implemented in Phase 02:
+
+- Strictly read-only ServiceNow Table API adapter
+- Manual schema discovery command and its report artifacts
+- Validated source mapping consumed by later phases
+- Tests proving CloudVision cannot write to ServiceNow
 
 Implemented in Phase 01:
 
@@ -29,7 +36,7 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): ServiceNow discovery and adapters, the
+Not implemented yet (later phases): the ServiceNow mirror schema, the one-year
 historical import, incremental synchronisation, derived change metrics, AI
 classification, WhatsApp ingestion and correlation, embeddings and RAG, the
 Hebrew assistant, dashboards, the activity coordination calendar, Grafana/DCI,
@@ -219,6 +226,84 @@ database status reported by `GET /api/health`.
 
 ---
 
+## ServiceNow schema discovery
+
+CloudVision mirrors ServiceNow tables using their real internal names. Those
+names are discovered from the configured instance, never guessed - the planning
+material refers to the same datasets inconsistently
+(`request_change` vs `change_request`, `item_req_sc`, `on_updated_sys` vs
+`sys_updated_on`).
+
+### Read-only policy
+
+CloudVision **never** creates, updates or deletes a ServiceNow record. Two
+independent layers enforce it:
+
+1. The adapter exposes only read operations. There is no generic
+   `request(method, ...)` helper and no create/update/delete method.
+2. A transport wrapper refuses any HTTP method other than `GET` **before** the
+   request reaches the network, so even code that bypasses the adapter and
+   uses the underlying HTTP client cannot write.
+
+### Required environment variables
+
+Set these in the repository-root `.env` (never in `frontend/.env`):
+
+```dotenv
+SERVICENOW_URL=https://your-instance.example.com
+SERVICENOW_USERNAME=
+SERVICENOW_PASSWORD=
+```
+
+`SERVICENOW_URL` must not embed credentials; a URL containing `user:password@`
+is rejected at startup. Tuning variables (`SERVICENOW_MAX_RETRIES`,
+`SERVICENOW_PAGE_SIZE`, and others) are documented in `.env.example`.
+
+### Run discovery
+
+Discovery is manual. It never runs on application startup, during migrations,
+during tests, or on a schedule.
+
+```bash
+cd backend
+python -m app.jobs.servicenow_discover
+```
+
+It performs a handful of tiny metadata and sample reads. **It does not import
+historical data** - that is Phase 04.
+
+Exit codes: `0` completed (warnings possible), `1` connection or
+authentication failure, `2` ServiceNow not configured.
+
+### Output
+
+```text
+docs/servicenow/discovery.json      machine-readable, versioned, consumed by Phase 03
+docs/servicenow/SCHEMA_DISCOVERY.md human review report
+```
+
+Both are written atomically, so a failed run never leaves a partial artifact
+and never overwrites a previous good report. Neither contains credentials.
+
+### How ambiguity is represented
+
+Discovery never guesses. Findings carry an explicit status:
+
+| Level | Table status | Field status | Meaning |
+|---|---|---|---|
+| A | `verified` | `verified` | Confirmed by `sys_dictionary` metadata |
+| B | `needs_review` | `candidate` | Inferred from a sample record; type unconfirmed |
+| C | `unresolved` | `unresolved` | Neither method could confirm it |
+
+A table that merely returns HTTP 200 is not accepted: it must also expose the
+fields the dataset should have, otherwise it is listed under rejected
+candidates with the reason.
+
+To record a human decision discovery could not make, edit
+`config/servicenow_source_overrides.toml`. That file holds schema mapping only
+- the loader refuses it if a credential-like key appears - and its values win
+over discovery output.
+
 ## Run tests
 
 Backend unit tests need no database:
@@ -346,8 +431,9 @@ Without `make`, on Windows:
 │   │   ├── db/              # declarative base, engine/session, health probe
 │   │   ├── models/          # ORM models (empty until Phase 03)
 │   │   ├── schemas/         # Pydantic request/response models
-│   │   ├── services/        # source adapters and analytics (later phases)
-│   │   ├── jobs/            # manually launched jobs (later phases)
+│   │   ├── services/
+│   │   │   └── servicenow/  # read-only adapter, discovery, source mapping
+│   │   ├── jobs/            # manually launched commands (servicenow_discover)
 │   │   └── main.py
 │   ├── alembic/             # migration environment and versions
 │   ├── tests/               # api / core / db test suites
@@ -365,8 +451,10 @@ Without `make`, on Windows:
 │   ├── tests/
 │   ├── .env.example         # VITE_* only - no backend secrets
 │   └── package-lock.json
+├── config/                  # approved source mapping overrides (no secrets)
 ├── docker/postgres/         # container initialisation SQL
 ├── docs/                    # project specification, phase plan, phase contracts
+│   └── servicenow/          # generated discovery artifacts
 ├── export-input/            # WhatsApp exports (git-ignored, later phases)
 ├── scripts/                 # developer helper scripts
 ├── docker-compose.yml
@@ -398,10 +486,11 @@ Without `make`, on Windows:
 
 ## ServiceNow read-only policy
 
-CloudVision **never** creates, updates or deletes records in ServiceNow. Every
-ServiceNow integration - added from Phase 02 onwards - is read-only, and write
-methods must be absent or explicitly blocked. Phase 01 contains no ServiceNow
-code at all.
+CloudVision **never** creates, updates or deletes records in ServiceNow. The
+adapter exposes read operations only, and a transport guard refuses every
+non-GET method before any network I/O. See
+[ServiceNow schema discovery](#servicenow-schema-discovery) for details, and
+`backend/tests/servicenow/test_read_only.py` for the tests that enforce it.
 
 ## Closed-network goal
 
