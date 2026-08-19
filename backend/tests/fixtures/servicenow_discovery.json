@@ -1,0 +1,1977 @@
+{
+  "discovery_schema_version": 1,
+  "source_mapping_version": 1,
+  "generated_at": "2026-08-19T12:00:00+00:00",
+  "instance_host": "cloudvision-demo.invalid",
+  "connection_ok": true,
+  "tables": {
+    "problems": {
+      "logical_dataset": "problems",
+      "internal_name": "problem",
+      "status": "verified",
+      "candidates": [
+        "problem"
+      ],
+      "rejected_candidates": {},
+      "fields": {
+        "sys_id": {
+          "logical_name": "sys_id",
+          "internal_name": "sys_id",
+          "label": "Sys ID",
+          "internal_type": "GUID",
+          "internal_type_label": "Sys ID (GUID)",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 32,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_id"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Stable source identity"
+          ],
+          "raw_shape": "sys_id"
+        },
+        "sys_updated_on": {
+          "logical_name": "sys_updated_on",
+          "internal_name": "sys_updated_on",
+          "label": "Updated",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_updated_on",
+            "on_updated_sys"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source update timestamp; drives the sync watermark"
+          ],
+          "raw_shape": "display_string"
+        },
+        "sys_created_on": {
+          "logical_name": "sys_created_on",
+          "internal_name": "sys_created_on",
+          "label": "Created",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "sys_created_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source creation timestamp"
+          ],
+          "raw_shape": "display_string"
+        },
+        "number": {
+          "logical_name": "number",
+          "internal_name": "number",
+          "label": "Number",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "number"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Human-facing record number"
+          ],
+          "raw_shape": "display_string"
+        },
+        "state": {
+          "logical_name": "state",
+          "internal_name": "state",
+          "label": "State",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "state"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Lifecycle state"
+          ],
+          "raw_shape": "display_string"
+        },
+        "active": {
+          "logical_name": "active",
+          "internal_name": "active",
+          "label": "Active",
+          "internal_type": "boolean",
+          "internal_type_label": "True/False",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "active"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Whether the record is open"
+          ],
+          "raw_shape": "display_string"
+        },
+        "short_description": {
+          "logical_name": "short_description",
+          "internal_name": "short_description",
+          "label": "Short description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 160,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "short_description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Title"
+          ],
+          "raw_shape": "display_string"
+        },
+        "description": {
+          "logical_name": "description",
+          "internal_name": "description",
+          "label": "Description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Full description"
+          ],
+          "raw_shape": "display_string"
+        },
+        "assignment_group": {
+          "logical_name": "assignment_group",
+          "internal_name": "assignment_group",
+          "label": "Assignment group",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user_group",
+          "reference_label": "Group",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assignment_group",
+            "u_team",
+            "support_group"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible team"
+          ],
+          "raw_shape": null
+        },
+        "assigned_to": {
+          "logical_name": "assigned_to",
+          "internal_name": "assigned_to",
+          "label": "Assigned to",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assigned_to"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible person"
+          ],
+          "raw_shape": "link_object"
+        },
+        "opened_at": {
+          "logical_name": "opened_at",
+          "internal_name": "opened_at",
+          "label": "Opened",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "opened_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Report time"
+          ],
+          "raw_shape": "display_string"
+        },
+        "resolved_at": {
+          "logical_name": "resolved_at",
+          "internal_name": "resolved_at",
+          "label": "Resolved",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "resolved_at",
+            "closed_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Resolution time"
+          ],
+          "raw_shape": null
+        },
+        "cause_notes": {
+          "logical_name": "cause_notes",
+          "internal_name": "cause_notes",
+          "label": "Cause notes",
+          "internal_type": "html",
+          "internal_type_label": "HTML",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 65536,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "cause_notes",
+            "fix_notes"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Root cause narrative"
+          ],
+          "raw_shape": "display_string"
+        },
+        "service": {
+          "logical_name": "service",
+          "internal_name": "business_service",
+          "label": "Service",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "cmdb_ci_service",
+          "reference_label": "Service",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "business_service",
+            "service_offering",
+            "cmdb_ci"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Affected service"
+          ],
+          "raw_shape": null
+        }
+      },
+      "state_field": "state",
+      "state_choices": [
+        {
+          "raw_value": "101",
+          "display_value": "New",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "102",
+          "display_value": "Assess",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "103",
+          "display_value": "Root Cause Analysis",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "104",
+          "display_value": "Fix in Progress",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "106",
+          "display_value": "Resolved",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "107",
+          "display_value": "Closed",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        }
+      ],
+      "evidence": [
+        "table_api_accessible",
+        "dictionary_metadata_read",
+        "sample_record_retrieved"
+      ],
+      "notes": []
+    },
+    "changes": {
+      "logical_dataset": "changes",
+      "internal_name": "change_request",
+      "status": "verified",
+      "candidates": [
+        "change_request",
+        "request_change",
+        "u_change_request"
+      ],
+      "rejected_candidates": {},
+      "fields": {
+        "sys_id": {
+          "logical_name": "sys_id",
+          "internal_name": "sys_id",
+          "label": "Sys ID",
+          "internal_type": "GUID",
+          "internal_type_label": "Sys ID (GUID)",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 32,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_id"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Stable source identity"
+          ],
+          "raw_shape": "sys_id"
+        },
+        "sys_updated_on": {
+          "logical_name": "sys_updated_on",
+          "internal_name": "sys_updated_on",
+          "label": "Updated",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_updated_on",
+            "on_updated_sys"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source update timestamp; drives the sync watermark"
+          ],
+          "raw_shape": "display_string"
+        },
+        "sys_created_on": {
+          "logical_name": "sys_created_on",
+          "internal_name": "sys_created_on",
+          "label": "Created",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "sys_created_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source creation timestamp"
+          ],
+          "raw_shape": "display_string"
+        },
+        "number": {
+          "logical_name": "number",
+          "internal_name": "number",
+          "label": "Number",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "number"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Human-facing record number"
+          ],
+          "raw_shape": "display_string"
+        },
+        "state": {
+          "logical_name": "state",
+          "internal_name": "state",
+          "label": "State",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "state"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Lifecycle state"
+          ],
+          "raw_shape": "display_string"
+        },
+        "active": {
+          "logical_name": "active",
+          "internal_name": "active",
+          "label": "Active",
+          "internal_type": "boolean",
+          "internal_type_label": "True/False",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "active"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Whether the record is open"
+          ],
+          "raw_shape": "display_string"
+        },
+        "short_description": {
+          "logical_name": "short_description",
+          "internal_name": "short_description",
+          "label": "Short description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 160,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "short_description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Title"
+          ],
+          "raw_shape": "display_string"
+        },
+        "description": {
+          "logical_name": "description",
+          "internal_name": "description",
+          "label": "Description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Full description"
+          ],
+          "raw_shape": "display_string"
+        },
+        "assignment_group": {
+          "logical_name": "assignment_group",
+          "internal_name": "assignment_group",
+          "label": "Assignment group",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user_group",
+          "reference_label": "Group",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assignment_group",
+            "u_team",
+            "support_group"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible team"
+          ],
+          "raw_shape": "link_object"
+        },
+        "assigned_to": {
+          "logical_name": "assigned_to",
+          "internal_name": "assigned_to",
+          "label": "Assigned to",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assigned_to"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible person"
+          ],
+          "raw_shape": null
+        },
+        "planned_start": {
+          "logical_name": "planned_start",
+          "internal_name": "start_date",
+          "label": "Planned start date",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "start_date",
+            "planned_start_date",
+            "work_start",
+            "date_start",
+            "u_planned_start"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Planned start; drives the weekly calendar and delay metrics"
+          ],
+          "raw_shape": null
+        },
+        "planned_end": {
+          "logical_name": "planned_end",
+          "internal_name": "end_date",
+          "label": "Planned end date",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "end_date",
+            "planned_end_date",
+            "work_end",
+            "date_end",
+            "u_planned_end"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Planned end; drives the weekly calendar and delay metrics"
+          ],
+          "raw_shape": null
+        },
+        "planned_duration": {
+          "logical_name": "planned_duration",
+          "internal_name": null,
+          "label": null,
+          "internal_type": null,
+          "internal_type_label": null,
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "unresolved",
+          "candidates": [
+            "duration",
+            "work_duration",
+            "u_duration"
+          ],
+          "evidence": [],
+          "notes": [
+            "A distinct planned-duration column, if the instance defines one. Otherwise the planned window is planned_end - planned_start."
+          ],
+          "raw_shape": null
+        },
+        "source_duration": {
+          "logical_name": "source_duration",
+          "internal_name": "calendar_duration",
+          "label": "Duration",
+          "internal_type": "glide_duration",
+          "internal_type_label": "Duration",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "calendar_duration",
+            "business_duration"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Duration computed by ServiceNow itself. Recorded for provenance; it is NOT a planned value and must not be used as one."
+          ],
+          "raw_shape": null
+        },
+        "work_start": {
+          "logical_name": "work_start",
+          "internal_name": "work_start",
+          "label": "Actual start",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "work_start"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "ServiceNow actual start. CloudVision still derives its own date_start_actual_db from state transitions."
+          ],
+          "raw_shape": "display_string"
+        },
+        "work_end": {
+          "logical_name": "work_end",
+          "internal_name": "work_end",
+          "label": "Actual end",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "work_end"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "ServiceNow actual end. See work_start."
+          ],
+          "raw_shape": "display_string"
+        },
+        "implementation_plan": {
+          "logical_name": "implementation_plan",
+          "internal_name": "implementation_plan",
+          "label": "Implementation plan",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "implementation_plan",
+            "u_implementation",
+            "work_notes"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Implementation steps; a priority input for AI classification"
+          ],
+          "raw_shape": "display_string"
+        },
+        "close_notes": {
+          "logical_name": "close_notes",
+          "internal_name": "close_notes",
+          "label": "Close notes",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "close_notes"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Closure summary"
+          ],
+          "raw_shape": "display_string"
+        },
+        "service": {
+          "logical_name": "service",
+          "internal_name": "business_service",
+          "label": "Service",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "cmdb_ci_service",
+          "reference_label": "Service",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "business_service",
+            "service_offering",
+            "cmdb_ci",
+            "u_service"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Affected service"
+          ],
+          "raw_shape": null
+        },
+        "company": {
+          "logical_name": "company",
+          "internal_name": "company",
+          "label": "Company",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "core_company",
+          "reference_label": "Company",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "company"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Customer, when modelled"
+          ],
+          "raw_shape": null
+        },
+        "change_type": {
+          "logical_name": "change_type",
+          "internal_name": "type",
+          "label": "Type",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "type",
+            "category"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Native ServiceNow change type"
+          ],
+          "raw_shape": "display_string"
+        }
+      },
+      "state_field": "state",
+      "state_choices": [
+        {
+          "raw_value": "-1",
+          "display_value": "Implement",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "-2",
+          "display_value": "Scheduled",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "-3",
+          "display_value": "Authorize",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "-4",
+          "display_value": "Assess",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "-5",
+          "display_value": "New",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "0",
+          "display_value": "Review",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "3",
+          "display_value": "Closed",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "4",
+          "display_value": "Canceled",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        }
+      ],
+      "evidence": [
+        "table_api_accessible",
+        "dictionary_metadata_read",
+        "sample_record_retrieved"
+      ],
+      "notes": [
+        "The planning document uses both request_change and change_request; only the instance decides which is real."
+      ]
+    },
+    "incidents": {
+      "logical_dataset": "incidents",
+      "internal_name": "incident",
+      "status": "verified",
+      "candidates": [
+        "incident"
+      ],
+      "rejected_candidates": {},
+      "fields": {
+        "sys_id": {
+          "logical_name": "sys_id",
+          "internal_name": "sys_id",
+          "label": "Sys ID",
+          "internal_type": "GUID",
+          "internal_type_label": "Sys ID (GUID)",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 32,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_id"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Stable source identity"
+          ],
+          "raw_shape": "sys_id"
+        },
+        "sys_updated_on": {
+          "logical_name": "sys_updated_on",
+          "internal_name": "sys_updated_on",
+          "label": "Updated",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_updated_on",
+            "on_updated_sys"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source update timestamp; drives the sync watermark"
+          ],
+          "raw_shape": "display_string"
+        },
+        "sys_created_on": {
+          "logical_name": "sys_created_on",
+          "internal_name": "sys_created_on",
+          "label": "Created",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "sys_created_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source creation timestamp"
+          ],
+          "raw_shape": "display_string"
+        },
+        "number": {
+          "logical_name": "number",
+          "internal_name": "number",
+          "label": "Number",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "number"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Human-facing record number"
+          ],
+          "raw_shape": "display_string"
+        },
+        "state": {
+          "logical_name": "state",
+          "internal_name": "state",
+          "label": "State",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "state"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Lifecycle state"
+          ],
+          "raw_shape": "display_string"
+        },
+        "active": {
+          "logical_name": "active",
+          "internal_name": "active",
+          "label": "Active",
+          "internal_type": "boolean",
+          "internal_type_label": "True/False",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "active"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Whether the record is open"
+          ],
+          "raw_shape": "display_string"
+        },
+        "short_description": {
+          "logical_name": "short_description",
+          "internal_name": "short_description",
+          "label": "Short description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 160,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "short_description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Title"
+          ],
+          "raw_shape": "display_string"
+        },
+        "description": {
+          "logical_name": "description",
+          "internal_name": "description",
+          "label": "Description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Full description"
+          ],
+          "raw_shape": "display_string"
+        },
+        "assignment_group": {
+          "logical_name": "assignment_group",
+          "internal_name": "assignment_group",
+          "label": "Assignment group",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user_group",
+          "reference_label": "Group",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assignment_group",
+            "u_team",
+            "support_group"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible team"
+          ],
+          "raw_shape": "link_object"
+        },
+        "assigned_to": {
+          "logical_name": "assigned_to",
+          "internal_name": "assigned_to",
+          "label": "Assigned to",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assigned_to"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible person"
+          ],
+          "raw_shape": "link_object"
+        },
+        "priority": {
+          "logical_name": "priority",
+          "internal_name": "priority",
+          "label": "Priority",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "priority"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Original priority"
+          ],
+          "raw_shape": "display_string"
+        },
+        "urgency": {
+          "logical_name": "urgency",
+          "internal_name": "urgency",
+          "label": "Urgency",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "urgency"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Original urgency"
+          ],
+          "raw_shape": "display_string"
+        },
+        "impact": {
+          "logical_name": "impact",
+          "internal_name": "impact",
+          "label": "Impact",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "impact"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Original impact"
+          ],
+          "raw_shape": "display_string"
+        },
+        "opened_at": {
+          "logical_name": "opened_at",
+          "internal_name": "opened_at",
+          "label": "Opened",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "opened_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Ticket open time"
+          ],
+          "raw_shape": "display_string"
+        },
+        "resolved_at": {
+          "logical_name": "resolved_at",
+          "internal_name": "resolved_at",
+          "label": "Resolved",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "resolved_at",
+            "closed_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Resolution time"
+          ],
+          "raw_shape": "display_string"
+        },
+        "caller": {
+          "logical_name": "caller",
+          "internal_name": "caller_id",
+          "label": "Caller",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "caller_id",
+            "opened_by"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Reporting person"
+          ],
+          "raw_shape": "link_object"
+        },
+        "company": {
+          "logical_name": "company",
+          "internal_name": "company",
+          "label": "Company",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "core_company",
+          "reference_label": "Company",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "company",
+            "account"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Customer"
+          ],
+          "raw_shape": "link_object"
+        },
+        "service": {
+          "logical_name": "service",
+          "internal_name": "business_service",
+          "label": "Service",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "cmdb_ci_service",
+          "reference_label": "Service",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "business_service",
+            "service_offering",
+            "cmdb_ci"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Affected service"
+          ],
+          "raw_shape": "link_object"
+        },
+        "comments": {
+          "logical_name": "comments",
+          "internal_name": "comments",
+          "label": "Additional comments",
+          "internal_type": "journal_input",
+          "internal_type_label": "Journal Input",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "comments",
+            "comments_and_work_notes"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Customer-visible dialogue; availability only, not ingested in Phase 02"
+          ],
+          "raw_shape": null
+        },
+        "work_notes": {
+          "logical_name": "work_notes",
+          "internal_name": "work_notes",
+          "label": "Work notes",
+          "internal_type": "journal_input",
+          "internal_type_label": "Journal Input",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "work_notes"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Internal dialogue; availability only"
+          ],
+          "raw_shape": null
+        }
+      },
+      "state_field": "state",
+      "state_choices": [
+        {
+          "raw_value": "1",
+          "display_value": "New",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "2",
+          "display_value": "In Progress",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "3",
+          "display_value": "On Hold",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "6",
+          "display_value": "Resolved",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "7",
+          "display_value": "Closed",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "8",
+          "display_value": "Canceled",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        }
+      ],
+      "evidence": [
+        "table_api_accessible",
+        "dictionary_metadata_read",
+        "sample_record_retrieved"
+      ],
+      "notes": []
+    },
+    "request_items": {
+      "logical_dataset": "request_items",
+      "internal_name": "sc_req_item",
+      "status": "verified",
+      "candidates": [
+        "sc_req_item",
+        "item_req_sc",
+        "sc_request",
+        "u_sc_req_item"
+      ],
+      "rejected_candidates": {},
+      "fields": {
+        "sys_id": {
+          "logical_name": "sys_id",
+          "internal_name": "sys_id",
+          "label": "Sys ID",
+          "internal_type": "GUID",
+          "internal_type_label": "Sys ID (GUID)",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 32,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_id"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Stable source identity"
+          ],
+          "raw_shape": "sys_id"
+        },
+        "sys_updated_on": {
+          "logical_name": "sys_updated_on",
+          "internal_name": "sys_updated_on",
+          "label": "Updated",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_updated_on",
+            "on_updated_sys"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source update timestamp; drives the sync watermark"
+          ],
+          "raw_shape": "display_string"
+        },
+        "sys_created_on": {
+          "logical_name": "sys_created_on",
+          "internal_name": "sys_created_on",
+          "label": "Created",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "sys_created_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source creation timestamp"
+          ],
+          "raw_shape": "display_string"
+        },
+        "number": {
+          "logical_name": "number",
+          "internal_name": "number",
+          "label": "Number",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "number"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Human-facing record number"
+          ],
+          "raw_shape": "display_string"
+        },
+        "state": {
+          "logical_name": "state",
+          "internal_name": "state",
+          "label": "State",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "state"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Lifecycle state"
+          ],
+          "raw_shape": "display_string"
+        },
+        "active": {
+          "logical_name": "active",
+          "internal_name": "active",
+          "label": "Active",
+          "internal_type": "boolean",
+          "internal_type_label": "True/False",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "active"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Whether the record is open"
+          ],
+          "raw_shape": "display_string"
+        },
+        "short_description": {
+          "logical_name": "short_description",
+          "internal_name": "short_description",
+          "label": "Short description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 160,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "short_description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Title"
+          ],
+          "raw_shape": null
+        },
+        "description": {
+          "logical_name": "description",
+          "internal_name": "description",
+          "label": "Description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 4000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Full description"
+          ],
+          "raw_shape": null
+        },
+        "assignment_group": {
+          "logical_name": "assignment_group",
+          "internal_name": "assignment_group",
+          "label": "Assignment group",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user_group",
+          "reference_label": "Group",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assignment_group",
+            "u_team",
+            "support_group"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible team"
+          ],
+          "raw_shape": null
+        },
+        "assigned_to": {
+          "logical_name": "assigned_to",
+          "internal_name": "assigned_to",
+          "label": "Assigned to",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assigned_to"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Responsible person"
+          ],
+          "raw_shape": null
+        },
+        "priority": {
+          "logical_name": "priority",
+          "internal_name": "priority",
+          "label": "Priority",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "priority"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Original priority"
+          ],
+          "raw_shape": "display_string"
+        },
+        "urgency": {
+          "logical_name": "urgency",
+          "internal_name": "urgency",
+          "label": "Urgency",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "urgency"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Original urgency"
+          ],
+          "raw_shape": "display_string"
+        },
+        "opened_at": {
+          "logical_name": "opened_at",
+          "internal_name": "opened_at",
+          "label": "Opened",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "opened_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Request open time"
+          ],
+          "raw_shape": "display_string"
+        },
+        "requested_for": {
+          "logical_name": "requested_for",
+          "internal_name": "requested_for",
+          "label": "Requested for",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "requested_for",
+            "u_requested_for"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Customer"
+          ],
+          "raw_shape": "link_object"
+        },
+        "opened_by": {
+          "logical_name": "opened_by",
+          "internal_name": "opened_by",
+          "label": "Opened by",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user",
+          "reference_label": "User",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "opened_by"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Requester"
+          ],
+          "raw_shape": "link_object"
+        },
+        "company": {
+          "logical_name": "company",
+          "internal_name": "company",
+          "label": "Company",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "core_company",
+          "reference_label": "Company",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "company"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Customer organisation"
+          ],
+          "raw_shape": null
+        },
+        "catalog_item": {
+          "logical_name": "catalog_item",
+          "internal_name": "cat_item",
+          "label": "Item",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sc_cat_item",
+          "reference_label": "Catalog Item",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "cat_item",
+            "u_cat_item"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Requested catalogue item"
+          ],
+          "raw_shape": "link_object"
+        },
+        "parent_request": {
+          "logical_name": "parent_request",
+          "internal_name": "request",
+          "label": "Request",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sc_request",
+          "reference_label": "Request",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "request"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Parent request, when modelled"
+          ],
+          "raw_shape": "link_object"
+        }
+      },
+      "state_field": "state",
+      "state_choices": [
+        {
+          "raw_value": "-5",
+          "display_value": "Pending",
+          "inactive": null,
+          "language": null,
+          "source": "sample"
+        },
+        {
+          "raw_value": "1",
+          "display_value": "Open",
+          "inactive": null,
+          "language": null,
+          "source": "sample"
+        },
+        {
+          "raw_value": "2",
+          "display_value": "Work in Progress",
+          "inactive": null,
+          "language": null,
+          "source": "sample"
+        }
+      ],
+      "evidence": [
+        "table_api_accessible",
+        "dictionary_metadata_read",
+        "sample_record_retrieved"
+      ],
+      "notes": [
+        "The planning document uses item_req_sc, which is not a standard ServiceNow table name; sc_req_item is probed as the likely intent."
+      ]
+    }
+  },
+  "warnings": []
+}

@@ -1,0 +1,329 @@
+# CloudVision Database Model
+
+The schema that every later phase builds on. It is created by Alembic
+migrations `0002`–`0004` and is deliberately empty of operational data: only
+the seven project-defined change-type lookup rows ship with it.
+
+---
+
+## 1. Design principles
+
+### 1.1 Five layers, one database
+
+| Layer | Question it answers | Tables |
+|---|---|---|
+| **Source facts** | What did the source system say? | `problem`, `change_request`, `incident`, `sc_req_item`, `whatsapp_messages` |
+| **Provenance** | Which run or import produced this? | `sync_runs`, `sync_state`, `source_imports`, `whatsapp_message_occurrences` |
+| **Normalised identity** | Which real thing is this? | `source_records`, `people`, `org_units`, `teams`, `dci_sites`, `dci_links` |
+| **Correlation** | Which records describe the same event? | `message_record_links`, `conversation_groups`, `conversation_group_messages` |
+| **Derived facts** | What did CloudVision calculate? | `*_db` columns on `change_request`, `change_state_history`, `change_classifications` |
+
+They share one PostgreSQL database but never blur: a reader can tell from a
+column name alone which layer a value belongs to.
+
+### 1.2 Source facts keep their source names
+
+A ServiceNow mirror table is named after the **validated internal table
+name**, and each source column after the **validated internal field name** —
+both taken from `docs/servicenow/discovery.json`, never from a label,
+translation, or the planning document.
+
+The planning material used several names that turned out to be wrong. The
+instance decided:
+
+| Planning name | Reality |
+|---|---|
+| `request_change` / `change_request` | **`change_request`** |
+| `item_req_sc` | **`sc_req_item`** |
+| `on_updated_sys` | **`sys_updated_on`** |
+
+No compatibility alias was created for the wrong spellings. A second column
+carrying the same fact under a different name is exactly the confusion the
+project set out to avoid.
+
+### 1.3 Derived facts are visibly derived
+
+CloudVision-calculated columns live on `change_request` because the project
+requires them there, and every one carries the `_db` suffix:
+
+```text
+date_start_actual_db  date_end_actual_db     duration_actual_db
+unused_percent_actual_db  exceeded_percent_actual_db
+duration_delay_db     change_type_db
+```
+
+No ServiceNow field ends in `_db`, so the suffix is an unambiguous marker. A
+test asserts both halves of that claim.
+
+This matters most where source and derived facts look alike:
+
+| Source fact | CloudVision-derived |
+|---|---|
+| `work_start`, `work_end` — ServiceNow's own actual times | `date_start_actual_db`, `date_end_actual_db` — derived from observed state transitions |
+| `calendar_duration` — ServiceNow-computed | `duration_actual_db` — derived |
+| `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
+
+Discovery found **no** dedicated planned-duration column on the instance.
+None was invented. Planned duration is `end_date - start_date`, computed in a
+later phase. `calendar_duration` is mirrored only as a source fact and must
+never be used as a planned value.
+
+### 1.4 Identity is table-scoped
+
+A ServiceNow `sys_id` is unique **within a table**, not across the platform,
+and a record `number` is not globally unique either. So:
+
+- each mirror table has `sys_id` as its primary key;
+- `source_records` is unique on `(source_name, source_table, source_record_id)`;
+- nothing is unique on `number` alone.
+
+The same `sys_id` may legitimately exist in `change_request` and `incident`,
+and both are representable.
+
+### 1.5 Duplicate protection lives in PostgreSQL
+
+Every rule below is a database constraint, not a Python check. Python checks
+are bypassed by a second importer, a manual fix, or two runs racing.
+
+| Guarantee | Constraint |
+|---|---|
+| No duplicate source row | `PRIMARY KEY (sys_id)` per mirror |
+| No duplicate cross-source identity | `UNIQUE(source_name, source_table, source_record_id)` |
+| No duplicate canonical message | `UNIQUE(fingerprint)` |
+| No duplicate provenance row | `UNIQUE(source_import_id, source_message_index)` |
+| No duplicate correlation | `UNIQUE(whatsapp_message_id, source_record_id)` |
+| One watermark per source table | `UNIQUE(source_name, source_table)` |
+| No duplicate state observation | `UNIQUE(change_sys_id, source_sys_updated_on, previous_state, new_state) NULLS NOT DISTINCT` |
+| No duplicate DCI reading | `UNIQUE(dci_link_id, observed_at)` |
+
+`NULLS NOT DISTINCT` (PostgreSQL 15+) is deliberate: the first transition
+CloudVision ever observes has no previous state, and under default NULL
+semantics two such rows would both be accepted.
+
+### 1.6 Raw values, not labels
+
+Reference columns store the referenced `sys_id` in `VARCHAR(32)`, and `state`
+stores the raw integer code. Display labels change; identities and codes do
+not. Labels are resolved for presentation, never persisted as identity.
+
+No foreign keys point at ServiceNow tables CloudVision does not mirror
+(`sys_user`, `sys_user_group`, `cmdb_ci_service`, `core_company`,
+`sc_request`). A speculative FK would break ingestion the first time a record
+referenced an unmirrored row.
+
+---
+
+## 2. Entity relationships
+
+```mermaid
+erDiagram
+    change_request ||--o{ change_state_history : "observed transitions"
+    change_request ||--o{ change_classifications : "AI classifications"
+    change_type_values ||--o{ change_request : "change_type_db"
+    change_type_values ||--o{ change_classifications : "value"
+
+    sync_runs ||--o{ sync_state : "last successful run"
+    sync_runs ||--o{ source_imports : "produced by"
+    sync_runs ||--o{ change_state_history : "observed during"
+
+    source_imports ||--o{ whatsapp_message_occurrences : "contained"
+    whatsapp_messages ||--o{ whatsapp_message_occurrences : "seen in imports"
+    whatsapp_messages ||--o{ conversation_group_messages : "grouped into"
+    conversation_groups ||--o{ conversation_group_messages : "contains"
+
+    whatsapp_messages ||--o{ message_record_links : "correlates to"
+    source_records ||--o{ message_record_links : "correlated from"
+
+    people ||--o{ team_memberships : "member or leader of"
+    teams ||--o{ team_memberships : "has members"
+    org_units ||--o{ teams : "owns"
+    org_units ||--o{ org_units : "parent of"
+    people ||--o{ org_relationships : "manages / owns"
+    org_units ||--o{ org_relationships : "managed by"
+
+    dci_sites ||--o{ dci_links : "site A"
+    dci_sites ||--o{ dci_links : "site B"
+    dci_links ||--o{ dci_observations : "status over time"
+
+    change_request {
+        varchar sys_id PK "ServiceNow identity"
+        timestamptz sys_updated_on "sync watermark, indexed"
+        integer state "raw source code"
+        timestamptz start_date "planned start"
+        timestamptz end_date "planned end"
+        varchar assignment_group "sys_user_group sys_id"
+        timestamptz work_start "SOURCE actual start"
+        timestamptz date_start_actual_db "DERIVED actual start"
+        interval duration_actual_db "DERIVED"
+        varchar change_type_db "DERIVED, FK lookup"
+    }
+    problem {
+        varchar sys_id PK
+        timestamptz sys_updated_on
+        integer state
+    }
+    incident {
+        varchar sys_id PK
+        timestamptz sys_updated_on
+        integer priority
+        text comments "latest journal entry only"
+    }
+    sc_req_item {
+        varchar sys_id PK
+        timestamptz sys_updated_on
+        varchar request "parent sc_request, not mirrored"
+    }
+    source_records {
+        bigint id PK
+        varchar source_name
+        varchar source_table
+        varchar source_record_id "table-scoped identity"
+    }
+    whatsapp_messages {
+        bigint id PK
+        varchar fingerprint UK "logical identity"
+        text message_text
+    }
+    whatsapp_message_occurrences {
+        bigint id PK
+        bigint source_import_id FK
+        integer source_message_index "unique within import"
+    }
+    message_record_links {
+        bigint id PK
+        numeric confidence "0..1"
+        jsonb evidence "all signals for this ONE pair"
+    }
+    people {
+        bigint id PK
+        varchar display_name "indexed, NOT unique"
+        varchar external_key UK "nullable"
+    }
+    dci_links {
+        bigint id PK
+        varchar link_key UK "several links per site pair"
+        varchar link_type "data | OOB"
+    }
+```
+
+---
+
+## 3. Decisions worth knowing
+
+### 3.1 A message and its occurrences are different things
+
+WhatsApp exports overlap. If the same conversation is exported twice, the
+second import must not create a second message — otherwise every count of
+operational events is inflated.
+
+```text
+Export A ─┐
+          ├─► one row in whatsapp_messages          (UNIQUE fingerprint)
+Export B ─┘   two rows in whatsapp_message_occurrences
+```
+
+Provenance grows; facts do not. The fingerprint algorithm itself belongs to
+Phase 08 — only the uniqueness guarantee exists now.
+
+### 3.2 One link per pair, many evidences
+
+A WhatsApp message and a change may be connected by several independent
+signals: a change number in the text, a close timestamp, a matching service,
+semantic similarity. Those are **evidence for one link**, not four
+relationships.
+
+So `message_record_links` is unique on `(whatsapp_message_id,
+source_record_id)`, and signals accumulate inside its `evidence` JSONB. This
+is what lets analytics combine ServiceNow and WhatsApp without counting the
+same real-world event twice.
+
+### 3.3 One person, many roles
+
+There is no CEO table, no manager table, no team-leader table. There is
+`people`, plus relationships:
+
+- **team leader** → `team_memberships.role = 'team_leader'`
+- **manager** → `org_relationships.relationship_type = 'manager'`
+- **CEO** → `org_relationships.relationship_type = 'executive_owner'` on the
+  root `org_unit`
+
+`display_name` is **not** unique — two colleagues may share a name, and
+enforcing uniqueness would make the org editor reject valid data.
+Relationships carry `valid_from` / `valid_to`, so last quarter's reporting
+line stays reconstructable instead of being overwritten.
+
+### 3.4 Several DCI links between the same two sites
+
+Two data centres routinely have multiple circuits — two data links and an OOB
+link, say — each monitored separately. Uniqueness is therefore on `link_key`,
+the identity the source provides, and explicitly **not** on
+`(site_a_id, site_b_id)`, which would silently collapse real circuits into
+one.
+
+`status` includes `unknown` as a first-class value: when Grafana is
+unreachable the UI must show that the state is unknown rather than invent an
+up or down.
+
+### 3.5 The watermark table ships empty
+
+`sync_state` is created with no rows. Seeding a watermark with the deployment
+timestamp would make the first incremental sync skip every record older than
+the deployment — a silent, permanent data gap.
+
+### 3.6 Type mapping is explicit and total
+
+`app/db/source_types.py` maps each ServiceNow internal type to a PostgreSQL
+type and **raises** on anything unmapped, rather than defaulting to JSONB or
+TEXT. A schema change on the instance then surfaces as a loud failure instead
+of a quietly wrong column.
+
+| ServiceNow | PostgreSQL | Note |
+|---|---|---|
+| `GUID` | `VARCHAR(32)` | `sys_id` |
+| `reference` | `VARCHAR(32)` | referenced `sys_id`, never a label |
+| `glide_date_time` | `TIMESTAMPTZ` | |
+| `integer` | `INTEGER` | raw state codes |
+| `boolean` | `BOOLEAN` | |
+| `string`, `html`, `journal_input` | `TEXT` | no truncation risk |
+| `glide_duration` | `VARCHAR(40)` | raw source text — see below |
+
+`glide_duration` arrives as an epoch-offset datetime string
+(`1970-01-01 08:00:00`), not an ISO duration. Converting it to `INTERVAL` on
+import would be a transformation, not a mirror, so the raw value is preserved
+and parsed only if a later phase needs it.
+
+### 3.7 Journal fields are shallow
+
+`incident.comments` and `incident.work_notes` are `journal_input` columns. The
+Table API returns only the most recent entry through them; the full
+conversation lives in `sys_journal_field`. Phase 03 mirrors what the column
+gives and defers the history decision.
+
+---
+
+## 4. Migrations
+
+| Revision | Contents |
+|---|---|
+| `0001_enable_pgvector` | pgvector extension (Phase 01) |
+| `0002_sync_and_provenance` | `sync_runs`, `sync_state`, `source_imports`, `source_records` |
+| `0003_servicenow_mirror` | mirror tables, change `*_db` columns, state history, classifications, change-type seed |
+| `0004_whatsapp_org_dci` | WhatsApp, conversation groups, correlation, organisation, DCI |
+
+Ordered so foreign keys always resolve: provenance first, then mirrors that
+reference `sync_runs`, then everything referencing both.
+
+Downgrade drops only CloudVision-created tables. The `vector` extension is
+left installed — it is a database-wide object other schemas may depend on.
+
+Verified: `upgrade head` from an empty database, full downgrade to `0001` and
+back, and `alembic revision --autogenerate` producing an **empty** diff, which
+proves models and migrations agree.
+
+---
+
+## 5. Related documents
+
+- [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md) — every table and column
+- [`servicenow/SCHEMA_DISCOVERY.md`](servicenow/SCHEMA_DISCOVERY.md) — the verified source schema
+- [`servicenow/discovery.json`](servicenow/discovery.json) — machine-readable mapping this schema was built from

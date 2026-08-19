@@ -1,0 +1,829 @@
+# CloudVision Data Dictionary
+
+Generated from the SQLAlchemy models by
+`scripts/generate_data_dictionary.py`. Do not edit by hand - change the
+models and regenerate.
+
+For the design reasoning behind these tables see
+[`DATABASE_MODEL.md`](DATABASE_MODEL.md).
+
+## Ownership legend
+
+| Ownership | Meaning |
+|---|---|
+| ServiceNow mirror | Table and column names are validated ServiceNow internal names. Read-only source facts. |
+| WhatsApp source | Canonical facts parsed from a WhatsApp export. |
+| WhatsApp provenance | Which import a message was seen in. |
+| Grafana source (local model) | Shape for Grafana-derived DCI data. |
+| CloudVision derived | Calculated by CloudVision. |
+| CloudVision correlation | Inferred relationships between sources. |
+| CloudVision local | Data CloudVision owns outright, such as the org chart. |
+| CloudVision metadata | Import and synchronisation bookkeeping. |
+
+Columns ending in `_db` are **always** CloudVision-derived, never source facts.
+
+## Tables
+
+### `change_classifications`
+
+**Ownership:** CloudVision derived
+
+AI/rule classifications of a change with confidence, evidence and model version. Kept out of the mirror so classifications can be re-run and compared.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision derived |
+| `change_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `classification_type` | VARCHAR(64) | no | CloudVision derived |
+| `classification_value` | VARCHAR(64) | yes | CloudVision derived |
+| `confidence` | NUMERIC(5, 4) | yes | CloudVision derived |
+| `reason` | TEXT | yes | CloudVision derived |
+| `model_name` | VARCHAR(128) | yes | CloudVision derived |
+| `model_version` | VARCHAR(64) | yes | CloudVision derived |
+| `classifier_version` | VARCHAR(64) | yes | CloudVision derived |
+| `classified_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `is_current` | BOOLEAN | no | CloudVision derived |
+| `metadata` | JSONB | no | CloudVision derived |
+
+**Check constraints:**
+
+- `ck_change_classifications_confidence_between_zero_and_one`: `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`
+
+**Indexes:**
+
+- `ix_change_classifications_change_sys_id` on `change_sys_id`
+- `uq_change_classifications_current` on `change_sys_id`, `classification_type` (unique)
+
+**Foreign keys:**
+
+- `change_sys_id` -> `change_request.sys_id`
+- `classification_value` -> `change_type_values.key`
+
+### `change_request`
+
+**Ownership:** ServiceNow mirror
+
+Mirror of the ServiceNow `change_request` table: planned operational change activities. Also carries CloudVision's derived timing and classification columns.
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin | CloudVision logical name |
+|---|---|---|---|---|
+| `start_date` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | planned_start |
+| `end_date` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | planned_end |
+| `calendar_duration` | VARCHAR(40) | yes | ServiceNow source field | source_duration |
+| `work_start` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_start |
+| `work_end` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_end |
+| `implementation_plan` | TEXT | yes | ServiceNow source field | implementation_plan |
+| `close_notes` | TEXT | yes | ServiceNow source field | close_notes |
+| `business_service` | VARCHAR(32) | yes | ServiceNow source field | service |
+| `company` | VARCHAR(32) | yes | ServiceNow source field | company |
+| `type` | TEXT | yes | ServiceNow source field | change_type |
+| `date_start_actual_db` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
+| `date_end_actual_db` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
+| `duration_actual_db` | INTERVAL | yes | CloudVision derived | - |
+| `unused_percent_actual_db` | NUMERIC(7, 3) | yes | CloudVision derived | - |
+| `exceeded_percent_actual_db` | NUMERIC(7, 3) | yes | CloudVision derived | - |
+| `duration_delay_db` | INTERVAL | yes | CloudVision derived | - |
+| `change_type_db` | VARCHAR(64) | yes | CloudVision derived | - |
+| `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
+| `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
+| `number` | VARCHAR(64) | yes | ServiceNow source field | number |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
+| `short_description` | TEXT | yes | ServiceNow source field | short_description |
+| `description` | TEXT | yes | ServiceNow source field | description |
+| `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+
+**Check constraints:**
+
+- `ck_change_request_unused_percent_non_negative`: `unused_percent_actual_db IS NULL OR unused_percent_actual_db >= 0`
+- `ck_change_request_exceeded_percent_non_negative`: `exceeded_percent_actual_db IS NULL OR exceeded_percent_actual_db >= 0`
+- `ck_change_request_duration_delay_non_negative`: `duration_delay_db IS NULL OR duration_delay_db >= INTERVAL '0'`
+- `ck_change_request_duration_actual_non_negative`: `duration_actual_db IS NULL OR duration_actual_db >= INTERVAL '0'`
+
+**Indexes:**
+
+- `ix_change_request_assignment_group` on `assignment_group`
+- `ix_change_request_change_type_db` on `change_type_db`
+- `ix_change_request_number` on `number`
+- `ix_change_request_planned_window` on `start_date`, `end_date`
+- `ix_change_request_state` on `state`
+- `ix_change_request_sys_updated_on` on `sys_updated_on`
+
+**Foreign keys:**
+
+- `change_type_db` -> `change_type_values.key`
+
+### `change_state_history`
+
+**Ownership:** CloudVision derived
+
+Every observed state transition of a change. Makes actual start/end reconstructable, which a latest-row mirror alone cannot do.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision derived |
+| `change_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `previous_state` | INTEGER | yes | CloudVision derived |
+| `new_state` | INTEGER | no | CloudVision derived |
+| `source_sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `sync_run_id` | BIGINT | yes | CloudVision derived |
+| `metadata` | JSONB | no | CloudVision derived |
+
+**Unique constraints:**
+
+- `uq_change_state_history_transition` on `change_sys_id`, `source_sys_updated_on`, `previous_state`, `new_state`
+
+**Indexes:**
+
+- `ix_change_state_history_change_sys_id` on `change_sys_id`
+- `ix_change_state_history_new_state` on `new_state`
+- `ix_change_state_history_observed_at` on `observed_at`
+
+**Foreign keys:**
+
+- `change_sys_id` -> `change_request.sys_id`
+- `sync_run_id` -> `sync_runs.id`
+
+### `change_type_values`
+
+**Ownership:** CloudVision lookup
+
+Allowed values for `change_type_db`, with English and Hebrew display labels.
+
+**Primary key:** `key`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `key` | VARCHAR(64) | no | CloudVision lookup |
+| `display_name_en` | VARCHAR(128) | no | CloudVision lookup |
+| `display_name_he` | VARCHAR(128) | no | CloudVision lookup |
+| `active` | BOOLEAN | no | CloudVision lookup |
+| `sort_order` | INTEGER | no | CloudVision lookup |
+
+### `conversation_group_messages`
+
+**Ownership:** CloudVision derived
+
+Membership of a message in a conversation group.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision derived |
+| `conversation_group_id` | BIGINT | no | CloudVision derived |
+| `whatsapp_message_id` | BIGINT | no | CloudVision derived |
+| `position` | INTEGER | yes | CloudVision derived |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Unique constraints:**
+
+- `uq_conversation_group_message` on `conversation_group_id`, `whatsapp_message_id`
+
+**Indexes:**
+
+- `ix_conversation_group_messages_message_id` on `whatsapp_message_id`
+
+**Foreign keys:**
+
+- `conversation_group_id` -> `conversation_groups.id`
+- `whatsapp_message_id` -> `whatsapp_messages.id`
+
+### `conversation_groups`
+
+**Ownership:** CloudVision derived
+
+An analytical grouping of messages into one discussion.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision derived |
+| `group_type` | VARCHAR(64) | no | CloudVision derived |
+| `title` | TEXT | yes | CloudVision derived |
+| `started_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
+| `ended_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
+| `confidence` | FLOAT | yes | CloudVision derived |
+| `algorithm_version` | VARCHAR(64) | yes | CloudVision derived |
+| `metadata` | JSONB | no | CloudVision derived |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Indexes:**
+
+- `ix_conversation_groups_started_at` on `started_at`
+
+### `dci_links`
+
+**Ownership:** Grafana source (local model)
+
+One DCI circuit between two sites.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | Grafana source (local model) |
+| `link_key` | VARCHAR(128) | no | Grafana source (local model) |
+| `site_a_id` | BIGINT | no | Grafana source (local model) |
+| `site_b_id` | BIGINT | no | Grafana source (local model) |
+| `link_type` | VARCHAR(8) | no | Grafana source (local model) |
+| `display_name` | VARCHAR(128) | yes | Grafana source (local model) |
+| `active` | BOOLEAN | no | Grafana source (local model) |
+| `metadata` | JSONB | no | Grafana source (local model) |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | Grafana source (local model) |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | Grafana source (local model) |
+
+**Unique constraints:**
+
+- `uq_dci_links_link_key` on `link_key`
+
+**Check constraints:**
+
+- `ck_dci_links_sites_differ`: `site_a_id <> site_b_id`
+- `ck_dci_links_link_type_allowed`: `link_type IN ('data', 'OOB')`
+
+**Indexes:**
+
+- `ix_dci_links_link_type` on `link_type`
+- `ix_dci_links_site_a_id` on `site_a_id`
+- `ix_dci_links_site_b_id` on `site_b_id`
+
+**Foreign keys:**
+
+- `site_a_id` -> `dci_sites.id`
+- `site_b_id` -> `dci_sites.id`
+
+### `dci_observations`
+
+**Ownership:** Grafana source (local model)
+
+A timestamped status reading for one link.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | Grafana source (local model) |
+| `dci_link_id` | BIGINT | no | Grafana source (local model) |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | no | Grafana source (local model) |
+| `status` | VARCHAR(8) | no | Grafana source (local model) |
+| `source_name` | VARCHAR(64) | no | Grafana source (local model) |
+| `source_observation_key` | VARCHAR(256) | yes | Grafana source (local model) |
+| `payload_hash` | VARCHAR(64) | yes | Grafana source (local model) |
+| `metadata` | JSONB | no | Grafana source (local model) |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | Grafana source (local model) |
+
+**Unique constraints:**
+
+- `uq_dci_observation_point` on `dci_link_id`, `observed_at`
+
+**Check constraints:**
+
+- `ck_dci_observations_status_allowed`: `status IN ('up', 'down', 'unknown')`
+
+**Indexes:**
+
+- `ix_dci_observations_link_status` on `dci_link_id`, `status`
+- `ix_dci_observations_observed_at` on `observed_at`
+- `uq_dci_observations_source_key` on `source_name`, `source_observation_key` (unique)
+
+**Foreign keys:**
+
+- `dci_link_id` -> `dci_links.id`
+
+### `dci_sites`
+
+**Ownership:** Grafana source (local model)
+
+A data centre.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | Grafana source (local model) |
+| `site_key` | VARCHAR(64) | no | Grafana source (local model) |
+| `display_name` | VARCHAR(128) | no | Grafana source (local model) |
+| `active` | BOOLEAN | no | Grafana source (local model) |
+| `metadata` | JSONB | no | Grafana source (local model) |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | Grafana source (local model) |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | Grafana source (local model) |
+
+**Unique constraints:**
+
+- `uq_dci_sites_site_key` on `site_key`
+
+### `incident`
+
+**Ownership:** ServiceNow mirror
+
+Mirror of the ServiceNow `incident` table: customer tickets.
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin | CloudVision logical name |
+|---|---|---|---|---|
+| `priority` | INTEGER | yes | ServiceNow source field | priority |
+| `urgency` | INTEGER | yes | ServiceNow source field | urgency |
+| `impact` | INTEGER | yes | ServiceNow source field | impact |
+| `opened_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | opened_at |
+| `resolved_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | resolved_at |
+| `caller_id` | VARCHAR(32) | yes | ServiceNow source field | caller |
+| `company` | VARCHAR(32) | yes | ServiceNow source field | company |
+| `business_service` | VARCHAR(32) | yes | ServiceNow source field | service |
+| `comments` | TEXT | yes | ServiceNow source field | comments |
+| `work_notes` | TEXT | yes | ServiceNow source field | work_notes |
+| `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
+| `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
+| `number` | VARCHAR(64) | yes | ServiceNow source field | number |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
+| `short_description` | TEXT | yes | ServiceNow source field | short_description |
+| `description` | TEXT | yes | ServiceNow source field | description |
+| `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+
+**Indexes:**
+
+- `ix_incident_assignment_group` on `assignment_group`
+- `ix_incident_number` on `number`
+- `ix_incident_opened_at` on `opened_at`
+- `ix_incident_priority` on `priority`
+- `ix_incident_state` on `state`
+- `ix_incident_sys_updated_on` on `sys_updated_on`
+
+### `message_record_links`
+
+**Ownership:** CloudVision correlation
+
+Link between one canonical WhatsApp message and one source record. One row per pair; multiple signals accumulate in `evidence`.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision correlation |
+| `whatsapp_message_id` | BIGINT | no | CloudVision correlation |
+| `source_record_id` | BIGINT | no | CloudVision correlation |
+| `confidence` | NUMERIC(5, 4) | yes | CloudVision correlation |
+| `correlation_status` | VARCHAR(16) | no | CloudVision correlation |
+| `evidence` | JSONB | no | CloudVision correlation |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision correlation |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision correlation |
+
+**Unique constraints:**
+
+- `uq_message_record_pair` on `whatsapp_message_id`, `source_record_id`
+
+**Check constraints:**
+
+- `ck_message_record_links_correlation_status_allowed`: `correlation_status IN ('candidate', 'confirmed', 'rejected')`
+- `ck_message_record_links_confidence_between_zero_and_one`: `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`
+
+**Indexes:**
+
+- `ix_message_record_links_confidence` on `confidence`
+- `ix_message_record_links_source_record_id` on `source_record_id`
+
+**Foreign keys:**
+
+- `source_record_id` -> `source_records.id`
+- `whatsapp_message_id` -> `whatsapp_messages.id`
+
+### `org_relationships`
+
+**Ownership:** CloudVision local
+
+A person's relationship to an organisational unit, bounded in time.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `person_id` | BIGINT | no | CloudVision local |
+| `org_unit_id` | BIGINT | no | CloudVision local |
+| `relationship_type` | VARCHAR(32) | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `valid_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `valid_to` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Check constraints:**
+
+- `ck_org_relationships_relationship_type_allowed`: `relationship_type IN ('manager', 'executive_owner', 'member')`
+
+**Indexes:**
+
+- `ix_org_relationships_org_unit_id` on `org_unit_id`
+- `ix_org_relationships_person_id` on `person_id`
+
+**Foreign keys:**
+
+- `org_unit_id` -> `org_units.id`
+- `person_id` -> `people.id`
+
+### `org_units`
+
+**Ownership:** CloudVision local
+
+A department or organisational unit, nested via `parent_unit_id`.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `unit_key` | VARCHAR(128) | no | CloudVision local |
+| `display_name` | VARCHAR(256) | no | CloudVision local |
+| `parent_unit_id` | BIGINT | yes | CloudVision local |
+| `active` | BOOLEAN | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `valid_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `valid_to` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_org_units_unit_key` on `unit_key`
+
+**Indexes:**
+
+- `ix_org_units_parent_unit_id` on `parent_unit_id`
+
+**Foreign keys:**
+
+- `parent_unit_id` -> `org_units.id`
+
+### `people`
+
+**Ownership:** CloudVision local
+
+One human. Reused across every role they hold.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `external_key` | VARCHAR(128) | yes | CloudVision local |
+| `display_name` | VARCHAR(256) | no | CloudVision local |
+| `email` | VARCHAR(320) | yes | CloudVision local |
+| `phone` | VARCHAR(64) | yes | CloudVision local |
+| `active` | BOOLEAN | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_people_external_key` on `external_key`
+
+**Indexes:**
+
+- `ix_people_display_name` on `display_name`
+
+### `problem`
+
+**Ownership:** ServiceNow mirror
+
+Mirror of the ServiceNow `problem` table: reported operational problems and outages.
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin | CloudVision logical name |
+|---|---|---|---|---|
+| `opened_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | opened_at |
+| `resolved_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | resolved_at |
+| `cause_notes` | TEXT | yes | ServiceNow source field | cause_notes |
+| `business_service` | VARCHAR(32) | yes | ServiceNow source field | service |
+| `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
+| `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
+| `number` | VARCHAR(64) | yes | ServiceNow source field | number |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
+| `short_description` | TEXT | yes | ServiceNow source field | short_description |
+| `description` | TEXT | yes | ServiceNow source field | description |
+| `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+
+**Indexes:**
+
+- `ix_problem_assignment_group` on `assignment_group`
+- `ix_problem_number` on `number`
+- `ix_problem_opened_at` on `opened_at`
+- `ix_problem_state` on `state`
+- `ix_problem_sys_updated_on` on `sys_updated_on`
+
+### `sc_req_item`
+
+**Ownership:** ServiceNow mirror
+
+Mirror of the ServiceNow `sc_req_item` table: customer requested items.
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin | CloudVision logical name |
+|---|---|---|---|---|
+| `priority` | INTEGER | yes | ServiceNow source field | priority |
+| `urgency` | INTEGER | yes | ServiceNow source field | urgency |
+| `opened_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | opened_at |
+| `requested_for` | VARCHAR(32) | yes | ServiceNow source field | requested_for |
+| `opened_by` | VARCHAR(32) | yes | ServiceNow source field | opened_by |
+| `company` | VARCHAR(32) | yes | ServiceNow source field | company |
+| `cat_item` | VARCHAR(32) | yes | ServiceNow source field | catalog_item |
+| `request` | VARCHAR(32) | yes | ServiceNow source field | parent_request |
+| `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
+| `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
+| `number` | VARCHAR(64) | yes | ServiceNow source field | number |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
+| `short_description` | TEXT | yes | ServiceNow source field | short_description |
+| `description` | TEXT | yes | ServiceNow source field | description |
+| `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+
+**Indexes:**
+
+- `ix_sc_req_item_number` on `number`
+- `ix_sc_req_item_opened_at` on `opened_at`
+- `ix_sc_req_item_priority` on `priority`
+- `ix_sc_req_item_state` on `state`
+- `ix_sc_req_item_sys_updated_on` on `sys_updated_on`
+
+### `source_imports`
+
+**Ownership:** CloudVision metadata
+
+One manually supplied import: a WhatsApp export or the historical load.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_name` | VARCHAR(64) | no | CloudVision metadata |
+| `source_identifier` | VARCHAR(512) | no | CloudVision metadata |
+| `content_hash` | VARCHAR(64) | yes | CloudVision metadata |
+| `status` | VARCHAR(16) | no | CloudVision metadata |
+| `started_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `file_name` | VARCHAR(512) | yes | CloudVision metadata |
+| `file_size` | BIGINT | yes | CloudVision metadata |
+| `sync_run_id` | BIGINT | yes | CloudVision metadata |
+| `metadata` | JSONB | no | CloudVision metadata |
+
+**Unique constraints:**
+
+- `uq_source_imports_identifier` on `source_name`, `source_identifier`
+
+**Check constraints:**
+
+- `ck_source_imports_status_allowed`: `status IN ('running', 'succeeded', 'failed')`
+
+**Indexes:**
+
+- `ix_source_imports_source_name_content_hash` on `source_name`, `content_hash`
+
+**Foreign keys:**
+
+- `sync_run_id` -> `sync_runs.id`
+
+### `source_records`
+
+**Ownership:** CloudVision metadata
+
+Table-scoped cross-source identity index. Identity only - the mirrors own the facts.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_name` | VARCHAR(64) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `source_record_id` | VARCHAR(64) | no | CloudVision metadata |
+| `source_record_number` | VARCHAR(64) | yes | CloudVision metadata |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+
+**Unique constraints:**
+
+- `uq_source_records_identity` on `source_name`, `source_table`, `source_record_id`
+
+**Indexes:**
+
+- `ix_source_records_number` on `source_name`, `source_table`, `source_record_number`
+
+### `sync_runs`
+
+**Ownership:** CloudVision metadata
+
+One execution of an import or synchronisation job, with its counters.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_name` | VARCHAR(64) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | yes | CloudVision metadata |
+| `run_type` | VARCHAR(32) | no | CloudVision metadata |
+| `status` | VARCHAR(16) | no | CloudVision metadata |
+| `started_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `watermark_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `watermark_to` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `records_seen` | INTEGER | no | CloudVision metadata |
+| `records_inserted` | INTEGER | no | CloudVision metadata |
+| `records_updated` | INTEGER | no | CloudVision metadata |
+| `records_unchanged` | INTEGER | no | CloudVision metadata |
+| `error_summary` | TEXT | yes | CloudVision metadata |
+| `metadata` | JSONB | no | CloudVision metadata |
+
+**Check constraints:**
+
+- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync')`
+- `ck_sync_runs_records_seen_non_negative`: `records_seen >= 0`
+- `ck_sync_runs_status_allowed`: `status IN ('running', 'succeeded', 'failed', 'partial')`
+
+**Indexes:**
+
+- `ix_sync_runs_source_name_source_table` on `source_name`, `source_table`
+- `ix_sync_runs_started_at` on `started_at`
+- `ix_sync_runs_status` on `status`
+
+### `sync_state`
+
+**Ownership:** CloudVision metadata
+
+Persisted per-source, per-table synchronisation watermark.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_name` | VARCHAR(64) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `last_successful_watermark` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `last_successful_run_id` | BIGINT | yes | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+
+**Unique constraints:**
+
+- `uq_sync_state_source` on `source_name`, `source_table`
+
+**Foreign keys:**
+
+- `last_successful_run_id` -> `sync_runs.id`
+
+### `team_memberships`
+
+**Ownership:** CloudVision local
+
+A person's role in a team, bounded in time.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `team_id` | BIGINT | no | CloudVision local |
+| `person_id` | BIGINT | no | CloudVision local |
+| `role` | VARCHAR(32) | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `valid_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `valid_to` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Check constraints:**
+
+- `ck_team_memberships_role_allowed`: `role IN ('member', 'team_leader')`
+
+**Indexes:**
+
+- `ix_team_memberships_person_id` on `person_id`
+- `ix_team_memberships_team_id` on `team_id`
+
+**Foreign keys:**
+
+- `person_id` -> `people.id`
+- `team_id` -> `teams.id`
+
+### `teams`
+
+**Ownership:** CloudVision local
+
+A cloud team, optionally owned by an organisational unit.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `team_key` | VARCHAR(128) | no | CloudVision local |
+| `display_name` | VARCHAR(256) | no | CloudVision local |
+| `org_unit_id` | BIGINT | yes | CloudVision local |
+| `servicenow_group_sys_id` | VARCHAR(32) | yes | CloudVision local |
+| `active` | BOOLEAN | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `valid_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `valid_to` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_teams_team_key` on `team_key`
+
+**Indexes:**
+
+- `ix_teams_org_unit_id` on `org_unit_id`
+
+**Foreign keys:**
+
+- `org_unit_id` -> `org_units.id`
+
+### `whatsapp_message_occurrences`
+
+**Ownership:** WhatsApp provenance
+
+Evidence that a canonical message appeared in one specific import.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | WhatsApp provenance |
+| `whatsapp_message_id` | BIGINT | no | WhatsApp provenance |
+| `source_import_id` | BIGINT | no | WhatsApp provenance |
+| `source_message_index` | INTEGER | no | WhatsApp provenance |
+| `source_line_start` | INTEGER | yes | WhatsApp provenance |
+| `source_line_end` | INTEGER | yes | WhatsApp provenance |
+| `raw_timestamp_text` | TEXT | yes | WhatsApp provenance |
+| `raw_sender_text` | TEXT | yes | WhatsApp provenance |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | WhatsApp provenance |
+
+**Unique constraints:**
+
+- `uq_whatsapp_occurrence_position` on `source_import_id`, `source_message_index`
+
+**Indexes:**
+
+- `ix_whatsapp_message_occurrences_message_id` on `whatsapp_message_id`
+
+**Foreign keys:**
+
+- `source_import_id` -> `source_imports.id`
+- `whatsapp_message_id` -> `whatsapp_messages.id`
+
+### `whatsapp_messages`
+
+**Ownership:** WhatsApp source
+
+One canonical logical WhatsApp message, identified by fingerprint.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | WhatsApp source |
+| `fingerprint` | VARCHAR(128) | no | WhatsApp source |
+| `message_timestamp` | TIMESTAMP WITH TIME ZONE | yes | WhatsApp source |
+| `sender_raw` | TEXT | yes | WhatsApp source |
+| `sender_normalized` | TEXT | yes | WhatsApp source |
+| `message_text` | TEXT | no | WhatsApp source |
+| `normalized_text` | TEXT | yes | WhatsApp source |
+| `reply_to_message_id` | BIGINT | yes | WhatsApp source |
+| `metadata` | JSONB | no | WhatsApp source |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | WhatsApp source |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | WhatsApp source |
+
+**Unique constraints:**
+
+- `uq_whatsapp_messages_fingerprint` on `fingerprint`
+
+**Indexes:**
+
+- `ix_whatsapp_messages_message_timestamp` on `message_timestamp`
+- `ix_whatsapp_messages_sender_normalized` on `sender_normalized`
+
+**Foreign keys:**
+
+- `reply_to_message_id` -> `whatsapp_messages.id`

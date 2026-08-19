@@ -34,5 +34,6 @@ npm-debug.log*
 Thumbs.db
 
 # WhatsApp exports must never be committed
-export-input/*
-!export-input/.gitkeep
+input-export/*
+!input-export/.gitkeep
+!input-export/README.md

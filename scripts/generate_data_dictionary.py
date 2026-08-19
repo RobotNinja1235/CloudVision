@@ -1,0 +1,247 @@
+"""Generate `docs/DATA_DICTIONARY.md` from the SQLAlchemy metadata.
+
+Generated rather than hand-written so it cannot drift from the schema. Run
+after any model change:
+
+    backend/.venv/Scripts/python scripts/generate_data_dictionary.py
+
+Ownership and prose descriptions live in this file; everything structural
+(columns, types, nullability, keys, constraints, indexes) is read from the
+models themselves.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+import app.models  # noqa: F401  - registers every model
+from app.db.base import Base
+from app.models import CHANGE_DERIVED_COLUMNS
+from app.models.servicenow import SERVICENOW_MIRROR_TABLES
+from sqlalchemy.dialects import postgresql
+
+POSTGRES_DIALECT = postgresql.dialect()
+
+OUTPUT = REPO_ROOT / "docs" / "DATA_DICTIONARY.md"
+DISCOVERY = REPO_ROOT / "docs" / "servicenow" / "discovery.json"
+
+OWNERSHIP: dict[str, str] = {
+    **{table: "ServiceNow mirror" for table in SERVICENOW_MIRROR_TABLES},
+    "change_state_history": "CloudVision derived",
+    "change_classifications": "CloudVision derived",
+    "change_type_values": "CloudVision lookup",
+    "sync_runs": "CloudVision metadata",
+    "sync_state": "CloudVision metadata",
+    "source_imports": "CloudVision metadata",
+    "source_records": "CloudVision metadata",
+    "whatsapp_messages": "WhatsApp source",
+    "whatsapp_message_occurrences": "WhatsApp provenance",
+    "conversation_groups": "CloudVision derived",
+    "conversation_group_messages": "CloudVision derived",
+    "message_record_links": "CloudVision correlation",
+    "people": "CloudVision local",
+    "org_units": "CloudVision local",
+    "teams": "CloudVision local",
+    "team_memberships": "CloudVision local",
+    "org_relationships": "CloudVision local",
+    "dci_sites": "Grafana source (local model)",
+    "dci_links": "Grafana source (local model)",
+    "dci_observations": "Grafana source (local model)",
+}
+
+PURPOSE: dict[str, str] = {
+    "problem": "Mirror of the ServiceNow `problem` table: reported operational problems and outages.",
+    "change_request": (
+        "Mirror of the ServiceNow `change_request` table: planned operational change "
+        "activities. Also carries CloudVision's derived timing and classification columns."
+    ),
+    "incident": "Mirror of the ServiceNow `incident` table: customer tickets.",
+    "sc_req_item": "Mirror of the ServiceNow `sc_req_item` table: customer requested items.",
+    "change_state_history": (
+        "Every observed state transition of a change. Makes actual start/end reconstructable, "
+        "which a latest-row mirror alone cannot do."
+    ),
+    "change_classifications": (
+        "AI/rule classifications of a change with confidence, evidence and model version. "
+        "Kept out of the mirror so classifications can be re-run and compared."
+    ),
+    "change_type_values": (
+        "Allowed values for `change_type_db`, with English and Hebrew display labels."
+    ),
+    "sync_runs": "One execution of an import or synchronisation job, with its counters.",
+    "sync_state": "Persisted per-source, per-table synchronisation watermark.",
+    "source_imports": "One manually supplied import: a WhatsApp export or the historical load.",
+    "source_records": (
+        "Table-scoped cross-source identity index. Identity only - the mirrors own the facts."
+    ),
+    "whatsapp_messages": "One canonical logical WhatsApp message, identified by fingerprint.",
+    "whatsapp_message_occurrences": (
+        "Evidence that a canonical message appeared in one specific import."
+    ),
+    "conversation_groups": "An analytical grouping of messages into one discussion.",
+    "conversation_group_messages": "Membership of a message in a conversation group.",
+    "message_record_links": (
+        "Link between one canonical WhatsApp message and one source record. "
+        "One row per pair; multiple signals accumulate in `evidence`."
+    ),
+    "people": "One human. Reused across every role they hold.",
+    "org_units": "A department or organisational unit, nested via `parent_unit_id`.",
+    "teams": "A cloud team, optionally owned by an organisational unit.",
+    "team_memberships": "A person's role in a team, bounded in time.",
+    "org_relationships": "A person's relationship to an organisational unit, bounded in time.",
+    "dci_sites": "A data centre.",
+    "dci_links": "One DCI circuit between two sites.",
+    "dci_observations": "A timestamped status reading for one link.",
+}
+
+
+def discovery_field_map() -> dict[str, dict[str, str]]:
+    """internal table -> {internal column: logical CloudVision name}."""
+    if not DISCOVERY.exists():
+        return {}
+    payload = json.loads(DISCOVERY.read_text(encoding="utf-8"))
+    mapping: dict[str, dict[str, str]] = {}
+    for table in payload["tables"].values():
+        name = table.get("internal_name")
+        if not name:
+            continue
+        mapping[name] = {
+            field["internal_name"]: logical
+            for logical, field in table["fields"].items()
+            if field.get("internal_name")
+        }
+    return mapping
+
+
+def render() -> str:
+    logical_names = discovery_field_map()
+    lines: list[str] = [
+        "# CloudVision Data Dictionary",
+        "",
+        "Generated from the SQLAlchemy models by",
+        "`scripts/generate_data_dictionary.py`. Do not edit by hand - change the",
+        "models and regenerate.",
+        "",
+        "For the design reasoning behind these tables see",
+        "[`DATABASE_MODEL.md`](DATABASE_MODEL.md).",
+        "",
+        "## Ownership legend",
+        "",
+        "| Ownership | Meaning |",
+        "|---|---|",
+        "| ServiceNow mirror | Table and column names are validated ServiceNow internal names. Read-only source facts. |",
+        "| WhatsApp source | Canonical facts parsed from a WhatsApp export. |",
+        "| WhatsApp provenance | Which import a message was seen in. |",
+        "| Grafana source (local model) | Shape for Grafana-derived DCI data. |",
+        "| CloudVision derived | Calculated by CloudVision. |",
+        "| CloudVision correlation | Inferred relationships between sources. |",
+        "| CloudVision local | Data CloudVision owns outright, such as the org chart. |",
+        "| CloudVision metadata | Import and synchronisation bookkeeping. |",
+        "",
+        "Columns ending in `_db` are **always** CloudVision-derived, never source facts.",
+        "",
+        "## Tables",
+        "",
+    ]
+
+    for name in sorted(Base.metadata.tables):
+        table = Base.metadata.tables[name]
+        ownership = OWNERSHIP.get(name, "CloudVision local")
+        is_mirror = name in SERVICENOW_MIRROR_TABLES
+
+        lines += [f"### `{name}`", ""]
+        lines.append(f"**Ownership:** {ownership}")
+        lines.append("")
+        if name in PURPOSE:
+            lines += [PURPOSE[name], ""]
+
+        pk = [c.name for c in table.primary_key.columns]
+        lines.append(f"**Primary key:** {', '.join(f'`{c}`' for c in pk) or 'none'}")
+        lines.append("")
+
+        header = "| Column | Type | Null | Origin |"
+        separator = "|---|---|---|---|"
+        if is_mirror:
+            header = "| Column | Type | Null | Origin | CloudVision logical name |"
+            separator = "|---|---|---|---|---|"
+        lines += [header, separator]
+
+        for column in table.columns:
+            derived = column.name in CHANGE_DERIVED_COLUMNS
+            if is_mirror:
+                origin = "CloudVision derived" if derived else "ServiceNow source field"
+            else:
+                origin = ownership
+            nullable = "yes" if column.nullable else "no"
+            # Compile against PostgreSQL so the dictionary shows the real
+            # column type (TIMESTAMP WITH TIME ZONE, INTERVAL) rather than the
+            # generic SQLAlchemy name.
+            column_type = column.type.compile(dialect=POSTGRES_DIALECT)
+            cells = [f"`{column.name}`", column_type, nullable, origin]
+            if is_mirror:
+                logical = (
+                    "-"
+                    if derived
+                    else logical_names.get(name, {}).get(column.name, "-")
+                )
+                cells.append(logical)
+            lines.append("| " + " | ".join(cells) + " |")
+        lines.append("")
+
+        uniques = [
+            c for c in table.constraints if c.__class__.__name__ == "UniqueConstraint"
+        ]
+        if uniques:
+            lines.append("**Unique constraints:**")
+            lines.append("")
+            for constraint in uniques:
+                cols = ", ".join(f"`{c.name}`" for c in constraint.columns)
+                lines.append(f"- `{constraint.name}` on {cols}")
+            lines.append("")
+
+        checks = [
+            c for c in table.constraints if c.__class__.__name__ == "CheckConstraint"
+        ]
+        if checks:
+            lines.append("**Check constraints:**")
+            lines.append("")
+            for constraint in checks:
+                lines.append(f"- `{constraint.name}`: `{constraint.sqltext}`")
+            lines.append("")
+
+        if table.indexes:
+            lines.append("**Indexes:**")
+            lines.append("")
+            for index in sorted(table.indexes, key=lambda i: i.name or ""):
+                cols = ", ".join(f"`{c.name}`" for c in index.columns)
+                unique = " (unique)" if index.unique else ""
+                lines.append(f"- `{index.name}` on {cols}{unique}")
+            lines.append("")
+
+        foreign_keys = sorted(
+            (f"`{fk.parent.name}` -> `{fk.column.table.name}.{fk.column.name}`")
+            for fk in table.foreign_keys
+        )
+        if foreign_keys:
+            lines.append("**Foreign keys:**")
+            lines.append("")
+            lines += [f"- {fk}" for fk in foreign_keys]
+            lines.append("")
+
+    return "\n".join(lines)
+
+
+def main() -> int:
+    OUTPUT.write_text(render(), encoding="utf-8", newline="\n")
+    table_count = len(Base.metadata.tables)
+    print(f"Wrote {OUTPUT.relative_to(REPO_ROOT)} covering {table_count} tables")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -15,8 +15,19 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-02 are complete. Product dashboards are not implemented yet, and
-no ServiceNow data has been imported.**
+**Phases 01-03 are complete. Product dashboards are not implemented yet, and
+no source data has been imported.**
+
+Implemented in Phase 03:
+
+- Canonical PostgreSQL schema built from the verified ServiceNow discovery
+- ServiceNow mirror tables using validated internal table and column names
+- CloudVision-derived change columns, state history and classification model
+- Provenance, synchronisation and cross-source identity tables
+- WhatsApp canonical/occurrence split and pair-unique correlation
+- One-person organisation model, and a DCI model allowing several links per
+  site pair
+- Duplicate protection enforced by PostgreSQL constraints
 
 Implemented in Phase 02:
 
@@ -36,11 +47,12 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): the ServiceNow mirror schema, the one-year
-historical import, incremental synchronisation, derived change metrics, AI
-classification, WhatsApp ingestion and correlation, embeddings and RAG, the
-Hebrew assistant, dashboards, the activity coordination calendar, Grafana/DCI,
-and the cloud teams editor.
+Not implemented yet (later phases): the one-year historical import,
+incremental synchronisation, derived change metric calculation, AI
+classification, WhatsApp parsing and correlation logic, embeddings and RAG,
+the Hebrew assistant, dashboards, the activity coordination calendar, Grafana
+ingestion, and the cloud teams editor. Phase 03 created their schema, not
+their behaviour.
 
 ---
 
@@ -304,6 +316,49 @@ To record a human decision discovery could not make, edit
 - the loader refuses it if a credential-like key appears - and its values win
 over discovery output.
 
+## Database schema
+
+The canonical schema is created by Alembic migrations `0002`-`0004` and
+documented in:
+
+- [`docs/DATABASE_MODEL.md`](docs/DATABASE_MODEL.md) - design decisions and ER diagram
+- [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md) - every table and column, generated from the models
+
+### Where the ServiceNow schema comes from
+
+Mirror table and column names are **not** written by hand. They come from the
+validated discovery in `docs/servicenow/discovery.json`, produced by the
+Phase 02 command against the real instance. A test re-reads that artifact and
+fails if the models drift from it.
+
+This is why the schema uses `change_request` and `sc_req_item` rather than the
+planning document's `request_change` and `item_req_sc`, and `sys_updated_on`
+rather than `on_updated_sys`.
+
+### Source facts versus CloudVision facts
+
+| | Naming | Example |
+|---|---|---|
+| Source fact | the ServiceNow internal field name | `start_date`, `work_start`, `calendar_duration` |
+| CloudVision-derived | suffixed `_db` | `date_start_actual_db`, `duration_actual_db`, `change_type_db` |
+
+No ServiceNow field ends in `_db`, so the suffix is unambiguous. Phase 03
+creates the derived columns but never populates them.
+
+### Duplicate protection
+
+Enforced by PostgreSQL, not by application code: unique `sys_id` per mirror,
+table-scoped `(source_name, source_table, source_record_id)`, unique WhatsApp
+`fingerprint`, unique `(source_import_id, source_message_index)` occurrence,
+and one correlation row per `(message, record)` pair. See
+[`docs/DATABASE_MODEL.md`](docs/DATABASE_MODEL.md) for the reasoning.
+
+### Regenerate the data dictionary
+
+```bash
+backend/.venv/Scripts/python scripts/generate_data_dictionary.py
+```
+
 ## Run tests
 
 Backend unit tests need no database:
@@ -313,8 +368,15 @@ cd backend
 pytest
 ```
 
-Backend integration tests are opt-in and skipped unless `TEST_DATABASE_URL`
-points at a disposable database:
+Schema and database integration tests are opt-in and skipped unless
+`TEST_DATABASE_URL` points at a disposable database that has been migrated:
+
+```bash
+cd backend
+DATABASE_URL=postgresql+psycopg://cloudvision:local-development-only@127.0.0.1:5433/cloudvision_test alembic upgrade head
+```
+
+Then:
 
 ```bash
 cd backend
@@ -455,7 +517,7 @@ Without `make`, on Windows:
 ├── docker/postgres/         # container initialisation SQL
 ├── docs/                    # project specification, phase plan, phase contracts
 │   └── servicenow/          # generated discovery artifacts
-├── export-input/            # WhatsApp exports (git-ignored, later phases)
+├── input-export/            # WhatsApp exports (git-ignored, later phases)
 ├── scripts/                 # developer helper scripts
 ├── docker-compose.yml
 ├── Makefile

@@ -1,6 +1,106 @@
-"""ORM models.
+"""ORM model registry.
 
-Empty by design in Phase 01. ServiceNow mirror tables, WhatsApp canonical
-messages, DCI observations and the organisation model arrive in later phases,
-after the real source schemas have been discovered.
+Importing this package registers every model on ``Base.metadata``. Alembic's
+``env.py`` imports it, so a model that exists in code but is missing from a
+migration becomes an autogenerate diff rather than a silent gap.
+
+The five conceptual layers of the schema:
+
+============================  =====================================================
+Layer                         Tables
+============================  =====================================================
+Source facts                  ``problem``, ``change_request``, ``incident``,
+                              ``sc_req_item`` (ServiceNow internal names),
+                              ``whatsapp_messages``
+Provenance / import history   ``sync_runs``, ``sync_state``, ``source_imports``,
+                              ``whatsapp_message_occurrences``
+Normalised identity           ``source_records``, ``people``, ``org_units``,
+                              ``teams``, ``dci_sites``, ``dci_links``
+Correlation                   ``message_record_links``, ``conversation_groups``,
+                              ``conversation_group_messages``
+Derived CloudVision facts     the ``*_db`` columns on ``change_request``,
+                              ``change_state_history``,
+                              ``change_classifications``
+============================  =====================================================
 """
+
+from app.models.change_analysis import (
+    CHANGE_TYPE_SEED,
+    ChangeClassification,
+    ChangeStateHistory,
+    ChangeTypeValue,
+)
+from app.models.correlation import MessageRecordLink
+from app.models.dci import DciLink, DciObservation, DciSite
+from app.models.organization import (
+    OrgRelationship,
+    OrgUnit,
+    Person,
+    Team,
+    TeamMembership,
+)
+from app.models.servicenow import (
+    CHANGE_TABLE,
+    INCIDENT_TABLE,
+    PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
+    SERVICENOW_MIRROR_TABLES,
+    ChangeRequest,
+    Incident,
+    Problem,
+    RequestItem,
+)
+from app.models.sync import SourceImport, SourceRecord, SyncRun, SyncState
+from app.models.whatsapp import (
+    ConversationGroup,
+    ConversationGroupMessage,
+    WhatsAppMessage,
+    WhatsAppMessageOccurrence,
+)
+
+#: CloudVision-derived columns living on the change mirror. Named here so the
+#: distinction between source facts and local facts is testable, not just
+#: documented.
+CHANGE_DERIVED_COLUMNS = (
+    "date_start_actual_db",
+    "date_end_actual_db",
+    "duration_actual_db",
+    "unused_percent_actual_db",
+    "exceeded_percent_actual_db",
+    "duration_delay_db",
+    "change_type_db",
+)
+
+__all__ = [
+    "CHANGE_DERIVED_COLUMNS",
+    "CHANGE_TABLE",
+    "CHANGE_TYPE_SEED",
+    "INCIDENT_TABLE",
+    "PROBLEM_TABLE",
+    "REQUEST_ITEM_TABLE",
+    "SERVICENOW_MIRROR_TABLES",
+    "ChangeClassification",
+    "ChangeRequest",
+    "ChangeStateHistory",
+    "ChangeTypeValue",
+    "ConversationGroup",
+    "ConversationGroupMessage",
+    "DciLink",
+    "DciObservation",
+    "DciSite",
+    "Incident",
+    "MessageRecordLink",
+    "OrgRelationship",
+    "OrgUnit",
+    "Person",
+    "Problem",
+    "RequestItem",
+    "SourceImport",
+    "SourceRecord",
+    "SyncRun",
+    "SyncState",
+    "Team",
+    "TeamMembership",
+    "WhatsAppMessage",
+    "WhatsAppMessageOccurrence",
+]
