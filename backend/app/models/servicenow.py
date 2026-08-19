@@ -184,8 +184,14 @@ class ChangeRequest(ServiceNowMirror, Base):
         DateTime(timezone=True), nullable=True
     )
     duration_actual_db: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
-    unused_percent_actual_db: Mapped[Decimal | None] = mapped_column(Numeric(7, 3), nullable=True)
-    exceeded_percent_actual_db: Mapped[Decimal | None] = mapped_column(Numeric(7, 3), nullable=True)
+    #: NUMERIC(12, 3), not (7, 3). The exceeded percentage is deliberately
+    #: uncapped, and a 15-minute window that actually ran two days is
+    #: 19 100 % - a real measurement that the narrower type rejected outright.
+    #: See migration 0007.
+    unused_percent_actual_db: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    exceeded_percent_actual_db: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 3), nullable=True
+    )
     duration_delay_db: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
     change_type_db: Mapped[str | None] = mapped_column(
         String(64),

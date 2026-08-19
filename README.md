@@ -15,9 +15,19 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-05 are complete. The ServiceNow mirror is imported once and then
-kept current on a 30-minute schedule; no derived metrics or dashboards exist
-yet.**
+**Phases 01-06 are complete. The ServiceNow mirror is imported once, kept
+current on a 30-minute schedule, and change activities carry derived actual
+timing. No AI classification and no dashboards exist yet.**
+
+Implemented in Phase 06:
+
+- Deterministic actual start/end derived from observed state transitions
+- Reopen handling that keeps the original start and clears the stale end
+- Planned/actual duration, unused and exceeded percentages, and finish delay
+- Exact `Decimal` arithmetic with one documented rounding policy
+- Strict NULL-vs-zero semantics, and no cap on the exceeded percentage
+- Projection inside the existing sync page transaction - no second sync path
+- Local rebuild command for history recorded before the timing code existed
 
 Implemented in Phase 05:
 
@@ -66,8 +76,7 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): derived
-change metric calculation, AI classification, WhatsApp parsing and
+Not implemented yet (later phases): AI classification, WhatsApp parsing and
 correlation logic, embeddings and RAG, the Hebrew assistant, dashboards, the
 activity coordination calendar, Grafana ingestion, and the cloud teams
 editor. Their schema exists; their behaviour does not.
@@ -584,6 +593,80 @@ derived from them. `date_start_actual_db`, `date_end_actual_db`,
 `duration_actual_db`, `duration_delay_db`, `unused_percent_actual_db` and
 `exceeded_percent_actual_db` belong to Phase 06 and stay NULL. Values already
 set in `*_db` columns survive a resync untouched.
+
+## Change timing metrics
+
+Derives when a change activity really ran, from the state transitions
+CloudVision observed, and compares that with its plan. Deterministic backend
+logic - no AI, no clock, no source duration column.
+
+Full operational detail lives in
+[`docs/operations/CHANGE_TIMING_METRICS.md`](docs/operations/CHANGE_TIMING_METRICS.md).
+
+### What is derived
+
+```text
+date_start_actual_db   from the Implement (-1) transition
+date_end_actual_db     from the Closed (3) transition
+duration_actual_db     date_end_actual_db - date_start_actual_db
+unused_percent_actual_db     planned time not used, when it finished early
+exceeded_percent_actual_db   planned time overrun, uncapped
+duration_delay_db      how much later than end_date it finished
+```
+
+Planned duration is always `end_date - start_date`. `calendar_duration` is a
+ServiceNow source fact whose business semantics discovery never established,
+and `work_start` / `work_end` are independent source timestamps; none of the
+three takes part in any formula.
+
+State codes come from the verified discovery artifact, not from the code, and
+can be pinned in `config/servicenow_source_overrides.toml`. If Implement or
+Closed cannot be resolved the change table fails loudly rather than guessing.
+
+### Nothing is inferred from the current state
+
+A change with no recorded transition keeps NULL timing, even when it is
+Closed right now. Phase 04 imported a year of history as a snapshot and
+Phase 05 records only transitions CloudVision actually watched happen, so
+deriving a close time from `sys_updated_on` would put a confident, wrong
+timestamp on most of that year.
+
+### NULL and zero mean different things
+
+```text
+NULL = cannot be calculated from what is known
+0    = calculated, and the measured deviation is zero
+```
+
+Delay is also independent of the duration percentages: a change that starts
+early and runs long can exceed its planned duration and still finish before
+its planned end.
+
+### When it runs
+
+Inside the existing incremental-sync page transaction, for every accepted
+change row - not only those with a new state change, because moving
+`end_date` alters the planned duration on its own. A failed projection rolls
+the page back and leaves the watermark where it was.
+
+### Rebuild for pre-existing history
+
+```bash
+cd backend
+python -m app.jobs.rebuild_change_timing_metrics --dry-run
+python -m app.jobs.rebuild_change_timing_metrics --confirm
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.rebuild_change_timing_metrics --dry-run
+.venv\Scripts\python -m app.jobs.rebuild_change_timing_metrics --confirm
+```
+
+Local PostgreSQL only: no ServiceNow request, no sync run, no watermark
+change. It uses the same calculation service as the sync, walks the table in
+bounded batches, and writes only rows whose derived values actually differ,
+so a second run reports `changed: 0`.
 
 ## Run tests
 

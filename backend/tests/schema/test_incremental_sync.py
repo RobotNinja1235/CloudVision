@@ -541,10 +541,15 @@ class TestRecordClassification:
         assert stored_state(db, "1") == 0
         assert count(db, "change_state_history") == 0
 
-    def test_derived_columns_survive_a_resync(
+    def test_the_classification_column_survives_a_resync(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Phase 06 writes these; the sync must never null them out."""
+        """`change_type_db` belongs to Phase 07 and is never a source column.
+
+        The timing `*_db` columns are different: Phase 06 owns them and
+        rewrites them from observed history on every accepted update. This
+        test guards the columns the sync must not touch at all.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         make_service(
             PagedInstance(
@@ -557,10 +562,10 @@ class TestRecordClassification:
         with session_factory() as session:
             session.execute(
                 text(
-                    "UPDATE change_request SET change_type_db = 'maintenance', "
-                    "date_start_actual_db = :moment WHERE sys_id = :sys_id"
+                    "UPDATE change_request SET change_type_db = 'maintenance' "
+                    "WHERE sys_id = :sys_id"
                 ),
-                {"moment": WATERMARK, "sys_id": sys_id("1")},
+                {"sys_id": sys_id("1")},
             )
             session.commit()
 
@@ -572,15 +577,11 @@ class TestRecordClassification:
             sync_schema,
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
-        row = db.execute(
-            text(
-                "SELECT change_type_db, date_start_actual_db FROM change_request "
-                "WHERE sys_id = :sys_id"
-            ),
+        stored = db.execute(
+            text("SELECT change_type_db FROM change_request WHERE sys_id = :sys_id"),
             {"sys_id": sys_id("1")},
-        ).one()
-        assert row.change_type_db == "maintenance"
-        assert row.date_start_actual_db == WATERMARK
+        ).scalar_one()
+        assert stored == "maintenance"
 
 
 class TestStateTransitions:
@@ -712,10 +713,14 @@ class TestStateTransitions:
 
         assert count(db, "change_state_history") == 0
 
-    def test_phase_06_metrics_are_left_alone(
+    def test_the_classification_column_is_left_alone(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Phase 05 captures history; it does not compute timing from it."""
+        """A state transition drives timing, never classification.
+
+        `change_type_db` is Phase 07 work; nothing in the sync or the timing
+        projection may set it.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         for updated, state in (("2026-08-19 12:01:00", "-1"), ("2026-08-19 12:20:00", "3")):
             make_service(
@@ -730,15 +735,13 @@ class TestStateTransitions:
                 sync_schema,
             ).sync_all(datasets=[LogicalDataset.CHANGES])
 
-        row = db.execute(
-            text(
-                "SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
-                "duration_delay_db, unused_percent_actual_db, exceeded_percent_actual_db "
-                "FROM change_request WHERE sys_id = :sys_id"
-            ),
-            {"sys_id": sys_id("1")},
-        ).one()
-        assert all(value is None for value in row)
+        assert (
+            db.execute(
+                text("SELECT change_type_db FROM change_request WHERE sys_id = :sys_id"),
+                {"sys_id": sys_id("1")},
+            ).scalar_one()
+            is None
+        )
 
 
 class TestFailureIsolation:
@@ -1198,10 +1201,19 @@ class TestAcceptedStateTransition:
 
         assert count(db, "change_state_history") == 1
 
-    def test_no_phase_06_field_is_populated_by_the_transition(
+    def test_the_transition_drives_timing_but_not_classification(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Phase 05 records that it happened; Phase 06 decides what it means."""
+        """Phase 05 records that it happened, Phase 06 says what it means.
+
+        Note which Phase 06 rule applies here. The first cycle *inserts* the
+        change at Implement, and Phase 05 deliberately records no transition
+        for a first sighting - so the only observed transition is the Closed
+        one. Actual start therefore comes from the planned-start fallback,
+        not from a transition CloudVision never saw.
+
+        Phase 07's `change_type_db` stays out of it entirely.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
         self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
@@ -1209,9 +1221,13 @@ class TestAcceptedStateTransition:
         row = db.execute(
             text(
                 "SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
-                "duration_delay_db, unused_percent_actual_db, exceeded_percent_actual_db, "
                 "change_type_db FROM change_request WHERE sys_id = :sys_id"
             ),
             {"sys_id": sys_id("1")},
         ).one()
-        assert all(value is None for value in row)
+        planned_start = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+        closed_at = datetime(2026, 8, 19, 12, 20, tzinfo=UTC)
+        assert row.date_start_actual_db == planned_start
+        assert row.date_end_actual_db == closed_at
+        assert row.duration_actual_db == closed_at - planned_start
+        assert row.change_type_db is None

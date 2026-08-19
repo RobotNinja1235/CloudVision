@@ -47,6 +47,11 @@ from app.models.change_analysis import ChangeStateHistory
 from app.models.common import SOURCE_SERVICENOW
 from app.models.servicenow import CHANGE_TABLE
 from app.models.sync import SourceRecord, SyncRun
+from app.services.change_timing.exceptions import ChangeTimingError
+from app.services.change_timing.semantics import (
+    resolve_change_state_semantics,
+)
+from app.services.change_timing.service import ChangeTimingService
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
@@ -158,6 +163,19 @@ class ServiceNowSyncService:
         self._page_size = page_size
         self._overlap_seconds = overlap_seconds
         self._clock = clock
+        self._timing_service: ChangeTimingService | None = None
+
+    def timing_service(self) -> ChangeTimingService:
+        """The Phase 06 timing projection, resolved once per process.
+
+        Built lazily so a deployment whose discovery artifact cannot name the
+        Implement/Closed codes still syncs every other table; only the change
+        table fails, with a message saying what to re-run.
+        """
+        if self._timing_service is None:
+            semantics = resolve_change_state_semantics(self._schema.table(LogicalDataset.CHANGES))
+            self._timing_service = ChangeTimingService(semantics)
+        return self._timing_service
 
     # -- entry point -------------------------------------------------------
 
@@ -406,10 +424,11 @@ class ServiceNowSyncService:
             message = sanitize_message(exc)
             self._close_table_run(outcome, STATUS_FAILED, message)
             raise SyncAborted(message) from exc
-        except (ServiceNowError, ServiceNowRecordConversionError) as exc:
+        except (ServiceNowError, ServiceNowRecordConversionError, ChangeTimingError) as exc:
             # Table-specific: a missing table, a malformed payload, schema
-            # drift, or a value this table alone cannot convert. The remaining
-            # tables still get their chance.
+            # drift, a value this table alone cannot convert, or unresolvable
+            # state semantics. The remaining tables still get their chance,
+            # and this table keeps its watermark so the window is re-read.
             message = sanitize_message(exc)
             outcome.status = STATUS_FAILED
             outcome.error_summary = message
@@ -588,6 +607,19 @@ class ServiceNowSyncService:
                 self._register_source_records(session, resolved.internal_name, writable)
 
             recorded = self._record_transitions(session, transitions, run_id) if transitions else 0
+
+            if tracks_state and writable:
+                # Phase 06, inside the same transaction. Every accepted row is
+                # projected, not only those with a new transition: an update
+                # that moves `end_date` changes the planned duration and so
+                # the percentages and the delay, with no state change at all.
+                #
+                # Stale and unchanged rows are excluded. A stale payload must
+                # not move derived timing backwards, and an unchanged row has
+                # identical inputs, so projecting it could only produce the
+                # value already stored.
+                self.timing_service().project(session, [row["sys_id"] for row in writable])
+
             session.commit()
         return counts, recorded
 

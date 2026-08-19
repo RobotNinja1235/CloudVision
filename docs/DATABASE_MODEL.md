@@ -73,9 +73,25 @@ planned duration = end_date - start_date
 actual duration  = date_end_actual_db - date_start_actual_db
 ```
 
-`date_start_actual_db` / `date_end_actual_db` are derived, in a later phase,
-from the observed Implement (`-1`) and Closed (`3`) state transitions
-recorded in `change_state_history`.
+`date_start_actual_db` / `date_end_actual_db` are derived from the observed
+Implement (`-1`) and Closed (`3`) state transitions recorded in
+`change_state_history`. A change with no observed transition keeps NULL
+timing, even when it is currently Closed: the historical import is a snapshot,
+so inferring a close time from `sys_updated_on` would be a confident, wrong
+claim. See
+[`operations/CHANGE_TIMING_METRICS.md`](operations/CHANGE_TIMING_METRICS.md).
+
+#### Percentage precision
+
+`unused_percent_actual_db` and `exceeded_percent_actual_db` are
+`NUMERIC(12, 3)`. They began as `NUMERIC(7, 3)`, which caps at `9999.999` -
+about 100x the plan - and the exceeded percentage is deliberately uncapped. A
+15-minute window that actually ran two days is `19 100 %`, an ordinary
+overrun that the narrower type rejected outright with `numeric field
+overflow`. Because the projection runs inside the sync page transaction, that
+error would have aborted the page and stalled the table's watermark
+permanently. Migration `0007` widened both columns; the scale is unchanged,
+so no stored value moved.
 
 Discovery found no dedicated planned-duration column on the instance, and
 none was invented.
@@ -397,6 +413,7 @@ gives and defers the history decision.
 | `0004_whatsapp_org_dci` | WhatsApp, conversation groups, correlation, organisation, DCI |
 | `0005_sync_run_parent_link` | `sync_runs.parent_run_id`, so a multi-table import shows per-table status |
 | `0006_calendar_duration_interval` | `change_request.calendar_duration` becomes `INTERVAL`, decoding existing values losslessly |
+| `0007_widen_percent_columns` | change percentage columns become `NUMERIC(12, 3)`; the narrower type rejected ordinary overruns |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.

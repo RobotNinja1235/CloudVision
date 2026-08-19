@@ -84,8 +84,8 @@ Mirror of the ServiceNow `change_request` table: planned operational change acti
 | `date_start_actual_db` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
 | `date_end_actual_db` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
 | `duration_actual_db` | INTERVAL | yes | CloudVision derived | - |
-| `unused_percent_actual_db` | NUMERIC(7, 3) | yes | CloudVision derived | - |
-| `exceeded_percent_actual_db` | NUMERIC(7, 3) | yes | CloudVision derived | - |
+| `unused_percent_actual_db` | NUMERIC(12, 3) | yes | CloudVision derived | - |
+| `exceeded_percent_actual_db` | NUMERIC(12, 3) | yes | CloudVision derived | - |
 | `duration_delay_db` | INTERVAL | yes | CloudVision derived | - |
 | `change_type_db` | VARCHAR(64) | yes | CloudVision derived | - |
 | `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
