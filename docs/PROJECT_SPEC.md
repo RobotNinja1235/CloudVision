@@ -51,11 +51,18 @@ The same operational event may be mentioned both in ServiceNow and WhatsApp.
 
 CloudVision must preserve provenance and avoid counting the same real-world event twice.
 
-### 2.5 Local-first AI
+### 2.5 Environment-aware AI with company-contained production
 
-The production question-answering system must use local models and local indexed company information.
+The final production system must use only company-approved AI services and locally indexed company information inside the company network.
 
-It must not answer using public web knowledge unless a future explicit feature enables that behavior.
+CloudVision has two deployment profiles:
+
+- `development`: may use an explicitly enabled external LiteLLM-compatible test gateway on the regular network, but only with synthetic/test data. External AI is disabled by default.
+- `company`: uses only approved internal AI endpoints and local company dependencies, with no public-internet requirement.
+
+Production answers must not use public web knowledge unless a future explicit feature explicitly changes that policy.
+
+No real company ServiceNow, WhatsApp, incident, request, service, customer, or other internal operational content may be sent to the external development AI gateway.
 
 ### 2.6 Easy to operate
 
@@ -94,16 +101,23 @@ This stack is intentionally simple enough for one project while still being prod
 - A charting library such as Apache ECharts or Recharts
 - CSS Modules, Tailwind, or a small design-system layer
 
-### Local AI
+### AI Gateway and Embedding Backends
 
-Preferred abstraction:
+Preferred abstractions:
 
-- `LocalLLMProvider` interface
-- Initial implementation via Ollama or llama.cpp compatible local endpoint
-- Local embedding model
-- PostgreSQL + pgvector as the vector store
+- `LLMGateway` interface for chat/classification generation.
+- LiteLLM-compatible HTTP implementation for LLM access.
+- `EmbeddingBackend` interface, separate from the LLM gateway.
+- PostgreSQL + pgvector as the vector store.
 
-No application code should depend directly on one specific local model vendor.
+Deployment intent:
+
+- Development: an explicitly enabled LiteLLM-compatible external compatibility gateway may be used for synthetic/test data only.
+- Company: LLM traffic goes through the internal company LiteLLM service (`models.ai-services.company-name` as the current deployment target; the exact production URL is validated in Phase 25).
+- Company text embeddings are planned to use the locally available `Multilingual-e5-Large-Instruct` backend.
+- Intended company LLM roles are `qwen3.6-27B-FP8` for change classification and `OpenAI gpt-oss--120b` for the main assistant/reasoning path, subject to actual LiteLLM model-alias validation in Phase 25.
+
+No application business logic should depend directly on one model vendor, one model alias, one URL, or one embedding dimension.
 
 ### Testing
 
@@ -120,19 +134,22 @@ No application code should depend directly on one specific local model vendor.
 ```text
 ServiceNow --------\
                     \
-WhatsApp exports ----> Ingestion / Sync Layer ---> PostgreSQL
-                    /          |                       |
-Grafana -----------/           |                       |
-                               v                       v
-                         Derived Metrics          Local Search Index
-                               |                       |
-                               +----------+------------+
-                                          |
-                                      FastAPI
-                                          |
-                                 React Web Application
-                                          |
-                                   Local AI Assistant
+WhatsApp exports ----> Ingestion / Sync Layer ---> PostgreSQL + pgvector
+                    /          |                         |
+Grafana -----------/           |                         |
+                               v                         v
+                         Derived Metrics           Search / Retrieval
+                               |                         |
+                               +-----------+-------------+
+                                           |
+                                        FastAPI
+                                      /         \
+                                     v           v
+                              LLMGateway    EmbeddingBackend
+                             (LiteLLM)        (pluggable)
+                                     \           /
+                                      v         v
+                                  React Web Application
 ```
 
 The ingestion layer should be divided into source adapters:
@@ -146,6 +163,29 @@ A central `SyncOrchestrator` coordinates scheduled jobs, writes audit informatio
 This is preferable to autonomous "agents" for synchronization because synchronization must be predictable, repeatable, testable, and idempotent.
 
 AI-style agents may be used later for analysis, but not for primary data correctness.
+
+### 4.1 Deployment profiles and AI boundary
+
+The AI integration must be configuration-driven rather than environment-specific business logic.
+
+```text
+development
+├─ external LiteLLM-compatible gateway: explicit opt-in only
+├─ data policy: synthetic/test only when that external gateway is used
+└─ embedding backend: development/test implementation
+
+company
+├─ LLM gateway: approved internal LiteLLM service only
+├─ public external AI: forbidden
+├─ public web retrieval: forbidden
+└─ embedding backend: approved local company backend
+```
+
+The LLM gateway and embedding backend are separate contracts. A local embedding model must not be forced through LiteLLM merely because the LLMs use LiteLLM.
+
+Application startup and the base health endpoint must not perform model inference. AI readiness checks must be explicit, bounded, and safe.
+
+The deployment profile is a security boundary, not just a convenience flag: company mode must reject accidental configuration of public/external AI endpoints.
 
 ---
 
@@ -441,7 +481,7 @@ Store as `INTERVAL`.
 
 ### Change type classification
 
-`change_type_db` is local AI-derived metadata.
+`change_type_db` is CloudVision AI-derived metadata produced through the approved deployment-profile LLM backend.
 
 Allowed values:
 
@@ -504,7 +544,7 @@ This supports reliable actual start/end tracking and future analytics.
 
 ---
 
-## 7. Local Knowledge and AI Architecture
+## 7. Knowledge and AI Architecture
 
 ## 7.1 Goal
 
@@ -522,9 +562,11 @@ It should be able to answer questions such as:
 - What operational issues have repeatedly occurred?
 - What happened in the Big Project recently?
 
-## 7.2 No public web knowledge at runtime
+## 7.2 Deployment-aware model access and no public web knowledge in production
 
-Production answers must be grounded only in indexed local sources.
+Production answers must be grounded only in indexed company sources and generated through approved company-internal AI services.
+
+During development, an external LiteLLM-compatible gateway may be used only when explicitly enabled and only with synthetic/test data. The development gateway exists to validate CloudVision's API contract and workflow, not to process company data.
 
 The assistant should explicitly distinguish:
 
@@ -541,11 +583,11 @@ Recommended pipeline:
 1. Normalize source records.
 2. Build searchable text documents from relevant fields.
 3. Chunk long descriptions when necessary.
-4. Create local embeddings.
-5. Store embeddings in pgvector.
-6. Retrieve by semantic similarity plus metadata filters.
-7. Re-rank locally if needed.
-8. Generate the Hebrew answer with citations/references to internal records.
+4. Create embeddings through the configured `EmbeddingBackend`.
+5. Store embeddings in pgvector with model/version/dimension/input-hash provenance.
+6. Retrieve only within a compatible embedding model/version space using semantic similarity plus metadata filters.
+7. Re-rank locally/through an approved internal component if needed.
+8. Generate the Hebrew answer through `LLMGateway` with citations/references to internal records.
 
 Metadata filters should include:
 
@@ -567,6 +609,9 @@ When a source record changes:
 - delete/replace outdated embeddings
 - re-index only the affected record
 - preserve index version information
+- preserve embedding model/version/dimension and input hash
+- never silently compare vectors from incompatible embedding spaces
+- provide a deliberate full rebuild path when the embedding backend/model/version changes
 
 ---
 
@@ -958,9 +1003,18 @@ SERVICENOW_PASSWORD
 GRAFANA_URL
 GRAFANA_SERVICE_ACCOUNT_TOKEN
 DATABASE_URL
-LOCAL_LLM_BASE_URL
-LOCAL_LLM_MODEL
-LOCAL_EMBEDDING_MODEL
+DEPLOYMENT_PROFILE
+AI_LLM_GATEWAY_TYPE
+AI_LLM_BASE_URL
+AI_LLM_API_KEY
+AI_CLASSIFIER_MODEL
+AI_ASSISTANT_MODEL
+AI_ALLOW_EXTERNAL_DEV
+AI_DATA_POLICY
+AI_INTERNAL_HOST_ALLOWLIST
+EMBEDDING_BACKEND
+EMBEDDING_MODEL
+EMBEDDING_BASE_URL
 ```
 
 Never:
@@ -969,7 +1023,7 @@ Never:
 - hard-code passwords
 - log secrets
 - return secrets in API responses
-- embed ServiceNow/Grafana credentials in frontend JavaScript
+- embed ServiceNow/Grafana/AI credentials in frontend JavaScript
 
 Provide:
 
@@ -1010,7 +1064,7 @@ Examples:
 - ServiceNow sync failure: keep old watermark and retry later.
 - WhatsApp parse failure: keep previous successful import.
 - Grafana temporary failure: show stale/unknown state clearly instead of inventing status.
-- Local LLM unavailable: structured dashboards must continue working.
+- LLM gateway or embedding backend unavailable: structured dashboards and deterministic ingestion/synchronization must continue working.
 
 ---
 
@@ -1081,8 +1135,12 @@ At minimum test:
 - Time-filtered question.
 - Service-specific question.
 - No-evidence question.
-- Local-only retrieval.
 - Citation/provenance to internal source records.
+- Development external LiteLLM requires explicit opt-in and synthetic/test-only policy.
+- Company deployment profile rejects public/external AI endpoints.
+- LLM gateway failure does not break deterministic dashboards/synchronization.
+- Embedding backend provenance and incompatible-vector-space protection.
+- No startup inference/network call from configuration loading.
 
 ---
 
@@ -1140,11 +1198,32 @@ CloudVision is considered functionally complete when:
 4. Derived change metrics are accurate and tested.
 5. WhatsApp exports are deduplicated and correlated to ServiceNow.
 6. DCI status is sourced from Grafana and visualized.
-7. The Hebrew local AI assistant answers from internal data only.
+7. The Hebrew AI assistant answers from internal data using the configured approved LLM gateway and source-backed retrieval.
 8. The change calendar renders activities by start/end time dynamically.
 9. Dashboard time filters update all analytics consistently.
 10. Big Project history is presented without duplicate events.
 11. Cloud organization structure can be edited locally.
 12. Secrets are externalized.
 13. All core flows have automated tests.
-14. The system can operate in the intended closed-network environment.
+14. The system can operate in the intended closed-network environment using only approved internal AI services and the local embedding backend.
+
+
+---
+
+## 26. Company Network & AI Platform Cutover
+
+After the core product is completed and handed over, Phase 25 performs the exact company-environment cutover.
+
+It validates rather than guesses:
+
+- internal LiteLLM URL and authentication
+- company TLS/CA and DNS/proxy requirements
+- actual model aliases for the intended classifier and assistant
+- local `Multilingual-e5-Large-Instruct` service/library contract and vector dimension
+- final re-embedding/rebuild
+- any deliberate reclassification
+- company ServiceNow schema drift
+- Grafana connectivity
+- closed-network E2E behavior
+
+The development external LiteLLM compatibility endpoint is not a production dependency and must never receive real company operational data.

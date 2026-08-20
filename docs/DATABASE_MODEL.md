@@ -63,7 +63,7 @@ This matters most where source and derived facts look alike:
 | `calendar_duration` — ServiceNow source duration field (`INTERVAL`) | `duration_actual_db` — derived (`INTERVAL`) |
 | `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
 
-`change_type_db` is written only by an accepted local-AI classification, and
+`change_type_db` is written only by an accepted CloudVision AI classification through the approved deployment-profile LLM backend, and
 `type` is never written at all. The two are not mappings of each other: see
 [`operations/CHANGE_TYPE_CLASSIFICATION.md`](operations/CHANGE_TYPE_CLASSIFICATION.md).
 `change_classifications` keeps every attempt, including failures; the row
@@ -197,7 +197,7 @@ erDiagram
         timestamptz start_date "planned start"
         timestamptz end_date "planned end"
         varchar assignment_group "sys_user_group sys_id"
-        varchar calendar_duration "SOURCE duration field, raw"
+        interval calendar_duration "SOURCE duration field"
         timestamptz work_start "SOURCE timestamp field"
         timestamptz date_start_actual_db "DERIVED from state transitions"
         interval duration_actual_db "DERIVED"
@@ -494,6 +494,27 @@ left installed — it is a database-wide object other schemas may depend on.
 Verified: `upgrade head` from an empty database, full downgrade to `0001` and
 back, and `alembic revision --autogenerate` producing an **empty** diff, which
 proves models and migrations agree.
+
+### 4.1 AI deployment-profile amendment has no relational migration
+
+The Phase 01 AI Gateway Amendment is configuration/transport architecture, not
+a new source or persisted business fact. It therefore adds no database
+migration by itself.
+
+The existing classification provenance already records the model-facing facts
+needed by Phase 07 (`model_name`, `model_version`, classifier/prompt version,
+input fingerprint, status and failure reason). Gateway URLs, API tokens,
+deployment-profile allowlists and TLS settings are runtime configuration and
+must **not** be persisted in classification rows.
+
+The LLM gateway and embedding backend are deliberately separate. Phase 10 may
+add search/index tables needed for embedding provenance, including model,
+semantic version/revision, vector dimension, document/input hash and index
+version. Those schema changes belong to Phase 10, not this amendment.
+
+`DATA_DICTIONARY.md` remains generated from the SQLAlchemy models. When an
+architecture/configuration amendment changes no models, the generated data
+dictionary should remain unchanged.
 
 ---
 

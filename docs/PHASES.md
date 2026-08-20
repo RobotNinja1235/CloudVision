@@ -19,6 +19,23 @@ Do not implement future-phase features early unless they are required foundation
 
 Every phase must finish with tests and a working repository before starting the next phase.
 
+## Amendments to completed phases
+
+A completed phase is not rewritten as though it never happened. If a later architectural requirement changes a completed phase, add a named amendment, verify the existing phase still passes, and complete the amendment before any future phase that depends on it.
+
+The AI deployment requirement was clarified after Phase 09. The execution order from this point is:
+
+```text
+Phase 01 AI Gateway Amendment
+→ Phase 07 LiteLLM Amendment
+→ Phase 10
+→ Phase 11
+→ Phases 12–24
+→ Phase 25 Company Network & AI Platform Cutover
+```
+
+Phases 01–09 remain historically completed; the amendments extend the relevant foundations without erasing that history.
+
 ---
 
 # Phase 01 — Repository Foundation and Architecture
@@ -59,6 +76,49 @@ Create the project foundation without implementing business-specific ingestion.
 - `/api/health` works.
 - Tests run in one command.
 - `.env.example` contains placeholders only.
+
+## Phase 01 Amendment — AI Deployment Profiles and Gateway Foundation
+
+**Execution note:** introduced after Phase 09 and completed before the Phase 07 LiteLLM amendment and Phase 10.
+
+### Goal
+
+Add environment-aware AI configuration without performing inference yet.
+
+### Scope
+
+- `DEPLOYMENT_PROFILE` with at least `development` and `company`.
+- Separate LLM-gateway configuration from embedding-backend configuration.
+- LiteLLM-compatible LLM gateway contract.
+- Development profile may use an explicitly enabled external LiteLLM-compatible endpoint for synthetic/test data only.
+- Company profile permits only approved internal AI endpoints and must be able to operate without public internet.
+- External development AI access is disabled by default and requires explicit opt-in.
+- AI gateway credentials remain environment/secrets only.
+- Sanitized configuration diagnostics must never reveal tokens.
+- No model inference or embedding requests in this amendment.
+- No database migration is expected.
+
+### Architectural rule
+
+```text
+CloudVision
+├─ LLMGateway
+│  └─ LiteLLM-compatible endpoint
+└─ EmbeddingBackend
+   └─ pluggable backend implemented in Phase 10
+```
+
+The LLM gateway and embedding backend are different capabilities. In the intended company deployment, LLMs are exposed through the company's internal LiteLLM service while `Multilingual-e5-Large-Instruct` is provided locally as the planned text embedding backend.
+
+### Acceptance criteria
+
+- Development and company profiles validate deterministically.
+- Company profile rejects accidental public/external AI endpoints.
+- Development external AI requires explicit opt-in and a synthetic/test-only policy.
+- No AI network request occurs during settings import, application startup, or `/api/health`.
+- Existing ServiceNow GET-only protections are unchanged; AI gateway POST semantics must never weaken or broaden ServiceNow permissions.
+- Existing Phase 01–09 regressions remain green.
+- `DATA_DICTIONARY.md` remains generated from SQLAlchemy models and is unchanged when no schema changes occur.
 
 ---
 
@@ -278,6 +338,28 @@ Classify change activities into the configured operational types.
 - Classification can be reproduced.
 - Low-confidence output is distinguishable from verified classifications.
 
+## Phase 07 Amendment — LiteLLM Classification Backend
+
+**Execution note:** run after the Phase 01 AI Gateway Amendment and before Phase 10.
+
+### Goal
+
+Adapt the existing Phase 07 classifier to the shared LiteLLM-compatible gateway without changing classification semantics, taxonomy, provenance, confidence rules, or ServiceNow isolation.
+
+### Scope
+
+- Replace the runtime assumption "model must be local/private on the same environment" with "model must be reachable through an approved deployment-profile AI gateway".
+- Reuse the shared LLM gateway configuration from the Phase 01 amendment.
+- Development may use the external development LiteLLM gateway only with synthetic/test data.
+- Company profile uses the internal company LiteLLM gateway.
+- Keep classifier failures isolated from ServiceNow synchronization.
+- Preserve structured output validation, prompt-injection boundaries, model/prompt/input fingerprints, and reclassification policy.
+- Do not introduce embeddings or RAG here.
+
+### Planned company role
+
+The intended classifier model is `qwen3.6-27B-FP8`, subject to actual LiteLLM model-alias validation during Phase 25. Do not hard-code the alias into business logic.
+
 ---
 
 # Phase 08 — WhatsApp Export Ingestion and Duplicate Protection
@@ -317,15 +399,15 @@ Understand multi-message operational conversations and connect them to authorita
 
 ## Scope
 
-- Conversation/session grouping.
-- Reply/context handling.
-- Entity extraction.
-- Ticket/change/problem number extraction.
-- Team/service/customer hints.
-- Temporal matching.
-- Semantic similarity.
-- Correlation confidence/evidence.
-- Low-value standalone message suppression.
+- Deterministic occurrence-based conversation/session grouping.
+- Exact ServiceNow record-number candidate extraction and local resolution.
+- Exact `sys_id` extraction, including copied ServiceNow URL text, with local resolution only.
+- One selected successful current-version WhatsApp import as the projection scope.
+- Unambiguous single-record conversation-context propagation.
+- Multi-record conversation ambiguity suppression.
+- Repeated-canonical occurrence guard.
+- Versioned correlation evidence and rebuild ownership.
+- No fuzzy/semantic/AI matching in this phase.
 
 ## Key rule
 
@@ -339,21 +421,24 @@ Do not create two operational events merely because both WhatsApp and ServiceNow
 
 ---
 
-# Phase 10 — Local Search Index and RAG Foundation
+# Phase 10 — Search Index and Pluggable Embedding Foundation
 
 ## Goal
 
-Turn local operational records into a searchable internal knowledge base.
+Turn operational records into a searchable internal knowledge base while keeping the embedding implementation replaceable between development and the final company environment.
 
 ## Scope
 
 - pgvector.
-- Local embeddings.
+- `EmbeddingBackend` abstraction independent from the LLM gateway.
+- Development/test embedding backend that uses synthetic/non-company data where external services are involved.
+- Company target backend: local `Multilingual-e5-Large-Instruct`.
 - Searchable document builder.
 - Record chunking.
 - Metadata filters.
 - Incremental index updates.
-- Index versioning.
+- Full re-embedding/rebuild command.
+- Embedding provenance: model identifier, semantic version/revision, vector dimension, document/input hash, and index version.
 - Retrieval API.
 - Internal source references.
 
@@ -363,17 +448,19 @@ Change activity data, especially title, short description, description, and impl
 
 ## Acceptance criteria
 
-- Search works without public internet.
+- Search architecture does not depend on one embedding vendor or transport.
+- Company profile can use the local company embedding backend without public internet.
+- Changing embedding model/version/dimension has an explicit rebuild path and never silently mixes incompatible vector spaces.
 - Updated records replace old index content.
 - Results return source identity and timestamps.
 
 ---
 
-# Phase 11 — Hebrew Local AI Assistant
+# Phase 11 — Hebrew AI Assistant through the Approved LLM Gateway
 
 ## Goal
 
-Build the AI home page and backend Q&A workflow.
+Build the AI home page and backend Q&A workflow on the shared deployment-profile LLM gateway.
 
 ## Scope
 
@@ -381,21 +468,28 @@ Build the AI home page and backend Q&A workflow.
 - Retrieval pipeline.
 - Time-aware questions.
 - Service/team filters inferred from the question.
-- Local LLM generation.
-- Source-backed answers.
+- `LLMGateway` abstraction using the LiteLLM-compatible backend established by the Phase 01/07 amendments.
+- Source-backed answer generation.
 - Conversation context.
 - No-evidence behavior.
 - Response latency instrumentation.
+- Provider/model provenance without leaking credentials.
 
 ## Rules
 
+- Development external AI may receive synthetic/test data only.
+- Company profile uses approved internal AI services and indexed company data.
 - No public web retrieval in production.
 - Never invent an operational fact.
 - Clearly say when the local data does not support an answer.
 
+## Planned company role
+
+The intended assistant/reasoning model is `OpenAI gpt-oss--120b`, subject to actual LiteLLM model-alias validation during Phase 25. Do not hard-code the alias into business logic.
+
 ## Acceptance criteria
 
-The assistant can answer Hebrew operational questions from local data and reference the records used.
+The assistant can answer Hebrew operational questions from retrieved source data and reference the records used, with the same application workflow under development and company deployment profiles.
 
 ---
 
@@ -755,26 +849,32 @@ Each visualization must answer an operational question.
 
 ## Goal
 
-Prepare CloudVision for the intended offline/closed environment.
+Prepare CloudVision for the intended company closed-network profile.
 
 ## Scope
 
 - Remove accidental external dependencies.
 - Local package/artifact deployment strategy.
-- Local LLM model packaging guidance.
+- Enforce `DEPLOYMENT_PROFILE=company`.
+- Internal LiteLLM hostname allowlist and external-AI denial.
+- Company DNS / `NO_PROXY` / proxy-boundary handling as required.
+- Company TLS/CA trust configuration without disabling certificate validation.
+- Internal AI credential handling and rotation points.
+- Local embedding-backend deployment/readiness for `Multilingual-e5-Large-Instruct`.
+- AI gateway and embedding health/readiness checks.
+- Timeouts, retry budgets, concurrency/rate-limit behavior.
 - Security headers.
 - RBAC/authentication integration point.
 - Backup/restore.
-- Database indexes.
+- Database/vector indexes.
 - Query performance.
 - Log retention.
 - Secret handling.
-- Health/readiness checks.
 - Failure recovery documentation.
 
 ## Acceptance criteria
 
-Core functionality works without internet access after all required local dependencies/models are installed.
+Core structured functionality works with public internet unavailable, and AI functionality uses only approved company-internal LLM endpoints plus the configured local embedding backend.
 
 ---
 
@@ -803,6 +903,8 @@ Also verify:
 - DCI topology.
 - Organization edits.
 - Time filters.
+- Deployment-profile boundary tests.
+- Development external-AI safeguards.
 - Closed-network behavior.
 
 ## Final deliverables
@@ -817,3 +919,47 @@ Also verify:
 - AI/RAG behavior guide.
 - Security checklist.
 - Release checklist.
+
+
+---
+
+# Phase 25 — Company Network & AI Platform Cutover
+
+## Goal
+
+Adapt the completed product to the exact company network, AI platform, security boundary, and production source instances without redesigning the application.
+
+## Scope
+
+- Validate the real internal LiteLLM base URL, authentication mechanism, TLS/CA chain, DNS, proxy/no-proxy behavior, and health contract.
+- Validate the actual LiteLLM model aliases exposed for:
+  - change classification (`qwen3.6-27B-FP8` intended)
+  - Hebrew assistant/reasoning (`OpenAI gpt-oss--120b` intended)
+- Validate the local `Multilingual-e5-Large-Instruct` deployment contract and actual embedding dimension.
+- Benchmark the approved embedding backend on representative Hebrew/English operational retrieval.
+- Rebuild all search embeddings using the final company embedding model/version.
+- Deliberately reclassify changes if the final classifier/model or prompt policy requires it.
+- Re-run ServiceNow schema discovery against the company instance and review drift before any migration.
+- Validate Grafana connectivity with company credentials/configuration.
+- Replace development-only external AI settings with the company profile.
+- Confirm public external AI and public web access are unavailable/unused.
+- Execute closed-network end-to-end tests using approved real-company data only inside the company environment.
+- Finalize operations/security runbooks with the exact company settings, while keeping secrets out of Git.
+
+## Rules
+
+- No automatic source-schema mutation.
+- No automatic embedding/model migration without an explicit rebuild/reconciliation step.
+- No production company data may be sent to the development external LiteLLM gateway.
+- Model aliases, dimensions, URLs, CA paths, and authentication details are validated from the real company environment rather than guessed earlier.
+
+## Acceptance criteria
+
+- CloudVision operates end to end with public internet unavailable.
+- LLM traffic goes only to the approved company-internal LiteLLM service.
+- Embeddings are generated by the approved local company embedding backend.
+- Search/RAG uses one coherent final embedding space.
+- Classification and assistant model provenance reflect the actual company model aliases/versions.
+- ServiceNow remains read-only.
+- No secrets are committed.
+- Full regression and closed-network E2E suites pass.

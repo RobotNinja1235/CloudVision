@@ -14,6 +14,14 @@ from typing import Literal
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.ai_policy import (
+    AIDataPolicy,
+    AIPolicyError,
+    DeploymentProfile,
+    sanitise_endpoint,
+    validate_llm_endpoint,
+)
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
 
@@ -27,6 +35,7 @@ SECRET_ENV_KEYS: frozenset[str] = frozenset(
         "SERVICENOW_PASSWORD",
         "SERVICENOW_USERNAME",
         "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+        "AI_LLM_API_KEY",
     }
 )
 
@@ -46,6 +55,10 @@ class Settings(BaseSettings):
     # --- Application -------------------------------------------------------
     app_name: str = "CloudVision"
     app_env: AppEnv = "development"
+    #: Which environment's AI rules apply. Deliberately explicit: inferring
+    #: it from a hostname or from whether the internet answers would make a
+    #: security boundary depend on the weather.
+    deployment_profile: DeploymentProfile = DeploymentProfile.DEVELOPMENT
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     app_log_level: str = "INFO"
@@ -187,6 +200,68 @@ class Settings(BaseSettings):
             raise ValueError("must be at least 1 minute")
         return value
 
+    # --- AI gateway and embedding backend (Phase 01 amendment) -------------
+    # Two separate capabilities. A local embedding model must not be forced
+    # through LiteLLM merely because the LLMs are.
+    ai_llm_gateway_type: Literal["litellm"] = "litellm"
+    #: Where chat/classification requests go. Empty means no gateway is
+    #: configured, which is the default and is not an error - CloudVision's
+    #: deterministic ingestion and dashboards never need one.
+    ai_llm_base_url: str | None = None
+    ai_llm_api_key: SecretStr | None = None
+    #: Model aliases stay configuration. Business logic must never branch on
+    #: a vendor or an alias; Phase 25 validates the real ones.
+    ai_classifier_model: str | None = None
+    ai_assistant_model: str | None = None
+    #: Setting a URL is not consent. An external development gateway is
+    #: unusable until this is switched on deliberately.
+    ai_allow_external_dev: bool = False
+    ai_data_policy: AIDataPolicy = AIDataPolicy.SYNTHETIC_ONLY
+    #: Comma separated. An entry is an exact host, or a suffix rule written
+    #: with a leading dot so it can only match at a label boundary.
+    ai_internal_host_allowlist: str = ""
+
+    #: Phase 10 owns the implementation. Only the contract exists here.
+    embedding_backend: str = "disabled"
+    embedding_model: str | None = None
+    embedding_base_url: str | None = None
+
+    @property
+    def ai_internal_host_list(self) -> tuple[str, ...]:
+        return tuple(
+            host.strip() for host in self.ai_internal_host_allowlist.split(",") if host.strip()
+        )
+
+    @property
+    def ai_llm_is_configured(self) -> bool:
+        """Whether a gateway endpoint exists. Says nothing about reachability."""
+        return bool(self.ai_llm_base_url)
+
+    @model_validator(mode="after")
+    def _ai_endpoint_is_permitted(self) -> Settings:
+        """Refuse an endpoint this profile does not allow, at start-up.
+
+        Pure: no DNS, no socket, no model listing. Discovering that an
+        endpoint was never approved on the first classification request would
+        mean discovering it after the first record had already been sent.
+        """
+        if not self.ai_llm_base_url:
+            return self
+        try:
+            validate_llm_endpoint(
+                self.ai_llm_base_url,
+                profile=self.deployment_profile,
+                allow_external_dev=self.ai_allow_external_dev,
+                data_policy=self.ai_data_policy,
+                internal_allowlist=self.ai_internal_host_list,
+            )
+        except AIPolicyError as exc:
+            # Re-raised as ValueError so pydantic reports it as ordinary
+            # settings validation - and the message never carries the URL's
+            # credentials, because the policy strips them.
+            raise ValueError(str(exc)) from None
+        return self
+
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
 
@@ -293,6 +368,15 @@ class Settings(BaseSettings):
             "database_configured": bool(self.database_url.get_secret_value()),
             "allowed_origin_count": len(self.allowed_origins),
             "servicenow_configured": self.servicenow_is_configured,
+            # AI diagnostics: profile, capability and a scheme+host only.
+            # Never the key, never a path that might carry one.
+            "deployment_profile": self.deployment_profile.value,
+            "ai_llm_gateway_type": self.ai_llm_gateway_type,
+            "ai_llm_configured": self.ai_llm_is_configured,
+            "ai_llm_endpoint": sanitise_endpoint(self.ai_llm_base_url) or "",
+            "ai_allow_external_dev": self.ai_allow_external_dev,
+            "ai_data_policy": self.ai_data_policy.value,
+            "embedding_backend": self.embedding_backend,
         }
 
 
