@@ -1,0 +1,210 @@
+"""Typed inputs, outputs and statuses of a classification attempt.
+
+Free of SQLAlchemy and of any HTTP client, so the normalisation, prompt and
+parsing logic can be exercised as plain values.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+
+from app.services.change_classification.taxonomy import ChangeType
+
+# --- attempt status -------------------------------------------------------
+#
+# Every attempt lands in exactly one of these, and only `accepted` may change
+# `change_type_db`. The rest are recorded so an operator can tell "the model
+# said something unusable" apart from "the model was unreachable" - two very
+# different problems that a single `failed` would merge.
+
+STATUS_ACCEPTED = "accepted"
+STATUS_LOW_CONFIDENCE = "low_confidence"
+STATUS_INVALID_JSON = "invalid_json"
+STATUS_INVALID_LABEL = "invalid_label"
+STATUS_INVALID_CONFIDENCE = "invalid_confidence"
+STATUS_EMPTY_INPUT = "empty_input"
+STATUS_MODEL_UNAVAILABLE = "model_unavailable"
+STATUS_TIMEOUT = "timeout"
+STATUS_INTERNAL_VALIDATION_ERROR = "internal_validation_error"
+
+CLASSIFICATION_STATUSES: tuple[str, ...] = (
+    STATUS_ACCEPTED,
+    STATUS_LOW_CONFIDENCE,
+    STATUS_INVALID_JSON,
+    STATUS_INVALID_LABEL,
+    STATUS_INVALID_CONFIDENCE,
+    STATUS_EMPTY_INPUT,
+    STATUS_MODEL_UNAVAILABLE,
+    STATUS_TIMEOUT,
+    STATUS_INTERNAL_VALIDATION_ERROR,
+)
+
+#: Statuses worth retrying soon. A malformed response or a label outside the
+#: taxonomy would come back identical, so those are not in here.
+TRANSPORT_STATUSES: frozenset[str] = frozenset({STATUS_MODEL_UNAVAILABLE, STATUS_TIMEOUT})
+
+
+@dataclass(frozen=True)
+class ClassificationInput:
+    """The only fields allowed to influence a classification.
+
+    Deliberately narrow, and deliberately missing every timing field. What a
+    change is *about* has nothing to do with how long it ran, and including
+    ``duration_actual_db`` would make a change silently recategorise itself
+    when Phase 06 recomputed a metric. A field absent from this type cannot
+    reach the prompt or the fingerprint by accident.
+    """
+
+    change_sys_id: str
+    short_description: str | None = None
+    description: str | None = None
+    implementation_plan: str | None = None
+    #: ServiceNow's own `type`. Secondary evidence only - never a mapping.
+    native_type: str | None = None
+    business_service: str | None = None
+    assignment_group: str | None = None
+
+
+@dataclass(frozen=True)
+class NormalizedInput:
+    """Canonical semantic content, ready to fingerprint and to prompt with."""
+
+    change_sys_id: str
+    #: Ordered (field, value) pairs. Absent fields are omitted, never rendered
+    #: as the string "None".
+    fields: tuple[tuple[str, str], ...]
+    fingerprint: str
+    was_truncated: bool = False
+
+    @property
+    def is_empty(self) -> bool:
+        """No meaningful text at all, so there is nothing to classify."""
+        return not self.fields
+
+
+@dataclass(frozen=True)
+class RawClassificationResponse:
+    """Exactly what the model returned, before validation."""
+
+    content: str
+    model_id: str | None = None
+    latency_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class ClassificationAttempt:
+    """One attempt at classifying one change.
+
+    ``accepted`` is the single gate on writing ``change_type_db``. A rejected
+    attempt is still recorded: "the model was unreachable three times" is
+    exactly the kind of thing that must not be invisible.
+    """
+
+    change_sys_id: str
+    status: str
+    input_fingerprint: str
+    change_type: ChangeType | None = None
+    confidence: Decimal | None = None
+    reason: str | None = None
+    failure_reason: str | None = None
+    model_id: str | None = None
+    classifier_version: str | None = None
+    prompt_version: str | None = None
+    was_truncated: bool = False
+    attempted_at: datetime | None = None
+
+    @property
+    def accepted(self) -> bool:
+        return self.status == STATUS_ACCEPTED
+
+    @property
+    def retryable(self) -> bool:
+        return self.status in TRANSPORT_STATUSES
+
+
+@dataclass
+class ClassificationOutcome:
+    """Counters for one classification pass.
+
+    Two dimensions again, and they overlap by design:
+
+    * **Selection** - ``scanned``, ``eligible``, ``skipped_current``,
+      ``skipped_locked``. ``eligible + skipped_current + skipped_locked ==
+      scanned``.
+    * **Result** - ``accepted``, ``low_confidence``, ``invalid_response``,
+      ``empty_input``, ``failed_transport``. These sum to ``model_called``
+      plus ``empty_input``, since an empty input never reaches the model.
+
+    ``unchanged_label`` and ``changed_label`` are a *subset* of ``accepted``:
+    an accepted result that confirms the existing label is still a real
+    classification, just not a new conclusion.
+    """
+
+    scanned: int = 0
+    eligible: int = 0
+    skipped_current: int = 0
+    skipped_locked: int = 0
+    empty_input: int = 0
+    model_called: int = 0
+    accepted: int = 0
+    low_confidence: int = 0
+    invalid_response: int = 0
+    failed_transport: int = 0
+    unchanged_label: int = 0
+    changed_label: int = 0
+    #: (change_sys_id, status) for anything not accepted. Codes, never text.
+    rejections: list[tuple[str, str]] = field(default_factory=list)
+
+    def __add__(self, other: ClassificationOutcome) -> ClassificationOutcome:
+        return ClassificationOutcome(
+            scanned=self.scanned + other.scanned,
+            eligible=self.eligible + other.eligible,
+            skipped_current=self.skipped_current + other.skipped_current,
+            skipped_locked=self.skipped_locked + other.skipped_locked,
+            empty_input=self.empty_input + other.empty_input,
+            model_called=self.model_called + other.model_called,
+            accepted=self.accepted + other.accepted,
+            low_confidence=self.low_confidence + other.low_confidence,
+            invalid_response=self.invalid_response + other.invalid_response,
+            failed_transport=self.failed_transport + other.failed_transport,
+            unchanged_label=self.unchanged_label + other.unchanged_label,
+            changed_label=self.changed_label + other.changed_label,
+            rejections=self.rejections + other.rejections,
+        )
+
+    def record(self, attempt: ClassificationAttempt) -> None:
+        """Count one attempt against the result dimension."""
+        if attempt.status == STATUS_ACCEPTED:
+            self.accepted += 1
+            return
+        self.rejections.append((attempt.change_sys_id, attempt.status))
+        if attempt.status == STATUS_LOW_CONFIDENCE:
+            self.low_confidence += 1
+        elif attempt.status == STATUS_EMPTY_INPUT:
+            self.empty_input += 1
+        elif attempt.status in TRANSPORT_STATUSES:
+            self.failed_transport += 1
+        else:
+            self.invalid_response += 1
+
+
+__all__ = [
+    "CLASSIFICATION_STATUSES",
+    "STATUS_ACCEPTED",
+    "STATUS_EMPTY_INPUT",
+    "STATUS_INTERNAL_VALIDATION_ERROR",
+    "STATUS_INVALID_CONFIDENCE",
+    "STATUS_INVALID_JSON",
+    "STATUS_INVALID_LABEL",
+    "STATUS_LOW_CONFIDENCE",
+    "STATUS_MODEL_UNAVAILABLE",
+    "STATUS_TIMEOUT",
+    "TRANSPORT_STATUSES",
+    "ClassificationAttempt",
+    "ClassificationInput",
+    "ClassificationOutcome",
+    "NormalizedInput",
+    "RawClassificationResponse",
+]

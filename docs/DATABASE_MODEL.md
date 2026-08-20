@@ -63,6 +63,13 @@ This matters most where source and derived facts look alike:
 | `calendar_duration` — ServiceNow source duration field (`INTERVAL`) | `duration_actual_db` — derived (`INTERVAL`) |
 | `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
 
+`change_type_db` is written only by an accepted local-AI classification, and
+`type` is never written at all. The two are not mappings of each other: see
+[`operations/CHANGE_TYPE_CLASSIFICATION.md`](operations/CHANGE_TYPE_CLASSIFICATION.md).
+`change_classifications` keeps every attempt, including failures; the row
+flagged `is_current` is the one `change_type_db` reflects, and a partial
+unique index makes a second current row impossible.
+
 #### Duration semantics
 
 CloudVision's duration definitions are fixed and depend on **no** source
@@ -414,6 +421,7 @@ gives and defers the history decision.
 | `0005_sync_run_parent_link` | `sync_runs.parent_run_id`, so a multi-table import shows per-table status |
 | `0006_calendar_duration_interval` | `change_request.calendar_duration` becomes `INTERVAL`, decoding existing values losslessly |
 | `0007_widen_percent_columns` | change percentage columns become `NUMERIC(12, 3)`; the narrower type rejected ordinary overruns |
+| `0008_classification_provenance` | `change_classifications` gains `input_fingerprint`, `prompt_version`, `status`, `failure_reason` |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.

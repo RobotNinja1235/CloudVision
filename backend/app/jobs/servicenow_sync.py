@@ -34,6 +34,7 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
 from app.jobs.dataset_selection import resolve_datasets
+from app.services.change_classification.factory import build_classification_service
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import (
@@ -171,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
             get_session_factory(),
             schema,
             engine=get_engine(),
+            # None when local AI is disabled, which is the default. The sync
+            # is fully correct without it.
+            classification_service=build_classification_service(settings),
             page_size=page_size,
             overlap_seconds=settings.servicenow_sync_overlap_seconds,
         )

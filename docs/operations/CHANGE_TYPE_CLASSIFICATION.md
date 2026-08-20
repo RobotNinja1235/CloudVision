@@ -1,0 +1,384 @@
+# Runbook: change-type classification
+
+How CloudVision decides what a change activity is *about*, using a local
+model only.
+
+```bash
+cd backend
+python -m app.jobs.classify_changes --dry-run          # what would be classified
+python -m app.jobs.classify_changes --confirm          # classify
+python -m app.jobs.classify_changes --confirm --force  # after swapping the model
+```
+
+Off by default. With `LOCAL_AI_ENABLED=false` nothing is classified, no model
+is contacted, and every other part of CloudVision behaves exactly as before.
+
+---
+
+## 1. Source fact versus derived fact
+
+| ServiceNow source fact | CloudVision-derived |
+|---|---|
+| `change_request.type` — the instance's own change type | `change_request.change_type_db` — CloudVision's AI classification |
+
+`type` is **never written**. It is offered to the model as weak secondary
+evidence and nothing more; there is no mapping from ServiceNow's values to
+the seven CloudVision categories, and a test asserts the native type cannot
+force a label.
+
+## 2. The seven categories
+
+The vocabulary is closed. There is deliberately no `Other`, `Unknown`,
+`General` or `Routine`: those are not project categories, and one would turn
+"the classifier could not decide" into something dashboards would count and
+chart as if it meant something.
+
+| Label (what the model returns) | Stored key |
+|---|---|
+| Maintenance | `maintenance` |
+| Upgrade | `upgrade` |
+| Backup and Restore | `backup_restore` |
+| Migration | `migration` |
+| Decommissioning | `decommissioning` |
+| Certificate Renewal | `certificate_renewal` |
+| Incident Remediation | `incident_remediation` |
+
+The keys are the primary key of `change_type_values`, which both
+`change_type_db` and `change_classifications.classification_value` reference.
+The enum and the seeded rows are checked against each other at start-up, so
+they cannot drift into a foreign-key violation mid-run.
+
+## 3. What the model sees
+
+Included, in this order — which is also the truncation priority:
+
+```text
+short_description  ->  Title
+description        ->  Description
+implementation_plan->  Implementation plan
+type               ->  Source system change type (secondary evidence only)
+business_service   ->  Service reference
+assignment_group   ->  Assignment group reference
+```
+
+Excluded, permanently:
+
+```text
+calendar_duration            date_start_actual_db     duration_actual_db
+unused_percent_actual_db     exceeded_percent_actual_db
+duration_delay_db            date_end_actual_db
+state   start_date   end_date   sys_updated_on
+```
+
+What a change is about has nothing to do with how long it ran. These fields
+are not merely unused — they are absent from `ClassificationInput` entirely,
+so no prompt and no fingerprint can reach them by accident.
+
+**Normalisation.** NFC composition, CRLF to LF, runs of whitespace collapsed,
+paragraph boundaries preserved. Hebrew and mixed Hebrew/English pass through
+intact. A NULL or blank field is *omitted*, never rendered as `"None"`.
+
+**Budget.** 4 000 characters per field, 6 000 in total, truncated
+deterministically from the lowest-priority field with a visible
+`[…truncated]` marker.
+
+## 4. When the model is called
+
+Almost never, by design. Every candidate is fingerprinted first:
+
+```text
+input_fingerprint = SHA-256( normalisation-version + ordered (field, value) pairs )
+```
+
+The model runs only when the stored fingerprint or the stored versions differ
+from the current ones.
+
+| Change to the record | Model called? |
+|---|---|
+| `short_description`, `description`, `implementation_plan` edited | **yes** |
+| `type` edited | **yes** |
+| `state` changed | no |
+| `start_date` / `end_date` moved | no |
+| `calendar_duration` changed | no |
+| Phase 06 metrics recomputed | no |
+| `sys_updated_on` advanced, nothing else | no |
+| Overlap window replayed the same record | no |
+| `PROMPT_VERSION` or `CLASSIFIER_VERSION` bumped | **yes** |
+
+SHA-256 rather than Python's `hash()`, whose value is randomised per process —
+two processes would disagree about whether anything had changed and the model
+would be called at random.
+
+## 5. Prompt-injection boundary
+
+A change description is arbitrary text and may contain something shaped like
+an instruction. Three defences, weakest last:
+
+1. **The classifier has no tools.** Nothing in the prompt can be executed,
+   fetched or called, so instruction-shaped text is inert.
+2. **The output is validated against a closed vocabulary.** Even a fully
+   successful injection can only produce a *label*, and a label outside the
+   seven is rejected before it reaches the database.
+3. **The content is fenced** between `<<<UNTRUSTED_CHANGE_RECORD>>>` and its
+   closing tag, and named as evidence rather than instruction. Fence tokens
+   appearing *inside* the record are replaced, so a description cannot close
+   the fence early and escape into the instruction region.
+
+The third is a request to the model, not a guarantee — which is exactly why
+the first two exist.
+
+## 6. Output contract
+
+```json
+{"label": "Upgrade", "confidence": 0.93, "reason": "installs a newer release"}
+```
+
+| Rule | Behaviour |
+|---|---|
+| `label` outside the seven | rejected, `invalid_label` |
+| `confidence` outside `[0, 1]` | rejected, `invalid_confidence` |
+| a bare `95` meaning "95%" | **rejected** — not silently read as 0.95 |
+| unparseable output | rejected, `invalid_json` |
+| a code fence or surrounding prose | tolerated, JSON extracted |
+| `reason` over 500 characters | truncated, not rejected |
+
+Confidence is stored as `NUMERIC(5, 4)` via `Decimal`, never float or text.
+`temperature=0` is requested so the same record does not land in different
+categories on different runs.
+
+## 7. Acceptance
+
+Only a result that is structurally valid, carries an allowed label **and**
+meets the confidence threshold may change `change_type_db`:
+
+```text
+confidence >= CHANGE_CLASSIFICATION_MIN_CONFIDENCE   ->  accepted
+```
+
+The boundary is inclusive, and the default is `0.70`. Deliberately
+conservative: a wrongly categorised change silently corrupts every dashboard
+that groups by type, while an uncategorised one is visibly absent.
+
+Every attempt is recorded either way. A rejected attempt is stored with
+`is_current = false`, so it never claims to be the answer but still leaves
+evidence that the model was asked and what happened.
+
+| Status | Meaning | Current label |
+|---|---|---|
+| `accepted` | valid, allowed, confident enough | **updated** |
+| `low_confidence` | valid label, below threshold | untouched |
+| `invalid_label` | outside the seven | untouched |
+| `invalid_json` | unparseable | untouched |
+| `invalid_confidence` | outside `[0, 1]` | untouched |
+| `empty_input` | no text at all; model not called | untouched |
+| `model_unavailable` | endpoint unreachable | untouched |
+| `timeout` | no answer in time | untouched |
+| `internal_validation_error` | defensive | untouched |
+
+`model_unavailable` and `timeout` are the only statuses retried immediately,
+and only once. An invalid label would come back identical, so retrying it
+just burns the model.
+
+## 8. Failure isolation
+
+**A local AI outage must never make the ServiceNow mirror stale.** That is the
+invariant the integration is built around.
+
+```text
+GET -> convert -> upsert mirror -> transitions -> timing projection -> COMMIT
+                                                                        |
+                                          classification (own transaction)
+```
+
+Classification runs *after* the sync page has committed, in its own
+transaction, and every failure — including an outright bug in the classifier —
+is logged and swallowed. A model that has been down for a week costs a column
+of NULLs and a trail of `model_unavailable` rows. It never costs a stalled
+watermark.
+
+If classification-relevant text changes while the model is unavailable:
+
+- `change_type_db` keeps its previous accepted value;
+- the failed attempt is recorded with the *new* fingerprint;
+- the record stays eligible, because the stored **accepted** fingerprint is
+  still the old one, so the next run retries it automatically.
+
+## 9. Provenance and history
+
+`change_classifications` holds every attempt:
+
+```text
+change_sys_id  classification_value  confidence  reason
+status  failure_reason  input_fingerprint
+model_name  classifier_version  prompt_version
+classified_at  is_current
+```
+
+`change_request.change_type_db` is the current accepted value; the row flagged
+`is_current` is the classification that explains it. Both move in one
+transaction, so they cannot disagree.
+
+A partial unique index on `(change_sys_id, classification_type) WHERE
+is_current` makes two current classifications impossible at the database
+level, not merely unlikely.
+
+```sql
+-- what a change is classified as, and why
+SELECT c.number, c.change_type_db, k.classification_value, k.confidence,
+       k.status, k.model_name, k.classifier_version, k.prompt_version, k.reason
+FROM change_request c
+LEFT JOIN change_classifications k
+  ON k.change_sys_id = c.sys_id AND k.is_current
+WHERE c.number = :number;
+
+-- the full attempt history for one change
+SELECT status, classification_value, confidence, failure_reason,
+       input_fingerprint, classified_at
+FROM change_classifications
+WHERE change_sys_id = (SELECT sys_id FROM change_request WHERE number = :number)
+ORDER BY id;
+
+-- how much of the table is classified
+SELECT count(*) FILTER (WHERE change_type_db IS NOT NULL) AS classified,
+       count(*) AS total
+FROM change_request;
+```
+
+## 10. Versioning
+
+| Version | Meaning | Effect of a bump |
+|---|---|---|
+| `CLASSIFIER_VERSION` | the pipeline: normalisation, prompt, parsing, acceptance | everything becomes eligible |
+| `PROMPT_VERSION` | the prompt's meaning | everything becomes eligible |
+| `NORMALIZATION_VERSION` | canonicalisation rules | every fingerprint changes, so everything becomes eligible |
+| model identifier | provenance only | **no** automatic reclassification |
+
+The model id is deliberately outside the currentness key. Swapping the
+underlying model is an operator decision with a cost, so it needs
+`--force` rather than silently reclassifying the whole table on next start-up.
+
+## 11. Local AI configuration
+
+```dotenv
+LOCAL_AI_ENABLED=false
+LOCAL_AI_BASE_URL=http://localhost:11434
+LOCAL_AI_MODEL=qwen2.5:7b-instruct
+LOCAL_AI_TIMEOUT_SECONDS=60
+LOCAL_AI_ALLOWED_HOSTS=
+CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
+```
+
+The client speaks the OpenAI-compatible `/v1/chat/completions` shape, which
+Ollama, llama.cpp's server and vLLM all provide — so no vendor SDK is needed.
+
+**No public inference service.** The endpoint is validated when the client is
+built, not when the first record is sent:
+
+| Endpoint | Verdict |
+|---|---|
+| `http://localhost:11434` | allowed |
+| `http://192.168.x.x`, `10.x.x.x`, `172.16–31.x.x` | allowed |
+| `*.internal`, `*.local`, `*.lan`, `*.intranet` | allowed |
+| a hostname resolving only to private addresses | allowed |
+| a hostname listed in `LOCAL_AI_ALLOWED_HOSTS` | allowed |
+| anything resolving to a public address | **refused** |
+| a hostname that does not resolve | **refused** |
+
+An unresolvable host is refused rather than assumed private: it cannot be
+*shown* to be local, and "probably fine" is the wrong call for a rule about
+where customer data goes. `LOCAL_AI_ENABLED=true` without a URL and model is
+also refused at start-up — a deployment that believes classification is
+running while nothing happens is worse than one that fails to boot.
+
+No credential is ever logged. The model identifier is recorded as provenance;
+the URL is not.
+
+## 12. Backfill command
+
+```bash
+cd backend
+python -m app.jobs.classify_changes --dry-run
+python -m app.jobs.classify_changes --confirm
+python -m app.jobs.classify_changes --confirm --force --batch-size 50
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.classify_changes --dry-run
+.venv\Scripts\python -m app.jobs.classify_changes --confirm
+```
+
+Same service as the incremental path. Local PostgreSQL plus the local model
+only: no ServiceNow request, no `sync_runs` row, no watermark change.
+
+A dry run evaluates eligibility and may call the model, but writes nothing —
+no `change_type_db`, no attempt rows, no fingerprints.
+
+Held under its own advisory lock, separate from the synchronisation lock, so
+a backfill never blocks a sync cycle and two backfills cannot send the same
+record twice. Rows locked by another transaction are **skipped**, not waited
+on, and counted as `skipped_locked`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | completed, or another run held the lock |
+| 1 | failed, or a bad flag |
+| 2 | confirmation missing — nothing read or written |
+| 3 | local AI not configured — nothing to run |
+
+### Reading the report
+
+```text
+Selection:                      Result:
+  eligible                        accepted
+  skipped_current                   of which unchanged
+  skipped_locked                    of which changed
+  model_called                    low_confidence
+                                  invalid_response
+                                  empty_input
+                                  failed_transport
+```
+
+`eligible + skipped_current + skipped_locked == scanned`. The two label
+counters are a **subset** of `accepted`, not additions to it: a result that
+confirms the existing label is still a real classification.
+
+## 13. Troubleshooting
+
+**Nothing is classified and no model is called.** `LOCAL_AI_ENABLED` is false —
+the default. Exit code 3 says so explicitly.
+
+**The command exits 1 with an endpoint message.** `LOCAL_AI_BASE_URL` is not
+local or private, or does not resolve. See §11.
+
+**`low_confidence` dominates.** The model is unsure, usually because the
+records carry little text. Check `empty_input` too; lowering the threshold
+makes more answers stick but accepts weaker ones.
+
+**`invalid_json` dominates.** The model is not honouring the reply shape.
+Confirm it is instruction-tuned and that `temperature=0` is respected.
+
+**A label looks wrong.** The full history is in `change_classifications`,
+including the confidence and the one-sentence reason. Re-run with `--force`
+after correcting the prompt and bumping `PROMPT_VERSION`.
+
+**The model is called on every sync.** Should be impossible: check that
+`input_fingerprint`, `classifier_version` and `prompt_version` are populated
+on the current row. An empty fingerprint means the row predates migration
+`0008`.
+
+## 14. Guarantees
+
+| Guarantee | How |
+|---|---|
+| ServiceNow is never modified | Classification is local; the sync stays GET-only |
+| `change_request.type` is never written | Not in any update statement |
+| Only seven labels can be stored | Enum validation plus a foreign key to `change_type_values` |
+| Low confidence never overwrites a good label | Acceptance is the only path to `change_type_db` |
+| An AI outage cannot stall the watermark | Classification runs after the page commit, in its own transaction, and never raises |
+| A transient failure loses nothing | The previous label stays; the record remains eligible |
+| Timing changes never reclassify | Timing fields are absent from the input type |
+| No two current classifications | Partial unique index, enforced by PostgreSQL |
+| No public AI call is possible | Endpoint policy at construction; no provider host appears anywhere in the package |
+| No secret is logged | Model id is provenance; URL and credentials are never logged |
+| No sensitive text in logs | Rejections carry a `sys_id` and a status code only |

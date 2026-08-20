@@ -15,9 +15,20 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-06 are complete. The ServiceNow mirror is imported once, kept
-current on a 30-minute schedule, and change activities carry derived actual
-timing. No AI classification and no dashboards exist yet.**
+**Phases 01-07 are complete. The ServiceNow mirror is imported once, kept
+current on a 30-minute schedule, carries derived actual timing, and can be
+classified by a local model. No dashboards exist yet.**
+
+Implemented in Phase 07:
+
+- Local-only AI classification into the seven project change types
+- Closed vocabulary: an invented category can never reach the database
+- SHA-256 input fingerprint, so a sync calls no model unless the text changed
+- Prompt-injection boundary, with fence tokens neutralised inside content
+- Confidence threshold; a weak answer never overwrites a good label
+- Full attempt provenance, including failures, with one current value
+- Endpoint policy refusing any public inference service
+- Local backfill command with dry-run and forced reclassification
 
 Implemented in Phase 06:
 
@@ -76,7 +87,7 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): AI classification, WhatsApp parsing and
+Not implemented yet (later phases): WhatsApp parsing and
 correlation logic, embeddings and RAG, the Hebrew assistant, dashboards, the
 activity coordination calendar, Grafana ingestion, and the cloud teams
 editor. Their schema exists; their behaviour does not.
@@ -667,6 +678,75 @@ Local PostgreSQL only: no ServiceNow request, no sync run, no watermark
 change. It uses the same calculation service as the sync, walks the table in
 bounded batches, and writes only rows whose derived values actually differ,
 so a second run reports `changed: 0`.
+
+## Change-type classification
+
+Classifies each change activity into one of the seven project categories with
+a **local** model. Off by default; everything else works unchanged without it.
+
+Full operational detail lives in
+[`docs/operations/CHANGE_TYPE_CLASSIFICATION.md`](docs/operations/CHANGE_TYPE_CLASSIFICATION.md).
+
+### Local AI only
+
+```dotenv
+LOCAL_AI_ENABLED=false
+LOCAL_AI_BASE_URL=http://localhost:11434
+LOCAL_AI_MODEL=qwen2.5:7b-instruct
+CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
+```
+
+The endpoint must be loopback, RFC1918, or an approved internal host; a public
+inference service is refused when the client is built, not when the first
+record is sent. The target network has no internet access, and a change
+description is customer data. The client speaks the OpenAI-compatible
+`/v1/chat/completions` shape that Ollama, llama.cpp and vLLM all provide, so
+no vendor SDK is involved and no model is ever downloaded by the tests.
+
+### A closed vocabulary
+
+Maintenance, Upgrade, Backup and Restore, Migration, Decommissioning,
+Certificate Renewal, Incident Remediation - and nothing else. There is no
+`Other` or `Unknown`: that would turn "the classifier could not decide" into a
+category dashboards would count. An answer outside the seven is rejected, and
+`change_type_db` stays as it was.
+
+ServiceNow's own `type` column is never written. It is offered to the model as
+weak secondary evidence, with no mapping to the CloudVision categories.
+
+### The model is rarely called
+
+Every record is fingerprinted (SHA-256) over exactly the normalised text the
+prompt would contain. A sync that only advanced `sys_updated_on`, moved a
+planned date, changed `state` or recomputed a Phase 06 metric produces the
+same fingerprint and calls nothing. An edited description or implementation
+plan does.
+
+### An AI outage cannot stall synchronisation
+
+Classification runs **after** the sync page commits, in its own transaction,
+and never raises. A model that is down costs a column of NULLs and a trail of
+`model_unavailable` attempts - never a held-back watermark. The previous
+accepted label survives, and the record stays eligible for retry.
+
+### Backfill
+
+```bash
+cd backend
+python -m app.jobs.classify_changes --dry-run
+python -m app.jobs.classify_changes --confirm
+python -m app.jobs.classify_changes --confirm --force
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.classify_changes --dry-run
+.venv\Scripts\python -m app.jobs.classify_changes --confirm
+```
+
+Local PostgreSQL and the local model only: no ServiceNow request, no sync run,
+no watermark change. Exit code 3 means local AI is not configured, so a
+runbook can tell that apart from a failure.
 
 ## Run tests
 

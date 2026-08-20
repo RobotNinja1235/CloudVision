@@ -6,6 +6,7 @@ Modules must not read ``os.environ`` directly.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -146,10 +147,60 @@ class Settings(BaseSettings):
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
 
-    # --- Future local AI (inactive in Phase 01) ----------------------------
+    # --- Local AI -----------------------------------------------------------
+    #: Off by default. CloudVision must be fully operable with no model at
+    #: all: classification is enrichment, never a prerequisite for the
+    #: ServiceNow mirror being correct and current.
+    local_ai_enabled: bool = False
+    #: Loopback, RFC1918 or an approved internal host. A public inference URL
+    #: is rejected when the client is built - change descriptions are customer
+    #: data and the target network has no internet access.
+    local_ai_base_url: str | None = None
+    local_ai_model: str | None = None
+    local_ai_timeout_seconds: float = 60.0
+    #: Extra internal hostnames the endpoint policy should accept, comma
+    #: separated. For a site whose internal domain is not *.internal/*.lan.
+    local_ai_allowed_hosts: str = ""
+
+    #: Below this the model's answer is recorded but not accepted. A wrongly
+    #: categorised change silently corrupts every dashboard that groups by
+    #: type; an uncategorised one is visibly absent.
+    change_classification_min_confidence: Decimal = Decimal("0.70")
+
     local_llm_base_url: str | None = None
     local_llm_model: str | None = None
     local_embedding_model: str | None = None
+
+    @field_validator("change_classification_min_confidence")
+    @classmethod
+    def _confidence_within_unit_interval(cls, value: Decimal) -> Decimal:
+        if not (Decimal(0) <= value <= Decimal(1)):
+            raise ValueError("must be between 0 and 1")
+        return value
+
+    @field_validator("local_ai_timeout_seconds")
+    @classmethod
+    def _timeout_must_be_positive(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("must be greater than zero")
+        return value
+
+    @model_validator(mode="after")
+    def _local_ai_is_fully_configured(self) -> Settings:
+        """Enabling local AI without an endpoint is a silent no-op otherwise.
+
+        Failing at start-up is better than a deployment that believes
+        classification is running while nothing is ever classified.
+        """
+        if self.local_ai_enabled and not (self.local_ai_base_url and self.local_ai_model):
+            raise ValueError("LOCAL_AI_ENABLED requires both LOCAL_AI_BASE_URL and LOCAL_AI_MODEL")
+        return self
+
+    @property
+    def local_ai_allowed_host_list(self) -> tuple[str, ...]:
+        return tuple(
+            host.strip() for host in self.local_ai_allowed_hosts.split(",") if host.strip()
+        )
 
     @field_validator("app_log_level", mode="before")
     @classmethod

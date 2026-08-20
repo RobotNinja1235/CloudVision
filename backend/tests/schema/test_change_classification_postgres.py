@@ -1,0 +1,793 @@
+"""Classification against real PostgreSQL, through the real sync path.
+
+No live ServiceNow and no real model: the HTTP layer is a mock transport and
+every classifier is a deterministic fake. The database is real, because what
+is under test is current-value semantics, history preservation and the
+constraint that makes two concurrent acceptances impossible.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.jobs.classify_changes import classify_all
+from app.services.change_classification import repository
+from app.services.change_classification.service import ChangeClassificationService
+from app.services.change_classification.taxonomy import ChangeType
+from app.services.change_classification.types import ClassificationInput
+from app.services.servicenow.client import ServiceNowClient
+from app.services.servicenow.config import ServiceNowConfig
+from app.services.servicenow.models import LogicalDataset, ServiceNowDiscoveryResult
+from app.services.servicenow.source_schema import resolve_schema
+from app.services.sync.servicenow_sync import ServiceNowSyncService
+from app.services.sync.watermark import set_watermark
+from tests.services.change_classification.fakes import (
+    ExplodingModel,
+    FixedLabelModel,
+    InvalidLabelModel,
+    LowConfidenceModel,
+    SequenceModel,
+    UnavailableModel,
+)
+
+pytestmark = pytest.mark.integration
+
+CHANGE_TABLE = "change_request"
+WATERMARK = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+def sys_id(seed: str) -> str:
+    return seed * (32 // len(seed)) + seed[: 32 % len(seed)]
+
+
+def change_record(
+    *,
+    updated: str,
+    seed: str = "1",
+    state: str = "-2",
+    short_description: str = "Upgrade PostgreSQL from 15 to 16",
+    description: str = "",
+    implementation_plan: str = "",
+    native_type: str = "normal",
+    start_date: str = "2026-06-05 08:00:00",
+    end_date: str = "2026-06-05 18:00:00",
+) -> dict[str, Any]:
+    return {
+        "sys_id": sys_id(seed),
+        "sys_updated_on": updated,
+        "sys_created_on": "2026-06-01 08:00:00",
+        "number": f"CHG-{seed}",
+        "state": state,
+        "active": "true",
+        "short_description": short_description,
+        "description": description,
+        "assignment_group": "",
+        "assigned_to": "",
+        "start_date": start_date,
+        "end_date": end_date,
+        "calendar_duration": "",
+        "work_start": "",
+        "work_end": "",
+        "implementation_plan": implementation_plan,
+        "close_notes": "",
+        "business_service": "",
+        "company": "",
+        "type": native_type,
+    }
+
+
+@pytest.fixture
+def classification_schema(discovery: dict[str, Any]):
+    return resolve_schema(ServiceNowDiscoveryResult.model_validate(discovery))
+
+
+@pytest.fixture
+def session_factory(schema_engine: Engine) -> Iterator[sessionmaker[Session]]:
+    yield sessionmaker(bind=schema_engine, expire_on_commit=False)
+
+
+@pytest.fixture(autouse=True)
+def clean_tables(schema_engine: Engine) -> Iterator[None]:
+    def wipe() -> None:
+        with schema_engine.begin() as connection:
+            connection.execute(text("DELETE FROM change_classifications"))
+            connection.execute(text("DELETE FROM change_state_history"))
+            connection.execute(text("DELETE FROM source_records"))
+            connection.execute(text("DELETE FROM sync_state"))
+            connection.execute(text("DELETE FROM change_request"))
+            connection.execute(text("DELETE FROM sync_runs"))
+
+    wipe()
+    yield
+    wipe()
+
+
+class Instance:
+    """Serves one record per cycle and records every request."""
+
+    def __init__(self) -> None:
+        self.record: dict[str, Any] | None = None
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        offset = int(request.url.params.get("sysparm_offset", 0) or 0)
+        result = [self.record] if (offset == 0 and self.record is not None) else []
+        return httpx.Response(
+            200,
+            content=json.dumps({"result": result}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+
+    @property
+    def methods(self) -> set[str]:
+        return {request.method for request in self.requests}
+
+
+class SyncHarness:
+    """Drives real sync cycles with a pluggable classifier."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        schema: Any,
+        classifier: ChangeClassificationService | None = None,
+    ) -> None:
+        self.instance = Instance()
+        self._session_factory = session_factory
+        self._schema = schema
+        self._classifier = classifier
+        self._cycle = 0
+        with session_factory() as session:
+            set_watermark(session, source_table=CHANGE_TABLE, watermark=WATERMARK)
+            session.commit()
+
+    def push(self, record: dict[str, Any]) -> Any:
+        self._cycle += 1
+        self.instance.record = record
+        client = ServiceNowClient(
+            ServiceNowConfig(
+                base_url="https://cloudvision-demo.invalid",
+                username="fake-user",
+                password="not-a-real-servicenow-password",
+                max_retries=0,
+                retry_backoff_seconds=0.0,
+            ),
+            transport=httpx.MockTransport(self.instance),
+            sleep=lambda _s: None,
+        )
+        now = datetime(2026, 9, 1, tzinfo=UTC) + timedelta(hours=self._cycle)
+        service = ServiceNowSyncService(
+            client,
+            self._session_factory,
+            self._schema,
+            page_size=50,
+            overlap_seconds=300,
+            clock=lambda: now,
+            classification_service=self._classifier,
+        )
+        return service.sync_all(datasets=[LogicalDataset.CHANGES])
+
+
+def make_service(model: Any, **kwargs: Any) -> ChangeClassificationService:
+    return ChangeClassificationService(model, sleep=lambda _s: None, **kwargs)
+
+
+def label_of(db: Session, seed: str = "1") -> str | None:
+    return db.execute(
+        text("SELECT change_type_db FROM change_request WHERE sys_id = :sys_id"),
+        {"sys_id": sys_id(seed)},
+    ).scalar_one()
+
+
+def attempts(db: Session, seed: str = "1") -> list[Any]:
+    return db.execute(
+        text(
+            "SELECT classification_value, confidence, status, failure_reason, "
+            "is_current, input_fingerprint, model_name, classifier_version, "
+            "prompt_version, reason FROM change_classifications "
+            "WHERE change_sys_id = :sys_id ORDER BY id"
+        ),
+        {"sys_id": sys_id(seed)},
+    ).all()
+
+
+def count(db: Session, table: str) -> int:
+    return db.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()  # noqa: S608
+
+
+def seed_change(session_factory: sessionmaker[Session], **overrides: Any) -> SyncHarness:
+    """A mirrored change, synced with no classifier attached."""
+    return SyncHarness(session_factory, overrides.pop("schema"), None)
+
+
+# --------------------------------------------------------------------------
+# Current value and history
+# --------------------------------------------------------------------------
+
+
+class TestAcceptedClassification:
+    def test_an_accepted_result_sets_the_current_label(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert label_of(db) == ChangeType.UPGRADE.key
+        rows = attempts(db)
+        assert len(rows) == 1
+        assert rows[0].status == "accepted"
+        assert rows[0].is_current is True
+        assert rows[0].confidence == Decimal("0.9500")
+
+    def test_the_stored_value_is_the_lookup_key_not_the_display_label(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        # The column is a foreign key into change_type_values.
+        sync = SyncHarness(
+            session_factory,
+            classification_schema,
+            make_service(FixedLabelModel("Backup and Restore")),
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        assert label_of(db) == "backup_restore"
+
+    def test_provenance_is_recorded_in_full(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory,
+            classification_schema,
+            make_service(FixedLabelModel("Migration", model_id="fake-local-7b")),
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        row = attempts(db)[0]
+        assert row.model_name == "fake-local-7b"
+        assert row.classifier_version
+        assert row.prompt_version
+        assert len(row.input_fingerprint) == 64
+        assert row.reason
+
+    def test_the_same_label_again_keeps_the_value_and_adds_provenance(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """A confirming re-classification is still a real classification."""
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        # A description edit makes it eligible again.
+        sync.push(change_record(updated="2026-06-05 10:00:00", description="Now with details"))
+
+        assert label_of(db) == ChangeType.UPGRADE.key
+        rows = attempts(db)
+        assert len(rows) == 2
+        assert [row.is_current for row in rows] == [False, True]
+        assert rows[0].input_fingerprint != rows[1].input_fingerprint
+
+    def test_a_changed_label_updates_the_value_and_preserves_history(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        model = SequenceModel(
+            json.dumps({"label": "Upgrade", "confidence": 0.9, "reason": "a"}),
+            json.dumps({"label": "Migration", "confidence": 0.9, "reason": "b"}),
+        )
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        sync.push(change_record(updated="2026-06-05 10:00:00", description="moved to a new DC"))
+
+        assert label_of(db) == ChangeType.MIGRATION.key
+        rows = attempts(db)
+        assert [row.classification_value for row in rows] == ["upgrade", "migration"]
+        assert [row.is_current for row in rows] == [False, True]
+
+    def test_only_one_row_is_ever_current(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        model = SequenceModel(
+            json.dumps({"label": "Upgrade", "confidence": 0.9}),
+            json.dumps({"label": "Migration", "confidence": 0.9}),
+            json.dumps({"label": "Maintenance", "confidence": 0.9}),
+        )
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        for index, note in enumerate(("one", "two", "three")):
+            sync.push(change_record(updated=f"2026-06-05 1{index}:00:00", description=note))
+
+        current = [row for row in attempts(db) if row.is_current]
+        assert len(current) == 1
+        assert len(attempts(db)) == 3
+
+
+class TestRejectedClassification:
+    def test_low_confidence_leaves_the_value_null_and_records_the_attempt(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(LowConfidenceModel())
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert label_of(db) is None
+        row = attempts(db)[0]
+        assert row.status == "low_confidence"
+        assert row.is_current is False
+        # The label the model proposed is still visible for diagnosis.
+        assert row.classification_value == "migration"
+
+    def test_low_confidence_never_overwrites_an_accepted_label(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        accepted = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(accepted))
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        assert label_of(db) == "upgrade"
+
+        sync._classifier = make_service(LowConfidenceModel())  # noqa: SLF001
+        sync.push(change_record(updated="2026-06-05 10:00:00", description="rewritten"))
+
+        assert label_of(db) == "upgrade"
+
+    def test_an_invalid_label_cannot_reach_the_column(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(InvalidLabelModel())
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert label_of(db) is None
+        row = attempts(db)[0]
+        assert row.status == "invalid_label"
+        assert row.classification_value is None
+
+    def test_a_transport_failure_preserves_the_previous_label(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """The invariant behind "AI outage must not destroy data"."""
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        sync._classifier = make_service(UnavailableModel())  # noqa: SLF001
+        sync.push(change_record(updated="2026-06-05 10:00:00", description="rewritten"))
+
+        assert label_of(db) == "upgrade"
+        assert attempts(db)[-1].status == "model_unavailable"
+
+    def test_a_transport_failure_with_no_prior_label_stays_null_and_retryable(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(session_factory, classification_schema, make_service(UnavailableModel()))
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        assert label_of(db) is None
+
+        # Still eligible: no accepted fingerprint was ever stored.
+        recovered = FixedLabelModel("Upgrade")
+        sync._classifier = make_service(recovered)  # noqa: SLF001
+        sync.push(change_record(updated="2026-06-05 10:00:00"))
+
+        assert recovered.calls == 1
+        assert label_of(db) == "upgrade"
+
+
+# --------------------------------------------------------------------------
+# When the model is called at all
+# --------------------------------------------------------------------------
+
+
+class TestReclassificationTriggers:
+    def _synced(
+        self, session_factory: sessionmaker[Session], schema: Any, model: Any
+    ) -> SyncHarness:
+        sync = SyncHarness(session_factory, schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        return sync
+
+    def test_a_timing_only_update_calls_no_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """Moving a planned date must not recategorise anything."""
+        model = FixedLabelModel("Upgrade")
+        sync = self._synced(session_factory, classification_schema, model)
+        assert model.calls == 1
+
+        sync.push(change_record(updated="2026-06-05 10:00:00", end_date="2026-06-05 20:00:00"))
+
+        assert model.calls == 1
+        assert label_of(db) == "upgrade"
+
+    def test_a_state_only_update_calls_no_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = self._synced(session_factory, classification_schema, model)
+
+        sync.push(change_record(updated="2026-06-05 10:00:00", state="-1"))
+        sync.push(change_record(updated="2026-06-05 11:00:00", state="3"))
+
+        assert model.calls == 1
+
+    def test_a_repeated_identical_record_calls_no_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = self._synced(session_factory, classification_schema, model)
+
+        for _ in range(3):
+            sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert model.calls == 1
+
+    def test_a_description_edit_triggers_a_new_attempt(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = self._synced(session_factory, classification_schema, model)
+
+        sync.push(change_record(updated="2026-06-05 10:00:00", description="entirely new text"))
+
+        assert model.calls == 2
+        assert len(attempts(db)) == 2
+
+    def test_an_implementation_plan_edit_triggers_a_new_attempt(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = self._synced(session_factory, classification_schema, model)
+
+        sync.push(
+            change_record(updated="2026-06-05 10:00:00", implementation_plan="1. take backup")
+        )
+
+        assert model.calls == 2
+
+    def test_a_native_type_change_triggers_a_new_attempt(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        # It is prompt evidence, so a change to it is a change to the input.
+        model = FixedLabelModel("Upgrade")
+        sync = self._synced(session_factory, classification_schema, model)
+
+        sync.push(change_record(updated="2026-06-05 10:00:00", native_type="emergency"))
+
+        assert model.calls == 2
+
+    def test_the_native_type_does_not_decide_the_label(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        # ServiceNow says "emergency"; the model says Maintenance. The model,
+        # constrained by the taxonomy, wins.
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Maintenance"))
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_type="emergency"))
+
+        assert label_of(db) == "maintenance"
+
+    def test_an_empty_record_is_never_sent_to_the_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(
+            change_record(
+                updated="2026-06-05 09:00:00",
+                short_description="",
+                description="",
+                implementation_plan="",
+                native_type="",
+            )
+        )
+
+        assert model.calls == 0
+        assert label_of(db) is None
+        assert attempts(db)[0].status == "empty_input"
+
+
+# --------------------------------------------------------------------------
+# Failure isolation from the source sync
+# --------------------------------------------------------------------------
+
+
+class TestSyncIsolation:
+    def test_an_unreachable_model_does_not_stall_the_watermark(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """ServiceNow freshness must never depend on LLM availability."""
+        sync = SyncHarness(session_factory, classification_schema, make_service(UnavailableModel()))
+        result = sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert result.status == "succeeded"
+        assert result.tables[0].watermark_advanced_to is not None
+        watermark = db.execute(
+            text("SELECT last_successful_watermark FROM sync_state")
+        ).scalar_one()
+        assert watermark > WATERMARK
+
+    def test_the_mirror_is_written_even_when_classification_fails(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(session_factory, classification_schema, make_service(UnavailableModel()))
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert count(db, "change_request") == 1
+        assert label_of(db) is None
+
+    def test_a_crashing_classifier_does_not_fail_the_cycle(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """Not just a tidy transport error - an outright bug."""
+        sync = SyncHarness(session_factory, classification_schema, make_service(ExplodingModel()))
+        result = sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert result.status == "succeeded"
+        assert count(db, "change_request") == 1
+
+    def test_timing_metrics_are_unaffected_by_classification(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+        )
+        sync.push(change_record(updated="2026-06-05 07:00:00", state="-2"))
+        sync.push(change_record(updated="2026-06-05 08:00:00", state="-1"))
+        sync.push(change_record(updated="2026-06-05 16:00:00", state="3"))
+
+        row = db.execute(
+            text(
+                "SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
+                "unused_percent_actual_db, change_type_db FROM change_request "
+                "WHERE sys_id = :sys_id"
+            ),
+            {"sys_id": sys_id("1")},
+        ).one()
+        assert row.date_start_actual_db == datetime(2026, 6, 5, 8, tzinfo=UTC)
+        assert row.date_end_actual_db == datetime(2026, 6, 5, 16, tzinfo=UTC)
+        assert row.duration_actual_db == timedelta(hours=8)
+        assert row.unused_percent_actual_db == Decimal("20.000")
+        assert row.change_type_db == "upgrade"
+
+    def test_the_source_type_column_is_never_written(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Migration"))
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_type="normal"))
+
+        stored = db.execute(
+            text("SELECT type FROM change_request WHERE sys_id = :sys_id"),
+            {"sys_id": sys_id("1")},
+        ).scalar_one()
+        assert stored == "normal"
+        assert label_of(db) == "migration"
+
+    def test_the_source_is_only_ever_read(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        assert sync.instance.methods == {"GET"}
+
+    def test_a_sync_with_no_classifier_configured_still_works(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        # The default deployment: local AI switched off entirely.
+        sync = SyncHarness(session_factory, classification_schema, None)
+        result = sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert result.status == "succeeded"
+        assert label_of(db) is None
+        assert count(db, "change_classifications") == 0
+
+
+# --------------------------------------------------------------------------
+# Backfill command
+# --------------------------------------------------------------------------
+
+
+class TestBackfill:
+    def _mirror_only(
+        self, session_factory: sessionmaker[Session], schema: Any, *seeds: str
+    ) -> None:
+        sync = SyncHarness(session_factory, schema, None)
+        for seed in seeds or ("1",):
+            sync.push(change_record(updated="2026-06-05 09:00:00", seed=seed))
+
+    def test_it_classifies_previously_unclassified_changes(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema)
+        model = FixedLabelModel("Upgrade")
+
+        outcome = classify_all(session_factory, make_service(model), dry_run=False)
+
+        assert outcome.scanned == 1
+        assert outcome.eligible == 1
+        assert outcome.model_called == 1
+        assert outcome.accepted == 1
+        assert outcome.changed_label == 1
+        assert label_of(db) == "upgrade"
+
+    def test_a_second_run_skips_current_rows_without_calling_the_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema)
+        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False)
+
+        model = FixedLabelModel("Upgrade")
+        second = classify_all(session_factory, make_service(model), dry_run=False)
+
+        assert second.skipped_current == 1
+        assert second.eligible == 0
+        assert model.calls == 0
+
+    def test_force_reclassifies_a_current_row(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        # The escape hatch after swapping the underlying model.
+        self._mirror_only(session_factory, classification_schema)
+        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False)
+
+        model = FixedLabelModel("Migration")
+        forced = classify_all(session_factory, make_service(model), dry_run=False, force=True)
+
+        assert model.calls == 1
+        assert forced.skipped_current == 0
+        assert label_of(db) == "migration"
+
+    def test_a_dry_run_writes_nothing(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema)
+        model = FixedLabelModel("Upgrade")
+
+        outcome = classify_all(session_factory, make_service(model), dry_run=True)
+
+        assert outcome.accepted == 1
+        assert label_of(db) is None
+        assert count(db, "change_classifications") == 0
+
+    def test_a_dry_run_touches_no_synchronisation_state(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema)
+        runs_before = count(db, "sync_runs")
+        watermark_before = db.execute(
+            text("SELECT last_successful_watermark FROM sync_state")
+        ).scalar_one()
+
+        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=True)
+
+        assert count(db, "sync_runs") == runs_before
+        assert (
+            db.execute(text("SELECT last_successful_watermark FROM sync_state")).scalar_one()
+            == watermark_before
+        )
+
+    def test_a_real_run_also_leaves_synchronisation_state_alone(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        # A classification run is not a synchronisation.
+        self._mirror_only(session_factory, classification_schema)
+        runs_before = count(db, "sync_runs")
+
+        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False)
+
+        assert count(db, "sync_runs") == runs_before
+
+    def test_it_batches_over_the_whole_table(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema, "1", "2", "3", "4", "5")
+        model = FixedLabelModel("Upgrade")
+
+        outcome = classify_all(session_factory, make_service(model), dry_run=False, batch_size=2)
+
+        assert outcome.scanned == 5
+        assert model.calls == 5
+
+    def test_a_transport_failure_leaves_the_row_eligible_for_the_next_run(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema)
+        failed = classify_all(session_factory, make_service(UnavailableModel()), dry_run=False)
+        assert failed.failed_transport == 1
+
+        recovered = classify_all(
+            session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False
+        )
+
+        assert recovered.eligible == 1
+        assert label_of(db) == "upgrade"
+
+    def test_it_makes_no_servicenow_request(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, monkeypatch: Any
+    ) -> None:
+        self._mirror_only(session_factory, classification_schema)
+
+        def explode(*_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("the backfill must not contact ServiceNow")
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", explode)
+
+        outcome = classify_all(
+            session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False
+        )
+        assert outcome.accepted == 1
+
+
+# --------------------------------------------------------------------------
+# Concurrency
+# --------------------------------------------------------------------------
+
+
+class TestConcurrency:
+    def test_the_database_refuses_two_current_classifications(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        """The guarantee is a constraint, not a Python check.
+
+        A partial unique index on (change_sys_id, classification_type) WHERE
+        is_current is what makes conflicting current state impossible if two
+        processes ever raced past the application logic.
+        """
+        SyncHarness(session_factory, classification_schema, None).push(
+            change_record(updated="2026-06-05 09:00:00")
+        )
+        service = make_service(FixedLabelModel("Upgrade"))
+
+        with session_factory() as session:
+            attempt = service.classify_one(
+                ClassificationInput(change_sys_id=sys_id("1"), short_description="Upgrade it")
+            )
+            repository.accept_classification(session, attempt)
+            session.commit()
+
+        with session_factory() as session, pytest.raises(IntegrityError):
+            # Bypasses accept_classification, which would demote the existing
+            # current row first - exactly the race being guarded against.
+            repository.record_attempt(session, attempt).is_current = True
+            session.commit()
+
+    def test_a_locked_row_is_skipped_rather_than_waited_on(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        # A backfill holding a row must not block a synchronisation cycle
+        # behind local inference.
+        SyncHarness(session_factory, classification_schema, None).push(
+            change_record(updated="2026-06-05 09:00:00")
+        )
+        model = FixedLabelModel("Upgrade")
+
+        holder = session_factory()
+        try:
+            holder.execute(
+                text("SELECT sys_id FROM change_request WHERE sys_id = :s FOR UPDATE"),
+                {"s": sys_id("1")},
+            )
+            with session_factory() as session:
+                outcome = make_service(model).classify_batch(session, [sys_id("1")])
+                session.commit()
+        finally:
+            holder.rollback()
+            holder.close()
+
+        assert outcome.skipped_locked == 1
+        assert outcome.eligible == 0
+        assert model.calls == 0

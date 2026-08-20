@@ -43,6 +43,10 @@ AI/rule classifications of a change with confidence, evidence and model version.
 | `model_name` | VARCHAR(128) | yes | CloudVision derived |
 | `model_version` | VARCHAR(64) | yes | CloudVision derived |
 | `classifier_version` | VARCHAR(64) | yes | CloudVision derived |
+| `prompt_version` | VARCHAR(64) | yes | CloudVision derived |
+| `input_fingerprint` | VARCHAR(64) | yes | CloudVision derived |
+| `status` | VARCHAR(32) | no | CloudVision derived |
+| `failure_reason` | VARCHAR(64) | yes | CloudVision derived |
 | `classified_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
 | `is_current` | BOOLEAN | no | CloudVision derived |
 | `metadata` | JSONB | no | CloudVision derived |
@@ -50,6 +54,7 @@ AI/rule classifications of a change with confidence, evidence and model version.
 **Check constraints:**
 
 - `ck_change_classifications_confidence_between_zero_and_one`: `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`
+- `ck_change_classifications_status_allowed`: `status IN ('accepted', 'low_confidence', 'invalid_json', 'invalid_label', 'invalid_confidence', 'empty_input', 'model_unavailable', 'timeout', 'internal_validation_error')`
 
 **Indexes:**
 

@@ -48,6 +48,21 @@ CHANGE_TYPE_SEED: tuple[tuple[str, str, str, int], ...] = (
 
 CLASSIFICATION_TYPE_CHANGE_TYPE = "change_type"
 
+#: Outcome of one classification attempt. Only `accepted` may set
+#: `change_request.change_type_db`; the rest exist so "the model said
+#: something unusable" stays distinguishable from "the model was unreachable".
+CLASSIFICATION_STATUSES: tuple[str, ...] = (
+    "accepted",
+    "low_confidence",
+    "invalid_json",
+    "invalid_label",
+    "invalid_confidence",
+    "empty_input",
+    "model_unavailable",
+    "timeout",
+    "internal_validation_error",
+)
+
 
 class ChangeTypeValue(Base):
     """Lookup of allowed ``change_type_db`` values.
@@ -137,6 +152,10 @@ class ChangeClassification(Base):
             unique=True,
             postgresql_where=text("is_current"),
         ),
+        CheckConstraint(
+            "status IN ('" + "', '".join(CLASSIFICATION_STATUSES) + "')",
+            name="status_allowed",
+        ),
         Index("ix_change_classifications_change_sys_id", "change_sys_id"),
     )
 
@@ -157,13 +176,31 @@ class ChangeClassification(Base):
     model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     classifier_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Version of the prompt's meaning. Separate from the classifier version so
+    #: a reworded prompt can invalidate results without pretending the whole
+    #: pipeline changed.
+    prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: SHA-256 of the exact normalised text the model was shown. This is what
+    #: lets a 30-minute sync tell "nothing classification-relevant changed"
+    #: from "the description was rewritten", instead of calling the model on
+    #: every record whose `sys_updated_on` moved.
+    input_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Outcome of the attempt. See CLASSIFICATION_STATUSES.
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="accepted")
+    #: Stable reason code when the attempt was not accepted. Never free text
+    #: from the change record.
+    failure_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     classified_at: Mapped[datetime] = utc_now_column()
+    #: True only for the accepted classification currently reflected in
+    #: `change_request.change_type_db`. Rejected attempts are kept with False,
+    #: so a model outage leaves an auditable trail rather than silence.
     is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     extra: Mapped[dict[str, Any]] = metadata_column()
 
 
 __all__ = [
     "CHANGE_TYPE_SEED",
+    "CLASSIFICATION_STATUSES",
     "CLASSIFICATION_TYPE_CHANGE_TYPE",
     "ChangeClassification",
     "ChangeStateHistory",

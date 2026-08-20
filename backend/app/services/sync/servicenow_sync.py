@@ -47,6 +47,7 @@ from app.models.change_analysis import ChangeStateHistory
 from app.models.common import SOURCE_SERVICENOW
 from app.models.servicenow import CHANGE_TABLE
 from app.models.sync import SourceRecord, SyncRun
+from app.services.change_classification.service import ChangeClassificationService
 from app.services.change_timing.exceptions import ChangeTimingError
 from app.services.change_timing.semantics import (
     resolve_change_state_semantics,
@@ -155,6 +156,7 @@ class ServiceNowSyncService:
         page_size: int = 500,
         overlap_seconds: int = 300,
         clock: Clock = utc_now,
+        classification_service: ChangeClassificationService | None = None,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
@@ -164,6 +166,9 @@ class ServiceNowSyncService:
         self._overlap_seconds = overlap_seconds
         self._clock = clock
         self._timing_service: ChangeTimingService | None = None
+        #: None disables Phase 07 entirely - the default, and what a
+        #: deployment with no approved local model runs with.
+        self._classification_service = classification_service
 
     def timing_service(self) -> ChangeTimingService:
         """The Phase 06 timing projection, resolved once per process.
@@ -621,7 +626,63 @@ class ServiceNowSyncService:
                 self.timing_service().project(session, [row["sys_id"] for row in writable])
 
             session.commit()
+
+        # Phase 07, deliberately OUTSIDE the page transaction.
+        #
+        # Classification is enrichment; the mirror is authority. If it ran
+        # inside the commit above, a local model that was slow or down would
+        # roll back a perfectly good page, fail the table and hold its
+        # watermark back - making ServiceNow freshness depend on LLM
+        # availability, which is precisely backwards.
+        if tracks_state and writable:
+            self._classify_changes(resolved, [row["sys_id"] for row in writable])
+
         return counts, recorded
+
+    def _classify_changes(self, resolved: ResolvedTable, change_sys_ids: Sequence[str]) -> None:
+        """Best-effort local classification for changes this page accepted.
+
+        Never raises. Every failure mode - model down, malformed answer, even
+        a bug in the classifier - is logged and swallowed, because the page is
+        already committed and the alternative is a synchronisation cycle that
+        fails on a problem the source system knows nothing about.
+
+        The service itself decides whether the model is needed at all: a
+        record whose classification-relevant text is unchanged is skipped
+        without any inference.
+        """
+        classifier = self._classification_service
+        if classifier is None or not change_sys_ids:
+            return
+
+        try:
+            with self._session_factory() as session:
+                outcome = classifier.classify_batch(session, change_sys_ids)
+                session.commit()
+        except Exception as exc:  # noqa: BLE001 - the mirror must survive anything
+            logger.warning(
+                "change_classification_skipped",
+                extra={
+                    "component": "servicenow_sync",
+                    "sn_table": resolved.internal_name,
+                    "reason": type(exc).__name__,
+                },
+            )
+            return
+
+        if outcome.model_called:
+            logger.info(
+                "change_classification_page",
+                extra={
+                    "component": "servicenow_sync",
+                    "sn_table": resolved.internal_name,
+                    "scanned": outcome.scanned,
+                    "eligible": outcome.eligible,
+                    "skipped_current": outcome.skipped_current,
+                    "model_called": outcome.model_called,
+                    "accepted": outcome.accepted,
+                },
+            )
 
     @staticmethod
     def _load_existing(
