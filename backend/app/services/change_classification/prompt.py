@@ -44,8 +44,8 @@ FIELD_LABELS: dict[str, str] = {
     "description": "Description",
     "implementation_plan": "Implementation plan",
     "native_type": "Source system change type (secondary evidence only)",
-    "business_service": "Service reference",
-    "assignment_group": "Assignment group reference",
+    "business_service_name": "Service",
+    "assignment_group_name": "Owning team",
 }
 
 SYSTEM_INSTRUCTIONS = f"""\

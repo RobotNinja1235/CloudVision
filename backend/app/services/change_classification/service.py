@@ -251,7 +251,31 @@ class ChangeClassificationService:
                 )
             else:
                 outcome.model_called += 1
-                attempt = self._call_model(normalized)
+                try:
+                    attempt = self._call_model(normalized)
+                except Exception:  # noqa: BLE001 - see below
+                    # An unexpected exception is a *bug*, not an AI failure
+                    # mode. It must not take the batch down with it, and it
+                    # must not vanish either: the remaining records still get
+                    # classified, this one is recorded as
+                    # `internal_validation_error` so it stays visible and
+                    # retryable, and the traceback is logged at ERROR.
+                    #
+                    # Logged with the change identity and nothing else - no
+                    # description, no implementation plan, no close notes.
+                    logger.exception(
+                        "change_classification_internal_error",
+                        extra={
+                            "component": "change_classification",
+                            "change_sys_id": normalized.change_sys_id,
+                            "status": STATUS_INTERNAL_VALIDATION_ERROR,
+                        },
+                    )
+                    attempt = self._attempt(
+                        normalized,
+                        STATUS_INTERNAL_VALIDATION_ERROR,
+                        failure_reason=STATUS_INTERNAL_VALIDATION_ERROR,
+                    )
 
             outcome.record(attempt)
             if attempt.status != STATUS_ACCEPTED:

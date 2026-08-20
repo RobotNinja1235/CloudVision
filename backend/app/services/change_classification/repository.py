@@ -25,6 +25,7 @@ from app.models.change_analysis import (
     CLASSIFICATION_TYPE_CHANGE_TYPE,
     ChangeClassification,
 )
+from app.models.organization import Team
 from app.models.servicenow import ChangeRequest
 from app.services.change_classification.taxonomy import ChangeType
 from app.services.change_classification.types import (
@@ -56,11 +57,42 @@ class CurrentClassification:
         )
 
 
+def resolve_group_names(session: Session, group_sys_ids: Sequence[str]) -> dict[str, str]:
+    """Map ServiceNow group ``sys_id`` values to local team display names.
+
+    ``teams`` is CloudVision's own table and already carries
+    ``servicenow_group_sys_id``, so this is a local join - no ServiceNow
+    request, and no new mirror table. Until the organisation model is
+    populated it simply returns nothing, and the classifier proceeds without a
+    team name rather than falling back to the raw identifier.
+    """
+    identifiers = [value for value in group_sys_ids if value]
+    if not identifiers:
+        return {}
+
+    teams = Team.__table__
+    rows = session.execute(
+        select(teams.c.servicenow_group_sys_id, teams.c.display_name).where(
+            teams.c.servicenow_group_sys_id.in_(identifiers)
+        )
+    ).all()
+    return {group_sys_id: name for group_sys_id, name in rows if group_sys_id and name}
+
+
 def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[ClassificationInput]:
     """Read the classification-relevant source text for a batch.
 
     Only the approved evidence columns are selected. Nothing timing-related is
     fetched at all, so no formula and no prompt can accidentally see it.
+
+    Reference columns get special treatment. The mirror stores them as the raw
+    referenced ``sys_id`` - a 32-character hex string - which carries no
+    language meaning for a model and, worse, would put reassignment into the
+    fingerprint: moving a change to another group would trigger a full
+    reclassification of a change whose purpose had not moved. So the raw value
+    is never passed through. A group is included only when a *local*
+    human-readable name exists for it, and ``business_service`` has no local
+    name source at all, so it is always absent.
     """
     if not change_sys_ids:
         return []
@@ -74,13 +106,17 @@ def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[Classif
                 change.c.description,
                 change.c.implementation_plan,
                 change.c.type,
-                change.c.business_service,
                 change.c.assignment_group,
             ).where(change.c.sys_id.in_(list(change_sys_ids)))
         )
         .mappings()
         .all()
     )
+
+    group_names = resolve_group_names(
+        session, [row["assignment_group"] for row in rows if row["assignment_group"]]
+    )
+
     return [
         ClassificationInput(
             change_sys_id=row["sys_id"],
@@ -88,8 +124,10 @@ def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[Classif
             description=row["description"],
             implementation_plan=row["implementation_plan"],
             native_type=row["type"],
-            business_service=row["business_service"],
-            assignment_group=row["assignment_group"],
+            assignment_group_name=group_names.get(row["assignment_group"] or ""),
+            # No local table maps a business service sys_id to a name, and
+            # this correction may not mirror one just to fill the field.
+            business_service_name=None,
         )
         for row in rows
     ]

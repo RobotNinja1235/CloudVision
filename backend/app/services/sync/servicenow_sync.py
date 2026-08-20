@@ -660,12 +660,18 @@ class ServiceNowSyncService:
                 outcome = classifier.classify_batch(session, change_sys_ids)
                 session.commit()
         except Exception as exc:  # noqa: BLE001 - the mirror must survive anything
-            logger.warning(
-                "change_classification_skipped",
+            # Last-resort net, for something the service could not attribute
+            # to a single change - a database failure, say. ERROR with a
+            # traceback rather than a warning: reaching here means an
+            # unexpected defect, and the page is already committed, so nothing
+            # else will ever report it.
+            logger.exception(
+                "change_classification_batch_failed",
                 extra={
                     "component": "servicenow_sync",
                     "sn_table": resolved.internal_name,
                     "reason": type(exc).__name__,
+                    "changes_affected": len(change_sys_ids),
                 },
             )
             return

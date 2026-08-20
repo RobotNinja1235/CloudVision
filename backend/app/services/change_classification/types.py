@@ -63,8 +63,20 @@ class ClassificationInput:
     implementation_plan: str | None = None
     #: ServiceNow's own `type`. Secondary evidence only - never a mapping.
     native_type: str | None = None
-    business_service: str | None = None
-    assignment_group: str | None = None
+    #: Human-readable reference names, never raw ``sys_id`` values.
+    #:
+    #: The mirror stores references as the raw 32-character referenced
+    #: ``sys_id`` - ``287ebd7da9fe198100f92cc8d1d2154e`` - deliberately, because
+    #: display labels change and identities do not. That makes them useless
+    #: here twice over: the model cannot read any meaning from a hex string,
+    #: and including one would put reassignment into the fingerprint, so
+    #: handing a change to a different group would trigger a full
+    #: reclassification of a change whose *purpose* had not moved at all.
+    #:
+    #: These fields therefore carry a resolved name or nothing. See
+    #: ``repository.load_inputs`` for where a name can come from locally.
+    business_service_name: str | None = None
+    assignment_group_name: str | None = None
 
 
 @dataclass(frozen=True)

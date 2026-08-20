@@ -53,13 +53,41 @@ they cannot drift into a foreign-key violation mid-run.
 Included, in this order — which is also the truncation priority:
 
 ```text
-short_description  ->  Title
-description        ->  Description
-implementation_plan->  Implementation plan
-type               ->  Source system change type (secondary evidence only)
-business_service   ->  Service reference
-assignment_group   ->  Assignment group reference
+short_description      ->  Title
+description            ->  Description
+implementation_plan    ->  Implementation plan
+type                   ->  Source system change type (secondary evidence only)
+business_service_name  ->  Service          (resolved name, see below)
+assignment_group_name  ->  Owning team      (resolved name, see below)
 ```
+
+### Reference fields are names, never identifiers
+
+The mirror stores `assignment_group` and `business_service` as the raw
+referenced `sys_id` — `287ebd7da9fe198100f92cc8d1d2154e` — deliberately,
+because display labels change and identities do not. Those raw values are
+**never** classification input, for two separate reasons:
+
+- a model reads no meaning at all from a hex string;
+- hashing one would put *reassignment* into the fingerprint, so handing a
+  change to a different team would trigger a full reclassification of a change
+  whose purpose had not moved.
+
+`ClassificationInput` therefore carries `assignment_group_name` and
+`business_service_name`, which hold a human-readable name or nothing. The raw
+columns are not fields on the type at all, so they cannot be populated by
+accident.
+
+| Reference | Local name source | Today |
+|---|---|---|
+| assignment group | `teams.display_name`, matched on `teams.servicenow_group_sys_id` | resolved when the organisation model has the team; otherwise absent |
+| business service | none exists | always absent |
+
+The team lookup is a local join against CloudVision's own `teams` table. It
+adds no ServiceNow request and mirrors no new reference table. When a name
+*is* resolved it is genuine language, so it belongs in the prompt and a change
+to it is a real change of input — renaming a team makes its changes eligible
+again.
 
 Excluded, permanently:
 
@@ -98,6 +126,9 @@ from the current ones.
 | `short_description`, `description`, `implementation_plan` edited | **yes** |
 | `type` edited | **yes** |
 | `state` changed | no |
+| reassigned to a different group (`assignment_group` sys_id) | no |
+| `business_service` sys_id changed | no |
+| a locally resolved team **name** changed | **yes** |
 | `start_date` / `end_date` moved | no |
 | `calendar_duration` changed | no |
 | Phase 06 metrics recomputed | no |
@@ -178,6 +209,24 @@ evidence that the model was asked and what happened.
 `model_unavailable` and `timeout` are the only statuses retried immediately,
 and only once. An invalid label would come back identical, so retrying it
 just burns the model.
+
+### An unexpected classifier bug
+
+A `TypeError` or `AttributeError` from inside the classifier is not an AI
+failure mode — it is a defect, and it must not disappear the way a timeout
+reasonably does. Such an exception is caught **per change**, so:
+
+- the rest of the batch is still classified;
+- an `internal_validation_error` attempt is persisted, carrying the change
+  `sys_id` and that status code — never the record's text;
+- `change_type_db` is untouched, and since no accepted classification was
+  written the record stays eligible, so the next run retries the same input;
+- the traceback is logged at **ERROR** as
+  `change_classification_internal_error` with the change identity attached.
+
+The synchronisation itself still succeeds and the watermark still advances:
+the mirror is authority, AI is enrichment, and that ordering does not change
+just because the enrichment has a bug.
 
 ## 8. Failure isolation
 
@@ -382,3 +431,5 @@ on the current row. An empty fingerprint means the row predates migration
 | No public AI call is possible | Endpoint policy at construction; no provider host appears anywhere in the package |
 | No secret is logged | Model id is provenance; URL and credentials are never logged |
 | No sensitive text in logs | Rejections carry a `sys_id` and a status code only |
+| Reassignment never reclassifies | Raw reference `sys_id`s are not fields on the input type |
+| A classifier bug is never silent | Caught per change, persisted as `internal_validation_error`, logged at ERROR with the change identity |

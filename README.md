@@ -718,9 +718,15 @@ weak secondary evidence, with no mapping to the CloudVision categories.
 
 Every record is fingerprinted (SHA-256) over exactly the normalised text the
 prompt would contain. A sync that only advanced `sys_updated_on`, moved a
-planned date, changed `state` or recomputed a Phase 06 metric produces the
-same fingerprint and calls nothing. An edited description or implementation
-plan does.
+planned date, changed `state`, reassigned the change to another group or
+recomputed a Phase 06 metric produces the same fingerprint and calls nothing.
+An edited description or implementation plan does.
+
+Reference columns never take part. The mirror stores them as raw referenced
+`sys_id`s, which carry no meaning for a model and would make reassignment look
+like a change of purpose. Only a locally resolved human-readable name counts -
+today that means a team name from CloudVision's own `teams` table, and nothing
+for business service.
 
 ### An AI outage cannot stall synchronisation
 
@@ -728,6 +734,11 @@ Classification runs **after** the sync page commits, in its own transaction,
 and never raises. A model that is down costs a column of NULLs and a trail of
 `model_unavailable` attempts - never a held-back watermark. The previous
 accepted label survives, and the record stays eligible for retry.
+
+An unexpected classifier *bug* is treated differently from an AI failure mode:
+the sync still succeeds, but the exception is caught per change, persisted as
+`internal_validation_error`, and logged at ERROR with the change `sys_id` and a
+traceback. It is isolated, never silent.
 
 ### Backfill
 

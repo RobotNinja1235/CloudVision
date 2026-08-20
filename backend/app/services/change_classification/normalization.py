@@ -32,8 +32,10 @@ FIELD_ORDER: tuple[str, ...] = (
     "description",
     "implementation_plan",
     "native_type",
-    "business_service",
-    "assignment_group",
+    # Resolved human-readable names only. The raw reference sys_ids the mirror
+    # stores are never canonical input: see ClassificationInput.
+    "business_service_name",
+    "assignment_group_name",
 )
 
 #: Total budget for the semantic payload, in characters. Bounded so one

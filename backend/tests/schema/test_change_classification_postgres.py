@@ -9,6 +9,7 @@ constraint that makes two concurrent acceptances impossible.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -59,6 +60,8 @@ def change_record(
     description: str = "",
     implementation_plan: str = "",
     native_type: str = "normal",
+    assignment_group: str = "",
+    business_service: str = "",
     start_date: str = "2026-06-05 08:00:00",
     end_date: str = "2026-06-05 18:00:00",
 ) -> dict[str, Any]:
@@ -71,7 +74,7 @@ def change_record(
         "active": "true",
         "short_description": short_description,
         "description": description,
-        "assignment_group": "",
+        "assignment_group": assignment_group,
         "assigned_to": "",
         "start_date": start_date,
         "end_date": end_date,
@@ -80,7 +83,7 @@ def change_record(
         "work_end": "",
         "implementation_plan": implementation_plan,
         "close_notes": "",
-        "business_service": "",
+        "business_service": business_service,
         "company": "",
         "type": native_type,
     }
@@ -106,6 +109,8 @@ def clean_tables(schema_engine: Engine) -> Iterator[None]:
             connection.execute(text("DELETE FROM sync_state"))
             connection.execute(text("DELETE FROM change_request"))
             connection.execute(text("DELETE FROM sync_runs"))
+            connection.execute(text("DELETE FROM team_memberships"))
+            connection.execute(text("DELETE FROM teams"))
 
     wipe()
     yield
@@ -791,3 +796,265 @@ class TestConcurrency:
         assert outcome.skipped_locked == 1
         assert outcome.eligible == 0
         assert model.calls == 0
+
+
+class TestReferenceFieldsThroughTheSync:
+    """Reassignment must not look like a change of purpose.
+
+    The mirror stores `assignment_group` and `business_service` as the raw
+    referenced sys_id. Feeding those to the model would mean a change handed
+    to another team gets a brand-new fingerprint and a fresh inference call,
+    despite nothing about what it is *for* having moved.
+    """
+
+    def test_changing_the_assignment_group_id_calls_no_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", assignment_group="a" * 32))
+        assert model.calls == 1
+
+        # Reassigned to a different group; nothing else touched.
+        sync.push(change_record(updated="2026-06-05 10:00:00", assignment_group="b" * 32))
+
+        assert model.calls == 1
+        assert label_of(db) == "upgrade"
+
+    def test_changing_the_business_service_id_calls_no_model(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", business_service="c" * 32))
+        sync.push(change_record(updated="2026-06-05 10:00:00", business_service="d" * 32))
+
+        assert model.calls == 1
+
+    def test_no_opaque_identifier_ever_reaches_the_prompt(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        group = "287ebd7da9fe198100f92cc8d1d2154e"
+        service_id = "b85d44954a3623120004689b2d5dd60a"
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+
+        sync.push(
+            change_record(
+                updated="2026-06-05 09:00:00",
+                assignment_group=group,
+                business_service=service_id,
+            )
+        )
+
+        assert model.calls == 1
+        assert group not in model.last_prompt
+        assert service_id not in model.last_prompt
+
+    def test_a_locally_known_team_name_is_used_and_is_semantic(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """The one case where a reference does carry meaning.
+
+        `teams` is CloudVision's own table and already maps a ServiceNow group
+        sys_id to a display name. That name is real language, so it belongs in
+        the prompt - and changing it is a genuine change of input.
+        """
+        group = "e" * 32
+        with session_factory() as session:
+            session.execute(
+                text(
+                    "INSERT INTO teams (team_key, display_name, servicenow_group_sys_id, "
+                    "active, metadata, created_at, updated_at) VALUES "
+                    "('db-platform', 'Database Platform', :g, true, '{}'::jsonb, now(), now())"
+                ),
+                {"g": group},
+            )
+            session.commit()
+
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", assignment_group=group))
+
+        assert "Owning team: Database Platform" in model.last_prompt
+        assert group not in model.last_prompt
+
+        # Renaming the team changes what the model is told, so it is eligible.
+        with session_factory() as session:
+            session.execute(
+                text("UPDATE teams SET display_name = 'Data Platform' WHERE team_key = :k"),
+                {"k": "db-platform"},
+            )
+            session.commit()
+
+        # Same record, same group - only the local team name moved.
+        sync.push(change_record(updated="2026-06-05 11:00:00", assignment_group=group))
+        assert model.calls == 2
+        assert "Owning team: Data Platform" in model.last_prompt
+
+    def test_an_unknown_group_contributes_nothing(
+        self, session_factory: sessionmaker[Session], classification_schema: Any
+    ) -> None:
+        # No local name exists, so the field is simply absent - never the
+        # raw identifier as a fallback.
+        model = FixedLabelModel("Upgrade")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", assignment_group="f" * 32))
+
+        assert "Owning team" not in model.last_prompt
+
+    def test_resolving_names_makes_no_servicenow_request(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        # The name comes from a local join, not from a reference lookup.
+        SyncHarness(session_factory, classification_schema, None).push(
+            change_record(updated="2026-06-05 09:00:00", assignment_group="g" * 32)
+        )
+        with session_factory() as session:
+            inputs = repository.load_inputs(session, [sys_id("1")])
+        assert inputs[0].assignment_group_name is None
+        assert inputs[0].business_service_name is None
+
+
+class TestUnexpectedClassifierError:
+    """A bug in the classifier must be loud, isolated and recoverable.
+
+    Expected AI failure modes - timeout, unreachable, malformed, low
+    confidence - stay quietly recorded. A programming error is different: the
+    sync must still succeed, but the defect must not disappear.
+    """
+
+    def _sync_with_bug(
+        self, session_factory: sessionmaker[Session], schema: Any
+    ) -> tuple[SyncHarness, Any]:
+        model = ExplodingModel()
+        return SyncHarness(session_factory, schema, make_service(model)), model
+
+    def test_the_source_mirror_still_succeeds(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync, _model = self._sync_with_bug(session_factory, classification_schema)
+        result = sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        assert result.status == "succeeded"
+        assert count(db, "change_request") == 1
+
+    def test_the_watermark_still_advances(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync, _model = self._sync_with_bug(session_factory, classification_schema)
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        watermark = db.execute(
+            text("SELECT last_successful_watermark FROM sync_state")
+        ).scalar_one()
+        assert watermark > WATERMARK
+
+    def test_the_current_label_is_untouched(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync = SyncHarness(
+            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+        )
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        assert label_of(db) == "upgrade"
+
+        sync._classifier = make_service(ExplodingModel())  # noqa: SLF001
+        sync.push(change_record(updated="2026-06-05 10:00:00", description="rewritten"))
+
+        assert label_of(db) == "upgrade"
+
+    def test_the_failure_is_persisted_with_a_non_sensitive_reason(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sensitive = "Customer ACME secret rollback procedure, contact 555-0100"
+        sync, _model = self._sync_with_bug(session_factory, classification_schema)
+        sync.push(change_record(updated="2026-06-05 09:00:00", description=sensitive))
+
+        row = attempts(db)[-1]
+        assert row.status == "internal_validation_error"
+        assert row.failure_reason == "internal_validation_error"
+        assert row.is_current is False
+        # Identity and a code - never the record's own text.
+        assert sensitive not in (row.failure_reason or "")
+        assert sensitive not in (row.reason or "")
+
+    def test_the_failure_is_logged_as_an_error_with_the_change_identity(
+        self,
+        session_factory: sessionmaker[Session],
+        classification_schema: Any,
+        caplog: Any,
+    ) -> None:
+        sensitive = "Customer ACME secret rollback procedure"
+        sync, _model = self._sync_with_bug(session_factory, classification_schema)
+
+        with caplog.at_level(logging.ERROR):
+            sync.push(change_record(updated="2026-06-05 09:00:00", description=sensitive))
+
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any(r.message == "change_classification_internal_error" for r in errors)
+        assert any(getattr(r, "change_sys_id", None) == sys_id("1") for r in errors)
+        # The traceback is kept; the record's text is not.
+        assert any(r.exc_info for r in errors)
+        assert sensitive not in caplog.text
+
+    def test_the_new_fingerprint_is_not_considered_current(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        sync, _model = self._sync_with_bug(session_factory, classification_schema)
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+
+        with session_factory() as session:
+            current = repository.load_current(session, [sys_id("1")])[sys_id("1")]
+        # No accepted classification exists, so nothing can be current.
+        assert current.change_type_db is None
+        assert current.input_fingerprint is None
+
+    def test_a_later_retry_classifies_the_same_input(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """The record must not be stranded by the bug."""
+        sync, _model = self._sync_with_bug(session_factory, classification_schema)
+        sync.push(change_record(updated="2026-06-05 09:00:00"))
+        failed_fingerprint = attempts(db)[-1].input_fingerprint
+
+        recovered = FixedLabelModel("Upgrade")
+        outcome = classify_all(session_factory, make_service(recovered), dry_run=False)
+
+        assert outcome.eligible == 1
+        assert recovered.calls == 1
+        assert label_of(db) == "upgrade"
+        # The retry covered exactly the input that failed.
+        assert attempts(db)[-1].input_fingerprint == failed_fingerprint
+        assert attempts(db)[-1].is_current is True
+
+    def test_one_broken_record_does_not_lose_the_rest_of_the_batch(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        """A per-change failure is isolated to that change."""
+        SyncHarness(session_factory, classification_schema, None).push(
+            change_record(updated="2026-06-05 09:00:00", seed="1")
+        )
+
+        class BrokenForOne(FixedLabelModel):
+            def classify(self, prompt: str) -> Any:
+                if "CHG-broken" in prompt or "broken" in prompt:
+                    raise AttributeError("classifier bug")
+                return super().classify(prompt)
+
+        harness = SyncHarness(session_factory, classification_schema, None)
+        harness.push(
+            change_record(
+                updated="2026-06-05 09:00:00", seed="2", short_description="broken record"
+            )
+        )
+
+        outcome = classify_all(
+            session_factory, make_service(BrokenForOne("Upgrade")), dry_run=False
+        )
+
+        assert outcome.scanned == 2
+        assert outcome.accepted == 1
+        assert outcome.invalid_response == 1
+        assert label_of(db, "1") == "upgrade"
+        assert label_of(db, "2") is None

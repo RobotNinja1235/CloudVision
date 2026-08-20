@@ -18,6 +18,7 @@ from app.services.change_classification.exceptions import (
 )
 from app.services.change_classification.model import validate_endpoint_policy
 from app.services.change_classification.normalization import (
+    FIELD_ORDER,
     MAX_INPUT_CHARS,
     TRUNCATION_MARKER,
     normalize_input,
@@ -388,11 +389,20 @@ class TestEmptyInput:
         assert attempt.status == STATUS_EMPTY_INPUT
         assert model.calls == 0
 
-    def test_no_category_is_invented_from_metadata_alone(self) -> None:
-        # Assignment group and service are context, not evidence of purpose.
+    def test_no_category_is_invented_from_reference_context_alone(self) -> None:
+        """An owning team is context, not evidence of what a change is for.
+
+        A record with a team name but no title, description or plan says
+        nothing about its purpose, so it still goes to the model - but a
+        record with no text at all never does.
+        """
         model = FixedLabelModel("Upgrade")
         attempt = service(model).classify_one(
-            ClassificationInput(change_sys_id=SYS_ID, business_service=None, assignment_group=None)
+            ClassificationInput(
+                change_sys_id=SYS_ID,
+                business_service_name=None,
+                assignment_group_name=None,
+            )
         )
         assert attempt.change_type is None
         assert model.calls == 0
@@ -525,3 +535,56 @@ class TestNoNetworkInTests:
 
         attempt = service(FixedLabelModel("Upgrade")).classify_one(change())
         assert attempt.status == STATUS_ACCEPTED
+
+
+class TestReferenceFieldsAreNotOpaqueIds:
+    """A raw reference ``sys_id`` must never be a semantic input.
+
+    The mirror stores references as the referenced 32-character ``sys_id``,
+    deliberately - display labels change, identities do not. That makes them
+    useless as classification evidence twice over: a model reads no meaning
+    from a hex string, and hashing one would put *reassignment* into the
+    fingerprint, so handing a change to a different team would trigger a full
+    reclassification of a change whose purpose had not moved at all.
+    """
+
+    def test_the_input_type_refuses_raw_reference_columns(self) -> None:
+        # Structural: a field that does not exist cannot be populated by
+        # accident from the mirror row.
+        subject = change()
+        assert not hasattr(subject, "assignment_group")
+        assert not hasattr(subject, "business_service")
+
+    def test_only_resolved_names_are_canonical_fields(self) -> None:
+        assert "assignment_group_name" in FIELD_ORDER
+        assert "business_service_name" in FIELD_ORDER
+        assert "assignment_group" not in FIELD_ORDER
+        assert "business_service" not in FIELD_ORDER
+
+    def test_no_hex_identifier_reaches_the_prompt(self) -> None:
+        opaque = "287ebd7da9fe198100f92cc8d1d2154e"
+        prompt = build_prompt(normalize_input(change(assignment_group_name=None)))
+        assert opaque not in prompt
+
+    def test_a_resolved_name_is_a_semantic_input(self) -> None:
+        """Requirement B: a real human-readable value does count.
+
+        The field is not merely inert - once something local resolves a name,
+        changing that name changes what the model is told, so it must change
+        the fingerprint.
+        """
+        without = normalize_input(change())
+        named = normalize_input(change(assignment_group_name="Database Platform"))
+        renamed = normalize_input(change(assignment_group_name="Network Core"))
+
+        assert without.fingerprint != named.fingerprint
+        assert named.fingerprint != renamed.fingerprint
+
+    def test_a_resolved_service_name_is_also_semantic(self) -> None:
+        a = normalize_input(change(business_service_name="Billing API"))
+        b = normalize_input(change(business_service_name="Payments API"))
+        assert a.fingerprint != b.fingerprint
+
+    def test_a_resolved_name_appears_readably_in_the_prompt(self) -> None:
+        prompt = build_prompt(normalize_input(change(assignment_group_name="Database Platform")))
+        assert "Owning team: Database Platform" in prompt
