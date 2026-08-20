@@ -24,7 +24,14 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from app.services.change_timing.semantics import ChangeStateSemantics
 from app.services.change_timing.types import (
+    ANOMALY_REASONS,
+    PROJECTION_COMPUTABLE,
+    PROJECTION_INVALID,
+    PROJECTION_NOT_COMPUTABLE,
     REASON_ACTUAL_END_BEFORE_START,
+    REASON_AWAITING_CLOSE,
+    REASON_NO_ACTUAL_START,
+    REASON_NO_OBSERVED_HISTORY,
     REASON_PERCENT_OUT_OF_RANGE,
     REASON_PLANNED_END_NOT_AFTER_START,
     ChangeTimingInput,
@@ -154,6 +161,55 @@ def order_transitions(
     return tuple(sorted(transitions, key=lambda t: (t.source_sys_updated_on, t.row_id)))
 
 
+def classify_projection(
+    *,
+    has_history: bool,
+    actual_start: object | None,
+    actual_end: object | None,
+    warnings: Sequence[str],
+) -> tuple[str, str | None]:
+    """Classify what the projection managed to establish.
+
+    A separate dimension from whether the database changed. "Unchanged"
+    answers "did anything move"; this answers "could the timing be derived at
+    all" - and a historical change whose correct answer is NULL, already
+    stored as NULL, is both at once.
+
+    The window is examined before anomalies. With no observed history nothing
+    was established, so there is no derived value to be self-contradictory
+    about; an inverted *plan* on such a row is a source data-quality
+    observation, still recorded in ``warnings``, not a failed projection.
+
+    Order of the checks reflects what an operator should do next:
+
+    ``no_observed_history``
+        CloudVision never saw this change move. Expected for the historical
+        import, and only a future transition resolves it.
+    ``no_actual_start``
+        A close was observed but no start could be established - no Implement
+        transition and no ``start_date`` to fall back on. Missing source data.
+    ``awaiting_close``
+        Running, or reopened. Resolves itself when the change closes.
+    ``invalid``
+        A window exists but the values contradict each other or exceed the
+        column. Worth looking at.
+    """
+    if not has_history:
+        return PROJECTION_NOT_COMPUTABLE, REASON_NO_OBSERVED_HISTORY
+    if actual_start is None and actual_end is None:
+        # Transitions exist, but none of them was Implement or Closed.
+        return PROJECTION_NOT_COMPUTABLE, REASON_NO_OBSERVED_HISTORY
+    if actual_start is None:
+        return PROJECTION_NOT_COMPUTABLE, REASON_NO_ACTUAL_START
+    if actual_end is None:
+        return PROJECTION_NOT_COMPUTABLE, REASON_AWAITING_CLOSE
+
+    anomalies = [reason for reason in warnings if reason in ANOMALY_REASONS]
+    if anomalies:
+        return PROJECTION_INVALID, anomalies[0]
+    return PROJECTION_COMPUTABLE, None
+
+
 def derive_change_timing(
     change: ChangeTimingInput,
     semantics: ChangeStateSemantics,
@@ -202,6 +258,13 @@ def derive_change_timing(
                 warnings.append(REASON_PERCENT_OUT_OF_RANGE)
                 unused = exceeded = None
 
+    status, status_reason = classify_projection(
+        has_history=bool(change.transitions),
+        actual_start=actual_start,
+        actual_end=actual_end,
+        warnings=warnings,
+    )
+
     return ChangeTimingResult(
         date_start_actual=actual_start,
         date_end_actual=actual_end,
@@ -210,6 +273,8 @@ def derive_change_timing(
         exceeded_percent=exceeded,
         duration_delay=delay(actual_end, change.planned_end),
         warnings=tuple(warnings),
+        status=status,
+        status_reason=status_reason,
     )
 
 
@@ -226,6 +291,7 @@ __all__ = [
     "PERCENT_QUANTUM",
     "PERCENT_ROUNDING",
     "actual_duration",
+    "classify_projection",
     "delay",
     "derive_change_timing",
     "order_transitions",

@@ -282,6 +282,64 @@ would corrupt the meaning of both.
 | 1 | failed, or a bad flag |
 | 2 | confirmation missing — nothing read or written |
 
+### Reading the report
+
+The rebuild reports **two independent dimensions**. They are not alternatives,
+and a single row is counted in both:
+
+```text
+scanned: 75
+
+Persistence (did the database move):
+  changed:              0
+  unchanged:            75
+
+Projection status (could the timing be derived):
+  computable:           0
+  not_computable:       75
+  invalid:              0
+
+Status reasons:
+  no_observed_history                  75
+```
+
+`changed + unchanged == scanned`, and
+`computable + not_computable + invalid == scanned`.
+
+Reporting only the first dimension is actively misleading. `unchanged: 75`
+reads as "everything is up to date", when the truth is that not one of those
+75 changes has derivable timing at all. A row whose correct result is NULL,
+and which already stores NULL, is **both** `unchanged` and `not_computable`.
+
+### Projection status
+
+| Status | Meaning |
+|---|---|
+| `computable` | The full actual window was established and no anomaly was found. |
+| `not_computable` | Not enough recorded information to establish the window. Nothing is wrong with the data. |
+| `invalid` | A window exists, but the values contradict each other or exceed the column. Worth attention. |
+
+Reasons, in the order they are checked:
+
+| Reason | Status | Meaning | Resolves when |
+|---|---|---|---|
+| `no_observed_history` | `not_computable` | No transition recorded, or none of them was Implement or Closed. | The change moves while CloudVision is watching. Never, for a purely historical row. |
+| `no_actual_start` | `not_computable` | A close was observed but no start could be established — no Implement transition and no `start_date` to fall back on. Missing source data. | `start_date` is populated, or an Implement transition is observed. |
+| `awaiting_close` | `not_computable` | An actual start exists but no actual end: running, or reopened. | The change closes. |
+| `actual_end_before_actual_start` | `invalid` | The derived end precedes the derived start — usually the planned-start fallback landing after an observed close. | The source timestamps are corrected. |
+| `planned_end_not_after_planned_start` | `invalid` | `end_date <= start_date`, so no percentage can be computed. | The planned window is corrected. |
+| `percent_exceeds_column_precision` | `invalid` | The ratio exceeds `NUMERIC(12,3)`. | The planned window is corrected. |
+
+The window is examined **before** anomalies. With no observed history nothing
+was derived, so there is no derived value to be self-contradictory about; an
+inverted plan on such a row is recorded in the warning list as a source
+data-quality note, and the row is still reported as `not_computable` rather
+than `invalid`. That keeps the historical-limitation count honest.
+
+Only `invalid` rows are logged. A routine `not_computable` is an expected
+state of real data, and logging one line per historical change on every
+rebuild would bury the problems that do need attention.
+
 **What it cannot do.** It replays only transitions CloudVision recorded.
 Changes imported historically with no history keep NULL timing until they
 move again. The single exception is the documented planned-start fallback for
@@ -319,11 +377,17 @@ never a description, implementation plan or close notes:
 | `planned_end_not_after_planned_start` | `end_date <= start_date`; percentages left NULL |
 | `percent_exceeds_column_precision` | ratio beyond `NUMERIC(12,3)`; percentages left NULL |
 
+The non-computable reasons (`no_observed_history`, `no_actual_start`,
+`awaiting_close`) are counted in the rebuild report but not logged — see
+[§7](#7-where-it-runs).
+
 ## 9. Troubleshooting
 
 **Most changes have NULL timing.** Expected after the historical import. Only
 changes that have moved since CloudVision started watching have transitions.
-The count query above shows the split; it improves as the instance moves.
+Run `--dry-run` and read the `Status reasons` block: a large
+`no_observed_history` count is the historical limitation, not a fault. It
+shrinks as the instance moves.
 
 **A metric looks stale after a planned-date edit.** The projection runs on
 accepted updates, so a re-synced row refreshes. If the row was rejected as

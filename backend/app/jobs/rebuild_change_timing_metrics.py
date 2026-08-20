@@ -42,6 +42,7 @@ from app.services.change_timing import repository
 from app.services.change_timing.exceptions import ChangeTimingError
 from app.services.change_timing.semantics import resolve_change_state_semantics
 from app.services.change_timing.service import ChangeTimingService, ProjectionOutcome
+from app.services.change_timing.types import REASON_NO_OBSERVED_HISTORY
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.source_schema import load_resolved_schema
@@ -130,16 +131,41 @@ def print_summary(outcome: ProjectionOutcome, *, dry_run: bool) -> None:
     )
     print(heading)
     print()
-    print(f"  scanned:              {outcome.scanned}")
+    print(f"scanned: {outcome.scanned}")
+    print()
+    # Two independent dimensions. A row can be `unchanged` and
+    # `not_computable` at the same time - and for the historical import,
+    # every row is.
+    print("Persistence (did the database move):")
     print(f"  changed:              {outcome.changed}")
     print(f"  unchanged:            {outcome.unchanged}")
-    print(f"  non-computable:       {outcome.non_computable}")
+    print()
+    print("Projection status (could the timing be derived):")
+    print(f"  computable:           {outcome.computable}")
+    print(f"  not_computable:       {outcome.not_computable}")
+    print(f"  invalid:              {outcome.invalid}")
+
+    if outcome.reasons:
+        print()
+        print("Status reasons:")
+        for reason, total in sorted(outcome.reasons.items(), key=lambda item: -item[1]):
+            print(f"  {reason:36} {total}")
+
     print()
     print("ServiceNow requests: 0 (this command never contacts the source)")
 
+    if outcome.reasons.get(REASON_NO_OBSERVED_HISTORY):
+        print()
+        print(
+            f"{outcome.reasons[REASON_NO_OBSERVED_HISTORY]} change(s) have no observed "
+            "state transitions, so NULL is the correct"
+        )
+        print("result for them. The historical import is a snapshot; only changes that")
+        print("move while CloudVision is watching gain derivable timing.")
+
     if outcome.warnings:
         print()
-        print("Non-computable changes (stable identifiers and reason codes only):")
+        print("Anomalies (stable identifiers and reason codes only):")
         for change_sys_id, reason in outcome.warnings[:20]:
             print(f"  {change_sys_id}  {reason}")
         if len(outcome.warnings) > 20:
@@ -203,7 +229,9 @@ def main(argv: list[str] | None = None) -> int:
             "scanned": outcome.scanned,
             "changed": outcome.changed,
             "unchanged": outcome.unchanged,
-            "non_computable": outcome.non_computable,
+            "computable": outcome.computable,
+            "not_computable": outcome.not_computable,
+            "invalid": outcome.invalid,
         },
     )
     return EXIT_OK

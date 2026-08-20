@@ -937,3 +937,205 @@ class TestRebuild:
 
         assert outcome.changed == 0  # the sync already stored the same values
         assert timing(db) == from_sync
+
+
+class TestRebuildReporting:
+    """Persistence and projection status are independent dimensions.
+
+    The historical import is exactly the case that makes this matter: every
+    imported change has no observed transitions, so NULL is the correct
+    result, NULL is already stored, and nothing is written. Reporting only
+    `unchanged: N` reads as "everything is up to date" while hiding that not
+    one of those rows has derivable timing.
+    """
+
+    def test_an_unchanged_null_projection_is_still_not_computable(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+        db: Session,
+    ) -> None:
+        """The correction this class exists for.
+
+        One historical change: no transitions, NULL stored, NULL expected.
+        It is `unchanged` *and* `not_computable` - not one or the other.
+        """
+        sync.push(change_record(updated=raw(16), state=CLOSED))
+        assert count(db, "change_state_history") == 0
+        assert all_timing_null(timing(db))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.scanned == 1
+        # Persistence: nothing to write.
+        assert outcome.changed == 0
+        assert outcome.unchanged == 1
+        # Projection status: nothing could be derived.
+        assert outcome.not_computable == 1
+        assert outcome.computable == 0
+        assert outcome.reasons["no_observed_history"] == 1
+
+    def test_the_counters_are_not_mutually_exclusive(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        """Both dimensions independently account for every scanned row."""
+        for seed in ("1", "2", "3"):
+            sync.push(change_record(updated=raw(16), state=CLOSED, seed=seed))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.scanned == 3
+        assert outcome.changed + outcome.unchanged == outcome.scanned
+        assert outcome.computable + outcome.not_computable + outcome.invalid == outcome.scanned
+        # The same three rows counted in both dimensions at once.
+        assert outcome.unchanged == 3
+        assert outcome.not_computable == 3
+
+    def test_the_historical_limitation_is_derived_not_assumed(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        # The count comes from the projection results; nothing is hard-coded.
+        seeds = ("1", "2", "3", "4", "5", "6", "7")
+        for seed in seeds:
+            sync.push(change_record(updated=raw(16), state=CLOSED, seed=seed))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.not_computable == len(seeds)
+        assert outcome.reasons["no_observed_history"] == len(seeds)
+
+    def test_a_derivable_change_is_reported_as_computable(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        sync.push(change_record(updated=raw(7), state=SCHEDULED))
+        sync.push(change_record(updated=raw(8), state=IMPLEMENT))
+        sync.push(change_record(updated=raw(16), state=CLOSED))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.computable == 1
+        assert outcome.not_computable == 0
+        # Already stored by the sync, so nothing to write.
+        assert outcome.changed == 0
+        assert outcome.unchanged == 1
+
+    def test_a_running_change_is_distinguished_from_one_with_no_history(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        """Two very different situations, two different reasons.
+
+        `awaiting_close` resolves itself; `no_observed_history` never will
+        without a future transition. An operator needs to tell them apart.
+        """
+        sync.push(change_record(updated=raw(7), state=SCHEDULED, seed="1"))
+        sync.push(change_record(updated=raw(8), state=IMPLEMENT, seed="1"))
+        sync.push(change_record(updated=raw(16), state=CLOSED, seed="2"))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.not_computable == 2
+        assert outcome.reasons["awaiting_close"] == 1
+        assert outcome.reasons["no_observed_history"] == 1
+
+    def test_a_mixed_table_reports_both_dimensions_coherently(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        # One fully derived, one running, one never observed moving.
+        sync.push(change_record(updated=raw(7), state=SCHEDULED, seed="1"))
+        sync.push(change_record(updated=raw(8), state=IMPLEMENT, seed="1"))
+        sync.push(change_record(updated=raw(16), state=CLOSED, seed="1"))
+        sync.push(change_record(updated=raw(7), state=SCHEDULED, seed="2"))
+        sync.push(change_record(updated=raw(9), state=IMPLEMENT, seed="2"))
+        sync.push(change_record(updated=raw(16), state=CLOSED, seed="3"))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.scanned == 3
+        assert outcome.computable == 1
+        assert outcome.not_computable == 2
+        assert outcome.invalid == 0
+        assert outcome.changed + outcome.unchanged == 3
+
+    def test_an_anomalous_change_is_reported_as_invalid(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        """Closed at 16:00 against a planned start of 20:00.
+
+        The fallback start lands after the observed close, so the derived
+        values contradict each other. That is a data-quality problem, not a
+        merely incomplete projection.
+        """
+        late_plan = {"start_date": raw(20), "end_date": raw(22)}
+        sync.push(change_record(updated=raw(7), state=SCHEDULED, **late_plan))
+        sync.push(change_record(updated=raw(16), state=CLOSED, **late_plan))
+
+        outcome = rebuild(session_factory, timing_service, dry_run=True)
+
+        assert outcome.invalid == 1
+        assert outcome.not_computable == 0
+        assert outcome.reasons["actual_end_before_actual_start"] == 1
+
+    def test_the_status_survives_an_actual_write(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+        db: Session,
+    ) -> None:
+        """A changed row is also classified, not only counted as written."""
+        sync.push(change_record(updated=raw(7), state=SCHEDULED))
+        insert_legacy_history(session_factory, entries=((-2, -1, at(8)), (-1, 3, at(16))))
+        with session_factory() as session:
+            session.execute(
+                text(
+                    "UPDATE change_request SET date_start_actual_db = NULL, "
+                    "date_end_actual_db = NULL, duration_actual_db = NULL, "
+                    "unused_percent_actual_db = NULL, exceeded_percent_actual_db = NULL, "
+                    "duration_delay_db = NULL"
+                )
+            )
+            session.commit()
+
+        outcome = rebuild(session_factory, timing_service, dry_run=False)
+
+        assert outcome.changed == 1
+        assert outcome.computable == 1
+        assert timing(db).duration_actual_db == timedelta(hours=8)
+
+    def test_the_dry_run_reports_the_same_status_as_the_real_run(
+        self,
+        sync: SyncHarness,
+        session_factory: sessionmaker[Session],
+        timing_service: ChangeTimingService,
+    ) -> None:
+        sync.push(change_record(updated=raw(16), state=CLOSED, seed="1"))
+        sync.push(change_record(updated=raw(7), state=SCHEDULED, seed="2"))
+        sync.push(change_record(updated=raw(8), state=IMPLEMENT, seed="2"))
+
+        preview = rebuild(session_factory, timing_service, dry_run=True)
+        real = rebuild(session_factory, timing_service, dry_run=False)
+
+        assert (preview.computable, preview.not_computable, preview.invalid) == (
+            real.computable,
+            real.not_computable,
+            real.invalid,
+        )

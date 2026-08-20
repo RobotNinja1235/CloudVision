@@ -7,10 +7,12 @@ is printed, and which exit code a script branches on.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from app.jobs import rebuild_change_timing_metrics as cli
 from app.services.change_timing.service import ProjectionOutcome
+from app.services.change_timing.types import REASON_NO_OBSERVED_HISTORY
 
 
 def outcome(**values: Any) -> ProjectionOutcome:
@@ -18,7 +20,10 @@ def outcome(**values: Any) -> ProjectionOutcome:
         "scanned": 120,
         "changed": 7,
         "unchanged": 113,
-        "non_computable": 0,
+        "computable": 40,
+        "not_computable": 80,
+        "invalid": 0,
+        "reasons": Counter({REASON_NO_OBSERVED_HISTORY: 80}),
         "warnings": [],
     }
     defaults.update(values)
@@ -58,13 +63,53 @@ class TestBatchSize:
 
 
 class TestSummary:
-    def test_the_counters_an_operator_needs_are_printed(self, capsys: Any) -> None:
+    def test_both_dimensions_are_printed_separately(self, capsys: Any) -> None:
         cli.print_summary(outcome(), dry_run=False)
         printed = capsys.readouterr().out
-        assert "scanned:              120" in printed
+
+        assert "scanned: 120" in printed
+        # Persistence: did the database move.
         assert "changed:              7" in printed
         assert "unchanged:            113" in printed
-        assert "non-computable:       0" in printed
+        # Projection status: could the timing be derived at all.
+        assert "computable:           40" in printed
+        assert "not_computable:       80" in printed
+        assert "invalid:              0" in printed
+
+    def test_the_two_dimensions_are_labelled_so_they_are_not_confused(self, capsys: Any) -> None:
+        cli.print_summary(outcome(), dry_run=False)
+        printed = capsys.readouterr().out
+        assert "Persistence" in printed
+        assert "Projection status" in printed
+
+    def test_the_status_reason_breakdown_is_printed(self, capsys: Any) -> None:
+        cli.print_summary(outcome(), dry_run=True)
+        printed = capsys.readouterr().out
+        assert "Status reasons:" in printed
+        assert "no_observed_history" in printed
+
+    def test_the_historical_limitation_is_spelled_out(self, capsys: Any) -> None:
+        """`unchanged: 75` alone reads as "everything is fine"."""
+        cli.print_summary(
+            outcome(
+                scanned=75,
+                changed=0,
+                unchanged=75,
+                computable=0,
+                not_computable=75,
+                reasons=Counter({REASON_NO_OBSERVED_HISTORY: 75}),
+            ),
+            dry_run=True,
+        )
+        printed = capsys.readouterr().out
+        assert "75 change(s) have no observed state transitions" in printed
+        assert "NULL is the correct" in printed
+
+    def test_the_explanation_is_absent_when_it_does_not_apply(self, capsys: Any) -> None:
+        cli.print_summary(
+            outcome(computable=120, not_computable=0, reasons=Counter()), dry_run=True
+        )
+        assert "no observed state transitions" not in capsys.readouterr().out
 
     def test_a_dry_run_says_nothing_was_written(self, capsys: Any) -> None:
         cli.print_summary(outcome(), dry_run=True)
@@ -75,11 +120,11 @@ class TestSummary:
         cli.print_summary(outcome(), dry_run=True)
         assert "ServiceNow requests: 0" in capsys.readouterr().out
 
-    def test_warnings_print_identifiers_and_reason_codes_only(self, capsys: Any) -> None:
+    def test_anomalies_print_identifiers_and_reason_codes_only(self, capsys: Any) -> None:
         """Never a description, an implementation plan or close notes."""
         cli.print_summary(
             outcome(
-                non_computable=1,
+                invalid=1,
                 warnings=[("a" * 32, "actual_end_before_actual_start")],
             ),
             dry_run=True,

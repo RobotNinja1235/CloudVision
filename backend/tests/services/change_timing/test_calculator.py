@@ -22,7 +22,13 @@ from app.services.change_timing.calculator import (
 )
 from app.services.change_timing.semantics import ChangeStateSemantics
 from app.services.change_timing.types import (
+    PROJECTION_COMPUTABLE,
+    PROJECTION_INVALID,
+    PROJECTION_NOT_COMPUTABLE,
     REASON_ACTUAL_END_BEFORE_START,
+    REASON_AWAITING_CLOSE,
+    REASON_NO_ACTUAL_START,
+    REASON_NO_OBSERVED_HISTORY,
     REASON_PERCENT_OUT_OF_RANGE,
     REASON_PLANNED_END_NOT_AFTER_START,
     ChangeTimingInput,
@@ -324,7 +330,11 @@ class TestHistoryReplay:
         timestamp on a year of records.
         """
         result = derive_change_timing(change(planned_start=at(8), planned_end=at(18)), SEMANTICS)
-        assert result == type(result)()
+        assert all(value is None for value in result.as_columns().values())
+        # Not computable, and the reason says why - the two are reported as
+        # separate dimensions from whether anything was written.
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_NO_OBSERVED_HISTORY
 
     def test_unrelated_states_carry_no_timing_rule(self) -> None:
         result = derive_change_timing(
@@ -489,3 +499,145 @@ class TestDeterminism:
         assert not hasattr(change(), "work_start")
         assert not hasattr(change(), "work_end")
         assert not hasattr(change(), "state")
+
+
+class TestProjectionStatus:
+    """Whether the timing could be derived - a dimension of its own.
+
+    Independent of whether anything was written. The historical import makes
+    that distinction load-bearing: every one of its rows is `unchanged` and
+    `not_computable` at the same time, and reporting only the first reads as
+    "everything is up to date".
+    """
+
+    def test_a_complete_window_is_computable(self) -> None:
+        result = derive_change_timing(
+            change(
+                planned_start=at(8),
+                planned_end=at(18),
+                transitions=(transition(-1, at(8)), transition(3, at(16))),
+            ),
+            SEMANTICS,
+        )
+        assert result.status == PROJECTION_COMPUTABLE
+        assert result.status_reason is None
+        assert result.computable is True
+
+    def test_no_history_is_not_computable(self) -> None:
+        result = derive_change_timing(change(planned_start=at(8), planned_end=at(18)), SEMANTICS)
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_NO_OBSERVED_HISTORY
+
+    def test_history_without_a_timing_state_is_also_not_computable(self) -> None:
+        # Transitions exist, but none of them was Implement or Closed, so
+        # nothing about the execution window was established.
+        result = derive_change_timing(
+            change(
+                planned_start=at(8),
+                planned_end=at(18),
+                transitions=(transition(SCHEDULED, at(7)), transition(REVIEW, at(9))),
+            ),
+            SEMANTICS,
+        )
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_NO_OBSERVED_HISTORY
+
+    def test_a_running_activity_is_awaiting_close(self) -> None:
+        # Distinct from `no_observed_history`: this one resolves itself when
+        # the change closes, so it needs no operator action.
+        result = derive_change_timing(
+            change(planned_start=at(8), planned_end=at(18), transitions=(transition(-1, at(8)),)),
+            SEMANTICS,
+        )
+        assert result.date_start_actual == at(8)
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_AWAITING_CLOSE
+
+    def test_a_reopened_activity_is_awaiting_close_again(self) -> None:
+        result = derive_change_timing(
+            change(
+                planned_start=at(8),
+                planned_end=at(18),
+                transitions=(
+                    transition(-1, at(8)),
+                    transition(3, at(16)),
+                    transition(-1, at(19)),
+                ),
+            ),
+            SEMANTICS,
+        )
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_AWAITING_CLOSE
+
+    def test_a_close_with_no_derivable_start_names_the_missing_source_value(self) -> None:
+        # Closed observed, no Implement transition, and no planned start to
+        # fall back on: the source simply does not say when work began.
+        result = derive_change_timing(
+            change(planned_start=None, planned_end=at(18), transitions=(transition(3, at(20)),)),
+            SEMANTICS,
+        )
+        assert result.date_end_actual == at(20)
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_NO_ACTUAL_START
+
+    def test_contradictory_timestamps_are_invalid_not_merely_incomplete(self) -> None:
+        # This one is a data-quality problem worth an operator's attention,
+        # unlike a change that simply has not closed yet.
+        result = derive_change_timing(
+            change(planned_start=at(20), planned_end=at(22), transitions=(transition(3, at(16)),)),
+            SEMANTICS,
+        )
+        assert result.status == PROJECTION_INVALID
+        assert result.status_reason == REASON_ACTUAL_END_BEFORE_START
+
+    def test_an_inverted_plan_with_a_real_window_is_invalid(self) -> None:
+        result = derive_change_timing(
+            change(
+                planned_start=at(18),
+                planned_end=at(8),
+                transitions=(transition(-1, at(9)), transition(3, at(10))),
+            ),
+            SEMANTICS,
+        )
+        assert result.status == PROJECTION_INVALID
+        assert result.status_reason == REASON_PLANNED_END_NOT_AFTER_START
+
+    def test_an_unrepresentable_ratio_is_invalid(self) -> None:
+        result = derive_change_timing(
+            change(
+                planned_start=at(8),
+                planned_end=at(8) + timedelta(microseconds=1),
+                transitions=(transition(-1, at(8)), transition(3, at(8) + timedelta(days=2))),
+            ),
+            SEMANTICS,
+        )
+        assert result.status == PROJECTION_INVALID
+        assert result.status_reason == REASON_PERCENT_OUT_OF_RANGE
+
+    def test_a_plan_anomaly_without_history_stays_not_computable(self) -> None:
+        """The window is examined before anomalies, deliberately.
+
+        With no observed history nothing was derived, so there is no derived
+        value to contradict itself. An inverted plan on such a row is a
+        source data-quality note - still recorded in `warnings` - not a
+        failed projection.
+        """
+        result = derive_change_timing(change(planned_start=at(18), planned_end=at(8)), SEMANTICS)
+        assert result.status == PROJECTION_NOT_COMPUTABLE
+        assert result.status_reason == REASON_NO_OBSERVED_HISTORY
+        assert REASON_PLANNED_END_NOT_AFTER_START in result.warnings
+
+    def test_every_status_is_one_of_the_three(self) -> None:
+        subjects = [
+            change(),
+            change(planned_start=at(8), planned_end=at(18)),
+            change(transitions=(transition(-1, at(8)),)),
+            change(transitions=(transition(-1, at(8)), transition(3, at(16)))),
+            change(planned_start=at(8), planned_end=at(18), transitions=(transition(3, at(4)),)),
+        ]
+        statuses = {derive_change_timing(s, SEMANTICS).status for s in subjects}
+        assert statuses <= {
+            PROJECTION_COMPUTABLE,
+            PROJECTION_NOT_COMPUTABLE,
+            PROJECTION_INVALID,
+        }

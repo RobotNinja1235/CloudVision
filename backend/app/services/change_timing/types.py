@@ -16,6 +16,41 @@ REASON_ACTUAL_END_BEFORE_START = "actual_end_before_actual_start"
 REASON_PLANNED_END_NOT_AFTER_START = "planned_end_not_after_planned_start"
 REASON_PERCENT_OUT_OF_RANGE = "percent_exceeds_column_precision"
 
+#: Reason codes for a projection that no formula could complete. These are
+#: expected states of real data, not defects.
+REASON_NO_OBSERVED_HISTORY = "no_observed_history"
+REASON_NO_ACTUAL_START = "no_actual_start"
+REASON_AWAITING_CLOSE = "awaiting_close"
+
+# --- projection status ----------------------------------------------------
+#
+# Deliberately a *separate* dimension from whether the row was written.
+# "unchanged" answers "did the database move"; the status answers "could the
+# timing be derived at all". A historical change whose correct answer is NULL,
+# and which already stores NULL, is both `unchanged` and `not_computable` -
+# and reporting only the first hides the whole historical limitation.
+
+#: The full actual execution window was established, with no anomaly.
+PROJECTION_COMPUTABLE = "computable"
+
+#: Not enough recorded information to establish the window. Nothing is wrong
+#: with the data; CloudVision simply never observed the transitions.
+PROJECTION_NOT_COMPUTABLE = "not_computable"
+
+#: A window was established but the values contradict each other or exceed
+#: what the column can represent. This one is worth an operator's attention.
+PROJECTION_INVALID = "invalid"
+
+#: Reason codes that make a projection anomalous rather than merely
+#: incomplete.
+ANOMALY_REASONS: frozenset[str] = frozenset(
+    {
+        REASON_ACTUAL_END_BEFORE_START,
+        REASON_PLANNED_END_NOT_AFTER_START,
+        REASON_PERCENT_OUT_OF_RANGE,
+    }
+)
+
 
 @dataclass(frozen=True)
 class ObservedTransition:
@@ -62,8 +97,17 @@ class ChangeTimingResult:
     unused_percent: Decimal | None = None
     exceeded_percent: Decimal | None = None
     duration_delay: timedelta | None = None
-    #: Stable reason codes; never free text from the source record.
+    #: Anomaly reason codes; never free text from the source record.
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    #: Whether the timing could be derived - independent of whether anything
+    #: was written to the database.
+    status: str = PROJECTION_NOT_COMPUTABLE
+    #: The single primary reason behind a non-computable or invalid status.
+    status_reason: str | None = None
+
+    @property
+    def computable(self) -> bool:
+        return self.status == PROJECTION_COMPUTABLE
 
     def as_columns(self) -> dict[str, object]:
         """Map to the ``*_db`` column names, for comparison and update."""
@@ -90,7 +134,14 @@ TIMING_COLUMNS: tuple[str, ...] = (
 
 
 __all__ = [
+    "ANOMALY_REASONS",
+    "PROJECTION_COMPUTABLE",
+    "PROJECTION_INVALID",
+    "PROJECTION_NOT_COMPUTABLE",
     "REASON_ACTUAL_END_BEFORE_START",
+    "REASON_AWAITING_CLOSE",
+    "REASON_NO_ACTUAL_START",
+    "REASON_NO_OBSERVED_HISTORY",
     "REASON_PERCENT_OUT_OF_RANGE",
     "REASON_PLANNED_END_NOT_AFTER_START",
     "TIMING_COLUMNS",

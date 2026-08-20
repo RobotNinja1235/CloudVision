@@ -13,6 +13,7 @@ leaving history that describes values nothing computed.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -22,20 +23,48 @@ from app.core.logging import get_logger
 from app.services.change_timing import repository
 from app.services.change_timing.calculator import derive_change_timing
 from app.services.change_timing.semantics import ChangeStateSemantics
-from app.services.change_timing.types import ChangeTimingInput, ChangeTimingResult
+from app.services.change_timing.types import (
+    PROJECTION_COMPUTABLE,
+    PROJECTION_INVALID,
+    ChangeTimingInput,
+    ChangeTimingResult,
+)
 
 logger = get_logger(__name__)
 
 
 @dataclass
 class ProjectionOutcome:
-    """What one projection pass did."""
+    """What one projection pass did, in two independent dimensions.
+
+    **Persistence** - did the database move? ``changed`` + ``unchanged`` ==
+    ``scanned``.
+
+    **Projection status** - could the timing be derived at all?
+    ``computable`` + ``not_computable`` + ``invalid`` == ``scanned``.
+
+    The two are orthogonal, and conflating them hides the single most
+    important fact about the current dataset. A change imported historically
+    has no observed transitions, so its correct timing is NULL; it already
+    stores NULL, so nothing is written. Reporting only ``unchanged: 75``
+    reads as "everything is fine and up to date". It is simultaneously
+    ``not_computable: 75``, which is what actually needs saying.
+    """
 
     scanned: int = 0
+
+    # -- persistence -------------------------------------------------------
     changed: int = 0
     unchanged: int = 0
-    #: Results carrying at least one reason code. Counted, not fatal.
-    non_computable: int = 0
+
+    # -- projection status -------------------------------------------------
+    computable: int = 0
+    not_computable: int = 0
+    invalid: int = 0
+
+    #: reason code -> how many rows carried it, for the status breakdown.
+    reasons: Counter[str] = field(default_factory=Counter)
+    #: (change_sys_id, reason) for anomalies only. Identifiers and codes.
     warnings: list[tuple[str, str]] = field(default_factory=list)
 
     def __add__(self, other: ProjectionOutcome) -> ProjectionOutcome:
@@ -43,9 +72,23 @@ class ProjectionOutcome:
             scanned=self.scanned + other.scanned,
             changed=self.changed + other.changed,
             unchanged=self.unchanged + other.unchanged,
-            non_computable=self.non_computable + other.non_computable,
+            computable=self.computable + other.computable,
+            not_computable=self.not_computable + other.not_computable,
+            invalid=self.invalid + other.invalid,
+            reasons=self.reasons + other.reasons,
             warnings=self.warnings + other.warnings,
         )
+
+    def record_status(self, result: ChangeTimingResult) -> None:
+        """Count one result against the projection-status dimension."""
+        if result.status == PROJECTION_COMPUTABLE:
+            self.computable += 1
+        elif result.status == PROJECTION_INVALID:
+            self.invalid += 1
+        else:
+            self.not_computable += 1
+        if result.status_reason is not None:
+            self.reasons[result.status_reason] += 1
 
 
 class ChangeTimingService:
@@ -86,9 +129,12 @@ class ChangeTimingService:
         for change in inputs:
             outcome.scanned += 1
             result = derive_change_timing(change, self._semantics)
+            outcome.record_status(result)
 
             if result.warnings:
-                outcome.non_computable += 1
+                # Anomalies are logged; a routine `not_computable` is not.
+                # Logging 75 lines every rebuild to say "the historical
+                # import has no transitions" would bury the real problems.
                 for reason in result.warnings:
                     outcome.warnings.append((change.change_sys_id, reason))
                     logger.warning(
