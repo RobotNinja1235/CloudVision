@@ -157,33 +157,90 @@ damage:
 | Question | Value | Where |
 |---|---|---|
 | Have we seen these exact bytes? | `file_sha256` | `source_imports.content_hash` |
-| Have we imported this content *under this parser*? | `parser_version:sha256` | `source_imports.source_identifier` |
+| Have we imported this content *under these semantics*? | `parser_version+fingerprint_version:sha256` | `source_imports.source_identifier` |
 | Have we seen this exact message? | message fingerprint | `whatsapp_messages.fingerprint` |
+| Which scheme decided that message's identity? | `fingerprint_version` | `whatsapp_messages.fingerprint_version` |
 
 ### File identity
 
 SHA-256 of the exact bytes, never the filename. Exports are routinely
 re-downloaded under a new name, and a rename does not make a conversation new.
 
-### Why the import identifier is versioned
+### The versioning contract
+
+Three things are versioned independently, and they answer different
+questions:
+
+| Version | Decides |
+|---|---|
+| `file_sha256` | which bytes these are |
+| `parser_version` | what the messages **are** |
+| `fingerprint_version` | what makes two messages **the same** |
 
 `source_imports` has a generic `UNIQUE(source_name, source_identifier)`, which
 admits exactly one row per value. Keying it on the digest alone would mean a
-successful import under `whatsapp-parser-v1` **permanently blocked** ever
-reprocessing the same file under `v2` — the versioning would exist but could
-never be acted on.
+successful import under one set of semantics **permanently blocked** ever
+reprocessing the same file under new ones — the versioning would exist but
+could never be acted on.
 
-Composing parser version with digest keeps every guarantee:
+**The policy: both semantic versions participate in the identity.**
+
+```text
+source_identifier = "<parser_version>+<fingerprint_version>:<file_sha256>"
+content_hash      = "<file_sha256>"
+```
 
 | Situation | Result |
 |---|---|
-| Same file, same parser, previously succeeded | no-op |
-| Same file, same parser, previously failed | resumed and completed |
-| Same file, renamed, same parser | no-op — identity is the bytes |
-| Same file, **new** parser version | a new interpretation, importable |
+| Same file, same semantics, previously succeeded | no-op |
+| Same file, same semantics, previously failed | resumed and completed |
+| Same file, renamed, same semantics | no-op — identity is the bytes |
+| Same file, **new parser version** | a new interpretation, importable |
+| Same file, **new fingerprint version** | eligible, but gated — see below |
 
 The raw digest stays in `content_hash`, so "have we ever seen this file" is
-still answerable on its own.
+answerable on its own, across every semantic version.
+
+Nothing re-imports automatically. There is no scheduler and no watcher; a
+version bump makes a file *eligible*, and an operator still has to run the
+command.
+
+### Changing the fingerprint scheme
+
+Message identity **is** the fingerprint. Importing under a new scheme beside
+rows written under an old one means the same real-world message exists twice —
+once per scheme — and every count of operational events silently doubles.
+`whatsapp_messages.fingerprint_version` makes the two distinguishable after
+the fact, but nothing would have warned anybody at the time.
+
+So the reconciliation is an explicit decision, enforced rather than merely
+documented. Before writing, the importer checks which fingerprint schemes the
+message table already holds:
+
+```text
+stored schemes ⊆ {current}   ->  proceed
+otherwise                    ->  refuse, naming both schemes and the way forward
+```
+
+The refusal is not an ingestion failure; it is a migration prompt. An operator
+who genuinely intends the change acknowledges it:
+
+```bash
+python -m app.jobs.ingest_whatsapp_export --confirm --allow-fingerprint-migration
+```
+
+A fresh database never trips the gate, and a `--dry-run` never trips it either
+— it writes nothing, so it cannot create a mixture, and refusing the
+diagnostic exactly when it is needed would be perverse.
+
+**Reconciling** means deciding what happens to the existing rows before
+mixing: re-fingerprint them under the new scheme, or archive them, or accept
+the mixture knowingly and have analytics filter on `fingerprint_version`.
+Phase 08 deliberately does not choose for you — the right answer depends on
+what changed and on how much history exists.
+
+`repository.distinct_fingerprint_versions()` reports what is stored, so a
+reconciliation can find what it has to reconcile.
 
 ### Message fingerprint
 
@@ -323,6 +380,9 @@ smaller whenever exports overlap.
 | 2 | confirmation missing — nothing read or written |
 | 3 | no eligible export, or an unsupported file |
 
+A fingerprint-scheme refusal exits `1` with a message naming both schemes and
+the flag that accepts the migration.
+
 ## 15. Dry run
 
 Selects, hashes, decodes, parses, normalises, fingerprints, detects an
@@ -356,7 +416,9 @@ work with full information.
 | Every appearance is kept | occurrences are inserted per import, never deduplicated by fingerprint |
 | An exact rerun changes nothing | content+parser identity on `source_identifier` |
 | A rename is not new content | identity is the digest, never the filename |
-| A future parser can reprocess | the identifier is versioned |
+| A future parser can reprocess | the identifier carries `parser_version` |
+| A future fingerprint scheme can be applied | the identifier carries `fingerprint_version` |
+| Two fingerprint schemes never mix silently | the importer refuses until the migration is acknowledged |
 | A failed import stays retryable | the row is reused, not blocked |
 | A half-copied file cannot be stored | stat, hash, stat again, and re-check after parsing |
 | A mangled encoding cannot be stored | strict UTF-8, no replacement characters |

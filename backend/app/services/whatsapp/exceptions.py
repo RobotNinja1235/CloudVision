@@ -50,12 +50,24 @@ class ExportChangedError(WhatsAppIngestionError):
     """
 
 
+class FingerprintVersionMismatchError(WhatsAppIngestionError):
+    """Stored messages use a different canonical fingerprint scheme.
+
+    Two fingerprint versions in one table means the same real-world message
+    can exist twice - once under each scheme - and every count of operational
+    events silently doubles. The import stops rather than adding to the
+    mixture, because a reconciliation is a deliberate migration decision, not
+    something an ingestion run should make on an operator's behalf.
+    """
+
+
 class WhatsAppParseError(WhatsAppIngestionError):
     """A line could not be interpreted under the configured format."""
 
 
 __all__ = [
     "ExportChangedError",
+    "FingerprintVersionMismatchError",
     "ExportDecodeError",
     "ExportPathError",
     "NoEligibleExportError",

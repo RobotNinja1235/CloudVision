@@ -37,6 +37,7 @@ from app.services.whatsapp.exceptions import (
     ExportChangedError,
     ExportDecodeError,
     ExportPathError,
+    FingerprintVersionMismatchError,
     NoEligibleExportError,
     UnsupportedExportError,
     WhatsAppIngestionError,
@@ -87,6 +88,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Import this export instead of the newest one. Must be inside the "
         "canonical export directory.",
+    )
+    parser.add_argument(
+        "--allow-fingerprint-migration",
+        action="store_true",
+        help="Accept importing under a canonical fingerprint scheme different "
+        "from the one already stored. Two schemes in one table means the same "
+        "message can exist twice, so this is never the default.",
     )
     parser.add_argument(
         "--batch-size",
@@ -206,11 +214,17 @@ def main(argv: list[str] | None = None) -> int:
         date_order=settings.whatsapp_export_date_order,
         timezone=settings.whatsapp_timezone,
         batch_size=batch_size,
+        allow_fingerprint_migration=args.allow_fingerprint_migration,
     )
 
     try:
         export = selector.describe(path)
         result = importer.import_export(export, dry_run=args.dry_run)
+    except FingerprintVersionMismatchError as exc:
+        # A migration decision, not an ingestion failure - so it says what to
+        # do rather than just refusing.
+        print(str(exc), file=sys.stderr)
+        return EXIT_FAILED
     except (ExportDecodeError, ExportChangedError) as exc:
         # Both leave the import unmarked: a partially decoded or half-copied
         # conversation must never be recorded as successful.

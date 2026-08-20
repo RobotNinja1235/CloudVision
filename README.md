@@ -813,6 +813,18 @@ and normalised body - and nothing about where it was seen. A file's identity is
 the SHA-256 of its exact bytes, so a re-downloaded export under a new name is
 recognised as the same content rather than imported again.
 
+Both are versioned, and the import identity carries both versions:
+
+```text
+source_identifier = "<parser_version>+<fingerprint_version>:<file_sha256>"
+```
+
+Keying it on the digest alone would have meant a semantics change could never
+be applied to an already-imported file. A parser bump makes a file eligible for
+deliberate reprocessing; a *fingerprint* bump additionally requires
+`--allow-fingerprint-migration`, because two identity schemes in one table mean
+the same message can exist twice and every message count doubles.
+
 ### Configuration is explicit
 
 ```dotenv

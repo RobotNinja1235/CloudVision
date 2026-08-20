@@ -31,8 +31,8 @@ STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
 
 
-def build_source_identifier(file_sha256: str, parser_version: str) -> str:
-    """Identity of *this content processed under this parser*.
+def build_source_identifier(file_sha256: str, parser_version: str, fingerprint_version: str) -> str:
+    """Identity of *this content under these ingestion semantics*.
 
     Two different questions were being answered by one value, and conflating
     them had a real cost:
@@ -48,16 +48,42 @@ def build_source_identifier(file_sha256: str, parser_version: str) -> str:
         reprocessing the same file under ``v2`` - the versioning would exist
         but could never be acted on.
 
-    Composing the two keeps every guarantee: the same file under the same
-    parser is still one row (no-op after success, resumable after failure),
-    while a deliberate parser-semantics bump becomes a genuinely new
-    interpretation that can be imported.
+    **Both** semantic versions participate. Parsing decides what the messages
+    *are*; fingerprinting decides what makes two of them the *same*. Either
+    can change independently, and leaving one out would make that change
+    impossible to apply to an already-imported file - the exact-file no-op
+    would win forever.
+
+    Composing all three keeps every guarantee: the same file under the same
+    semantics is still one row (no-op after success, resumable after
+    failure), while a deliberate bump of either version becomes a genuinely
+    new interpretation that an operator can choose to import.
     """
-    return f"{parser_version}{IDENTIFIER_SEPARATOR}{file_sha256}"
+    semantics = f"{parser_version}+{fingerprint_version}"
+    return f"{semantics}{IDENTIFIER_SEPARATOR}{file_sha256}"
 
 
-def find_import(session: Session, file_sha256: str, *, parser_version: str) -> SourceImport | None:
-    """The import row for this content under this parser version.
+def distinct_fingerprint_versions(session: Session) -> set[str]:
+    """Canonical fingerprint schemes present in the message table.
+
+    Empty on a fresh database. Any value that is not the current scheme means
+    stored identities were computed under different rules, so the same
+    real-world message may already exist more than once.
+    """
+    rows = session.execute(
+        select(WhatsAppMessage.__table__.c.fingerprint_version).distinct()
+    ).scalars()
+    return {value for value in rows if value}
+
+
+def find_import(
+    session: Session,
+    file_sha256: str,
+    *,
+    parser_version: str,
+    fingerprint_version: str,
+) -> SourceImport | None:
+    """The import row for this content under these ingestion semantics.
 
     Never keyed on the filename: an export re-downloaded under a new name is
     the same conversation, and treating it as new would duplicate every
@@ -66,13 +92,14 @@ def find_import(session: Session, file_sha256: str, *, parser_version: str) -> S
     return session.execute(
         select(SourceImport).where(
             SourceImport.source_name == SOURCE_WHATSAPP,
-            SourceImport.source_identifier == build_source_identifier(file_sha256, parser_version),
+            SourceImport.source_identifier
+            == build_source_identifier(file_sha256, parser_version, fingerprint_version),
         )
     ).scalar_one_or_none()
 
 
 def find_imports_for_content(session: Session, file_sha256: str) -> list[SourceImport]:
-    """Every import of these exact bytes, across parser versions.
+    """Every import of these exact bytes, across all ingestion semantics.
 
     Uses ``content_hash``, which stays the raw digest - so "have we ever seen
     this file" remains answerable independently of how it was interpreted.
@@ -98,16 +125,22 @@ def start_import(
     export: ExportFile,
     *,
     parser_version: str,
+    fingerprint_version: str,
     metadata: dict[str, Any],
 ) -> SourceImport:
-    """Create or reuse the import row for this content under this parser.
+    """Create or reuse the import row for this content under these semantics.
 
     Reused rather than duplicated on retry: the unique constraint already
     guarantees one row per (source, identifier), so a failed attempt becomes
     the row the retry completes. That is what keeps a failed import retryable
     instead of permanently blocked.
     """
-    existing = find_import(session, export.sha256, parser_version=parser_version)
+    existing = find_import(
+        session,
+        export.sha256,
+        parser_version=parser_version,
+        fingerprint_version=fingerprint_version,
+    )
     if existing is not None:
         existing.status = STATUS_RUNNING
         existing.started_at = datetime.now(tz=UTC)
@@ -120,9 +153,10 @@ def start_import(
 
     record = SourceImport(
         source_name=SOURCE_WHATSAPP,
-        # The digest *is* the identity of this export's content.
-        # Content *and* interpretation.
-        source_identifier=build_source_identifier(export.sha256, parser_version),
+        # Content *and* the semantics it was interpreted under.
+        source_identifier=build_source_identifier(
+            export.sha256, parser_version, fingerprint_version
+        ),
         # The raw bytes, unversioned, so file identity stays answerable alone.
         content_hash=export.sha256,
         status=STATUS_RUNNING,
@@ -254,6 +288,7 @@ __all__ = [
     "STATUS_SUCCEEDED",
     "build_message_row",
     "build_source_identifier",
+    "distinct_fingerprint_versions",
     "build_occurrence_row",
     "find_import",
     "find_import_by_id",

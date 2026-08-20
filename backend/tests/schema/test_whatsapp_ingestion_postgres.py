@@ -21,11 +21,12 @@ from app.services.whatsapp import repository, selector
 from app.services.whatsapp.exceptions import (
     ExportChangedError,
     ExportDecodeError,
+    FingerprintVersionMismatchError,
     NoEligibleExportError,
     UnsupportedExportError,
 )
 from app.services.whatsapp.importer import WhatsAppExportImporter
-from app.services.whatsapp.types import PARSER_VERSION
+from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
 
 pytestmark = pytest.mark.integration
 
@@ -74,6 +75,8 @@ def make_importer(
     *,
     batch_size: int = 500,
     parser_version: str = PARSER_VERSION,
+    fingerprint_version: str = FINGERPRINT_VERSION,
+    allow_fingerprint_migration: bool = False,
 ) -> WhatsAppExportImporter:
     return WhatsAppExportImporter(
         session_factory,
@@ -81,6 +84,8 @@ def make_importer(
         timezone=JERUSALEM,
         batch_size=batch_size,
         parser_version=parser_version,
+        fingerprint_version=fingerprint_version,
+        allow_fingerprint_migration=allow_fingerprint_migration,
     )
 
 
@@ -91,9 +96,17 @@ def ingest(
     dry_run: bool = False,
     batch_size: int = 500,
     parser_version: str = PARSER_VERSION,
+    fingerprint_version: str = FINGERPRINT_VERSION,
+    allow_fingerprint_migration: bool = False,
 ) -> Any:
     export = selector.describe(path)
-    importer = make_importer(session_factory, batch_size=batch_size, parser_version=parser_version)
+    importer = make_importer(
+        session_factory,
+        batch_size=batch_size,
+        parser_version=parser_version,
+        fingerprint_version=fingerprint_version,
+        allow_fingerprint_migration=allow_fingerprint_migration,
+    )
     return importer.import_export(export, dry_run=dry_run)
 
 
@@ -259,7 +272,9 @@ class TestExactFileIdentity:
         # content_hash is the raw bytes; source_identifier adds the parser
         # version, so a future semantic bump is not blocked forever.
         assert row.content_hash == result.export.sha256
-        assert row.source_identifier == f"{PARSER_VERSION}:{result.export.sha256}"
+        assert row.source_identifier == (
+            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{result.export.sha256}"
+        )
         assert row.file_name == "chat.txt"
 
     def test_a_new_parser_version_may_reprocess_the_same_bytes(
@@ -505,6 +520,7 @@ class TestFailureRecovery:
                 session,
                 selector.describe(path),
                 parser_version=PARSER_VERSION,
+                fingerprint_version=FINGERPRINT_VERSION,
                 metadata={},
             )
             repository.finish_import(session, record, repository.STATUS_FAILED)
@@ -711,3 +727,251 @@ class TestBatching:
         assert result.succeeded
         assert count(db, "whatsapp_messages") == 1
         assert count(db, "whatsapp_message_occurrences") == 3
+
+
+class TestIngestionSemanticsContract:
+    """Policy B: the import identity covers *both* semantic versions.
+
+    `file_sha256` says which bytes. `parser_version` says what the messages
+    are. `fingerprint_version` says what makes two of them the same. All
+    three participate in `source_identifier`, because leaving either version
+    out would make a bump of it impossible to apply to an already-imported
+    file - the exact-file no-op would win forever.
+
+    Mixing fingerprint schemes in one table is then gated explicitly, because
+    two schemes mean the same message can exist twice and every count of
+    operational events doubles.
+    """
+
+    def test_the_identifier_carries_both_semantic_versions(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        result = ingest(session_factory, write_export(export_dir, "chat.txt", [M1]))
+
+        row = imports(db)[0]
+        assert row.source_identifier == (
+            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{result.export.sha256}"
+        )
+        # The raw digest stays unversioned, so file identity is still
+        # answerable on its own.
+        assert row.content_hash == result.export.sha256
+
+    def test_each_version_combination_is_a_distinct_identity(self) -> None:
+        sha = "a" * 64
+        identities = {
+            repository.build_source_identifier(sha, parser, fingerprint)
+            for parser in ("whatsapp-parser-v1", "whatsapp-parser-v2")
+            for fingerprint in ("whatsapp-message-v1", "whatsapp-message-v2")
+        }
+        assert len(identities) == 4
+
+    # -- 1. same file, same semantics -------------------------------------
+
+    def test_same_file_same_semantics_after_success_is_a_no_op(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        path = write_export(export_dir, "chat.txt", [M1, M2, M3])
+        ingest(session_factory, path)
+
+        second = ingest(session_factory, path)
+
+        assert second.already_imported is True
+        assert count(db, "whatsapp_messages") == 3
+        assert count(db, "whatsapp_message_occurrences") == 3
+        assert len(imports(db)) == 1
+
+    # -- 2. failed import stays retryable ---------------------------------
+
+    def test_a_failed_import_under_the_same_semantics_is_retryable(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        path = write_export(export_dir, "chat.txt", [M1, M2])
+        with session_factory() as session:
+            record = repository.start_import(
+                session,
+                selector.describe(path),
+                parser_version=PARSER_VERSION,
+                fingerprint_version=FINGERPRINT_VERSION,
+                metadata={},
+            )
+            repository.finish_import(session, record, repository.STATUS_FAILED)
+            session.commit()
+
+        retried = ingest(session_factory, path)
+
+        assert retried.already_imported is False
+        assert retried.succeeded
+        assert len(imports(db)) == 1
+        assert count(db, "whatsapp_messages") == 2
+
+    # -- 3. parser bump allows deliberate reprocessing ---------------------
+
+    def test_a_parser_version_bump_allows_reprocessing(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        path = write_export(export_dir, "chat.txt", [M1, M2])
+        ingest(session_factory, path)
+
+        reprocessed = ingest(session_factory, path, parser_version="whatsapp-parser-v2")
+
+        assert reprocessed.already_imported is False
+        assert reprocessed.succeeded
+        assert len(imports(db)) == 2
+        # Same fingerprint scheme, so the messages are the same identities -
+        # only provenance grows.
+        assert count(db, "whatsapp_messages") == 2
+        assert count(db, "whatsapp_message_occurrences") == 4
+
+    # -- 4. fingerprint bump has a defined policy -------------------------
+
+    def test_a_fingerprint_version_bump_is_not_silently_blocked_forever(
+        self, session_factory: sessionmaker[Session], export_dir: Path
+    ) -> None:
+        """The gap this contract exists to close.
+
+        With the identifier keyed on parser version alone, a fingerprint
+        bump could never be applied to an already-imported file.
+        """
+        path = write_export(export_dir, "chat.txt", [M1])
+        first = ingest(session_factory, path)
+
+        with session_factory() as session:
+            blocked = repository.find_import(
+                session,
+                first.export.sha256,
+                parser_version=PARSER_VERSION,
+                fingerprint_version="whatsapp-message-v2",
+            )
+        # No import exists under the new scheme, so it is eligible.
+        assert blocked is None
+
+    def test_a_fingerprint_bump_is_refused_until_reconciliation_is_acknowledged(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        """Two schemes in one table double every message count.
+
+        `fingerprint_version` makes them distinguishable afterwards, but
+        nothing would have warned anybody at the time - so the import stops.
+        """
+        ingest(session_factory, write_export(export_dir, "a.txt", [M1, M2]))
+
+        with pytest.raises(FingerprintVersionMismatchError, match="exist twice"):
+            ingest(
+                session_factory,
+                write_export(export_dir, "b.txt", [M1, M2, M4]),
+                fingerprint_version="whatsapp-message-v2",
+            )
+
+        # Nothing was added to the mixture.
+        assert count(db, "whatsapp_messages") == 2
+        assert {
+            row[0]
+            for row in db.execute(
+                text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
+            )
+        } == {FINGERPRINT_VERSION}
+
+    def test_the_refusal_names_both_schemes_and_the_way_forward(
+        self, session_factory: sessionmaker[Session], export_dir: Path
+    ) -> None:
+        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
+
+        with pytest.raises(FingerprintVersionMismatchError) as caught:
+            ingest(
+                session_factory,
+                write_export(export_dir, "b.txt", [M1, M4]),
+                fingerprint_version="whatsapp-message-v2",
+            )
+
+        message = str(caught.value)
+        assert FINGERPRINT_VERSION in message
+        assert "whatsapp-message-v2" in message
+        assert "--allow-fingerprint-migration" in message
+        assert "Reconcile" in message
+
+    def test_an_acknowledged_migration_proceeds(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        """The deliberate path. The operator has accepted the mixture."""
+        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
+
+        migrated = ingest(
+            session_factory,
+            write_export(export_dir, "b.txt", [M1, M4]),
+            fingerprint_version="whatsapp-message-v2",
+            allow_fingerprint_migration=True,
+        )
+
+        assert migrated.succeeded
+        stored = {
+            row[0]
+            for row in db.execute(
+                text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
+            )
+        }
+        assert stored == {FINGERPRINT_VERSION, "whatsapp-message-v2"}
+
+    def test_the_mixture_is_reportable_afterwards(
+        self, session_factory: sessionmaker[Session], export_dir: Path
+    ) -> None:
+        # Reconciliation needs to be able to find what it must reconcile.
+        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
+        ingest(
+            session_factory,
+            write_export(export_dir, "b.txt", [M1, M4]),
+            fingerprint_version="whatsapp-message-v2",
+            allow_fingerprint_migration=True,
+        )
+
+        with session_factory() as session:
+            assert repository.distinct_fingerprint_versions(session) == {
+                FINGERPRINT_VERSION,
+                "whatsapp-message-v2",
+            }
+
+    def test_a_fresh_database_never_trips_the_gate(
+        self, session_factory: sessionmaker[Session], export_dir: Path
+    ) -> None:
+        # Nothing stored means nothing to reconcile.
+        result = ingest(
+            session_factory,
+            write_export(export_dir, "chat.txt", [M1]),
+            fingerprint_version="whatsapp-message-v2",
+        )
+        assert result.succeeded
+
+    def test_a_dry_run_does_not_trip_the_gate(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        # It writes nothing, so it cannot create a mixture - and refusing it
+        # would remove the diagnostic exactly when it is needed.
+        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
+
+        preview = ingest(
+            session_factory,
+            write_export(export_dir, "b.txt", [M1, M4]),
+            fingerprint_version="whatsapp-message-v2",
+            dry_run=True,
+        )
+
+        assert preview.stats.parser.logical_messages == 2
+        assert count(db, "whatsapp_messages") == 1
+
+    def test_the_recorded_provenance_names_the_semantics_used(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        ingest(
+            session_factory,
+            write_export(export_dir, "chat.txt", [M1]),
+            parser_version="whatsapp-parser-v2",
+            fingerprint_version="whatsapp-message-v2",
+        )
+
+        metadata = imports(db)[0].metadata
+        assert metadata["parser_version"] == "whatsapp-parser-v2"
+        assert metadata["fingerprint_version"] == "whatsapp-message-v2"
+        # And the rows carry the scheme that produced their identity.
+        stored = db.execute(
+            text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
+        ).scalar_one()
+        assert stored == "whatsapp-message-v2"

@@ -19,7 +19,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
 from app.services.whatsapp import repository, selector
-from app.services.whatsapp.exceptions import ExportDecodeError
+from app.services.whatsapp.exceptions import (
+    ExportDecodeError,
+    FingerprintVersionMismatchError,
+)
 from app.services.whatsapp.normalization import (
     message_fingerprint,
     normalize_body,
@@ -85,6 +88,8 @@ class WhatsAppExportImporter:
         timezone: str = "UTC",
         batch_size: int = DEFAULT_BATCH_SIZE,
         parser_version: str = PARSER_VERSION,
+        fingerprint_version: str = FINGERPRINT_VERSION,
+        allow_fingerprint_migration: bool = False,
     ) -> None:
         self._session_factory = session_factory
         self._date_order = date_order
@@ -93,6 +98,10 @@ class WhatsAppExportImporter:
         #: Injectable so a semantic parser bump is exercisable, rather than
         #: being a code change nothing can test until it happens.
         self._parser_version = parser_version
+        self._fingerprint_version = fingerprint_version
+        #: Operator acknowledgement that mixing fingerprint schemes is
+        #: intended. Never the default: see `_guard_fingerprint_scheme`.
+        self._allow_fingerprint_migration = allow_fingerprint_migration
 
     def import_export(self, export: ExportFile, *, dry_run: bool = False) -> ImportResult:
         """Parse and persist one export.
@@ -109,7 +118,10 @@ class WhatsAppExportImporter:
             self._parse_only(parser, export, stats)
             with self._session_factory() as session:
                 existing = repository.find_import(
-                    session, export.sha256, parser_version=self._parser_version
+                    session,
+                    export.sha256,
+                    parser_version=self._parser_version,
+                    fingerprint_version=self._fingerprint_version,
                 )
             result.already_imported = (
                 existing is not None and existing.status == repository.STATUS_SUCCEEDED
@@ -117,8 +129,12 @@ class WhatsAppExportImporter:
             return result
 
         with self._session_factory() as session:
+            self._guard_fingerprint_scheme(session)
             existing = repository.find_import(
-                session, export.sha256, parser_version=self._parser_version
+                session,
+                export.sha256,
+                parser_version=self._parser_version,
+                fingerprint_version=self._fingerprint_version,
             )
             if existing is not None and existing.status == repository.STATUS_SUCCEEDED:
                 # Byte-identical content already imported. A no-op, not an
@@ -132,6 +148,7 @@ class WhatsAppExportImporter:
                 session,
                 export,
                 parser_version=self._parser_version,
+                fingerprint_version=self._fingerprint_version,
                 metadata=self._metadata(),
             )
             session.commit()
@@ -155,12 +172,45 @@ class WhatsAppExportImporter:
         self._finish(result.source_import_id, repository.STATUS_SUCCEEDED, stats)
         return result
 
+    def _guard_fingerprint_scheme(self, session) -> None:  # noqa: ANN001
+        """Refuse to add to a table holding a different fingerprint scheme.
+
+        Message identity *is* the fingerprint. Importing under a new scheme
+        beside rows written under an old one means the same real-world
+        message exists twice - once per scheme - and every count of
+        operational events silently doubles. `fingerprint_version` makes the
+        two distinguishable after the fact, but nothing would have warned
+        anybody at the time.
+
+        So the reconciliation is made an explicit decision. An operator who
+        genuinely intends the migration passes the acknowledgement flag; the
+        default is to stop.
+        """
+        if self._allow_fingerprint_migration:
+            return
+        stored = repository.distinct_fingerprint_versions(session)
+        foreign = stored - {self._fingerprint_version}
+        if not foreign:
+            return
+        raise FingerprintVersionMismatchError(
+            f"Stored WhatsApp messages use fingerprint scheme(s) "
+            f"{', '.join(sorted(foreign))}, but this import would write "
+            f"{self._fingerprint_version}. Two schemes in one table means the same "
+            "message can exist twice and every message count doubles. Reconcile "
+            "first - re-fingerprint or archive the existing rows - or re-run with "
+            "--allow-fingerprint-migration to accept the mixture deliberately."
+        )
+
+    def mixed_fingerprint_versions(self, session) -> set[str]:  # noqa: ANN001
+        """Fingerprint schemes present that are not the current one."""
+        return repository.distinct_fingerprint_versions(session) - {self._fingerprint_version}
+
     # -- internals ---------------------------------------------------------
 
     def _metadata(self) -> dict[str, Any]:
         return {
             "parser_version": self._parser_version,
-            "fingerprint_version": FINGERPRINT_VERSION,
+            "fingerprint_version": self._fingerprint_version,
             "date_order": self._date_order,
             "export_timezone": self._timezone,
         }
@@ -234,7 +284,7 @@ class WhatsAppExportImporter:
                     fingerprint=fingerprint,
                     sender_normalized=sender,
                     body_normalized=body,
-                    fingerprint_version=FINGERPRINT_VERSION,
+                    fingerprint_version=self._fingerprint_version,
                 ),
             )
 

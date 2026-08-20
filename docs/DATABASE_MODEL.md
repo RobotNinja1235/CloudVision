@@ -273,11 +273,17 @@ identity in every export, which would destroy exactly the deduplication this
 split exists to provide. See
 [`operations/WHATSAPP_EXPORT_INGESTION.md`](operations/WHATSAPP_EXPORT_INGESTION.md).
 
-`source_imports.source_identifier` carries the parser version alongside the
-file digest, while `content_hash` keeps the raw digest. The generic
+`source_imports.source_identifier` carries **both** semantic versions
+alongside the file digest — `parser_version+fingerprint_version:sha256` —
+while `content_hash` keeps the raw digest. The generic
 `UNIQUE(source_name, source_identifier)` would otherwise let a successful
-import under one parser version permanently block reprocessing the same bytes
-under a later one.
+import under one set of semantics permanently block reprocessing the same
+bytes under a later one.
+
+A change to the fingerprint scheme is additionally gated: importing under a
+new scheme beside rows written under an old one would let the same message
+exist twice, so the importer refuses until an operator acknowledges the
+migration.
 
 ### 3.2 One link per pair, many evidences
 
