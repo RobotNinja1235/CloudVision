@@ -250,19 +250,62 @@ class TestWhatsAppCanonicalVersusOccurrence:
         )
         db.flush()
 
-    def test_the_same_message_twice_in_one_group_is_rejected(self, db: Session) -> None:
-        message = make_message(db, "fp-group-dup")
+    def test_one_canonical_message_may_hold_two_places_in_a_group(self, db: Session) -> None:
+        """Membership is per occurrence, not per message.
+
+        Phase 03 assumed a canonical message appears at most once in a group.
+        Real exports disproved it: they record minute precision, so two
+        identical messages seconds apart share one fingerprint and one
+        canonical row while being two distinct positions in the conversation.
+        A message-keyed constraint would have silently dropped the second.
+        """
+        message = make_message(db, "fp-group-repeat")
+        source_import = make_import(db, "repeat-export")
         group = ConversationGroup(group_type="incident_thread")
         db.add(group)
         db.flush()
-        db.add(
-            ConversationGroupMessage(conversation_group_id=group.id, whatsapp_message_id=message.id)
-        )
+
+        for index in (0, 1):
+            occurrence = WhatsAppMessageOccurrence(
+                whatsapp_message_id=message.id,
+                source_import_id=source_import.id,
+                source_message_index=index,
+            )
+            db.add(occurrence)
+            db.flush()
+            db.add(
+                ConversationGroupMessage(
+                    conversation_group_id=group.id,
+                    whatsapp_message_id=message.id,
+                    whatsapp_message_occurrence_id=occurrence.id,
+                    position=index,
+                )
+            )
         db.flush()
 
-        db.add(
-            ConversationGroupMessage(conversation_group_id=group.id, whatsapp_message_id=message.id)
+    def test_the_same_occurrence_twice_in_one_group_is_rejected(self, db: Session) -> None:
+        """What replaced it: one appearance cannot be counted twice."""
+        message = make_message(db, "fp-occurrence-dup")
+        source_import = make_import(db, "dup-export")
+        group = ConversationGroup(group_type="incident_thread")
+        db.add(group)
+        db.flush()
+        occurrence = WhatsAppMessageOccurrence(
+            whatsapp_message_id=message.id,
+            source_import_id=source_import.id,
+            source_message_index=0,
         )
+        db.add(occurrence)
+        db.flush()
+
+        for _ in range(2):
+            db.add(
+                ConversationGroupMessage(
+                    conversation_group_id=group.id,
+                    whatsapp_message_id=message.id,
+                    whatsapp_message_occurrence_id=occurrence.id,
+                )
+            )
         with pytest.raises(IntegrityError):
             db.flush()
 

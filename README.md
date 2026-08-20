@@ -853,6 +853,99 @@ Reruns are no-ops, partial failures resume, a file still being copied is
 refused, and invalid UTF-8 fails loudly rather than importing mangled text.
 Nothing is deleted.
 
+## WhatsApp conversation grouping and ServiceNow correlation
+
+Turns a stored export into conversations, and decides which messages are about
+which ServiceNow records.
+
+Full operational detail lives in
+[`docs/operations/WHATSAPP_CORRELATION.md`](docs/operations/WHATSAPP_CORRELATION.md).
+
+```bash
+cd backend
+python -m app.jobs.build_whatsapp_correlations --dry-run
+python -m app.jobs.build_whatsapp_correlations --confirm
+python -m app.jobs.build_whatsapp_correlations --confirm --source-import-id 12
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.build_whatsapp_correlations --dry-run
+.venv\Scripts\python -m app.jobs.build_whatsapp_correlations --confirm
+```
+
+Local PostgreSQL only - no ServiceNow, no Grafana, no model, no network. A
+pasted ServiceNow URL is text that may contain a `sys_id`; it is never fetched.
+No WhatsApp or ServiceNow source row is ever modified.
+
+There is no schedule. Correlation is a projection of stored data, so it runs
+when an operator has a reason: a new export, a corrected gap, or a ServiceNow
+sync that filled in a record.
+
+### One import is the snapshot
+
+Exports overlap, so grouping across every occurrence row would build
+conversations out of duplicates. A run reads the most recently *finished*
+successful WhatsApp import written under the active `parser_version` and
+`fingerprint_version`. Canonical rows from a superseded fingerprint scheme
+stay in the database as history and never enter the current projection.
+
+Occurrence order - `source_message_index` - is authoritative. Timestamps tie
+at minute precision, and the same fingerprint can occupy two positions.
+
+### Conversations are bursts
+
+```text
+gap <= WHATSAPP_CONVERSATION_GAP_MINUTES  ->  same conversation
+gap >  WHATSAPP_CONVERSATION_GAP_MINUTES  ->  new conversation
+```
+
+Default 30 minutes; equality stays together. No topic detection and no AI -
+the rule is deterministic, so a rebuild is idempotent, and explainable, so an
+operator can check it against the export.
+
+A group's identity is `(import, algorithm version, gap, start index)`,
+enforced by a partial unique index. Changing the gap therefore produces a
+genuinely different grouping and replaces the previous one rather than sitting
+beside it.
+
+### Correlation is exact, plus one inference
+
+```text
+candidate extraction   (generous, meaningless on its own)
++ exact local lookup   (the only authority)
+= explicit evidence
+```
+
+A record number or `sys_id` in a message is resolved against the four local
+mirrors. Exactly one match is a link; none is `unresolved` (usually a record
+the mirror has not synchronised yet - a later rerun finds it); more than one
+is `ambiguous` and links nothing, because `sys_id` is unique only *within* a
+table and a `number` is not globally unique either.
+
+The one inference: if every explicit reference in a conversation points at the
+same record, the rest of that conversation is taken to be about it too -
+replies routinely omit the change number. If the conversation names two
+records, nothing propagates. Guessing which reply belongs to which is exactly
+the fabrication this system exists to avoid.
+
+No fuzzy matching, no embeddings, no model, no person identity.
+
+### One link, many signals
+
+A message naming both the number and the `sys_id` of one record produces **one
+link with two signals**, not two links - the pair `(message, record)` is
+unique. Evidence is deterministic and carries no timestamp, so a rerun writes
+byte-identical JSONB. A rebuild replaces only the signals it owns and
+preserves anybody else's; a link left with no evidence is deleted.
+
+### Safety
+
+`--confirm` is required to write, and a PostgreSQL advisory lock stops two
+rebuilds racing. The projection is computed and published in one transaction,
+so a failure leaves the previous one intact. `--dry-run` reports exactly what
+a real run would do and writes nothing.
+
 ## Run tests
 
 Backend unit tests need no database:
@@ -989,7 +1082,9 @@ Without `make`, on Windows:
 │   │   ├── schemas/         # Pydantic request/response models
 │   │   ├── services/
 │   │   │   ├── servicenow/  # read-only adapter, discovery, source mapping
-│   │   │   └── sync/        # watermark, locking, incremental sync, status
+│   │   │   ├── sync/        # watermark, locking, incremental sync, status
+│   │   │   ├── whatsapp/    # export selection, parsing, canonical ingestion
+│   │   │   └── whatsapp_correlation/  # grouping, evidence, ServiceNow links
 │   │   ├── jobs/            # commands and the sync scheduler process
 │   │   └── main.py
 │   ├── alembic/             # migration environment and versions
@@ -1011,9 +1106,10 @@ Without `make`, on Windows:
 ├── config/                  # approved source mapping overrides (no secrets)
 ├── docker/postgres/         # container initialisation SQL
 ├── docs/                    # project specification, phase plan, phase contracts
-│   ├── operations/          # runbooks (historical import, incremental sync)
+│   ├── operations/          # runbooks (import, sync, timing, classification,
+│   │                        #           WhatsApp ingestion and correlation)
 │   └── servicenow/          # generated discovery artifacts
-├── input-export/            # WhatsApp exports (git-ignored, later phases)
+├── input-export/            # WhatsApp exports (git-ignored, never committed)
 ├── scripts/                 # developer helper scripts
 ├── docker-compose.yml
 ├── Makefile

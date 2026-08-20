@@ -77,7 +77,7 @@ class TestMigratedSchema:
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-        assert revision == "0009_whatsapp_message_kind"
+        assert revision == "0010_conversation_occurrences"
 
     def test_sync_runs_can_reference_a_parent_run(self, schema_engine: Engine) -> None:
         """Without this a partial multi-table import collapses into one status."""
@@ -107,7 +107,10 @@ class TestCriticalUniqueConstraints:
                 {"source_import_id", "source_message_index"},
             ),
             ("message_record_links", {"whatsapp_message_id", "source_record_id"}),
-            ("conversation_group_messages", {"conversation_group_id", "whatsapp_message_id"}),
+            (
+                "conversation_group_messages",
+                {"conversation_group_id", "whatsapp_message_occurrence_id"},
+            ),
             ("dci_sites", {"site_key"}),
             ("dci_links", {"link_key"}),
             ("dci_observations", {"dci_link_id", "observed_at"}),

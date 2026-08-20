@@ -171,6 +171,22 @@ class Settings(BaseSettings):
         """Configured export timezone, defaulting explicitly to APP_TIMEZONE."""
         return self.whatsapp_export_timezone.strip() or self.app_timezone
 
+    # --- WhatsApp conversation grouping (Phase 09) --------------------------
+    #: Silence long enough to end a conversation. A deterministic temporal
+    #: rule, not topic detection: an operational thread is a burst of
+    #: messages, and the next burst hours later is a different discussion.
+    #: Changing it changes grouping identity, so it is part of the group key.
+    whatsapp_conversation_gap_minutes: int = 30
+
+    @field_validator("whatsapp_conversation_gap_minutes")
+    @classmethod
+    def _gap_must_be_positive(cls, value: int) -> int:
+        # Zero would put every message in its own conversation, which is not
+        # a grouping at all; a negative gap has no meaning.
+        if value < 1:
+            raise ValueError("must be at least 1 minute")
+        return value
+
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
 

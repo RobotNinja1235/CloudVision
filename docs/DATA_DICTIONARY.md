@@ -178,7 +178,7 @@ Allowed values for `change_type_db`, with English and Hebrew display labels.
 
 **Ownership:** CloudVision derived
 
-Membership of a message in a conversation group.
+Membership of one message occurrence in a conversation group. Occurrence-based, so a repeated canonical message keeps both positions.
 
 **Primary key:** `id`
 
@@ -187,27 +187,30 @@ Membership of a message in a conversation group.
 | `id` | BIGINT | no | CloudVision derived |
 | `conversation_group_id` | BIGINT | no | CloudVision derived |
 | `whatsapp_message_id` | BIGINT | no | CloudVision derived |
+| `whatsapp_message_occurrence_id` | BIGINT | yes | CloudVision derived |
 | `position` | INTEGER | yes | CloudVision derived |
 | `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
 
 **Unique constraints:**
 
-- `uq_conversation_group_message` on `conversation_group_id`, `whatsapp_message_id`
+- `uq_conversation_group_occurrence` on `conversation_group_id`, `whatsapp_message_occurrence_id`
 
 **Indexes:**
 
 - `ix_conversation_group_messages_message_id` on `whatsapp_message_id`
+- `ix_conversation_group_messages_occurrence_id` on `whatsapp_message_occurrence_id`
 
 **Foreign keys:**
 
 - `conversation_group_id` -> `conversation_groups.id`
 - `whatsapp_message_id` -> `whatsapp_messages.id`
+- `whatsapp_message_occurrence_id` -> `whatsapp_message_occurrences.id`
 
 ### `conversation_groups`
 
 **Ownership:** CloudVision derived
 
-An analytical grouping of messages into one discussion.
+One deterministic conversation window inside one import, identified by import, algorithm version and gap.
 
 **Primary key:** `id`
 
@@ -220,13 +223,23 @@ An analytical grouping of messages into one discussion.
 | `ended_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
 | `confidence` | FLOAT | yes | CloudVision derived |
 | `algorithm_version` | VARCHAR(64) | yes | CloudVision derived |
+| `source_import_id` | BIGINT | yes | CloudVision derived |
+| `effective_gap_seconds` | INTEGER | yes | CloudVision derived |
+| `start_source_message_index` | INTEGER | yes | CloudVision derived |
+| `end_source_message_index` | INTEGER | yes | CloudVision derived |
 | `metadata` | JSONB | no | CloudVision derived |
 | `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
 | `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
 
 **Indexes:**
 
+- `ix_conversation_groups_source_import_id` on `source_import_id`
 - `ix_conversation_groups_started_at` on `started_at`
+- `uq_conversation_groups_scope` on `source_import_id`, `algorithm_version`, `effective_gap_seconds`, `start_source_message_index` (unique)
+
+**Foreign keys:**
+
+- `source_import_id` -> `source_imports.id`
 
 ### `dci_links`
 

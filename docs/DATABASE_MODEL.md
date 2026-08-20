@@ -133,6 +133,8 @@ are bypassed by a second importer, a manual fix, or two runs racing.
 | No duplicate canonical message | `UNIQUE(fingerprint)` |
 | No duplicate provenance row | `UNIQUE(source_import_id, source_message_index)` |
 | No duplicate correlation | `UNIQUE(whatsapp_message_id, source_record_id)` |
+| No duplicate group membership | `UNIQUE(conversation_group_id, whatsapp_message_occurrence_id)` |
+| One grouping per import, version and gap | `UNIQUE(source_import_id, algorithm_version, effective_gap_seconds, start_source_message_index) WHERE source_import_id IS NOT NULL` |
 | One watermark per source table | `UNIQUE(source_name, source_table)` |
 | No duplicate state observation | `UNIQUE(change_sys_id, source_sys_updated_on, previous_state, new_state) NULLS NOT DISTINCT` |
 | No duplicate DCI reading | `UNIQUE(dci_link_id, observed_at)` |
@@ -170,7 +172,9 @@ erDiagram
     source_imports ||--o{ whatsapp_message_occurrences : "contained"
     whatsapp_messages ||--o{ whatsapp_message_occurrences : "seen in imports"
     whatsapp_messages ||--o{ conversation_group_messages : "grouped into"
+    whatsapp_message_occurrences ||--o{ conversation_group_messages : "positioned in"
     conversation_groups ||--o{ conversation_group_messages : "contains"
+    source_imports ||--o{ conversation_groups : "grouping scope"
 
     whatsapp_messages ||--o{ message_record_links : "correlates to"
     source_records ||--o{ message_record_links : "correlated from"
@@ -230,6 +234,18 @@ erDiagram
         bigint id PK
         bigint source_import_id FK
         integer source_message_index "unique within import"
+    }
+    conversation_groups {
+        bigint id PK
+        bigint source_import_id FK "which snapshot"
+        varchar algorithm_version "grouping version"
+        integer effective_gap_seconds "part of identity"
+        integer start_source_message_index "part of identity"
+    }
+    conversation_group_messages {
+        bigint id PK
+        bigint whatsapp_message_occurrence_id FK "membership is per appearance"
+        integer position "order within the group"
     }
     message_record_links {
         bigint id PK
@@ -296,6 +312,32 @@ So `message_record_links` is unique on `(whatsapp_message_id,
 source_record_id)`, and signals accumulate inside its `evidence` JSONB. This
 is what lets analytics combine ServiceNow and WhatsApp without counting the
 same real-world event twice.
+
+Signals carry an `owner`. A rebuild replaces only the signals it wrote and
+preserves everything else, so a review decision is not erased by a recompute;
+a link left holding no evidence at all is deleted. See
+[`operations/WHATSAPP_CORRELATION.md`](operations/WHATSAPP_CORRELATION.md).
+
+### 3.2a A conversation is scoped, not floating
+
+A conversation group records **which import** it was derived from, **which
+algorithm version** decided its boundaries and **which gap** that algorithm
+used. Without those, a rerun cannot tell "the same grouping again" from "a
+different grouping that happens to overlap", and changing the gap would
+silently reuse rows computed under the old one. A partial unique index makes
+the identity a database guarantee and stays partial so a future grouping not
+scoped to one import is not forced into this shape.
+
+Membership points at an **occurrence**, not at the canonical message. Phase 03
+assumed a message appears at most once per group; real exports disproved it,
+because minute precision means two identical messages seconds apart share one
+fingerprint and one canonical row while being two distinct positions in the
+conversation. Migration `0010` replaced the constraint.
+
+Because a link points at the canonical message rather than the occurrence, a
+repeated message whose occurrences sit in conversations implying *different*
+records receives no context-only link: one row cannot assert two mutually
+exclusive subjects.
 
 ### 3.3 One person, many roles
 
@@ -441,6 +483,7 @@ gives and defers the history decision.
 | `0007_widen_percent_columns` | change percentage columns become `NUMERIC(12, 3)`; the narrower type rejected ordinary overruns |
 | `0008_classification_provenance` | `change_classifications` gains `input_fingerprint`, `prompt_version`, `status`, `failure_reason` |
 | `0009_whatsapp_message_kind` | `whatsapp_messages` gains `kind` (authored/system) and `fingerprint_version` |
+| `0010_conversation_occurrences` | conversation membership becomes occurrence-based; groups gain their import, gap and index span |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.

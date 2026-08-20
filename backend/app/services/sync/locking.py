@@ -26,8 +26,9 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-#: Namespace the key is derived from. Deliberately explicit.
+#: Namespaces the keys are derived from. Deliberately explicit.
 SERVICENOW_SYNC_LOCK_NAME = "cloudvision:servicenow:incremental_sync"
+WHATSAPP_CORRELATION_LOCK_NAME = "cloudvision:whatsapp:correlation_rebuild"
 
 
 def advisory_lock_key(name: str) -> int:
@@ -77,9 +78,43 @@ def servicenow_sync_lock(engine: Engine, key: int = SERVICENOW_SYNC_LOCK_KEY) ->
         connection.close()
 
 
+WHATSAPP_CORRELATION_LOCK_KEY = advisory_lock_key(WHATSAPP_CORRELATION_LOCK_NAME)
+
+
+@contextmanager
+def advisory_lock(engine: Engine, key: int, *, component: str) -> Iterator[bool]:
+    """Try to hold a named PostgreSQL advisory lock for the duration of a block.
+
+    The same two properties as the sync lock, for the same reasons: it is
+    non-blocking, so a caller learns immediately that another run owns it
+    rather than queueing behind work already being done, and it is released
+    when the session ends, so a killed process cannot block the job forever.
+    """
+    connection = engine.connect()
+    acquired = False
+    try:
+        acquired = bool(
+            connection.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar_one()
+        )
+        if not acquired:
+            logger.info(
+                "advisory_lock_busy",
+                extra={"component": component, "lock_key": key},
+            )
+        yield acquired
+    finally:
+        if acquired:
+            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+            connection.commit()
+        connection.close()
+
+
 __all__ = [
     "SERVICENOW_SYNC_LOCK_KEY",
     "SERVICENOW_SYNC_LOCK_NAME",
+    "WHATSAPP_CORRELATION_LOCK_KEY",
+    "WHATSAPP_CORRELATION_LOCK_NAME",
+    "advisory_lock",
     "advisory_lock_key",
     "servicenow_sync_lock",
 ]

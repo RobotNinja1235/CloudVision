@@ -30,6 +30,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -126,10 +127,32 @@ class ConversationGroup(Base, TimestampMixin):
     messages rather than as a column on them. A message may belong to several
     groups produced by different algorithm versions, which is why the join
     table exists instead of a ``conversation_id`` on the message.
+
+    The scope columns make a group *reproducible*. A grouping run is defined
+    by which import it read, which algorithm decided the boundaries, and
+    which gap that algorithm used; two runs agreeing on all three must
+    produce the same groups, and the partial unique index below makes a
+    second copy impossible. Changing the gap produces a genuinely different
+    grouping rather than silently reusing the old rows.
     """
 
     __tablename__ = "conversation_groups"
-    __table_args__ = (Index("ix_conversation_groups_started_at", "started_at"),)
+    __table_args__ = (
+        # Deterministic identity for an import-scoped grouping. Partial, so
+        # a future grouping that is not derived from one import is not forced
+        # into this shape.
+        Index(
+            "uq_conversation_groups_scope",
+            "source_import_id",
+            "algorithm_version",
+            "effective_gap_seconds",
+            "start_source_message_index",
+            unique=True,
+            postgresql_where=text("source_import_id IS NOT NULL"),
+        ),
+        Index("ix_conversation_groups_started_at", "started_at"),
+        Index("ix_conversation_groups_source_import_id", "source_import_id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     group_type: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -137,30 +160,66 @@ class ConversationGroup(Base, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
     confidence: Mapped[float | None] = mapped_column(nullable=True)
+    #: The semantic grouping version, for example ``whatsapp-conversation-v1``.
     algorithm_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Which import's occurrence order produced this group. Null for a
+    #: grouping that is not scoped to a single import.
+    source_import_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("source_imports.id", ondelete="CASCADE"), nullable=True
+    )
+    #: The silence threshold the run actually used. Part of the identity
+    #: because the same algorithm with a different gap is a different result.
+    effective_gap_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Occurrence positions the group spans, in the import's own numbering.
+    start_source_message_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_source_message_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     extra: Mapped[dict[str, Any]] = metadata_column()
 
 
 class ConversationGroupMessage(Base):
-    """Membership of a message in a conversation group."""
+    """Membership of one message *occurrence* in a conversation group.
+
+    Occurrence-based, not message-based. The same canonical message can
+    legitimately appear twice inside one export - exports record minute
+    precision, so two identical messages a few seconds apart share a
+    fingerprint - and a membership keyed on the canonical message would
+    silently drop the second appearance and corrupt the position ordering.
+    """
 
     __tablename__ = "conversation_group_messages"
     __table_args__ = (
         UniqueConstraint(
             "conversation_group_id",
-            "whatsapp_message_id",
-            name="uq_conversation_group_message",
+            "whatsapp_message_occurrence_id",
+            name="uq_conversation_group_occurrence",
         ),
         Index("ix_conversation_group_messages_message_id", "whatsapp_message_id"),
+        Index("ix_conversation_group_messages_occurrence_id", "whatsapp_message_occurrence_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     conversation_group_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("conversation_groups.id", ondelete="CASCADE"), nullable=False
     )
+    #: Denormalised from the occurrence so that "which conversations mention
+    #: this message" needs no extra join. Always the occurrence's own message.
     whatsapp_message_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("whatsapp_messages.id", ondelete="CASCADE"), nullable=False
     )
+    #: Nullable only so a future grouping that is not occurrence-based can
+    #: reuse this table; every row Phase 09 writes sets it.
+    whatsapp_message_occurrence_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        # Named explicitly: the convention would generate 90 characters and
+        # PostgreSQL truncates identifiers at 63.
+        ForeignKey(
+            "whatsapp_message_occurrences.id",
+            ondelete="CASCADE",
+            name="fk_conversation_group_messages_occurrence",
+        ),
+        nullable=True,
+    )
+    #: Zero-based position within the group, in occurrence order.
     position: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = utc_now_column()
 

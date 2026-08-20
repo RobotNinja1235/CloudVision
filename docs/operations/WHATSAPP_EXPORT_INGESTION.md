@@ -405,7 +405,11 @@ sender-to-employee resolution, no AI, no embeddings, no summarisation, no
 directory watcher, no scheduler.
 
 Record numbers and sender text are preserved exactly so Phase 09 can do that
-work with full information.
+work with full information. It now does:
+[`WHATSAPP_CORRELATION.md`](WHATSAPP_CORRELATION.md) describes how one import
+is selected, grouped into conversations and correlated to the ServiceNow
+mirrors — and, importantly, how the three version fields this document
+defines decide which stored messages are eligible to take part.
 
 ## 18. Guarantees
 

@@ -59,8 +59,17 @@ def build_source_identifier(file_sha256: str, parser_version: str, fingerprint_v
     failure), while a deliberate bump of either version becomes a genuinely
     new interpretation that an operator can choose to import.
     """
-    semantics = f"{parser_version}+{fingerprint_version}"
-    return f"{semantics}{IDENTIFIER_SEPARATOR}{file_sha256}"
+    return f"{source_identifier_prefix(parser_version, fingerprint_version)}{file_sha256}"
+
+
+def source_identifier_prefix(parser_version: str, fingerprint_version: str) -> str:
+    """The semantics half of the identifier, digest excluded.
+
+    Lets a consumer ask "which imports were made under these exact
+    semantics" without re-deriving the format, which is the sort of
+    duplication that drifts.
+    """
+    return f"{parser_version}+{fingerprint_version}{IDENTIFIER_SEPARATOR}"
 
 
 def distinct_fingerprint_versions(session: Session) -> set[str]:
@@ -295,6 +304,7 @@ __all__ = [
     "find_imports_for_content",
     "finish_import",
     "insert_occurrences",
+    "source_identifier_prefix",
     "start_import",
     "upsert_messages",
 ]

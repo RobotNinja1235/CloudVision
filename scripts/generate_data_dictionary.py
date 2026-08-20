@@ -83,8 +83,8 @@ PURPOSE: dict[str, str] = {
     "whatsapp_message_occurrences": (
         "Evidence that a canonical message appeared in one specific import."
     ),
-    "conversation_groups": "An analytical grouping of messages into one discussion.",
-    "conversation_group_messages": "Membership of a message in a conversation group.",
+    "conversation_groups": "One deterministic conversation window inside one import, identified by import, algorithm version and gap.",
+    "conversation_group_messages": "Membership of one message occurrence in a conversation group. Occurrence-based, so a repeated canonical message keeps both positions.",
     "message_record_links": (
         "Link between one canonical WhatsApp message and one source record. "
         "One row per pair; multiple signals accumulate in `evidence`."
