@@ -144,6 +144,33 @@ class Settings(BaseSettings):
             )
         return self
 
+    # --- WhatsApp export ingestion ------------------------------------------
+    #: Canonical directory, relative to the repository root. Exports are
+    #: git-ignored; only this directory is ever read.
+    whatsapp_export_dir: str = "input-export"
+    #: Explicit, never inferred. `05/06/2026` is the fifth of June or the
+    #: sixth of May depending on who exported it, and guessing would shift a
+    #: whole conversation by months.
+    whatsapp_export_date_order: str = "DMY"
+    #: Export timestamps carry no offset. Interpreting them in the *machine's*
+    #: timezone would make the same file import differently on a laptop and on
+    #: the server, so the zone is configuration. Empty means APP_TIMEZONE.
+    whatsapp_export_timezone: str = ""
+
+    @field_validator("whatsapp_export_date_order")
+    @classmethod
+    def _known_date_order(cls, value: str) -> str:
+        allowed = ("DMY", "MDY", "YMD")
+        normalised = value.strip().upper()
+        if normalised not in allowed:
+            raise ValueError(f"must be one of {', '.join(allowed)}")
+        return normalised
+
+    @property
+    def whatsapp_timezone(self) -> str:
+        """Configured export timezone, defaulting explicitly to APP_TIMEZONE."""
+        return self.whatsapp_export_timezone.strip() or self.app_timezone
+
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
 

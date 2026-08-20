@@ -264,8 +264,20 @@ Export A ─┐
 Export B ─┘   two rows in whatsapp_message_occurrences
 ```
 
-Provenance grows; facts do not. The fingerprint algorithm itself belongs to
-Phase 08 — only the uniqueness guarantee exists now.
+Provenance grows; facts do not.
+
+The fingerprint is SHA-256 over the message's timestamp, kind, sender and
+normalised body — and nothing about where it was seen. A file name, import id
+or message index in the payload would give the same message a different
+identity in every export, which would destroy exactly the deduplication this
+split exists to provide. See
+[`operations/WHATSAPP_EXPORT_INGESTION.md`](operations/WHATSAPP_EXPORT_INGESTION.md).
+
+`source_imports.source_identifier` carries the parser version alongside the
+file digest, while `content_hash` keeps the raw digest. The generic
+`UNIQUE(source_name, source_identifier)` would otherwise let a successful
+import under one parser version permanently block reprocessing the same bytes
+under a later one.
 
 ### 3.2 One link per pair, many evidences
 
@@ -422,6 +434,7 @@ gives and defers the history decision.
 | `0006_calendar_duration_interval` | `change_request.calendar_duration` becomes `INTERVAL`, decoding existing values losslessly |
 | `0007_widen_percent_columns` | change percentage columns become `NUMERIC(12, 3)`; the narrower type rejected ordinary overruns |
 | `0008_classification_provenance` | `change_classifications` gains `input_fingerprint`, `prompt_version`, `status`, `failure_reason` |
+| `0009_whatsapp_message_kind` | `whatsapp_messages` gains `kind` (authored/system) and `fingerprint_version` |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.

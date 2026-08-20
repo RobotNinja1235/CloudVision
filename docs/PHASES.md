@@ -288,7 +288,7 @@ Import the newest WhatsApp export safely without logical duplicates.
 
 ## Scope
 
-- `export-input/` discovery.
+- `input-export/` discovery.
 - Latest-valid-export selection.
 - Parser.
 - Canonical message fingerprint.

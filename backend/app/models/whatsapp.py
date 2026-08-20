@@ -23,6 +23,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     ForeignKey,
     Index,
     Integer,
@@ -34,6 +35,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 from app.models.common import TimestampMixin, TimestampTZ, metadata_column, utc_now_column
+
+#: What a timestamped export line is. Mirrors
+#: :class:`~app.services.whatsapp.types.WhatsAppMessageKind`; declared here so
+#: the database constraint does not depend on the service layer.
+WHATSAPP_MESSAGE_KINDS: tuple[str, ...] = ("authored", "system")
 
 
 class WhatsAppMessage(Base, TimestampMixin):
@@ -47,6 +53,10 @@ class WhatsAppMessage(Base, TimestampMixin):
     __tablename__ = "whatsapp_messages"
     __table_args__ = (
         UniqueConstraint("fingerprint", name="uq_whatsapp_messages_fingerprint"),
+        CheckConstraint(
+            "kind IN ('" + "', '".join(WHATSAPP_MESSAGE_KINDS) + "')",
+            name="kind_allowed",
+        ),
         Index("ix_whatsapp_messages_message_timestamp", "message_timestamp"),
         Index("ix_whatsapp_messages_sender_normalized", "sender_normalized"),
     )
@@ -54,6 +64,14 @@ class WhatsAppMessage(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     #: Computed by the ingestion phase from normalised content, not raw text.
     fingerprint: Mapped[str] = mapped_column(String(128), nullable=False)
+    #: Which algorithm produced the fingerprint. Kept so a future change to
+    #: message identity is a visible, versioned event rather than a silent
+    #: reinterpretation of everything already stored.
+    fingerprint_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: `authored` or `system`. A group-membership notice is not a message
+    #: somebody wrote, and storing both as authored would put a phantom
+    #: participant into every per-sender count.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default="authored")
     message_timestamp: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
     sender_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     sender_normalized: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -148,6 +166,7 @@ class ConversationGroupMessage(Base):
 
 
 __all__ = [
+    "WHATSAPP_MESSAGE_KINDS",
     "ConversationGroup",
     "ConversationGroupMessage",
     "WhatsAppMessage",

@@ -816,6 +816,8 @@ One canonical logical WhatsApp message, identified by fingerprint.
 |---|---|---|---|
 | `id` | BIGINT | no | WhatsApp source |
 | `fingerprint` | VARCHAR(128) | no | WhatsApp source |
+| `fingerprint_version` | VARCHAR(64) | yes | WhatsApp source |
+| `kind` | VARCHAR(16) | no | WhatsApp source |
 | `message_timestamp` | TIMESTAMP WITH TIME ZONE | yes | WhatsApp source |
 | `sender_raw` | TEXT | yes | WhatsApp source |
 | `sender_normalized` | TEXT | yes | WhatsApp source |
@@ -829,6 +831,10 @@ One canonical logical WhatsApp message, identified by fingerprint.
 **Unique constraints:**
 
 - `uq_whatsapp_messages_fingerprint` on `fingerprint`
+
+**Check constraints:**
+
+- `ck_whatsapp_messages_kind_allowed`: `kind IN ('authored', 'system')`
 
 **Indexes:**
 

@@ -15,9 +15,21 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-07 are complete. The ServiceNow mirror is imported once, kept
+**Phases 01-08 are complete. The ServiceNow mirror is imported once, kept
 current on a 30-minute schedule, carries derived actual timing, and can be
-classified by a local model. No dashboards exist yet.**
+classified by a local model; WhatsApp exports are ingested without duplicate
+messages. No correlation and no dashboards exist yet.**
+
+Implemented in Phase 08:
+
+- Streaming parser for exported WhatsApp chat history, bounded in memory
+- Four explicit header formats; date order and timezone are configuration
+- Multiline messages stay one message; Hebrew, emoji and URLs survive intact
+- System events get no fabricated sender
+- SHA-256 file identity, so a renamed export is not new content
+- SHA-256 message fingerprint, so overlapping exports share canonical rows
+- One occurrence row per appearance, per import
+- Resumable after partial failure; nothing is ever deleted
 
 Implemented in Phase 07:
 
@@ -87,7 +99,7 @@ Implemented in Phase 01:
 - Backend and frontend test suites, linting and formatting
 - Docker Compose PostgreSQL for local development
 
-Not implemented yet (later phases): WhatsApp parsing and
+Not implemented yet (later phases): WhatsApp conversation grouping and
 correlation logic, embeddings and RAG, the Hebrew assistant, dashboards, the
 activity coordination calendar, Grafana ingestion, and the cloud teams
 editor. Their schema exists; their behaviour does not.
@@ -758,6 +770,76 @@ cd backend
 Local PostgreSQL and the local model only: no ServiceNow request, no sync run,
 no watermark change. Exit code 3 means local AI is not configured, so a
 runbook can tell that apart from a failure.
+
+## WhatsApp export ingestion
+
+Imports exported WhatsApp chat history from `input-export/` without ever
+duplicating a message that two exports both contain.
+
+Full operational detail lives in
+[`docs/operations/WHATSAPP_EXPORT_INGESTION.md`](docs/operations/WHATSAPP_EXPORT_INGESTION.md).
+
+```bash
+cd backend
+python -m app.jobs.ingest_whatsapp_export --dry-run
+python -m app.jobs.ingest_whatsapp_export --confirm
+python -m app.jobs.ingest_whatsapp_export --confirm --file input-export/chat.txt
+```
+
+```powershell
+cd backend
+.venv\Scripts\python -m app.jobs.ingest_whatsapp_export --dry-run
+.venv\Scripts\python -m app.jobs.ingest_whatsapp_export --confirm
+```
+
+Local files and the local database only - no ServiceNow, no Grafana, no model,
+no network. **No export file is ever deleted or moved.**
+
+### Two exports, one conversation
+
+Exports overlap: each is the whole history up to its export time. Counting
+messages must not inflate, so identity is split in two.
+
+```text
+Export A = M1 M2 M3
+Export B = M1 M2 M3 M4 M5
+
+whatsapp_messages             5 rows   (logical messages)
+whatsapp_message_occurrences  8 rows   (appearances)
+```
+
+A message's identity is a SHA-256 fingerprint over its timestamp, kind, sender
+and normalised body - and nothing about where it was seen. A file's identity is
+the SHA-256 of its exact bytes, so a re-downloaded export under a new name is
+recognised as the same content rather than imported again.
+
+### Configuration is explicit
+
+```dotenv
+WHATSAPP_EXPORT_DIR=input-export
+WHATSAPP_EXPORT_DATE_ORDER=DMY
+WHATSAPP_EXPORT_TIMEZONE=
+```
+
+`05/06/2026` is the fifth of June or the sixth of May depending on who
+exported it, and the file cannot tell you which - so date order is configured,
+never inferred. Export timestamps carry no offset, so the timezone is
+configured too rather than taken from the machine.
+
+### Known limitation
+
+A system event containing `": "` is structurally identical to an authored
+message, so `Security policy changed: only admins can edit` parses with
+sender `Security policy changed`. The export format carries no marker to tell
+them apart. This is documented and pinned by a test rather than patched with a
+language heuristic. `kind = authored` means "matched the authored grammar" -
+it is not verified person identity, and Phase 09 must treat it conservatively.
+
+### Safety
+
+Reruns are no-ops, partial failures resume, a file still being copied is
+refused, and invalid UTF-8 fails loudly rather than importing mangled text.
+Nothing is deleted.
 
 ## Run tests
 

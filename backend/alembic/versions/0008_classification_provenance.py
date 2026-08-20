@@ -75,6 +75,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("ck_change_classifications_status_allowed", TABLE, type_="check")
+    # Short name: the metadata naming convention adds the `ck_<table>_`
+    # prefix, and passing the full identifier doubles it.
+    op.drop_constraint("status_allowed", TABLE, type_="check")
     for column in ("failure_reason", "status", "input_fingerprint", "prompt_version"):
         op.drop_column(TABLE, column)

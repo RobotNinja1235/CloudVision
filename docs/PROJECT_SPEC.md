@@ -232,7 +232,7 @@ ServiceNow records are not expected to be physically deleted; cancelled/closed s
 Project directory:
 
 ```text
-export-input/
+input-export/
 ```
 
 CloudVision must inspect this directory and process the newest supported WhatsApp export.
@@ -1118,7 +1118,7 @@ cloudvision/
 │  │  ├─ types/
 │  │  └─ styles/
 │  └─ tests/
-├─ export-input/
+├─ input-export/
 ├─ docs/
 │  ├─ PROJECT_SPEC.md
 │  └─ PHASES.md
