@@ -237,6 +237,25 @@ class Settings(BaseSettings):
         """Whether a gateway endpoint exists. Says nothing about reachability."""
         return bool(self.ai_llm_base_url)
 
+    @property
+    def ai_may_send_company_data(self) -> bool:
+        """Whether real operational content may go to the configured gateway.
+
+        A conjunction, not a single flag: the data policy must permit it, the
+        profile must be ``company``, and a gateway must actually be
+        configured - which means it has already passed the company host
+        policy, since validation refuses anything else.
+
+        Answered here so Phase 07 and Phase 11 ask one place rather than each
+        re-deriving it. A rule enforced in three services is a rule that will
+        eventually be enforced in two.
+        """
+        return (
+            self.ai_data_policy is AIDataPolicy.COMPANY_INTERNAL_ALLOWED
+            and self.deployment_profile is DeploymentProfile.COMPANY
+            and self.ai_llm_is_configured
+        )
+
     @model_validator(mode="after")
     def _ai_endpoint_is_permitted(self) -> Settings:
         """Refuse an endpoint this profile does not allow, at start-up.

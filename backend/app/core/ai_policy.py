@@ -15,6 +15,10 @@ Two profiles, two different questions:
     Is this host one of the approved internal ones? Answered from a
     configured allowlist and nothing else.
 
+``AI_DATA_POLICY`` is a separate question - *what* may be sent, not *where* -
+and the two are never used as proxies for each other. A company deployment
+running a synthetic smoke test is an ordinary thing to want.
+
 Three things this module deliberately does **not** do:
 
 * **No DNS.** An endpoint is not trusted because a name happens to resolve
@@ -50,14 +54,26 @@ class DeploymentProfile(StrEnum):
 
 
 class AIDataPolicy(StrEnum):
-    """What kind of data this deployment may send to its AI gateway."""
+    """What kind of content may be sent to whichever gateway is configured.
 
-    #: Test fixtures and invented records only. Required before any external
-    #: development gateway may be used.
+    Orthogonal to :class:`DeploymentProfile`, which answers *where* CloudVision
+    runs and which endpoints are permitted. Conflating the two would be a
+    mistake in both directions: it would stop a company deployment running a
+    synthetic smoke test, and it would turn a data declaration into a
+    guess about which ``.env`` file somebody copied.
+
+    The two combine, they do not substitute. Real operational content may be
+    sent only when this says ``company_internal_allowed`` *and* the profile is
+    ``company`` *and* the endpoint passed the company host policy.
+    """
+
+    #: Test fixtures and invented records only. Always valid, in either
+    #: profile - a company deployment may legitimately run a synthetic
+    #: smoke test against its internal gateway.
     SYNTHETIC_ONLY = "synthetic_only"
-    #: Real company operational content, permitted only to approved internal
-    #: endpoints.
-    COMPANY_INTERNAL = "company_internal"
+    #: Real company operational content is permitted. Necessary but not
+    #: sufficient: the profile and the endpoint decide the rest.
+    COMPANY_INTERNAL_ALLOWED = "company_internal_allowed"
 
 
 class AIPolicyError(ValueError):
@@ -148,7 +164,7 @@ def validate_llm_endpoint(
         raise AIPolicyError("AI_LLM_BASE_URL has no host.")
 
     if profile is DeploymentProfile.COMPANY:
-        _validate_company(host, parsed.scheme, data_policy, internal_allowlist)
+        _validate_company(host, parsed.scheme, internal_allowlist)
         return
     _validate_development(host, allow_external_dev, data_policy, internal_allowlist)
 
@@ -156,19 +172,13 @@ def validate_llm_endpoint(
 def _validate_company(
     host: str,
     scheme: str,
-    data_policy: AIDataPolicy,
     internal_allowlist: tuple[str, ...],
 ) -> None:
-    if data_policy is not AIDataPolicy.COMPANY_INTERNAL:
-        # A development configuration promoted into company mode would
-        # otherwise keep declaring that this deployment only ever handles
-        # invented records, which is exactly backwards.
-        raise AIPolicyError(
-            f"DEPLOYMENT_PROFILE=company requires "
-            f"AI_DATA_POLICY={AIDataPolicy.COMPANY_INTERNAL.value}, not "
-            f"{data_policy.value!r}. The company deployment processes real "
-            "operational content."
-        )
+    # The data policy is deliberately not consulted here. Either value is
+    # valid in company mode: `synthetic_only` is exactly what a smoke test
+    # inside the company network should declare, and refusing it would be
+    # using a data declaration to guess where an `.env` file came from. The
+    # endpoint policy below is what actually catches a misplaced config.
     if not internal_allowlist:
         # No permissive fallback. An empty allowlist in company mode means
         # nobody has said which endpoint is approved, and "allow everything"

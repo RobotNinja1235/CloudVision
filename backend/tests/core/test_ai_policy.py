@@ -41,7 +41,7 @@ def company(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "deployment_profile": "company",
         "ai_internal_host_allowlist": COMPANY_HOST,
-        "ai_data_policy": "company_internal",
+        "ai_data_policy": "company_internal_allowed",
     }
     base.update(overrides)
     return settings(**base)
@@ -106,7 +106,7 @@ class TestDevelopmentPolicy:
         message = rejects(
             ai_llm_base_url=EXTERNAL_URL,
             ai_allow_external_dev=True,
-            ai_data_policy="company_internal",
+            ai_data_policy="company_internal_allowed",
         )
 
         assert "synthetic_only" in message
@@ -163,7 +163,7 @@ class TestCompanyPolicy:
         # said which endpoint is approved.
         message = rejects(
             deployment_profile="company",
-            ai_data_policy="company_internal",
+            ai_data_policy="company_internal_allowed",
             ai_llm_base_url=COMPANY_URL,
         )
 
@@ -174,20 +174,19 @@ class TestCompanyPolicy:
 
         assert "https" in message
 
-    def test_a_synthetic_only_data_policy_is_refused(self) -> None:
-        """A development configuration promoted into company mode.
+    def test_a_synthetic_only_data_policy_is_accepted(self) -> None:
+        """Running a smoke test inside the company network is ordinary.
 
-        It would otherwise keep declaring that this deployment handles only
-        invented records, which is exactly backwards.
+        The data policy answers *what* may be sent; the profile answers
+        *where* CloudVision runs. Refusing the strict policy here would block
+        a legitimate synthetic integration test, and would be using a data
+        declaration to guess which `.env` file somebody copied - which is the
+        endpoint policy's job, not this field's.
         """
-        message = rejects(
-            deployment_profile="company",
-            ai_internal_host_allowlist=COMPANY_HOST,
-            ai_llm_base_url=COMPANY_URL,
-            ai_data_policy="synthetic_only",
-        )
+        loaded = company(ai_llm_base_url=COMPANY_URL, ai_data_policy="synthetic_only")
 
-        assert "company_internal" in message
+        assert loaded.ai_data_policy is AIDataPolicy.SYNTHETIC_ONLY
+        assert loaded.ai_llm_is_configured is True
 
     def test_the_opt_in_flag_does_not_unlock_a_public_endpoint(self) -> None:
         # Company mode is not development with a switch. The external opt-in
@@ -327,7 +326,7 @@ class TestDiagnostics:
         assert summary["deployment_profile"] == "company"
         assert summary["ai_llm_gateway_type"] == "litellm"
         assert summary["ai_llm_configured"] is True
-        assert summary["ai_data_policy"] == "company_internal"
+        assert summary["ai_data_policy"] == "company_internal_allowed"
         assert summary["embedding_backend"] == "disabled"
 
     def test_an_unconfigured_gateway_reports_an_empty_endpoint(self) -> None:
@@ -494,3 +493,108 @@ class TestRepositoryExposure:
             "EMBEDDING_BASE_URL",
         ):
             assert f"\n{name}=" in content, f"{name} missing from .env.example"
+
+
+class TestPolicyAndProfileAreOrthogonal:
+    """`AI_DATA_POLICY` and `DEPLOYMENT_PROFILE` answer different questions.
+
+    *What* may be sent, and *where* it may go. Each of the five cases below
+    fixes one combination so neither field can quietly start standing in for
+    the other.
+    """
+
+    def test_company_internal_endpoint_with_synthetic_only_is_accepted(self) -> None:
+        # 1. A smoke test inside the company network.
+        loaded = company(ai_llm_base_url=COMPANY_URL, ai_data_policy="synthetic_only")
+
+        assert loaded.ai_data_policy is AIDataPolicy.SYNTHETIC_ONLY
+
+    def test_company_internal_endpoint_with_company_data_allowed_is_accepted(self) -> None:
+        # 2. The real company deployment.
+        loaded = company(ai_llm_base_url=COMPANY_URL, ai_data_policy="company_internal_allowed")
+
+        assert loaded.ai_data_policy is AIDataPolicy.COMPANY_INTERNAL_ALLOWED
+
+    def test_development_external_endpoint_with_company_data_allowed_is_refused(
+        self,
+    ) -> None:
+        # 3. The combination that would send real operational content to a
+        # public gateway. Opt-in does not buy it.
+        message = rejects(
+            ai_llm_base_url=EXTERNAL_URL,
+            ai_allow_external_dev=True,
+            ai_data_policy="company_internal_allowed",
+        )
+
+        assert "synthetic_only" in message
+
+    def test_development_external_endpoint_with_opt_in_and_synthetic_only_is_accepted(
+        self,
+    ) -> None:
+        # 4. The only way an external gateway is ever usable.
+        loaded = settings(
+            ai_llm_base_url=EXTERNAL_URL,
+            ai_allow_external_dev=True,
+            ai_data_policy="synthetic_only",
+        )
+
+        assert loaded.ai_llm_is_configured is True
+
+    @pytest.mark.parametrize("data_policy", ["synthetic_only", "company_internal_allowed"])
+    def test_company_external_endpoint_is_refused_whatever_the_data_policy(
+        self, data_policy: str
+    ) -> None:
+        # 5. The endpoint policy is what catches a misplaced configuration,
+        # and no data declaration softens it.
+        message = rejects(
+            deployment_profile="company",
+            ai_internal_host_allowlist=COMPANY_HOST,
+            ai_llm_base_url=EXTERNAL_URL,
+            ai_data_policy=data_policy,
+        )
+
+        assert "not in AI_INTERNAL_HOST_ALLOWLIST" in message
+
+    def test_the_opt_in_flag_is_meaningless_in_company_mode(self) -> None:
+        message = rejects(
+            deployment_profile="company",
+            ai_internal_host_allowlist=COMPANY_HOST,
+            ai_llm_base_url=EXTERNAL_URL,
+            ai_data_policy="company_internal_allowed",
+            ai_allow_external_dev=True,
+        )
+
+        assert "not in AI_INTERNAL_HOST_ALLOWLIST" in message
+
+
+class TestCompanyDataPermission:
+    """The conjunction that actually authorises real operational content."""
+
+    def test_all_three_conditions_together_permit_it(self) -> None:
+        loaded = company(ai_llm_base_url=COMPANY_URL, ai_data_policy="company_internal_allowed")
+
+        assert loaded.ai_may_send_company_data is True
+
+    def test_a_synthetic_only_policy_withholds_it(self) -> None:
+        assert (
+            company(
+                ai_llm_base_url=COMPANY_URL, ai_data_policy="synthetic_only"
+            ).ai_may_send_company_data
+            is False
+        )
+
+    def test_the_development_profile_withholds_it(self) -> None:
+        # Even against a local model, and even with the permissive policy:
+        # real operational content is a company-profile decision.
+        loaded = settings(ai_llm_base_url=LOCAL_URL, ai_data_policy="company_internal_allowed")
+
+        assert loaded.ai_may_send_company_data is False
+
+    def test_no_configured_gateway_withholds_it(self) -> None:
+        loaded = settings(
+            deployment_profile="company",
+            ai_internal_host_allowlist=COMPANY_HOST,
+            ai_data_policy="company_internal_allowed",
+        )
+
+        assert loaded.ai_may_send_company_data is False

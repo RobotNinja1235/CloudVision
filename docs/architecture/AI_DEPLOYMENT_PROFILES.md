@@ -83,6 +83,32 @@ process at start-up. Discovering that an endpoint was never approved on the
 first classification request would mean discovering it after the first record
 had already been sent.
 
+### Two axes, never proxies for each other
+
+`DEPLOYMENT_PROFILE` and `AI_DATA_POLICY` answer different questions and
+combine rather than substitute:
+
+| | Question | Values |
+|---|---|---|
+| `DEPLOYMENT_PROFILE` | **Where** does CloudVision run, and which endpoints are permitted? | `development`, `company` |
+| `AI_DATA_POLICY` | **What** may be sent to whichever gateway is configured? | `synthetic_only`, `company_internal_allowed` |
+
+Real operational content may be sent only when **all three** hold:
+
+```text
+AI_DATA_POLICY = company_internal_allowed
+DEPLOYMENT_PROFILE = company
+the endpoint passed the company host policy
+```
+
+That conjunction is answered in one place — `Settings.ai_may_send_company_data`
+— so Phase 07 and Phase 11 do not each re-derive it. A rule enforced in three
+services is a rule that will eventually be enforced in two.
+
+`synthetic_only` stays valid in **both** profiles: a company deployment
+running a synthetic smoke test against its internal gateway is ordinary, and
+blocking it would be a bug rather than a safeguard.
+
 ### Development
 
 | Endpoint | Result |
@@ -102,7 +128,6 @@ contract and workflow — never to process company data.
 
 | Condition | Result |
 |---|---|
-| `AI_DATA_POLICY≠company_internal` | **refused** |
 | `AI_INTERNAL_HOST_ALLOWLIST` empty | **refused** |
 | scheme is not `https` | **refused** |
 | host not matched by the allowlist | **refused** |
@@ -112,12 +137,15 @@ There is **no allow-all fallback**. An empty allowlist means nobody has said
 which endpoint is approved, and "allow everything" is the one answer that
 must never be a default.
 
-Rejecting `synthetic_only` in company mode is deliberate: it catches a
-development configuration promoted into the company environment still
-declaring that this deployment handles only invented records.
+The data policy is **not consulted here**, and neither value is refused. A
+company deployment running a synthetic smoke test against its internal
+gateway is an ordinary thing to want, and refusing `synthetic_only` would use
+a data declaration to guess which `.env` file somebody copied — which is the
+endpoint policy's job, not this field's.
 
 `AI_ALLOW_EXTERNAL_DEV` has no meaning in company mode. Company is not
-development with a switch.
+development with a switch: an external endpoint is refused whatever the data
+policy says and whatever the opt-in flag says.
 
 ---
 
@@ -229,7 +257,7 @@ ServiceNow nothing.
 | `AI_CLASSIFIER_MODEL` | *(empty)* | alias, used from the Phase 07 amendment |
 | `AI_ASSISTANT_MODEL` | *(empty)* | alias, used from Phase 11 |
 | `AI_ALLOW_EXTERNAL_DEV` | `false` | external development opt-in |
-| `AI_DATA_POLICY` | `synthetic_only` | `synthetic_only` or `company_internal` |
+| `AI_DATA_POLICY` | `synthetic_only` | `synthetic_only` or `company_internal_allowed` |
 | `AI_INTERNAL_HOST_ALLOWLIST` | *(empty)* | comma separated; exact hosts or `.suffix` rules |
 | `EMBEDDING_BACKEND` | `disabled` | Phase 10 implements the rest |
 | `EMBEDDING_MODEL` | *(empty)* | company target `Multilingual-e5-Large-Instruct` |
