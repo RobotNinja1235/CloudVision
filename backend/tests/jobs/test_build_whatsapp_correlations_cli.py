@@ -259,3 +259,37 @@ class TestExitCodes:
     def test_a_busy_lock_has_its_own_code_and_explanation(self) -> None:
         assert cli.EXIT_LOCKED not in (cli.EXIT_OK, cli.EXIT_FAILED)
         assert "already running" in cli.LOCKED_MESSAGE
+
+
+class TestLock:
+    def test_the_correlation_lock_is_distinct_from_every_other_job_lock(self) -> None:
+        """Correlation must not block a sync or a classification backfill."""
+        from app.jobs.classify_changes import CLASSIFICATION_LOCK_KEY
+        from app.services.sync.locking import (
+            SERVICENOW_SYNC_LOCK_KEY,
+            WHATSAPP_CORRELATION_LOCK_KEY,
+        )
+
+        keys = {
+            SERVICENOW_SYNC_LOCK_KEY,
+            CLASSIFICATION_LOCK_KEY,
+            WHATSAPP_CORRELATION_LOCK_KEY,
+        }
+        assert len(keys) == 3
+
+    def test_the_lock_key_fits_a_signed_bigint(self) -> None:
+        from app.services.sync.locking import WHATSAPP_CORRELATION_LOCK_KEY
+
+        assert -(2**63) <= WHATSAPP_CORRELATION_LOCK_KEY < 2**63
+
+    def test_the_key_is_stable_across_processes(self) -> None:
+        # Never Python's `hash()`: PYTHONHASHSEED randomises it per process,
+        # so two runs would compute different keys and both think they hold
+        # the lock.
+        from app.services.sync.locking import (
+            WHATSAPP_CORRELATION_LOCK_KEY,
+            WHATSAPP_CORRELATION_LOCK_NAME,
+            advisory_lock_key,
+        )
+
+        assert advisory_lock_key(WHATSAPP_CORRELATION_LOCK_NAME) == WHATSAPP_CORRELATION_LOCK_KEY

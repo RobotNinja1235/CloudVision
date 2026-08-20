@@ -128,10 +128,11 @@ class World:
         fingerprint_version: str = FINGERPRINT_VERSION,
         finished_minutes: int = 0,
         source_name: str = ingestion.SOURCE_WHATSAPP,
+        source_identifier: str | None = None,
     ) -> int:
         self._imports += 1
         digest = f"{self._imports:064x}"
-        identifier = (
+        identifier = source_identifier or (
             f"{parser_version}+{fingerprint_version}:{digest}"
             if source_name == ingestion.SOURCE_WHATSAPP
             else digest
@@ -415,13 +416,85 @@ class TestSnapshotSelection:
         with pytest.raises(ImportNotEligibleError, match="not WhatsApp"):
             run(session_factory, source_import_id=foreign)
 
+    @pytest.mark.parametrize(
+        "semantics",
+        [
+            {"parser_version": "whatsapp-parser-v0"},
+            {"fingerprint_version": "whatsapp-message-v0"},
+            {
+                "parser_version": "whatsapp-parser-v0",
+                "fingerprint_version": "whatsapp-message-v0",
+            },
+        ],
+        ids=["old parser", "old fingerprint", "both old"],
+    )
     def test_an_override_under_other_semantics_is_refused(
-        self, session_factory: sessionmaker[Session], world: World
+        self, session_factory: sessionmaker[Session], world: World, semantics: dict[str, str]
     ) -> None:
-        stale = world.whatsapp_import(parser_version="whatsapp-parser-v0")
+        """Either version alone is enough to make an import ineligible.
+
+        Parsing decides what the messages are; fingerprinting decides what
+        makes two of them the same. A projection built across a change in
+        either is built on identities this run does not share.
+        """
+        stale = world.whatsapp_import(**semantics)
 
         with pytest.raises(ImportNotEligibleError, match="different ingestion semantics"):
             run(session_factory, source_import_id=stale)
+
+    @pytest.mark.parametrize(
+        "semantics",
+        [
+            {"parser_version": "whatsapp-parser-v0"},
+            {"fingerprint_version": "whatsapp-message-v0"},
+        ],
+        ids=["old parser", "old fingerprint"],
+    )
+    def test_neither_old_version_is_reachable_by_default_either(
+        self, session_factory: sessionmaker[Session], world: World, semantics: dict[str, str]
+    ) -> None:
+        # Even as the only import in the database, and even as the newest.
+        world.whatsapp_import(finished_minutes=999, **semantics)
+
+        with pytest.raises(NoEligibleImportError):
+            run(session_factory)
+
+    def test_another_sources_import_is_ignored_even_if_its_identifier_collides(
+        self, session_factory: sessionmaker[Session], world: World
+    ) -> None:
+        """`source_name` is a predicate in its own right, not a formality.
+
+        `UNIQUE(source_name, source_identifier)` is scoped per source, so
+        another subsystem may legitimately file an import under a string that
+        looks exactly like WhatsApp ingestion semantics. This one is also
+        newer, so it would win on ordering alone.
+        """
+        whatsapp = world.whatsapp_import(finished_minutes=0)
+        world.say(whatsapp, 0, 0, "the real conversation")
+        world.whatsapp_import(
+            source_name="servicenow",
+            finished_minutes=600,
+            source_identifier=f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{'f' * 64}",
+        )
+
+        assert run(session_factory).source_import_id == whatsapp
+
+    def test_a_tie_on_finish_time_is_broken_deterministically(
+        self, session_factory: sessionmaker[Session], world: World
+    ) -> None:
+        """Selection must not depend on which row PostgreSQL returns first.
+
+        Two imports finishing in the same instant is ordinary at second
+        precision. The later id wins, so repeated runs agree.
+        """
+        first = world.whatsapp_import(finished_minutes=60)
+        second = world.whatsapp_import(finished_minutes=60)
+        world.say(first, 0, 0, "from the earlier import")
+        world.say(second, 0, 0, "from the later import")
+
+        chosen = {run(session_factory).source_import_id for _ in range(3)}
+
+        assert chosen == {max(first, second)}
 
     def test_an_override_pointing_at_nothing_is_refused(
         self, session_factory: sessionmaker[Session], world: World
@@ -1156,11 +1229,22 @@ class TestRebuild:
         import_id = world.whatsapp_import()
         world.say(import_id, 0, 0, f"closing {CHANGE_NUMBER}")
 
+        before = count(db, "source_records")
         outcome = run(session_factory)
 
+        # No link under a guessed identity, and no identity conjured to hang
+        # one on. A missing `source_records` row is a local integrity problem
+        # to report, not a gap for correlation to paper over.
         assert links(db) == []
+        assert count(db, "source_records") == before
         assert outcome.counters.source_records_missing == 1
         assert any(reason == "source_record_missing" for _, reason in outcome.counters.warnings)
+        subject, _ = next(
+            item for item in outcome.counters.warnings if item[1] == "source_record_missing"
+        )
+        # The report names the table-scoped identity, which is what a repair
+        # needs; `number` alone would not identify the row.
+        assert subject.startswith(f"{CHANGE_TABLE}:")
 
 
 # -- AH, AJ, AK: safety -----------------------------------------------------
@@ -1226,6 +1310,69 @@ class TestSafety:
 
         with advisory_lock(schema_engine, WHATSAPP_CORRELATION_LOCK_KEY, component="t") as after:
             assert after is True
+
+    def test_the_command_refuses_to_publish_while_another_rebuild_holds_the_lock(
+        self,
+        schema_engine: Engine,
+        session_factory: sessionmaker[Session],
+        world: World,
+        db: Session,
+        monkeypatch: Any,
+    ) -> None:
+        """The lock guards the real entry point, not just the helper.
+
+        The command is the only way to publish a projection - there is no
+        scheduler and no write route - so this is where two rebuilds would
+        actually meet.
+        """
+        from app.jobs import build_whatsapp_correlations as cli
+        from app.services.sync.locking import WHATSAPP_CORRELATION_LOCK_KEY, advisory_lock
+
+        world.record(CHANGE_TABLE, CHANGE_NUMBER)
+        import_id = world.whatsapp_import()
+        world.say(import_id, 0, 0, f"starting {CHANGE_NUMBER}")
+        monkeypatch.setattr(cli, "get_engine", lambda: schema_engine)
+        monkeypatch.setattr(cli, "get_session_factory", lambda: session_factory)
+
+        with advisory_lock(schema_engine, WHATSAPP_CORRELATION_LOCK_KEY, component="test") as held:
+            assert held is True
+            blocked = cli.main(["--confirm"])
+
+        assert blocked == cli.EXIT_LOCKED
+        assert count(db, "conversation_groups") == 0
+        assert count(db, "message_record_links") == 0
+
+        # And once the other rebuild finishes, the same command works.
+        assert cli.main(["--confirm"]) == cli.EXIT_OK
+        assert count(db, "conversation_groups") == 1
+
+    def test_a_dry_run_is_not_blocked_by_a_rebuild_in_flight(
+        self,
+        schema_engine: Engine,
+        session_factory: sessionmaker[Session],
+        world: World,
+        db: Session,
+        monkeypatch: Any,
+    ) -> None:
+        """It publishes nothing, so it cannot compete.
+
+        Refusing it while a rebuild is running would remove the diagnostic
+        exactly when an operator most wants it.
+        """
+        from app.jobs import build_whatsapp_correlations as cli
+        from app.services.sync.locking import WHATSAPP_CORRELATION_LOCK_KEY, advisory_lock
+
+        world.record(CHANGE_TABLE, CHANGE_NUMBER)
+        import_id = world.whatsapp_import()
+        world.say(import_id, 0, 0, f"starting {CHANGE_NUMBER}")
+        monkeypatch.setattr(cli, "get_engine", lambda: schema_engine)
+        monkeypatch.setattr(cli, "get_session_factory", lambda: session_factory)
+
+        with advisory_lock(schema_engine, WHATSAPP_CORRELATION_LOCK_KEY, component="test"):
+            assert cli.main(["--dry-run"]) == cli.EXIT_OK
+
+        assert count(db, "conversation_groups") == 0
+        assert count(db, "message_record_links") == 0
 
     def test_the_deterministic_group_identity_is_enforced_by_the_database(
         self, session_factory: sessionmaker[Session], world: World, db: Session
