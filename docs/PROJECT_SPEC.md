@@ -64,7 +64,43 @@ Production answers must not use public web knowledge unless a future explicit fe
 
 No real company ServiceNow, WhatsApp, incident, request, service, customer, or other internal operational content may be sent to the external development AI gateway.
 
-### 2.6 Easy to operate
+### 2.6 The knowledge base is continuously mutable
+
+CloudVision's operational database is never a snapshot. Every ServiceNow
+record can change, and synchronisation runs roughly every 30 minutes, so a
+change written in ServiceNow at 12:05 is in PostgreSQL by 12:30 and every
+derived view has to account for that.
+
+The consequence for the AI architecture is specific, and it is the one that is
+easiest to get wrong:
+
+> **The model is never retrained.** Its weights have nothing to do with
+> CloudVision's data. What changes is the **search index**: documents are
+> rebuilt and re-embedded, and retrieval then hands current facts to a model
+> that has never seen them before and will not remember them afterwards.
+
+Language matters here because the wrong words lead to the wrong design.
+CloudVision has a *source database*, *searchable documents*, *embeddings*, a
+*vector/search index*, an *indexed source version*, *index refresh*,
+*re-indexing / re-embedding*, and *reconciliation*. It has no "model learning
+the database", no "training", and no "AI memory" that a record is written
+into.
+
+Three rules follow:
+
+- **Freshness is per record, not global.** Whether a record is represented in
+  the index is a fact about that record and that index version - never a
+  single timestamp covering everything.
+- **Indexing failure never corrupts the source.** The database stays
+  authoritative and current whether or not the index caught up.
+- **Structured questions go to the database.** Counts, averages, groupings and
+  time filters are SQL over authoritative columns. Retrieval and the model are
+  for questions that need the *text*. A number that a model summarised out of
+  retrieved chunks is a worse number than the one the database can compute.
+
+Phase 10 owns the implementation. Section 7.4 states the contract it must meet.
+
+### 2.7 Easy to operate
 
 The architecture should be professional but not unnecessarily complex.
 
@@ -601,17 +637,209 @@ Metadata filters should include:
 - timestamps
 - activity type
 
-## 7.4 Incremental indexing
+## 7.4 Incremental indexing against a moving database
 
-When a source record changes:
+The index trails a database that never stops changing. This section is the
+contract Phase 10 must satisfy; it does not prescribe the schema.
 
-- update the normalized searchable document
-- delete/replace outdated embeddings
-- re-index only the affected record
-- preserve index version information
-- preserve embedding model/version/dimension and input hash
-- never silently compare vectors from incompatible embedding spaces
-- provide a deliberate full rebuild path when the embedding backend/model/version changes
+### The refresh path
+
+```text
+ServiceNow sync
+      |
+      v
+PostgreSQL commit                     <- authoritative, current, done
+      |
+      v
+which records' searchable form is new or stale?
+      |
+      v
+build / rebuild searchable documents
+      |
+      v
+EmbeddingBackend
+      |
+      v
+pgvector index
+      |
+      v
+RAG retrieval
+```
+
+The second step is the whole problem. Answering it needs per-record
+provenance, recorded for every indexed representation:
+
+```text
+source table                    embedding model identifier
+source record identity          embedding model/service version
+source sys_updated_on           embedding dimension
+document/input hash             index/document semantic version
+indexed_at                      index status / failure state
+```
+
+### Deciding what to do with a record
+
+Two stages, and keeping them separate is what makes this affordable. A newer
+`sys_updated_on` is a cheap signal that the record *might* have changed in a
+way that matters; the **document hash decides whether it did**. Only the
+second stage may spend an embedding call.
+
+```text
+stage 1 - cheap, from the mirror row
+    is sys_updated_on newer than the indexed one?   -> re-examine
+    is there no compatible index representation?    -> index
+
+stage 2 - rebuild the searchable document, hash it
+    hash differs from the indexed one?              -> re-embed
+    hash identical?                                 -> refresh the recorded
+                                                      source version, skip
+                                                      the embedding
+```
+
+| Situation | Test | Action |
+|---|---|---|
+| **New** | no compatible index representation exists | build and embed |
+| **Candidate** | source `sys_updated_on` is newer than the indexed one | rebuild the document and compare hashes |
+| **Changed** | rebuilt document hash differs from the indexed one | re-embed |
+| **Non-semantic update** | timestamp moved, hash identical | record the new source version, **no embedding call** |
+| **Unchanged** | timestamp unchanged and a compatible representation exists | **skip entirely** |
+| **Version change** | representation was built under a different embedding model, version or dimension | rebuild |
+
+**Absence of compatible index state - not a timestamp - is what makes a record
+"not indexed".** That single choice is what catches a newly created record, a
+record missed by a failed run, a record imported late, *and* a record needing
+rebuild after a version change. A global `last_indexed_at` watermark catches
+only the first, and silently loses the rest. `sys_created_on` remains useful
+provenance; it is not the authority.
+
+**The document hash is what makes this affordable.** ServiceNow updates
+`sys_updated_on` for changes that touch nothing a reader would search - a
+state code, an assignment. Rebuilding the document is cheap; embedding it is
+not. So the timestamp only ever earns a record a rebuild-and-compare, and the
+hash is the sole authority for spending an embedding call. Phase 10 must
+define, per table, exactly which fields contribute to that document.
+
+The recorded source version is still advanced for a non-semantic update, so
+the same record is not re-examined on every subsequent cycle.
+
+### Failure isolation
+
+An indexing failure must never roll back a synchronisation:
+
+```text
+ServiceNow sync succeeds  ->  DB is current and authoritative
+                          ->  index refresh may independently fail
+```
+
+When embedding or indexing fails, the synchronised data stays, the index work
+is marked pending or failed, and a later run retries it. No global state may
+advance in a way that permanently skips the failed records - which is again
+why per-record provenance rather than one watermark.
+
+### Reconciliation runs in both directions
+
+Reconciliation is a required capability, not an optional extra - and asking
+only one question makes it half a capability. A later run must answer both:
+
+**Missing** — *which current searchable documents have no compatible,
+successful index representation?* These are the records a failed run dropped,
+a late import added, or a version change invalidated. They get built.
+
+**Orphaned** — *which successful representations no longer correspond to a
+current source?* These get tombstoned or deleted. The sources that stop being
+current are:
+
+- a record that stops being **eligible** to index - the searchable-document
+  builder narrowing which records qualify, or a record ageing out of the
+  import window. ServiceNow is not expected to hard-delete, and the
+  incremental sync only sees `sys_updated_on > watermark`, so a record that
+  silently stops qualifying produces *no update at all*. Detecting that needs
+  a periodic membership inventory - the set of eligible source identities
+  diffed against the set of indexed ones - not an update feed;
+- a WhatsApp projection **deselected** - Phase 10 indexes only the selected
+  current import, so changing that selection strands the previous projection.
+  Without the inverse question it stays retrievable indefinitely, which is
+  precisely the double-counting Phase 09 exists to prevent;
+- a document superseded by a rebuild, whose old chunks would otherwise linger
+  beside the new ones;
+- a representation whose recorded hash no longer matches any current document.
+
+An index that only ever grows is not a refreshed index. It is an archive that
+answers questions with facts that stopped being true.
+
+### Replacement is atomic
+
+Re-embedding a changed document replaces chunks, and a document can produce
+several. A partially completed replacement must never be retrievable: no
+window in which old and new chunks for one record are both live, and none in
+which a record is briefly absent.
+
+Two properties Phase 10 must provide:
+
+- **Idempotent chunk identity**, so a retried replacement converges instead of
+  accumulating duplicates.
+- **Transactional publication**, so a replacement becomes current in one step
+  and a crash mid-write leaves the previous representation intact and current.
+
+"Obsolete representations are not retrievable" is an invariant, and an
+invariant needs a stated mechanism and a stated recovery - not just an
+acceptance criterion.
+
+### Index generations and cutover
+
+Per-record version compatibility stops two spaces being *compared*. It does
+not stop a rebuild being *incomplete*, and that is a different failure:
+switching retrieval to a new embedding version halfway through silently loses
+every record not yet rebuilt. Nothing raises; answers simply get worse.
+
+So an embedding space is a **generation** with an explicit lifecycle:
+
+```text
+building   -> accepting representations, not retrievable
+complete   -> reconciliation proves every current document is represented
+active     -> the one generation retrieval binds to
+superseded -> retained for rollback, not retrievable
+failed     -> abandoned; the previous generation stays active
+```
+
+The rules that make a cutover safe:
+
+- Retrieval binds to **exactly one** active generation. Never two, never none.
+- A generation becomes active only after reconciliation proves completeness
+  **against an immutable source boundary**. Counting "expected" against a
+  database that keeps committing proves nothing: a record committed after the
+  count is taken and before activation passes every check while being absent
+  from the generation that just went live. The boundary is an explicit
+  snapshot or a per-table committed watermark; deltas that arrive after it are
+  caught up and reconciled through the same boundary before the switch.
+- Activation is a **single atomic switch**, not a per-record migration.
+- The previous generation is retained until the new one is confirmed, so a
+  failed cutover is a rollback rather than an outage.
+- Two rebuilds cannot activate concurrently.
+
+Phase 25 performs exactly this transition to the company's embedding model.
+Phase 24 tests it, including a failed cutover and a concurrent one.
+
+### Partial synchronisation
+
+Synchronisation already isolates failures per table: a cycle where
+`change_request` and `problem` succeed while `incident` fails is normal and
+correct. The index must not conclude that `incident` is current because the
+cycle as a whole finished. Freshness is tracked per record and per table -
+never as one "indexed through 12:30" mark across all four.
+
+### Embedding-space changes
+
+A record whose text never changed still needs re-embedding when the embedding
+space does. Index representations are therefore keyed by embedding model,
+model/service version, dimension, and document semantic version, and retrieval
+reads **only** within one compatible space. Vectors from two spaces are not
+comparable, and a similarity score computed across them is a plausible number
+that means nothing.
+
+Moving to the company's `Multilingual-e5-Large-Instruct` is exactly this case,
+and Phase 25 performs it as a controlled full rebuild. The dimension is
+discovered from the real backend; it is never hard-coded.
 
 ---
 

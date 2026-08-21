@@ -214,13 +214,17 @@ class Settings(BaseSettings):
     #: Where chat/classification requests go. Empty means no gateway is
     #: configured, which is the default and is not an error - CloudVision's
     #: deterministic ingestion and dashboards never need one.
-    #: `repr=False` because the path can carry a deployment key. That is not
-    #: hypothetical: `sanitise_endpoint()` drops the path for exactly this
-    #: reason, so leaving the raw value in `repr(Settings)` would have
-    #: undone that in any traceback or debugger that printed the object.
-    #: The field is not a `SecretStr` - it is a URL, and the policy rejects
-    #: userinfo outright - but it is capable of carrying one.
-    ai_llm_base_url: str | None = Field(default=None, repr=False)
+    #: Kept out of every generic rendering: `repr`, `str` and `model_dump`.
+    #: The path can carry a deployment key - `sanitise_endpoint()` drops it
+    #: for exactly that reason - so leaving the raw value in a traceback, a
+    #: debugger or a serialised config snapshot would have undone that.
+    #:
+    #: Not a `SecretStr`: it is a URL, and the policy rejects userinfo
+    #: outright. It is merely *capable* of carrying a secret, which is a
+    #: weaker claim needing a narrower answer. `safe_summary()` is the
+    #: supported way to export or display it, and the value stays readable to
+    #: the code that has to connect with it.
+    ai_llm_base_url: str | None = Field(default=None, repr=False, exclude=True)
     ai_llm_api_key: SecretStr | None = None
     #: Model aliases stay configuration. Business logic must never branch on
     #: a vendor or an alias; Phase 25 validates the real ones.

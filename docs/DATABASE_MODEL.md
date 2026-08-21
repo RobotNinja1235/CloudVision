@@ -516,6 +516,41 @@ version. Those schema changes belong to Phase 10, not this amendment.
 architecture/configuration amendment changes no models, the generated data
 dictionary should remain unchanged.
 
+### 4.2 Phase 10 owns the search/index persistence
+
+The incremental-RAG amendment adds **no migration either**. It settles what the
+index must be able to answer; the tables that answer it are Phase 10's to
+design, against a real embedding backend.
+
+What that schema will have to record, per indexed representation:
+
+```text
+source table                    embedding model identifier
+source record identity          embedding model/service version
+source sys_updated_on           embedding dimension
+document/input hash             index/document semantic version
+indexed_at                      index status / failure state
+```
+
+Two constraints on that design are already fixed, because both follow from the
+database being continuously mutable rather than from anything Phase 10 will
+discover:
+
+- **Freshness is per record.** "Indexed" means a compatible index
+  representation exists for this record's current searchable document - not
+  that a global watermark has passed. A single `last_indexed_at` catches new
+  records and silently loses the ones a failed run missed, the ones imported
+  late, and the ones needing rebuild after an embedding-version change.
+- **Retrieval reads one embedding space.** Model, version and dimension are
+  part of an index representation's identity, and vectors from two spaces are
+  never compared - a similarity score across them is a number with no meaning.
+
+The existing `*_db` columns, `change_classifications` and the WhatsApp tables
+are unaffected. Phase 07 classification provenance stays separate from index
+provenance: they answer different questions, rerun on different triggers, and
+merging them would tie a classifier decision to an embedding version it has
+nothing to do with. See `PROJECT_SPEC.md` §7.4.
+
 ---
 
 ## 5. Schema drift before production deployment

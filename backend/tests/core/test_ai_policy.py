@@ -937,49 +937,128 @@ class TestAcceptedUrlsStayOutOfRepr:
         assert self.accepted().ai_llm_base_url is not None
 
 
-class TestSerialisationIsNotADisclosurePathToday:
-    """The one route deliberately left open, pinned so it stays visible.
+class TestTheRawEndpointStaysOutOfRenderedOutput:
+    """Every path that renders or serialises `Settings` through its own API.
 
-    `model_dump()` still contains `ai_llm_base_url` verbatim. Every route that
-    can fire *by accident* is closed - a traceback printing the object, a
-    validation error, a parser error, `repr`, `str`, and the sanitized
-    summary. Serialisation is different: it needs somebody to write new code
-    that dumps `Settings`, and today nothing does.
+    The gateway URL is not a secret by type - the policy refuses userinfo
+    outright - but its *path* can carry a deployment key, which is why
+    `sanitise_endpoint()` drops the path. Leaving the raw value in `repr`,
+    `str` or `model_dump` would have undone that in a traceback, a debugger or
+    a serialised config snapshot.
 
-    The two obvious fixes each cost more than they buy. `exclude=True` makes a
-    legitimate future config snapshot silently lose the endpoint, which is a
-    quieter bug than the one it prevents. Modelling a URL as `SecretStr`
-    misrepresents what the field is and forces `.get_secret_value()` at every
-    use site.
+    `exclude=True` was safe to add: a repository search found no consumer
+    reading the field out of a generic dump, and the one test that renders
+    `model_dump()` asserts secrets are *absent* from it.
 
-    So this is recorded rather than patched, and the guard below fails if a
-    caller ever appears - at which point the decision gets made with a real
-    use case in front of it instead of a hypothetical one.
+    What this does **not** cover is raw instance state - `vars()` and
+    `pickle`. See `TestRawInstanceStateIsNotProtected` for why that boundary
+    is where it is rather than one step further out.
     """
 
-    def test_no_module_serialises_the_settings_object(self) -> None:
+    SENTINEL = "sk-dump-SENTINEL-321"
+
+    def accepted(self) -> Settings:
+        return settings(ai_llm_base_url=f"http://127.0.0.1:11434/v1/{self.SENTINEL}")
+
+    def test_model_dump_omits_the_raw_endpoint(self) -> None:
+        dumped = self.accepted().model_dump()
+
+        assert "ai_llm_base_url" not in dumped
+        assert self.SENTINEL not in str(dumped)
+
+    def test_model_dump_json_omits_the_raw_endpoint(self) -> None:
+        assert self.SENTINEL not in self.accepted().model_dump_json()
+
+    def test_repr_and_str_omit_it_too(self) -> None:
+        loaded = self.accepted()
+
+        assert self.SENTINEL not in repr(loaded)
+        assert self.SENTINEL not in str(loaded)
+
+    def test_the_sanitized_summary_remains_the_supported_export(self) -> None:
+        summary = self.accepted().safe_summary()
+
+        assert summary["ai_llm_endpoint"] == "http://127.0.0.1:11434"
+        assert summary["ai_llm_configured"] is True
+        assert self.SENTINEL not in str(summary)
+
+    def test_the_value_is_still_readable_by_the_code_that_connects(self) -> None:
+        # Excluded from rendering, not from the program.
+        assert self.SENTINEL in (self.accepted().ai_llm_base_url or "")
+
+    def test_the_api_key_is_still_a_secret_str(self) -> None:
+        # The narrow fix must not have loosened the field that *is* a secret.
+        loaded = settings(ai_llm_base_url=LOCAL_URL, ai_llm_api_key=SECRET)
+
+        assert SECRET not in repr(loaded)
+        assert SECRET not in loaded.model_dump_json()
+        assert loaded.ai_llm_api_key is not None
+        assert loaded.ai_llm_api_key.get_secret_value() == SECRET
+
+
+class TestRawInstanceStateIsNotProtected:
+    """Where the guarantee stops, stated instead of implied.
+
+    `pickle` and `vars()` read instance state directly, underneath every
+    rendering hook pydantic offers. An adversarial review proposed modelling
+    the endpoint as a secret type to close them; measuring first showed that
+    would not have worked:
+
+    ``pickle.dumps(settings)`` contains the **`SecretStr` database password in
+    cleartext**. A secret type masks `repr` and serialisation; it does not
+    encrypt the object. So pickling a `Settings` is unsafe for credentials
+    that are already secrets, and the answer is "do not pickle Settings",
+    not "add one more secret type".
+
+    `vars()` is the one real asymmetry - `SecretStr` masks there because the
+    wrapper's `repr` masks, and a plain `str` does not. It is introspection
+    rather than a supported output path, and closing it would mean
+    `.get_secret_value()` at every use site for a field that is a URL and not
+    a secret. Recorded here so the trade-off is visible if it ever changes.
+    """
+
+    SENTINEL = "sk-state-SENTINEL-777"
+    DB_PASSWORD = "not-a-real-password"
+
+    def loaded(self) -> Settings:
+        return settings(ai_llm_base_url=f"http://127.0.0.1:11434/v1/{self.SENTINEL}")
+
+    def test_pickle_exposes_secretstr_fields_too_so_it_is_not_a_supported_path(
+        self,
+    ) -> None:
+        import pickle
+
+        blob = pickle.dumps(self.loaded())
+
+        # The evidence for the decision: a secret type would not have helped.
+        assert self.DB_PASSWORD.encode() in blob
+        assert self.SENTINEL.encode() in blob
+
+    def test_vars_exposes_the_endpoint_while_secretstr_fields_stay_masked(
+        self,
+    ) -> None:
+        state = str(vars(self.loaded()))
+
+        assert self.SENTINEL in state
+        assert self.DB_PASSWORD not in state
+
+    def test_no_module_pickles_or_vars_the_settings_object(self) -> None:
+        """The guard that matters: nothing in the tree does either."""
         from pathlib import Path as _Path
 
         from app.core.config import BACKEND_DIR
 
         offenders = [
-            path.relative_to(BACKEND_DIR)
+            f"{path.relative_to(BACKEND_DIR)}:{number}"
             for path in _Path(BACKEND_DIR / "app").rglob("*.py")
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if ("settings.model_dump" in line or "settings.model_dump_json" in line)
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if ("pickle" in line and "settings" in line.lower())
+            or ("vars(settings" in line)
+            or ("settings.__dict__" in line)
         ]
 
         assert offenders == [], (
-            "Settings is now being serialised. `ai_llm_base_url` is included "
-            "verbatim and its path can carry a deployment key - decide on "
-            "exclusion or redaction before this ships."
+            "Settings is now being pickled or introspected. Raw instance "
+            "state contains the gateway URL and every SecretStr value in "
+            "cleartext - use safe_summary() instead."
         )
-
-    def test_the_sanctioned_diagnostics_path_stays_sanitized(self) -> None:
-        sentinel = "sk-dump-SENTINEL-321"
-        loaded = settings(ai_llm_base_url=f"http://127.0.0.1:11434/v1/{sentinel}")
-
-        assert sentinel not in str(loaded.safe_summary())
-        assert sentinel not in repr(loaded)
-        # And the documented gap, stated rather than implied.
-        assert sentinel in str(loaded.model_dump())

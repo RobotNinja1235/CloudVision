@@ -36,6 +36,13 @@ Phase 01 AI Gateway Amendment
 
 Phases 01–09 remain historically completed; the amendments extend the relevant foundations without erasing that history.
 
+A second clarification followed, after Phase 09 and the Phase 01 amendment
+were accepted: CloudVision's operational database is **continuously mutable**,
+so the search index is refreshed incrementally and the model is never
+retrained. `PROJECT_SPEC.md` §2.6 and §7.4 hold the contract; Phase 10 owns
+the implementation, Phase 24 the end-to-end freshness scenarios, and Phase 25
+the final controlled re-embed.
+
 ---
 
 # Phase 01 — Repository Foundation and Architecture
@@ -421,38 +428,101 @@ Do not create two operational events merely because both WhatsApp and ServiceNow
 
 ---
 
-# Phase 10 — Search Index and Pluggable Embedding Foundation
+# Phase 10 — Incremental Search Index and RAG Foundation
 
 ## Goal
 
-Turn operational records into a searchable internal knowledge base while keeping the embedding implementation replaceable between development and the final company environment.
+Make operational records searchable, and keep the index correct against a
+database that never stops changing - while leaving the embedding
+implementation replaceable between development and the company environment.
+
+The framing that matters: **the model is never retrained.** What is refreshed
+is the index. See `PROJECT_SPEC.md` §2.6 and §7.4 for the contract this phase
+implements.
 
 ## Scope
 
+**Foundation**
+
 - pgvector.
-- `EmbeddingBackend` abstraction independent from the LLM gateway.
-- Development/test embedding backend that uses synthetic/non-company data where external services are involved.
+- `EmbeddingBackend` abstraction, independent of the LLM gateway.
+- Development/test backend using synthetic/non-company data where an external
+  service is involved.
 - Company target backend: local `Multilingual-e5-Large-Instruct`.
-- Searchable document builder.
+- Searchable-document builder, defining per table exactly which fields
+  contribute.
 - Record chunking.
 - Metadata filters.
-- Incremental index updates.
-- Full re-embedding/rebuild command.
-- Embedding provenance: model identifier, semantic version/revision, vector dimension, document/input hash, and index version.
-- Retrieval API.
-- Internal source references.
+- Retrieval API returning internal source references.
 
-## Priority source
+**Indexing the four ServiceNow tables**
 
-Change activity data, especially title, short description, description, and implementation/details fields.
+- `change_request`, `incident`, `problem`, `sc_req_item`.
+- Initial index build.
+- Incremental refresh after each synchronisation cycle.
+
+**Freshness**
+
+- Per-record source/index provenance: source table, record identity, source
+  `sys_updated_on`, document hash, embedding model, model/service version,
+  dimension, index/document semantic version, `indexed_at`, status.
+- Document hashing, so an embedding call happens only when the searchable text
+  actually changed.
+- Embedding/index versioning; retrieval reads within one compatible space and
+  never mixes two.
+- Retry and failure state.
+- **Bidirectional reconciliation**: build representations that are missing,
+  and tombstone/remove representations whose source is no longer current -
+  deleted records, deselected WhatsApp projections, superseded documents,
+  hash-mismatched leftovers.
+- **Idempotent chunk identity and transactional publication**, so replacing a
+  multi-chunk document is atomic and a retry converges rather than
+  duplicating.
+- **Index generations** with an explicit lifecycle (`building`, `complete`,
+  `active`, `superseded`, `failed`), retrieval bound to exactly one active
+  generation, activation only after completeness is proven, and the previous
+  generation retained for rollback.
+- Controlled full rebuild / re-embed path built on that lifecycle.
+
+**WhatsApp**
+
+- Searchable representation built on the accepted Phase 09 projection - the
+  selected current-version import - not on every historical import and
+  duplicate occurrence. Provenance, import/version boundaries, duplicate
+  protection, occurrence-aware grouping and correlation ownership all survive.
+
+## Correctness rules
+
+- **Absence of compatible index state is what "not indexed" means.** Not a
+  global `last_indexed_at` watermark, which catches new records and silently
+  loses records missed by a failed run, imported late, or needing rebuild
+  after a version change.
+- **Indexing failure never rolls back a synchronisation.** The database stays
+  authoritative; index work is marked pending or failed and retried.
+- **Partial synchronisation is respected.** A cycle where `incident` failed
+  while the others succeeded must not leave `incident` marked current.
+- **No incompatible vector mixing**, ever, in any retrieval path.
+- **An incomplete generation is never active**, and completeness is proven
+  against an immutable source boundary rather than a moving one. Per-record
+  compatibility stops two spaces being compared; it does not stop a rebuild
+  being half-finished, and a half-finished active generation loses records
+  silently rather than raising.
+- **Eligibility loss is detected by inventory, not by updates.** ServiceNow
+  does not hard-delete and the sync only sees `sys_updated_on > watermark`, so
+  a record that stops qualifying for the index emits no signal at all.
+- **No orphaned representation stays retrievable.** An index that only grows
+  is an archive, not a refreshed index.
+- **The embedding dimension is discovered, never hard-coded.**
 
 ## Acceptance criteria
 
-- Search architecture does not depend on one embedding vendor or transport.
-- Company profile can use the local company embedding backend without public internet.
-- Changing embedding model/version/dimension has an explicit rebuild path and never silently mixes incompatible vector spaces.
-- Updated records replace old index content.
-- Results return source identity and timestamps.
+- Search architecture depends on no single embedding vendor or transport.
+- Company profile works without public internet.
+- Updated records replace their old index content; obsolete representations
+  are not retrievable as current.
+- Results carry source identity and timestamps.
+- Tests cover new, updated, unchanged, missed, failed and rebuilt records -
+  see the Phase 24 freshness scenarios.
 
 ---
 
@@ -469,7 +539,11 @@ Build the AI home page and backend Q&A workflow on the shared deployment-profile
 - Time-aware questions.
 - Service/team filters inferred from the question.
 - `LLMGateway` abstraction using the LiteLLM-compatible backend established by the Phase 01/07 amendments.
-- Source-backed answer generation.
+- Retrieval restricted to the **current compatible index space** built by
+  Phase 10 - never a stale or incompatible embedding version.
+- Source-backed answer generation, citing the records retrieved.
+- Deterministic questions - counts, averages, groupings, time ranges - answered
+  from the database rather than summarised out of retrieved text.
 - Conversation context.
 - No-evidence behavior.
 - Response latency instrumentation.
@@ -489,7 +563,11 @@ The intended assistant/reasoning model is `OpenAI gpt-oss--120b`, subject to act
 
 ## Acceptance criteria
 
-The assistant can answer Hebrew operational questions from retrieved source data and reference the records used, with the same application workflow under development and company deployment profiles.
+The assistant answers Hebrew operational questions from retrieved source data
+and references the records used, with the same application workflow under both
+deployment profiles - and an answer reflects the **current** database state
+once the index has refreshed, because retrieval reads the current compatible
+index rather than anything the model is presumed to remember.
 
 ---
 
@@ -894,6 +972,51 @@ Verify the entire system as one product.
 6. AI can answer a question about it.
 7. Provenance identifies the source.
 
+## Index freshness scenarios
+
+A moving database is where a RAG system goes quietly wrong, so these are
+end-to-end requirements rather than unit concerns.
+
+**A. Updated record.** Index a ServiceNow record; change a searchable field at
+the source; sync; refresh the index; ask about it. The new value must be used,
+and the obsolete representation must not be retrievable as current.
+
+**B. New record.** Create a source record; sync; refresh; verify it becomes
+searchable.
+
+**C. Failed indexing.** Sync succeeds, embedding/indexing fails. The source
+data stays current, the index work is marked failed, the next reconciliation
+retries it, and no permanent knowledge gap remains.
+
+**D. Non-semantic update.** `sys_updated_on` moves but the searchable document
+hash is identical. No embedding call occurs.
+
+**E. Embedding version change.** An index built under model/version A exists;
+version B becomes active. A-vectors never enter B retrieval, and a controlled
+rebuild is possible.
+
+**F. WhatsApp projection replacement.** A newer import is selected as the
+current projection. The previous projection stops being retrievable, and the
+same real-world conversation is not returned twice.
+
+**G. Failure during multi-chunk replacement.** A document producing several
+chunks fails partway through re-embedding. Retrieval never sees a mixture of
+old and new chunks, nor a gap; the previous representation stays current until
+the replacement completes, and a retry converges without duplicating.
+
+**H. Failed and concurrent cutover.** A generation activation fails partway.
+The previous generation remains active and retrieval is unaffected; the failed
+generation is not retrievable. Two concurrent rebuilds cannot both activate.
+
+**I. Source commit during activation.** A record is committed after the
+completeness count is taken and before the generation goes active. Activation
+either includes it or refuses; the new active generation is never missing a
+record that was current at the boundary it claims.
+
+**J. Eligibility loss.** A record stops qualifying for the index without any
+`sys_updated_on` change. Membership inventory finds it and its representation
+is tombstoned; it stops being retrievable.
+
 Also verify:
 
 - WhatsApp duplicate prevention.
@@ -935,9 +1058,19 @@ Adapt the completed product to the exact company network, AI platform, security 
 - Validate the actual LiteLLM model aliases exposed for:
   - change classification (`qwen3.6-27B-FP8` intended)
   - Hebrew assistant/reasoning (`OpenAI gpt-oss--120b` intended)
-- Validate the local `Multilingual-e5-Large-Instruct` deployment contract and actual embedding dimension.
-- Benchmark the approved embedding backend on representative Hebrew/English operational retrieval.
-- Rebuild all search embeddings using the final company embedding model/version.
+- Validate the final company embedding model identity - the intended
+  `Multilingual-e5-Large-Instruct` - its deployment contract, and its **actual
+  embedding dimension**, discovered from the real backend rather than assumed.
+- Benchmark the approved embedding backend on representative Hebrew/English
+  operational retrieval, after the rebuild.
+- Perform a **complete controlled re-embed** of all searchable material with
+  the final backend as a new index generation, activate it only after
+  reconciliation proves completeness, and validate index compatibility
+  afterwards.
+- Retain the previous generation until the new one is confirmed, so a failed
+  cutover is a rollback rather than an outage.
+- Confirm no development-era embedding space remains reachable by production
+  retrieval, and that no orphaned representation survives the transition.
 - Deliberately reclassify changes if the final classifier/model or prompt policy requires it.
 - Re-run ServiceNow schema discovery against the company instance and review drift before any migration.
 - Validate Grafana connectivity with company credentials/configuration.
@@ -958,7 +1091,10 @@ Adapt the completed product to the exact company network, AI platform, security 
 - CloudVision operates end to end with public internet unavailable.
 - LLM traffic goes only to the approved company-internal LiteLLM service.
 - Embeddings are generated by the approved local company embedding backend.
-- Search/RAG uses one coherent final embedding space.
+- Search/RAG uses one coherent final embedding space, with no stale
+  development vectors retrievable.
+- Index freshness holds against live synchronisation: a record changed in the
+  company instance is reflected in retrieval after the next sync and refresh.
 - Classification and assistant model provenance reflect the actual company model aliases/versions.
 - ServiceNow remains read-only.
 - No secrets are committed.
