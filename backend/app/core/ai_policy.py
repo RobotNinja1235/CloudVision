@@ -30,12 +30,19 @@ Three things this module deliberately does **not** do:
   normalised equality, or a suffix rule with an explicit dot boundary.
 * **No network at all.** Validation runs while settings load, so it must be
   pure. Nothing here opens a socket.
+
+One more rule, learned from an adversarial review: **no error message here
+interpolates any part of the URL** - not the scheme, not the host, not the
+netloc. A validation error is printed at start-up and lands in logs, and a
+credential can be pasted into any component, not only userinfo. Messages name
+the variable and the rule that rejected it; the operator already has the value
+in front of them.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 #: Hosts that are unambiguously this machine.
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
@@ -123,6 +130,21 @@ def is_loopback(host: str) -> bool:
     return normalise_host(host) in {normalise_host(h) for h in LOOPBACK_HOSTS}
 
 
+def _parse_endpoint(base_url: str) -> ParseResult:
+    """Parse a URL without letting the parser describe what it choked on.
+
+    ``urlparse`` can raise before any of this module's own checks run - a
+    netloc that is invalid under NFKC normalisation produces a ``ValueError``
+    containing the whole netloc verbatim. Since the userinfo guard has not
+    executed yet, that is the one path where a credential in the URL reaches a
+    log untouched by the protections designed to stop exactly that.
+    """
+    try:
+        return urlparse(base_url)
+    except (ValueError, UnicodeError):
+        raise AIPolicyError(_UNPARSEABLE_URL) from None
+
+
 def _require_no_userinfo(parsed: object, url: str) -> None:
     """Refuse ``https://user:token@host/``.
 
@@ -139,6 +161,42 @@ def _require_no_userinfo(parsed: object, url: str) -> None:
         raise AIPolicyError("AI_LLM_BASE_URL must not embed credentials before the host.")
 
 
+#: Deliberately constant. ``urlparse`` raises ``ValueError`` whose text
+#: quotes the offending netloc - and a netloc can carry ``user:token@``. Any
+#: message derived from the parser could therefore publish a credential into
+#: startup logs, so the failure is described without ever echoing the input.
+_UNPARSEABLE_URL = (
+    "AI_LLM_BASE_URL could not be parsed as a URL. Check the scheme, host, "
+    "brackets around any IPv6 literal, and that the value contains no unusual "
+    "characters."
+)
+
+_INVALID_PORT = (
+    "AI_LLM_BASE_URL has an invalid port. Use a number between 1 and 65535, or "
+    "omit the port to use the scheme default."
+)
+
+
+def _require_valid_port(parsed: object) -> None:
+    """Reject a port that is not a number, or not a port.
+
+    ``urlparse`` defers the parse: it keeps ``:not-a-port`` in the netloc and
+    only raises when ``.port`` is read. Without this check the endpoint passes
+    validation and then explodes much later inside ``safe_summary()`` - a
+    diagnostics call, which is the worst possible place to discover a
+    configuration error. Anything that survives validation must be safe to
+    describe.
+    """
+    try:
+        port = parsed.port
+    except ValueError:
+        raise AIPolicyError(_INVALID_PORT) from None
+    # `urlparse` counts 0 as in range, but port 0 means "allocate me one" to a
+    # listener; there is nothing for a client to connect to.
+    if port == 0:
+        raise AIPolicyError(_INVALID_PORT)
+
+
 def validate_llm_endpoint(
     base_url: str,
     *,
@@ -152,12 +210,11 @@ def validate_llm_endpoint(
     Raises :class:`AIPolicyError` with a message that says what to change.
     Returns ``None`` when the endpoint is permitted; it does not contact it.
     """
-    parsed = urlparse(base_url)
+    parsed = _parse_endpoint(base_url)
     if parsed.scheme not in {"http", "https"}:
-        raise AIPolicyError(
-            f"AI_LLM_BASE_URL must be http or https, got {parsed.scheme or 'nothing'!r}."
-        )
+        raise AIPolicyError("AI_LLM_BASE_URL must use the http or https scheme.")
     _require_no_userinfo(parsed, base_url)
+    _require_valid_port(parsed)
 
     host = normalise_host(parsed.hostname or "")
     if not host:
@@ -188,14 +245,20 @@ def _validate_company(
             "name the approved internal AI host(s). There is no allow-all "
             "fallback in company mode."
         )
-    if scheme != "https" and not is_loopback(host):
+    if scheme != "https":
+        # No loopback exemption. An allowlisted host is necessary but does not
+        # waive the scheme: operational content and a bearer token travelling
+        # in clear text are just as readable to anything sharing the host as
+        # they would be on the wire. If an internal plaintext endpoint ever
+        # has to be approved, that is a deliberate exception mechanism to
+        # design - not a side effect of the address happening to be local.
         raise AIPolicyError(
-            f"AI_LLM_BASE_URL must use https in company mode; {host!r} was configured over http."
+            "AI_LLM_BASE_URL must use https in company mode. Loopback is not an implicit exception."
         )
     if not host_matches(host, internal_allowlist):
         raise AIPolicyError(
-            f"AI_LLM_BASE_URL host {host!r} is not in AI_INTERNAL_HOST_ALLOWLIST. "
-            "Company mode sends operational content only to approved internal "
+            "AI_LLM_BASE_URL host is not in AI_INTERNAL_HOST_ALLOWLIST. Company "
+            "mode sends operational content only to approved internal "
             "endpoints, and approval is configured identity - never a guess "
             "from DNS."
         )
@@ -214,9 +277,9 @@ def _validate_development(
 
     if not allow_external_dev:
         raise AIPolicyError(
-            f"AI_LLM_BASE_URL host {host!r} is external. Setting the URL is not "
-            "consent: set AI_ALLOW_EXTERNAL_DEV=true to use an external "
-            "development gateway, or point the URL at a local endpoint."
+            "AI_LLM_BASE_URL host is external. Setting the URL is not consent: "
+            "set AI_ALLOW_EXTERNAL_DEV=true to use an external development "
+            "gateway, or point the URL at a local endpoint."
         )
     if data_policy is not AIDataPolicy.SYNTHETIC_ONLY:
         raise AIPolicyError(
@@ -236,11 +299,22 @@ def sanitise_endpoint(base_url: str | None) -> str | None:
     """
     if not base_url:
         return None
-    parsed = urlparse(base_url)
+    try:
+        parsed = _parse_endpoint(base_url)
+    except AIPolicyError:
+        # Diagnostics describe; they never raise. Unreachable for anything
+        # that passed validation, and silent here by design.
+        return None
     host = normalise_host(parsed.hostname or "")
     if not host:
         return None
-    port = f":{parsed.port}" if parsed.port else ""
+    try:
+        port = f":{parsed.port}" if parsed.port else ""
+    except ValueError:
+        # Unreachable for anything that passed validation, and deliberately
+        # tolerated anyway: a diagnostics helper that can raise is a
+        # diagnostics helper that hides the problem it was called to describe.
+        port = ""
     return f"{parsed.scheme}://{host}{port}"
 
 

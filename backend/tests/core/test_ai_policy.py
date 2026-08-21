@@ -147,6 +147,9 @@ class TestCompanyPolicy:
         message = company_rejects(ai_llm_base_url="https://other.internal.example/v1")
 
         assert "not in AI_INTERNAL_HOST_ALLOWLIST" in message
+        # The rule is named; the rejected host is not. See
+        # TestErrorsNeverQuoteTheUrl.
+        assert "other.internal.example" not in message
 
     def test_a_lookalike_suffix_is_refused(self) -> None:
         """The reason host comparison is not a substring test.
@@ -598,3 +601,385 @@ class TestCompanyDataPermission:
         )
 
         assert loaded.ai_may_send_company_data is False
+
+
+class TestCompanyRequiresHttps:
+    """Being allowlisted is necessary, not sufficient.
+
+    An allowlisted host says *which* endpoint is approved. It says nothing
+    about whether the traffic to it is encrypted, and a loopback address is
+    not an exception: operational content and a bearer token in clear text
+    are just as readable to anything sharing the host as they would be on the
+    wire. The first Codex review caught this as a live bypass.
+    """
+
+    @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+    def test_an_allowlisted_loopback_over_http_is_refused(self, host: str) -> None:
+        message = rejects(
+            deployment_profile="company",
+            ai_data_policy="company_internal_allowed",
+            ai_internal_host_allowlist=host.strip("[]"),
+            ai_llm_base_url=f"http://{host}/v1",
+        )
+
+        assert "https" in message
+        assert "not an implicit exception" in message
+
+    def test_an_allowlisted_internal_host_over_http_is_refused(self) -> None:
+        message = company_rejects(ai_llm_base_url=f"http://{COMPANY_HOST}/v1")
+
+        assert "https" in message
+
+    def test_an_allowlisted_internal_host_over_https_is_accepted(self) -> None:
+        assert company(ai_llm_base_url=COMPANY_URL).ai_llm_is_configured is True
+
+    def test_an_allowlisted_loopback_over_https_is_accepted(self) -> None:
+        # The scheme is the rule; loopback is neither privileged nor punished.
+        loaded = settings(
+            deployment_profile="company",
+            ai_data_policy="company_internal_allowed",
+            ai_internal_host_allowlist="localhost",
+            ai_llm_base_url="https://localhost:8443/v1",
+        )
+
+        assert loaded.ai_llm_is_configured is True
+
+    def test_development_loopback_over_http_is_still_accepted(self) -> None:
+        """The accepted Phase 01 development behaviour, unchanged.
+
+        A model on the developer's own machine never leaves it, so the
+        company scheme rule does not apply there.
+        """
+        assert settings(ai_llm_base_url=LOCAL_URL).ai_llm_is_configured is True
+        assert settings(ai_llm_base_url="http://localhost:11434").ai_llm_is_configured is True
+
+
+class TestPortValidation:
+    """A configuration that validates must be safe to describe.
+
+    ``urlparse`` defers the port parse, so a malformed port used to survive
+    validation and then raise inside ``safe_summary()`` - discovering a
+    configuration error from a diagnostics call, which is the worst place for
+    it. The second Codex finding.
+    """
+
+    def test_a_non_numeric_port_is_refused(self) -> None:
+        message = company_rejects(ai_llm_base_url=f"https://{COMPANY_HOST}:not-a-port/v1")
+
+        assert "invalid port" in message
+
+    def test_an_out_of_range_port_is_refused(self) -> None:
+        message = company_rejects(ai_llm_base_url=f"https://{COMPANY_HOST}:99999/v1")
+
+        assert "invalid port" in message
+
+    def test_a_valid_explicit_port_is_accepted(self) -> None:
+        loaded = company(ai_llm_base_url=f"https://{COMPANY_HOST}:8443/v1")
+
+        assert loaded.ai_llm_is_configured is True
+        assert loaded.safe_summary()["ai_llm_endpoint"] == f"https://{COMPANY_HOST}:8443"
+
+    def test_the_port_is_checked_in_development_too(self) -> None:
+        message = rejects(ai_llm_base_url="http://localhost:0/v1")
+
+        assert "invalid port" in message
+
+    def test_diagnostics_never_raise_for_a_validated_configuration(self) -> None:
+        # The property the fix exists to guarantee.
+        for url in (
+            LOCAL_URL,
+            "http://localhost:11434",
+            f"https://{COMPANY_HOST}:8443/v1",
+        ):
+            loaded = settings(ai_llm_base_url=url, ai_internal_host_allowlist=COMPANY_HOST)
+            summary = loaded.safe_summary()
+            assert isinstance(summary["ai_llm_endpoint"], str)
+
+    def test_sanitising_a_malformed_port_degrades_instead_of_raising(self) -> None:
+        """Belt and braces: validation should stop it ever reaching here.
+
+        A diagnostics helper that can raise is one that hides the problem it
+        was called to describe.
+        """
+        assert sanitise_endpoint("https://h.example:not-a-port/x") == "https://h.example"
+
+    def test_userinfo_rejection_still_precedes_port_parsing(self) -> None:
+        # Order matters: a credential-bearing URL must be refused for the
+        # credential, and the message must not echo it.
+        message = rejects(ai_llm_base_url=f"https://user:{SECRET}@{COMPANY_HOST}:99999/v1")
+
+        assert "must not embed credentials" in message
+        assert SECRET not in message
+
+
+class TestParserCannotLeakCredentials:
+    """The one path the userinfo guard could not reach.
+
+    ``urlparse`` runs before every check in this module, and it raises
+    ``ValueError`` quoting the whole offending netloc - which can contain
+    ``user:token@``. Pydantic then folds that text into a ``ValidationError``
+    that lands in start-up logs. Found by the adversarial Codex review;
+    verified by reproducing the leak before the fix.
+    """
+
+    #: NFKC-invalid: the fullwidth number sign changes meaning under
+    #: normalisation, so the parser refuses the netloc and quotes it.
+    NFKC_INVALID = "ex＃ample.com"
+
+    def test_an_unparseable_url_is_refused(self) -> None:
+        message = rejects(ai_llm_base_url=f"https://{self.NFKC_INVALID}/v1")
+
+        assert "could not be parsed" in message
+
+    def test_a_parse_failure_never_echoes_a_credential(self) -> None:
+        message = rejects(ai_llm_base_url=f"https://user:{SECRET}@{self.NFKC_INVALID}/v1")
+
+        assert SECRET not in message
+        assert "could not be parsed" in message
+
+    def test_the_policy_error_itself_never_echoes_the_netloc(self) -> None:
+        """What this module guarantees, tested at its own boundary.
+
+        Not through `Settings`: pydantic appends its own echo of the input to
+        every `ValidationError`, which is outside this module's control. What
+        `ai_policy` promises is that *its* message is a constant.
+        """
+        with pytest.raises(AIPolicyError) as caught:
+            validate_llm_endpoint(
+                f"https://user:{SECRET}@{self.NFKC_INVALID}/v1",
+                profile=DeploymentProfile.COMPANY,
+                allow_external_dev=False,
+                data_policy=AIDataPolicy.COMPANY_INTERNAL_ALLOWED,
+                internal_allowlist=(COMPANY_HOST,),
+            )
+
+        message = str(caught.value)
+        assert SECRET not in message
+        assert self.NFKC_INVALID not in message
+        assert "netloc" not in message
+        assert "could not be parsed" in message
+
+    def test_a_credential_bearing_url_is_refused_by_the_userinfo_guard_first(
+        self,
+    ) -> None:
+        message = rejects(ai_llm_base_url=f"https://user:{SECRET}@{COMPANY_HOST}/v1")
+
+        assert "must not embed credentials" in message
+        assert SECRET not in message
+
+    def test_a_malformed_ipv6_authority_is_refused(self) -> None:
+        message = rejects(ai_llm_base_url=f"https://user:{SECRET}@[::1/v1")
+
+        assert SECRET not in message
+
+    def test_diagnostics_return_none_rather_than_raising(self) -> None:
+        """A diagnostics helper that raises hides what it was called to show."""
+        assert sanitise_endpoint(f"https://user:{SECRET}@{self.NFKC_INVALID}/v1") is None
+        assert sanitise_endpoint("https://[::1/v1") is None
+
+    def test_a_bracketed_ipv6_endpoint_still_works(self) -> None:
+        # The guard must not reject legitimate IPv6 literals.
+        loaded = settings(ai_llm_base_url="http://[::1]:11434/v1")
+
+        assert loaded.ai_llm_is_configured is True
+        assert loaded.safe_summary()["ai_llm_endpoint"] == "http://::1:11434"
+
+
+class TestSettingsErrorsNeverEchoInput:
+    """The residual the adversarial review closed.
+
+    Pydantic appends a length-truncated copy of the rejected input to every
+    `ValidationError`. A credential inside a URL could therefore leave a
+    fragment in start-up output, and whether it did depended on how long the
+    URL happened to be - luck rather than a property. `hide_input_in_errors`
+    removes the echo entirely.
+    """
+
+    #: Short enough to survive truncation, long enough to be realistic. The
+    #: original leak showed only a tail fragment, so both ends are checked.
+    SHORT = "sk-abc123"
+    LONG = "sk-" + "z" * 200
+
+    @pytest.mark.parametrize("credential", [SHORT, LONG])
+    def test_no_credential_fragment_reaches_a_validation_error(self, credential: str) -> None:
+        message = rejects(ai_llm_base_url=f"https://user:{credential}@ex＃ample.com/v1")
+
+        assert credential not in message
+        assert credential[:8] not in message
+        assert credential[-8:] not in message
+
+    @pytest.mark.parametrize("credential", [SHORT, LONG])
+    def test_no_credential_fragment_survives_a_parseable_rejection(self, credential: str) -> None:
+        message = rejects(ai_llm_base_url=f"https://user:{credential}@{COMPANY_HOST}/v1")
+
+        assert credential not in message
+        assert credential[-8:] not in message
+
+    def test_the_error_still_says_which_field_and_why(self) -> None:
+        # Hiding the input must not hide the diagnosis.
+        message = rejects(ai_llm_base_url=f"https://{COMPANY_HOST}:not-a-port/v1")
+
+        assert "invalid port" in message
+
+    def test_a_database_url_is_still_masked_by_secret_str(self) -> None:
+        # The pre-existing protection for fields that are secrets by type.
+        assert "not-a-real-password" not in repr(settings())
+
+
+class TestErrorsNeverQuoteTheUrl:
+    """No part of the URL is ever interpolated into an error.
+
+    `hide_input_in_errors` stops pydantic echoing the input, and wrapping
+    `urlparse` stops the parser quoting the netloc - but this module was still
+    building its own messages out of the scheme and the host. A credential can
+    be pasted into any component, not only userinfo, and a validation error is
+    printed at start-up straight into a log.
+
+    Found by the adversarial Codex review after the first two leak paths were
+    already closed, and reproduced before fixing:
+    `sk-live-SENTINEL://gateway.example/v1` put the token in the message.
+    """
+
+    SENTINEL = "sk-live-SENTINEL-987"
+
+    def test_a_credential_in_the_scheme_is_not_echoed(self) -> None:
+        message = rejects(ai_llm_base_url=f"{self.SENTINEL}://gateway.example/v1")
+
+        assert self.SENTINEL.lower() not in message.lower()
+        assert "http or https" in message
+
+    def test_a_credential_in_the_host_is_not_echoed(self) -> None:
+        message = rejects(
+            deployment_profile="company",
+            ai_data_policy="company_internal_allowed",
+            ai_internal_host_allowlist="approved.example",
+            ai_llm_base_url=f"https://{self.SENTINEL}.example/v1",
+        )
+
+        assert self.SENTINEL.lower() not in message.lower()
+        assert "AI_INTERNAL_HOST_ALLOWLIST" in message
+
+    def test_a_credential_in_an_external_dev_host_is_not_echoed(self) -> None:
+        message = rejects(ai_llm_base_url=f"https://{self.SENTINEL}.example/v1")
+
+        assert self.SENTINEL.lower() not in message.lower()
+        assert "AI_ALLOW_EXTERNAL_DEV" in message
+
+    def test_a_credential_in_the_userinfo_is_not_echoed(self) -> None:
+        message = rejects(ai_llm_base_url=f"https://u:{self.SENTINEL}@approved.example/v1")
+
+        assert self.SENTINEL.lower() not in message.lower()
+
+    def test_a_credential_in_a_company_http_url_is_not_echoed(self) -> None:
+        message = rejects(
+            deployment_profile="company",
+            ai_data_policy="company_internal_allowed",
+            ai_internal_host_allowlist=f"{self.SENTINEL}.example",
+            ai_llm_base_url=f"http://{self.SENTINEL}.example/v1",
+        )
+
+        assert self.SENTINEL.lower() not in message.lower()
+        assert "https" in message
+
+    def test_a_credential_in_the_path_is_not_echoed(self) -> None:
+        message = rejects(ai_llm_base_url=f"https://external.example/v1/{self.SENTINEL}")
+
+        assert self.SENTINEL.lower() not in message.lower()
+
+    def test_the_messages_still_say_what_to_change(self) -> None:
+        """Constant does not mean useless.
+
+        Each message names the setting and the rule, which is what the
+        operator acts on - they already have the value in front of them.
+        """
+        assert "http or https" in rejects(ai_llm_base_url="ftp://h.example/v1")
+        assert "AI_ALLOW_EXTERNAL_DEV" in rejects(ai_llm_base_url="https://ext.example/v1")
+        assert "invalid port" in rejects(ai_llm_base_url="https://h.example:99999/v1")
+        assert "could not be parsed" in rejects(ai_llm_base_url="https://ex＃ample.com/v1")
+
+
+class TestAcceptedUrlsStayOutOfRepr:
+    """An accepted URL can still carry a credential.
+
+    The policy rejects `user:token@` because userinfo leaks into every log
+    line - but a gateway that puts its key in the path is a real deployment
+    shape, and that URL passes validation. `sanitise_endpoint()` already drops
+    the path for this reason; the raw field had to stop appearing in `repr`
+    for the same one. The fourth finding of the adversarial review.
+    """
+
+    SENTINEL = "sk-path-SENTINEL-555"
+
+    def accepted(self) -> Settings:
+        return settings(ai_llm_base_url=f"http://127.0.0.1:11434/v1/{self.SENTINEL}/chat")
+
+    def test_a_path_credential_is_absent_from_repr(self) -> None:
+        assert self.SENTINEL not in repr(self.accepted())
+
+    def test_a_path_credential_is_absent_from_str(self) -> None:
+        assert self.SENTINEL not in str(self.accepted())
+
+    def test_a_query_credential_is_absent_from_repr(self) -> None:
+        loaded = settings(ai_llm_base_url=f"http://127.0.0.1:11434/v1?key={self.SENTINEL}")
+
+        assert self.SENTINEL not in repr(loaded)
+
+    def test_sanitized_diagnostics_still_describe_the_endpoint(self) -> None:
+        # Hiding it from repr must not blind the diagnostics that exist to
+        # answer "which gateway is this pointed at".
+        summary = self.accepted().safe_summary()
+
+        assert summary["ai_llm_endpoint"] == "http://127.0.0.1:11434"
+        assert self.SENTINEL not in str(summary)
+
+    def test_the_url_is_still_readable_by_the_code_that_needs_it(self) -> None:
+        # `repr=False` hides it from rendering, not from the program.
+        assert self.accepted().ai_llm_base_url is not None
+
+
+class TestSerialisationIsNotADisclosurePathToday:
+    """The one route deliberately left open, pinned so it stays visible.
+
+    `model_dump()` still contains `ai_llm_base_url` verbatim. Every route that
+    can fire *by accident* is closed - a traceback printing the object, a
+    validation error, a parser error, `repr`, `str`, and the sanitized
+    summary. Serialisation is different: it needs somebody to write new code
+    that dumps `Settings`, and today nothing does.
+
+    The two obvious fixes each cost more than they buy. `exclude=True` makes a
+    legitimate future config snapshot silently lose the endpoint, which is a
+    quieter bug than the one it prevents. Modelling a URL as `SecretStr`
+    misrepresents what the field is and forces `.get_secret_value()` at every
+    use site.
+
+    So this is recorded rather than patched, and the guard below fails if a
+    caller ever appears - at which point the decision gets made with a real
+    use case in front of it instead of a hypothetical one.
+    """
+
+    def test_no_module_serialises_the_settings_object(self) -> None:
+        from pathlib import Path as _Path
+
+        from app.core.config import BACKEND_DIR
+
+        offenders = [
+            path.relative_to(BACKEND_DIR)
+            for path in _Path(BACKEND_DIR / "app").rglob("*.py")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if ("settings.model_dump" in line or "settings.model_dump_json" in line)
+        ]
+
+        assert offenders == [], (
+            "Settings is now being serialised. `ai_llm_base_url` is included "
+            "verbatim and its path can carry a deployment key - decide on "
+            "exclusion or redaction before this ships."
+        )
+
+    def test_the_sanctioned_diagnostics_path_stays_sanitized(self) -> None:
+        sentinel = "sk-dump-SENTINEL-321"
+        loaded = settings(ai_llm_base_url=f"http://127.0.0.1:11434/v1/{sentinel}")
+
+        assert sentinel not in str(loaded.safe_summary())
+        assert sentinel not in repr(loaded)
+        # And the documented gap, stated rather than implied.
+        assert sentinel in str(loaded.model_dump())

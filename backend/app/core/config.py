@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.ai_policy import (
@@ -50,6 +50,13 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # A rejected value is never echoed back. Pydantic otherwise appends a
+        # length-truncated copy of the input to every ValidationError, so
+        # whether a credential-bearing value leaked into start-up output
+        # depended on how long it happened to be - luck, not a property.
+        # `SecretStr` masks the fields that are secrets by definition; this
+        # covers the ones that are merely capable of carrying one.
+        hide_input_in_errors=True,
     )
 
     # --- Application -------------------------------------------------------
@@ -207,7 +214,13 @@ class Settings(BaseSettings):
     #: Where chat/classification requests go. Empty means no gateway is
     #: configured, which is the default and is not an error - CloudVision's
     #: deterministic ingestion and dashboards never need one.
-    ai_llm_base_url: str | None = None
+    #: `repr=False` because the path can carry a deployment key. That is not
+    #: hypothetical: `sanitise_endpoint()` drops the path for exactly this
+    #: reason, so leaving the raw value in `repr(Settings)` would have
+    #: undone that in any traceback or debugger that printed the object.
+    #: The field is not a `SecretStr` - it is a URL, and the policy rejects
+    #: userinfo outright - but it is capable of carrying one.
+    ai_llm_base_url: str | None = Field(default=None, repr=False)
     ai_llm_api_key: SecretStr | None = None
     #: Model aliases stay configuration. Business logic must never branch on
     #: a vendor or an alias; Phase 25 validates the real ones.
