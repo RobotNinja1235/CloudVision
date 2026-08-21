@@ -17,7 +17,7 @@ The authoritative project documents are:
 
 **Phases 01-08 are complete. The ServiceNow mirror is imported once, kept
 current on a 30-minute schedule, carries derived actual timing, and can be
-classified by a local model; WhatsApp exports are ingested without duplicate
+classified through the approved AI gateway; WhatsApp exports are ingested without duplicate
 messages. No correlation and no dashboards exist yet.**
 
 Implemented in Phase 08:
@@ -119,8 +119,8 @@ React + TypeScript (Vite)
 FastAPI  -->  PostgreSQL (pgvector-ready)
 ```
 
-Future source systems and local models connect to the backend only. The browser
-never receives credentials for ServiceNow, Grafana, PostgreSQL or a local model
+Source systems and AI gateways connect to the backend only. The browser never
+receives credentials for ServiceNow, Grafana, PostgreSQL or an AI gateway
 runtime.
 
 ---
@@ -702,9 +702,13 @@ Full operational detail lives in
 ### Local AI only
 
 ```dotenv
-LOCAL_AI_ENABLED=false
-LOCAL_AI_BASE_URL=http://localhost:11434
-LOCAL_AI_MODEL=qwen2.5:7b-instruct
+DEPLOYMENT_PROFILE=development
+AI_LLM_GATEWAY_TYPE=litellm
+AI_LLM_BASE_URL=
+AI_LLM_API_KEY=
+AI_CLASSIFIER_MODEL=
+AI_ALLOW_EXTERNAL_DEV=false
+AI_DATA_POLICY=synthetic_only
 CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
 ```
 

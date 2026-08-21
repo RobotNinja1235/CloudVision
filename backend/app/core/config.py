@@ -237,6 +237,10 @@ class Settings(BaseSettings):
     #: Comma separated. An entry is an exact host, or a suffix rule written
     #: with a leading dot so it can only match at a label boundary.
     ai_internal_host_allowlist: str = ""
+    #: How long one gateway call may take. Bounded so an unresponsive model
+    #: cannot stall a synchronisation page: classification is enrichment, and
+    #: a mirror that is correct and late beats one that is blocked.
+    ai_llm_timeout_seconds: float = 60.0
 
     #: Phase 10 owns the implementation. Only the contract exists here.
     embedding_backend: str = "disabled"
@@ -301,24 +305,10 @@ class Settings(BaseSettings):
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
 
-    # --- Local AI -----------------------------------------------------------
-    #: Off by default. CloudVision must be fully operable with no model at
-    #: all: classification is enrichment, never a prerequisite for the
-    #: ServiceNow mirror being correct and current.
-    local_ai_enabled: bool = False
-    #: Loopback, RFC1918 or an approved internal host. A public inference URL
-    #: is rejected when the client is built - change descriptions are customer
-    #: data and the target network has no internet access.
-    local_ai_base_url: str | None = None
-    local_ai_model: str | None = None
-    local_ai_timeout_seconds: float = 60.0
-    #: Extra internal hostnames the endpoint policy should accept, comma
-    #: separated. For a site whose internal domain is not *.internal/*.lan.
-    local_ai_allowed_hosts: str = ""
-
     #: Below this the model's answer is recorded but not accepted. A wrongly
     #: categorised change silently corrupts every dashboard that groups by
-    #: type; an uncategorised one is visibly absent.
+    #: type; an uncategorised one is visibly absent. Domain policy, not
+    #: transport - it survived the move to the shared gateway untouched.
     change_classification_min_confidence: Decimal = Decimal("0.70")
 
     local_llm_base_url: str | None = None
@@ -332,29 +322,12 @@ class Settings(BaseSettings):
             raise ValueError("must be between 0 and 1")
         return value
 
-    @field_validator("local_ai_timeout_seconds")
+    @field_validator("ai_llm_timeout_seconds")
     @classmethod
     def _timeout_must_be_positive(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("must be greater than zero")
         return value
-
-    @model_validator(mode="after")
-    def _local_ai_is_fully_configured(self) -> Settings:
-        """Enabling local AI without an endpoint is a silent no-op otherwise.
-
-        Failing at start-up is better than a deployment that believes
-        classification is running while nothing is ever classified.
-        """
-        if self.local_ai_enabled and not (self.local_ai_base_url and self.local_ai_model):
-            raise ValueError("LOCAL_AI_ENABLED requires both LOCAL_AI_BASE_URL and LOCAL_AI_MODEL")
-        return self
-
-    @property
-    def local_ai_allowed_host_list(self) -> tuple[str, ...]:
-        return tuple(
-            host.strip() for host in self.local_ai_allowed_hosts.split(",") if host.strip()
-        )
 
     @field_validator("app_log_level", mode="before")
     @classmethod

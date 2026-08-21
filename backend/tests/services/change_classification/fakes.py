@@ -17,8 +17,8 @@ import json
 from typing import Any
 
 from app.services.change_classification.exceptions import (
-    LocalModelTimeoutError,
-    LocalModelUnavailableError,
+    ClassificationModelTimeoutError,
+    ClassificationModelUnavailableError,
 )
 from app.services.change_classification.types import RawClassificationResponse
 
@@ -113,13 +113,13 @@ class InvalidConfidenceModel(FixedResponseModel):
 class UnavailableModel(CountingModel):
     def classify(self, prompt: str) -> RawClassificationResponse:
         self.prompts.append(prompt)
-        raise LocalModelUnavailableError("the local model could not be reached")
+        raise ClassificationModelUnavailableError("the local model could not be reached")
 
 
 class TimeoutModel(CountingModel):
     def classify(self, prompt: str) -> RawClassificationResponse:
         self.prompts.append(prompt)
-        raise LocalModelTimeoutError("the local model did not answer in time")
+        raise ClassificationModelTimeoutError("the local model did not answer in time")
 
 
 class FlakyModel(CountingModel):
@@ -134,7 +134,7 @@ class FlakyModel(CountingModel):
         self.prompts.append(prompt)
         if self._remaining_failures > 0:
             self._remaining_failures -= 1
-            raise LocalModelUnavailableError("temporarily unreachable")
+            raise ClassificationModelUnavailableError("temporarily unreachable")
         return RawClassificationResponse(content=self._body, model_id=self.model_id)
 
 

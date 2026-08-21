@@ -10,7 +10,7 @@ python -m app.jobs.classify_changes --confirm          # classify
 python -m app.jobs.classify_changes --confirm --force  # after swapping the model
 ```
 
-Off by default. With `LOCAL_AI_ENABLED=false` nothing is classified, no model
+Off by default. With no gateway configured nothing is classified, no model
 is contacted, and every other part of CloudVision behaves exactly as before.
 
 ---
@@ -306,41 +306,83 @@ The model id is deliberately outside the currentness key. Swapping the
 underlying model is an operator decision with a cost, so it needs
 `--force` rather than silently reclassifying the whole table on next start-up.
 
-## 11. Local AI configuration
+## 11. Gateway configuration
+
+The classifier has **no endpoint settings of its own**. It reaches a model
+through the shared AI gateway, and *which* endpoints are permitted is a
+deployment-profile question answered once at start-up by
+[`../architecture/AI_DEPLOYMENT_PROFILES.md`](../architecture/AI_DEPLOYMENT_PROFILES.md).
+
+```text
+ChangeClassificationService
+        |
+        v
+ClassificationModel                 <- domain boundary, faked in tests
+        |
+        v
+GatewayBackedClassificationModel    <- translates gateway failures
+        |
+        v
+LLMGateway  (LiteLLM-compatible)    <- shared with every LLM consumer
+        |
+        v
+configured classifier model alias
+```
+
+**Development** — the external test gateway, synthetic data only:
 
 ```dotenv
-LOCAL_AI_ENABLED=false
-LOCAL_AI_BASE_URL=http://localhost:11434
-LOCAL_AI_MODEL=qwen2.5:7b-instruct
-LOCAL_AI_TIMEOUT_SECONDS=60
-LOCAL_AI_ALLOWED_HOSTS=
+DEPLOYMENT_PROFILE=development
+AI_LLM_GATEWAY_TYPE=litellm
+AI_LLM_BASE_URL=<development gateway>
+AI_LLM_API_KEY=<secret>
+AI_CLASSIFIER_MODEL=<development model alias>
+AI_ALLOW_EXTERNAL_DEV=true
+AI_DATA_POLICY=synthetic_only
 CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
 ```
 
-The client speaks the OpenAI-compatible `/v1/chat/completions` shape, which
-Ollama, llama.cpp's server and vLLM all provide — so no vendor SDK is needed.
+**Company** — the approved internal gateway, real operational content:
 
-**No public inference service.** The endpoint is validated when the client is
-built, not when the first record is sent:
+```dotenv
+DEPLOYMENT_PROFILE=company
+AI_LLM_GATEWAY_TYPE=litellm
+AI_LLM_BASE_URL=<approved internal gateway>
+AI_LLM_API_KEY=<secret>
+AI_CLASSIFIER_MODEL=qwen3.6-27B-FP8
+AI_INTERNAL_HOST_ALLOWLIST=<approved host>
+AI_DATA_POLICY=company_internal_allowed
+CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
+```
 
-| Endpoint | Verdict |
-|---|---|
-| `http://localhost:11434` | allowed |
-| `http://192.168.x.x`, `10.x.x.x`, `172.16–31.x.x` | allowed |
-| `*.internal`, `*.local`, `*.lan`, `*.intranet` | allowed |
-| a hostname resolving only to private addresses | allowed |
-| a hostname listed in `LOCAL_AI_ALLOWED_HOSTS` | allowed |
-| anything resolving to a public address | **refused** |
-| a hostname that does not resolve | **refused** |
+The model alias is configuration. `qwen3.6-27B-FP8` is the *intended* company
+classifier and is validated against the real gateway in Phase 25; no business
+logic branches on it, and development uses whatever alias its gateway offers.
 
-An unresolvable host is refused rather than assumed private: it cannot be
-*shown* to be local, and "probably fine" is the wrong call for a rule about
-where customer data goes. `LOCAL_AI_ENABLED=true` without a URL and model is
-also refused at start-up — a deployment that believes classification is
-running while nothing happens is worse than one that fails to boot.
+With no gateway or no classifier alias configured, nothing is classified, no
+request is made, and every other part of CloudVision works normally.
+Classification is enrichment, never a prerequisite for the mirror being
+correct.
+
+### What this section used to say
+
+Phase 07 shipped its own endpoint policy: it resolved hostnames and accepted
+an endpoint because the answer happened to be an RFC1918 address, with a
+table of allowed forms and its own `LOCAL_AI_ALLOWED_HOSTS`.
+
+That is retired, for two reasons. DNS is not an authorisation mechanism — the
+answer can change between the check and the request, and it made trust depend
+on where the process was running rather than on what had been approved. And it
+was a *second* deployment policy competing with the one in
+`app.core.ai_policy`, which is exactly how two policies drift apart.
+
+Resolving a hostname while making a request is ordinary networking. Resolving
+one to decide whether the request is *allowed* is what was removed. Tests fail
+if `getaddrinfo`, a private-address check, or a host allowlist reappears
+anywhere in the classification package.
 
 No credential is ever logged. The model identifier is recorded as provenance;
-the URL is not.
+the gateway URL is not, because its path can carry a deployment key.
 
 ## 12. Backfill command
 
@@ -394,11 +436,23 @@ confirms the existing label is still a real classification.
 
 ## 13. Troubleshooting
 
-**Nothing is classified and no model is called.** `LOCAL_AI_ENABLED` is false —
-the default. Exit code 3 says so explicitly.
+**Nothing is classified and no model is called.** No gateway is configured —
+`AI_LLM_BASE_URL` is empty, or `AI_CLASSIFIER_MODEL` is. That is the default.
+Exit code 3 says so explicitly.
 
-**The command exits 1 with an endpoint message.** `LOCAL_AI_BASE_URL` is not
-local or private, or does not resolve. See §11.
+**The process refuses to start with an endpoint message.** The configured
+gateway is not permitted under this deployment profile — an external URL
+without the development opt-in, a company profile pointed outside the
+allowlist, plain http in company mode, or a malformed URL. It fails at
+start-up rather than at the first record, deliberately: discovering it later
+would mean discovering it after a change description had already been sent.
+See §11.
+
+**Every classification fails with a gateway error.** The endpoint is approved
+but not answering — wrong port, service down, or a rejected key (an HTTP 401
+surfaces as a gateway failure, without echoing the key). The ServiceNow mirror
+is unaffected: sync commits first, and classification failure never rolls it
+back.
 
 **`low_confidence` dominates.** The model is unsure, usually because the
 records carry little text. Check `empty_input` too; lowering the threshold

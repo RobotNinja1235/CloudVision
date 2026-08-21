@@ -1062,3 +1062,75 @@ class TestRawInstanceStateIsNotProtected:
             "state contains the gateway URL and every SecretStr value in "
             "cleartext - use safe_summary() instead."
         )
+
+
+class TestARejectedUrlIsNotRenderedAnywhere:
+    """The failure path, which is the easy one to forget.
+
+    A gateway URL is refused precisely when something is wrong with it - and
+    that is the moment a start-up log, a traceback or a crash report gets
+    written. Every rendering of the resulting `ValidationError` has to be as
+    clean as the success path.
+    """
+
+    SENTINEL = "sk-path-SENTINEL-77"
+
+    REJECTIONS = {
+        "external without opt-in": {"ai_llm_base_url": f"https://ext.example/v1/{SENTINEL}"},
+        "company outside allowlist": {
+            "deployment_profile": "company",
+            "ai_data_policy": "company_internal_allowed",
+            "ai_internal_host_allowlist": "ok.example",
+            "ai_llm_base_url": f"https://bad.example/v1/{SENTINEL}",
+        },
+        "malformed port": {"ai_llm_base_url": f"https://h.example:not-a-port/v1/{SENTINEL}"},
+        "credential in userinfo": {"ai_llm_base_url": f"https://u:{SENTINEL}@ok.example/v1"},
+    }
+
+    @pytest.mark.parametrize("case", sorted(REJECTIONS))
+    def test_no_rendering_of_the_error_contains_the_path_credential(self, case: str) -> None:
+        import traceback
+
+        with pytest.raises(ValidationError) as caught:
+            settings(**self.REJECTIONS[case])
+
+        error = caught.value
+        rendered = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+
+        assert self.SENTINEL not in str(error)
+        assert self.SENTINEL not in repr(error)
+        assert self.SENTINEL not in rendered
+
+    def test_the_programmatic_errors_api_still_carries_the_input(self) -> None:
+        """Stated rather than implied, and guarded below.
+
+        `hide_input_in_errors` governs how pydantic *renders* an error. It does
+        not change what `ValidationError.errors()` returns, because that is a
+        structured API whose whole purpose is to hand back what was rejected.
+        Nothing in CloudVision calls it - the guard below is what keeps that
+        true - and `errors(include_input=False)` is the safe form if anything
+        ever needs to.
+        """
+        with pytest.raises(ValidationError) as caught:
+            settings(**self.REJECTIONS["malformed port"])
+
+        assert self.SENTINEL in repr(caught.value.errors())
+        assert self.SENTINEL not in repr(caught.value.errors(include_input=False))
+
+    def test_no_module_serialises_validation_errors(self) -> None:
+        from pathlib import Path as _Path
+
+        from app.core.config import BACKEND_DIR
+
+        offenders = [
+            f"{path.relative_to(BACKEND_DIR)}:{number}"
+            for path in _Path(BACKEND_DIR / "app").rglob("*.py")
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if ".errors()" in line
+        ]
+
+        assert offenders == [], (
+            "ValidationError.errors() is being serialised. It carries the "
+            "rejected input verbatim, including a gateway URL and any path "
+            "credential in it - pass include_input=False."
+        )

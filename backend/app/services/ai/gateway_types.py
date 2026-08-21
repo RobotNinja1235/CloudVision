@@ -1,23 +1,20 @@
 """The LLM gateway contract.
 
-Declared here so later phases share one boundary instead of each growing
-their own model client. Phase 07's amendment adapts the classifier onto it;
-Phase 11 uses it for the Hebrew assistant.
-
-**Nothing here performs inference.** There is no HTTP client, no request, no
-retry and no model listing - only the shape of the call and the configuration
-that describes where it would go. A protocol with no implementation is the
-point: it lets configuration and policy be finished, tested and reviewed
-before a single change description is sent anywhere.
+One boundary shared by every phase that talks to a model, so each does not
+grow its own client. Phase 07's amendment classifies through it; Phase 11 will
+generate assistant answers through it.
 
 The transport is LiteLLM-compatible, meaning an OpenAI-shaped
-``/chat/completions``. That is a wire format, not a vendor commitment: no
-business logic may branch on a provider, a model alias, or a URL.
+``/chat/completions``. That is a **wire format, not a vendor commitment**: no
+business logic may branch on a provider, a model alias, or a URL. A caller
+sends text and receives text, and everything about *where* that happened was
+settled by configuration and the deployment policy before the gateway was
+constructed.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 
@@ -32,25 +29,57 @@ class LLMGatewayConfig:
     """
 
     gateway_type: str
-    base_url: str
+    #: `repr=False` for the same reason `Settings` hides it: the path can
+    #: carry a deployment key. A dataclass renders every field by default, so
+    #: copying the URL in here would have undone the protection one layer up
+    #: the moment anything logged or raised with this object in it.
+    base_url: str = field(repr=False)
     #: Role-specific aliases. Optional until their owning phase needs them,
     #: and validated against the real gateway only in Phase 25.
     classifier_model: str | None = None
     assistant_model: str | None = None
     timeout_seconds: float = 60.0
 
+    def sanitised_endpoint(self) -> str:
+        """Scheme and host only - the supported way to show where this points."""
+        from app.core.ai_policy import sanitise_endpoint
+
+        return sanitise_endpoint(self.base_url) or ""
+
+
+@dataclass(frozen=True)
+class GatewayCompletion:
+    """One answer, plus the provenance worth recording about it."""
+
+    #: The model's raw text. Untrusted: validating it is the caller's job.
+    content: str
+    #: What actually answered. The provider's reported model when it gives
+    #: one - an alias can resolve to several concrete builds, and provenance
+    #: should record which - and the configured alias otherwise. Never a
+    #: credential.
+    model_id: str
+    latency_ms: float
+
 
 @runtime_checkable
 class LLMGateway(Protocol):
-    """What every later phase may assume a gateway can do.
-
-    Deliberately minimal, and deliberately uninvoked in this amendment.
-    """
+    """What every phase may assume a gateway can do."""
 
     @property
     def model_id(self) -> str:
         """Identifier recorded as provenance. Never a credential."""
         ...
 
+    def complete(self, prompt: str) -> GatewayCompletion:
+        """Send one prompt, return one answer.
 
-__all__ = ["LLMGateway", "LLMGatewayConfig"]
+        Raises :class:`~app.services.ai.exceptions.LLMGatewayTimeoutError` or
+        :class:`~app.services.ai.exceptions.LLMGatewayUnavailableError` for
+        transport failures. It must **not** raise for a merely unusable
+        answer - that is the caller's parser's decision, and conflating the
+        two hides a broken endpoint behind a "bad response" count.
+        """
+        ...
+
+
+__all__ = ["GatewayCompletion", "LLMGateway", "LLMGatewayConfig"]

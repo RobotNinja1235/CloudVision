@@ -1,60 +1,95 @@
 """Building the classification service from configuration.
 
-One place decides whether local AI is active, so the sync process, the
+One place decides whether classification is active, so the sync process, the
 scheduler and the backfill command cannot disagree about it. Returning
-``None`` when it is disabled is deliberate: the callers then have nothing to
-call, rather than a service that quietly fails on every record.
+``None`` when it is not is deliberate: the callers then have nothing to call,
+rather than a service that quietly fails on every record.
+
+Nothing here decides whether the endpoint is *permitted*. That was settled
+during settings validation by :mod:`app.core.ai_policy`, against the
+deployment profile and the internal allowlist. If a `Settings` exists and
+names a gateway with a classifier model, the classifier may use it.
 """
 
 from __future__ import annotations
 
+import httpx
+
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.services.change_classification.exceptions import LocalModelPolicyError
-from app.services.change_classification.model import HttpLocalModel
+from app.services.ai.factory import build_classifier_gateway
+from app.services.change_classification.model import (
+    ClassificationModel,
+    GatewayBackedClassificationModel,
+)
 from app.services.change_classification.service import ChangeClassificationService
 from app.services.change_classification.taxonomy import verify_taxonomy_matches_lookup
 
 logger = get_logger(__name__)
 
 
-def build_local_model(settings: Settings) -> HttpLocalModel | None:
-    """Construct the configured local model client, or None if disabled.
+def build_classification_model(
+    settings: Settings, *, transport: httpx.BaseTransport | None = None
+) -> ClassificationModel | None:
+    """The configured classifier model, or None when none is available.
 
-    The endpoint policy is checked here, at construction, so an accidentally
-    public URL fails before a single change description is sent anywhere.
+    ``None`` covers both "no gateway configured" and "no classifier alias
+    configured". Neither is a failure: CloudVision must be fully operable with
+    no model at all, because classification is enrichment and never a
+    prerequisite for the ServiceNow mirror being correct and current.
     """
-    if not settings.local_ai_enabled:
+    gateway = build_classifier_gateway(settings, transport=transport)
+    if gateway is None:
         return None
-    if not settings.local_ai_base_url or not settings.local_ai_model:
-        # Unreachable through Settings validation; kept so a directly
-        # constructed Settings cannot produce a half-configured client.
-        return None
-
-    return HttpLocalModel(
-        settings.local_ai_base_url,
-        settings.local_ai_model,
-        timeout_seconds=settings.local_ai_timeout_seconds,
-        allowed_hosts=settings.local_ai_allowed_host_list,
-    )
+    return GatewayBackedClassificationModel(gateway)
 
 
 def build_classification_service(
     settings: Settings,
+    *,
+    synthetic_data_only: bool = False,
+    transport: httpx.BaseTransport | None = None,
 ) -> ChangeClassificationService | None:
-    """The classification service, or None when local AI is switched off.
+    """The classification service, or None when it may not run.
 
-    A policy violation is not swallowed: an endpoint pointing at a public
-    inference service is a configuration error worth stopping for, not a
-    reason to silently carry on unclassified.
+    ``synthetic_data_only`` is the caller's statement about what it will send.
+    It defaults to ``False``, meaning *real operational content*, because that
+    is what the synchronisation path and the backfill both handle - and a
+    default that assumes the safe case would be the wrong way round.
+
+    A caller that will only ever send invented records - a smoke test against
+    a development gateway - passes ``True`` and skips the permission check.
+    Nothing in the runtime does; it exists so a deliberate test does not need
+    to weaken configuration to run.
     """
     verify_taxonomy_matches_lookup()
 
-    model = build_local_model(settings)
+    model = build_classification_model(settings, transport=transport)
     if model is None:
         logger.info(
             "change_classification_disabled",
-            extra={"component": "change_classification", "reason": "local_ai_disabled"},
+            extra={
+                "component": "change_classification",
+                "reason": "no_classifier_gateway_configured",
+            },
+        )
+        return None
+
+    if not synthetic_data_only and not settings.ai_may_send_company_data:
+        # An approved endpoint is not the same as permission to send this
+        # content to it. A development gateway declared `synthetic_only` is
+        # correctly configured *and* must never receive a real change
+        # description. Refusing here rather than at the request keeps the two
+        # questions - where may we send, and what may we send - separate, and
+        # answered by the one place that owns each.
+        logger.warning(
+            "change_classification_disabled",
+            extra={
+                "component": "change_classification",
+                "reason": "data_policy_forbids_operational_content",
+                "deployment_profile": settings.deployment_profile.value,
+                "ai_data_policy": settings.ai_data_policy.value,
+            },
         )
         return None
 
@@ -62,9 +97,11 @@ def build_classification_service(
         "change_classification_enabled",
         extra={
             "component": "change_classification",
-            # The model identifier is provenance. The URL is not logged: a
-            # future internal endpoint may carry a token in it.
+            # The model alias is provenance. The URL is not logged: a gateway
+            # URL can carry a deployment key in its path.
             "model_id": model.model_id,
+            "gateway_type": settings.ai_llm_gateway_type,
+            "deployment_profile": settings.deployment_profile.value,
             "min_confidence": str(settings.change_classification_min_confidence),
         },
     )
@@ -74,7 +111,6 @@ def build_classification_service(
 
 
 __all__ = [
-    "LocalModelPolicyError",
+    "build_classification_model",
     "build_classification_service",
-    "build_local_model",
 ]

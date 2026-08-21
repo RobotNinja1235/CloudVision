@@ -29,11 +29,11 @@ from sqlalchemy.orm import Session
 from app.core.logging import get_logger
 from app.services.change_classification import repository
 from app.services.change_classification.exceptions import (
+    ClassificationModelError,
+    ClassificationModelTimeoutError,
     ClassificationResponseError,
-    LocalModelError,
-    LocalModelTimeoutError,
 )
-from app.services.change_classification.model import LocalClassificationModel
+from app.services.change_classification.model import ClassificationModel
 from app.services.change_classification.normalization import normalize_input
 from app.services.change_classification.parser import parse_classification
 from app.services.change_classification.prompt import (
@@ -73,7 +73,7 @@ class ChangeClassificationService:
 
     def __init__(
         self,
-        model: LocalClassificationModel,
+        model: ClassificationModel,
         *,
         min_confidence: Decimal = DEFAULT_MIN_CONFIDENCE,
         max_transport_retries: int = MAX_TRANSPORT_RETRIES,
@@ -113,12 +113,12 @@ class ChangeClassificationService:
         for remaining in range(attempts - 1, -1, -1):
             try:
                 raw = self._model.classify(prompt)
-            except LocalModelTimeoutError:
+            except ClassificationModelTimeoutError:
                 if remaining:
                     self._sleep(0)
                     continue
                 return self._attempt(normalized, STATUS_TIMEOUT, failure_reason=STATUS_TIMEOUT)
-            except LocalModelError:
+            except ClassificationModelError:
                 if remaining:
                     self._sleep(0)
                     continue

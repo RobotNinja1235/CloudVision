@@ -37,7 +37,6 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
 from app.services.change_classification import repository
-from app.services.change_classification.exceptions import LocalModelPolicyError
 from app.services.change_classification.factory import build_classification_service
 from app.services.change_classification.service import ChangeClassificationService
 from app.services.change_classification.types import ClassificationOutcome
@@ -196,12 +195,10 @@ def main(argv: list[str] | None = None) -> int:
         print("--batch-size must be at least 1", file=sys.stderr)
         return EXIT_FAILED
 
-    try:
-        service = build_classification_service(settings)
-    except LocalModelPolicyError as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_FAILED
-
+    # No try/except here any more: the endpoint policy that used to raise
+    # lives in settings validation now, so a gateway this profile does not
+    # allow stops the process at start-up rather than at the first record.
+    service = build_classification_service(settings)
     if service is None:
         print(NOT_CONFIGURED_MESSAGE, file=sys.stderr)
         return EXIT_NOT_CONFIGURED

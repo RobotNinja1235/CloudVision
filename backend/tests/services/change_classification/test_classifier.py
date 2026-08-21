@@ -12,11 +12,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.change_classification.exceptions import (
-    ClassificationResponseError,
-    LocalModelPolicyError,
-)
-from app.services.change_classification.model import validate_endpoint_policy
+from app.services.change_classification.exceptions import ClassificationResponseError
 from app.services.change_classification.normalization import (
     FIELD_ORDER,
     MAX_INPUT_CHARS,
@@ -465,65 +461,74 @@ class TestProvenance:
         assert model.prompts[0] == model.prompts[1]
 
 
-class TestNoPublicInference:
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "http://localhost:11434",
-            "http://127.0.0.1:8000",
-            "http://192.168.10.5:11434",
-            "http://10.1.2.3/v1",
-            "http://172.16.0.9:8080",
-            "http://ollama.internal:11434",
-            "http://models.lan",
-        ],
-    )
-    def test_a_local_or_private_endpoint_is_allowed(self, url: str) -> None:
-        validate_endpoint_policy(url)
+class TestTheClassifierOwnsNoEndpointPolicy:
+    """The policy this package used to carry, proved absent.
 
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "https://api.openai.com/v1",
-            "https://api.anthropic.com",
-            "https://generativelanguage.googleapis.com",
-            "https://example.com/v1",
-        ],
-    )
-    def test_a_public_endpoint_is_refused(self, url: str) -> None:
-        # Change descriptions are customer data, and the target network has no
-        # internet access at all.
-        with pytest.raises(LocalModelPolicyError):
-            validate_endpoint_policy(url)
+    Phase 07 shipped `validate_endpoint_policy()`: it resolved hostnames and
+    accepted an endpoint because the answer happened to be an RFC1918
+    address. Two things were wrong with that. DNS is not an authorisation
+    mechanism - the answer can change between the check and the request, and
+    it makes trust depend on where the process runs rather than on what was
+    approved. And it was a *second* deployment policy, competing with the one
+    in `app.core.ai_policy`.
 
-    def test_an_unresolvable_host_is_refused_rather_than_assumed_private(self) -> None:
-        with pytest.raises(LocalModelPolicyError, match="could not be resolved"):
-            validate_endpoint_policy("http://not-a-real-host-cloudvision.invalid:9000")
+    Both are now gone. These tests fail if either comes back.
+    """
 
-    def test_an_approved_internal_host_can_be_allow_listed(self) -> None:
-        validate_endpoint_policy("http://ai-gateway:8080", allowed_hosts=("ai-gateway",))
+    def test_the_retired_policy_function_no_longer_exists(self) -> None:
+        import app.services.change_classification as package
+        from app.services.change_classification import model
 
-    @pytest.mark.parametrize("url", ["ftp://localhost", "localhost:11434", ""])
-    def test_a_non_http_endpoint_is_refused(self, url: str) -> None:
-        with pytest.raises(LocalModelPolicyError):
-            validate_endpoint_policy(url)
+        for name in ("validate_endpoint_policy", "HttpLocalModel", "LOOPBACK_HOSTS"):
+            assert not hasattr(model, name), f"{name} came back"
+            assert not hasattr(package, name), f"{name} re-exported"
 
-    def test_no_public_provider_appears_in_the_package(self) -> None:
-        """No code path can default to a hosted inference service."""
+    def test_no_module_in_the_package_resolves_a_hostname(self) -> None:
+        """DNS during a request is networking. DNS as authorisation is not."""
         import pkgutil
-        from pathlib import Path
+        from pathlib import Path as _Path
 
         import app.services.change_classification as package
 
-        banned = ("openai.com", "anthropic.com", "googleapis.com", "azure.com", "cohere.ai")
-        root = Path(package.__file__).parent
-        for module in pkgutil.iter_modules([str(root)]):
-            source = (root / f"{module.name}.py").read_text(encoding="utf-8").lower()
-            for host in banned:
-                assert host not in source, f"{module.name} mentions {host}"
+        root = _Path(package.__file__).parent
+        offenders = [
+            module.name
+            for module in pkgutil.iter_modules([str(root)])
+            for text in [(root / f"{module.name}.py").read_text(encoding="utf-8")]
+            if "getaddrinfo" in text or "gethostbyname" in text or "ip_address" in text
+        ]
+
+        assert offenders == [], f"DNS-as-trust reintroduced in {offenders}"
+
+    def test_the_package_keeps_no_host_allowlist_of_its_own(self) -> None:
+        import pkgutil
+        from pathlib import Path as _Path
+
+        import app.services.change_classification as package
+
+        root = _Path(package.__file__).parent
+        offenders = [
+            module.name
+            for module in pkgutil.iter_modules([str(root)])
+            for text in [(root / f"{module.name}.py").read_text(encoding="utf-8")]
+            if "allowed_hosts" in text or "INTERNAL_SUFFIXES" in text
+        ]
+
+        assert offenders == [], f"a second allowlist appeared in {offenders}"
+
+    def test_no_second_configuration_namespace_exists(self) -> None:
+        """One AI namespace. Not CLASSIFIER_*, not LOCAL_AI_*."""
+        from app.core.config import Settings
+
+        fields = set(Settings.model_fields)
+        assert not [f for f in fields if f.startswith("local_ai")]
+        assert not [f for f in fields if f.startswith("classifier_")]
+        # And the shared ones the classifier actually consumes:
+        for expected in ("ai_llm_base_url", "ai_classifier_model", "ai_llm_api_key"):
+            assert expected in fields
 
 
-class TestNoNetworkInTests:
+class TestNoNetwork:
     def test_the_fakes_never_open_a_connection(self, monkeypatch: object) -> None:
         """The whole suite must run with no model and no socket."""
         import socket

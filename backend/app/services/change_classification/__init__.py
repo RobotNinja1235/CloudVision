@@ -1,14 +1,15 @@
-"""Local AI classification of change activities into the seven project types.
+"""AI classification of change activities into the seven project types.
 
 ``change_request.change_type_db`` is CloudVision's own conclusion about what a
 change is *about*. ServiceNow's own ``type`` column is untouched and remains a
 source fact.
 
-Everything runs against a local or private model. No public inference service
-is reachable from this package: :func:`~.model.validate_endpoint_policy`
-refuses anything that is not loopback, private or an approved internal host,
-and it runs when the client is built rather than when the first record is
-sent.
+Where the model runs is not this package's decision. The deployment profile,
+the HTTPS requirement and the internal allowlist are validated once at
+start-up by :mod:`app.core.ai_policy`, and the classifier reaches whatever was
+approved through the shared LLM gateway. This package used to carry an
+endpoint policy of its own that resolved hostnames and trusted private
+answers; one policy, checked before any record exists to send, replaced it.
 
 Layered so the parts that need no model can be tested without one:
 
@@ -29,16 +30,14 @@ Layered so the parts that need no model can be tested without one:
 
 from app.services.change_classification.exceptions import (
     ChangeClassificationError,
+    ClassificationModelError,
+    ClassificationModelTimeoutError,
+    ClassificationModelUnavailableError,
     ClassificationResponseError,
-    LocalModelError,
-    LocalModelPolicyError,
-    LocalModelTimeoutError,
-    LocalModelUnavailableError,
 )
 from app.services.change_classification.model import (
-    HttpLocalModel,
-    LocalClassificationModel,
-    validate_endpoint_policy,
+    ClassificationModel,
+    GatewayBackedClassificationModel,
 )
 from app.services.change_classification.service import (
     DEFAULT_MIN_CONFIDENCE,
@@ -58,13 +57,11 @@ __all__ = [
     "ChangeType",
     "ClassificationAttempt",
     "ClassificationInput",
+    "ClassificationModel",
+    "ClassificationModelError",
+    "ClassificationModelTimeoutError",
+    "ClassificationModelUnavailableError",
     "ClassificationOutcome",
     "ClassificationResponseError",
-    "HttpLocalModel",
-    "LocalClassificationModel",
-    "LocalModelError",
-    "LocalModelPolicyError",
-    "LocalModelTimeoutError",
-    "LocalModelUnavailableError",
-    "validate_endpoint_policy",
+    "GatewayBackedClassificationModel",
 ]

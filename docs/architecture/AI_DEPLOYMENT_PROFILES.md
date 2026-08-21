@@ -160,11 +160,11 @@ on where the process happens to be running rather than on what was approved.
 Approval is configured identity. Network routing and firewalling are a
 separate layer, enforced in Phase 23 and Phase 25.
 
-> **Known gap.** The Phase 07 classifier's own
-> `validate_endpoint_policy()` still resolves hostnames and trusts a private
-> answer. It predates this rule, and it is left untouched here so Phase 01–09
-> behaviour is unchanged. The Phase 07 LiteLLM amendment migrates the
-> classifier onto this policy and retires it.
+> **Closed.** The Phase 07 classifier used to carry
+> `validate_endpoint_policy()`, which resolved hostnames and trusted a private
+> answer. The Phase 07 LiteLLM amendment removed it; the classifier consumes
+> this policy's result instead. Tests fail if `getaddrinfo`, a private-address
+> check, or a second host allowlist reappears in that package.
 
 ### It does not match substrings
 
@@ -263,13 +263,13 @@ ServiceNow nothing.
 | `EMBEDDING_MODEL` | *(empty)* | company target `Multilingual-e5-Large-Instruct` |
 | `EMBEDDING_BASE_URL` | *(empty)* | transport decided in Phase 10 |
 
-### Superseded naming
+### Retired naming
 
-The Phase 07 classifier still uses `LOCAL_AI_ENABLED`, `LOCAL_AI_BASE_URL`,
-`LOCAL_AI_MODEL`, `LOCAL_AI_TIMEOUT_SECONDS` and `LOCAL_AI_ALLOWED_HOSTS`.
-They are kept working so Phase 01–09 behaviour is unchanged. The **Phase 07
-LiteLLM amendment** completes the migration onto `AI_LLM_*` and removes them;
-they are not a permanent compatibility layer.
+`LOCAL_AI_ENABLED`, `LOCAL_AI_BASE_URL`, `LOCAL_AI_MODEL`,
+`LOCAL_AI_TIMEOUT_SECONDS` and `LOCAL_AI_ALLOWED_HOSTS` are **gone**. The
+Phase 07 LiteLLM amendment completed the migration: the classifier now reaches
+its model through the shared `AI_LLM_*` gateway, and there is one AI
+configuration namespace rather than two.
 
 ---
 
@@ -277,7 +277,7 @@ they are not a permanent compatibility layer.
 
 | Phase | Adds |
 |---|---|
-| **07 amendment** | classifier moves onto the gateway; retires `LOCAL_AI_*` and the DNS-trust policy |
+| **07 amendment** | *done* - classifier moved onto the gateway; `LOCAL_AI_*` and the DNS-trust policy retired |
 | **10** | embedding calls, vector dimension, pgvector storage and indexes, embedding provenance, rebuild path |
 | **11** | Hebrew assistant generation through the gateway |
 | **23** | closed-network hardening: enforce `company`, hostname allowlist, DNS/proxy, TLS/CA trust, credential rotation, readiness checks |
