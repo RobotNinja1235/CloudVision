@@ -19,6 +19,7 @@ from app.core.ai_policy import (
     AIPolicyError,
     DeploymentProfile,
     sanitise_endpoint,
+    validate_embedding_endpoint,
     validate_llm_endpoint,
 )
 
@@ -242,10 +243,18 @@ class Settings(BaseSettings):
     #: a mirror that is correct and late beats one that is blocked.
     ai_llm_timeout_seconds: float = 60.0
 
-    #: Phase 10 owns the implementation. Only the contract exists here.
+    #: Which embedding implementation to build, or "disabled" - the default,
+    #: and never an error. Ingestion, synchronisation and the dashboards do
+    #: not need vectors.
     embedding_backend: str = "disabled"
     embedding_model: str | None = None
-    embedding_base_url: str | None = None
+    #: Excluded from repr and dumps for the same reason the gateway URL is: a
+    #: base URL can carry a deployment key in its path.
+    embedding_base_url: str | None = Field(default=None, repr=False, exclude=True)
+    #: The vector width, when a deployment already knows it. Never a guess and
+    #: never a default: the company model's width is settled in Phase 25, and
+    #: a wrong constant here would silently define an incomparable space.
+    embedding_dimension: int | None = None
 
     @property
     def ai_internal_host_list(self) -> tuple[str, ...]:
@@ -276,6 +285,38 @@ class Settings(BaseSettings):
             and self.deployment_profile is DeploymentProfile.COMPANY
             and self.ai_llm_is_configured
         )
+
+    @field_validator("embedding_dimension")
+    @classmethod
+    def _dimension_must_be_positive(cls, value: int | None) -> int | None:
+        if value is not None and value <= 0:
+            raise ValueError("must be greater than zero")
+        return value
+
+    @model_validator(mode="after")
+    def _embedding_endpoint_is_permitted(self) -> Settings:
+        """Hold the embedding backend to the same host policy as the gateway.
+
+        Separate capability, separate transport, same question: embedding
+        inputs are the searchable text of real changes and conversations, so
+        an endpoint that may not receive a classification prompt may not
+        receive them either. Checked at start-up, because discovering it on
+        the first indexing pass would mean discovering it after the first
+        batch had already been sent.
+        """
+        if not self.embedding_base_url:
+            return self
+        try:
+            validate_embedding_endpoint(
+                self.embedding_base_url,
+                profile=self.deployment_profile,
+                allow_external_dev=self.ai_allow_external_dev,
+                data_policy=self.ai_data_policy,
+                internal_allowlist=self.ai_internal_host_list,
+            )
+        except AIPolicyError as exc:
+            raise ValueError(str(exc)) from None
+        return self
 
     @model_validator(mode="after")
     def _ai_endpoint_is_permitted(self) -> Settings:

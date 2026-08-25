@@ -186,6 +186,9 @@ erDiagram
     people ||--o{ org_relationships : "manages / owns"
     org_units ||--o{ org_relationships : "managed by"
 
+    search_index_generations ||--o{ search_documents : "one vector space"
+    search_documents ||--o{ search_chunks : "retrievable units"
+
     dci_sites ||--o{ dci_links : "site A"
     dci_sites ||--o{ dci_links : "site B"
     dci_links ||--o{ dci_observations : "status over time"
@@ -484,6 +487,7 @@ gives and defers the history decision.
 | `0008_classification_provenance` | `change_classifications` gains `input_fingerprint`, `prompt_version`, `status`, `failure_reason` |
 | `0009_whatsapp_message_kind` | `whatsapp_messages` gains `kind` (authored/system) and `fingerprint_version` |
 | `0010_conversation_occurrences` | conversation membership becomes occurrence-based; groups gain their import, gap and index span |
+| `0011_search_index` | `search_index_generations`, `search_documents`, `search_chunks` - the incremental search index (Phase 10) |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.
@@ -516,40 +520,96 @@ version. Those schema changes belong to Phase 10, not this amendment.
 architecture/configuration amendment changes no models, the generated data
 dictionary should remain unchanged.
 
-### 4.2 Phase 10 owns the search/index persistence
+### 4.2 Phase 10 search/index persistence, as implemented
 
-The incremental-RAG amendment adds **no migration either**. It settles what the
-index must be able to answer; the tables that answer it are Phase 10's to
-design, against a real embedding backend.
-
-What that schema will have to record, per indexed representation:
+`0011_search_index` adds three tables. The split between them is the design.
 
 ```text
-source table                    embedding model identifier
-source record identity          embedding model/service version
-source sys_updated_on           embedding dimension
-document/input hash             index/document semantic version
-indexed_at                      index status / failure state
+search_index_generations   one compatible vector space, with a lifecycle
+search_documents           one source record's searchable form, in one generation
+search_chunks              one retrievable unit, with its vector
 ```
 
-Two constraints on that design are already fixed, because both follow from the
-database being continuously mutable rather than from anything Phase 10 will
-discover:
+`source_boundary` holds two different kinds of fact and the distinction is
+load-bearing. The WhatsApp half - the selected import id - is a genuine frozen
+boundary, because an import id is immutable. The ServiceNow half is
+**provenance only**: the highest `sys_updated_on` each mirror held when the
+build began, recorded so an operator can see what the generation reflects.
 
-- **Freshness is per record.** "Indexed" means a compatible index
-  representation exists for this record's current searchable document - not
-  that a global watermark has passed. A single `last_indexed_at` catches new
-  records and silently loses the ones a failed run missed, the ones imported
-  late, and the ones needing rebuild after an embedding-version change.
-- **Retrieval reads one embedding space.** Model, version and dimension are
-  part of an index representation's identity, and vectors from two spaces are
-  never compared - a similarity score across them is a number with no meaning.
+It is deliberately not an eligibility filter. Filtering by `sys_updated_on`
+looks like freezing a slice and is not - the sync moves that column - so a
+record updated during a build fell out of the enumeration and out of the
+completeness proof at the same time, and the generation activated holding
+nothing for it. ServiceNow coverage is proven over *identities*, which an
+update cannot change.
 
-The existing `*_db` columns, `change_classifications` and the WhatsApp tables
-are unaffected. Phase 07 classification provenance stays separate from index
-provenance: they answer different questions, rerun on different triggers, and
-merging them would tie a classifier decision to an embedding version it has
-nothing to do with. See `PROJECT_SPEC.md` §7.4.
+**A generation is one compatible vector space.** Embedding backend, model,
+model version, vector dimension and document framework version together decide
+whether two vectors mean anything when compared, so they are folded into a
+`compatibility_key` and recorded on the row. Retrieval binds to exactly one
+`active` generation. That is what makes a rebuild safe: the new space fills up
+as `building` while the old one keeps answering, and activation is a single row
+update rather than a migration.
+
+Lifecycle: `building` → `complete` → `active` → `superseded`, or `failed`.
+
+**A document is one source record's current searchable form inside one
+generation.** It records where it came from, which version of the source it
+reflects, and the SHA-256 hash of the text that was embedded. Freshness is a
+fact about this row - never a global watermark.
+
+**A chunk is a retrievable unit.** One document may produce several, and its
+replacement is all-or-nothing, so chunks carry a deterministic index within
+their document and are replaced inside one transaction.
+
+#### Constraints that carry the invariants
+
+| Constraint | What it prevents |
+|---|---|
+| `uq_search_index_generations_active` — partial unique index on the constant `(1)` `WHERE status = 'active'` | Two active generations. A concurrent double activation becomes an integrity error rather than a race nobody notices. |
+| `uq_search_documents_source` on `(generation_id, source_kind, source_table, source_identity)` | Two representations of one record in one generation. It is also what makes a retried refresh converge instead of accumulating duplicates. |
+| `uq_search_chunks_position` on `(document_id, chunk_index)` | A retried publication appending a second copy of a chunk instead of overwriting it. |
+| `dimension_positive`, `status_allowed`, `source_kind_allowed` | Nonsense rows reaching a query. |
+
+Source identity stays **table-scoped**, exactly as in `source_records`: a
+`sys_id` is unique within a ServiceNow table, not across the platform, and a
+`number` is not globally unique either. WhatsApp identity is the Phase 09
+deterministic `conversation_key`, not the conversation group row id - group ids
+change on every correlation rerun, and using them would re-embed the whole
+projection each time.
+
+#### The vector column has no declared dimension
+
+`search_chunks.embedding` is `vector` without a typmod. The company embedding
+model is `Multilingual-e5-Large-Instruct` and its width is settled in Phase 25;
+guessing it here would bake a wrong number into a migration.
+
+That choice moves the burden into the application, so validation is not
+optional. Before any vector is persisted, the response is checked for: a
+positive dimension, one width across the whole batch, a width matching the
+generation's, a model and model version matching the generation's, and finite
+values throughout. PostgreSQL will happily store an 8-wide vector in a 16-wide
+space; nothing would fail, and every later similarity score in that generation
+would be meaningless.
+
+A dimension-specific ANN index (HNSW or IVFFlat) becomes possible once that
+width is real. Phase 10 uses an exact scan deliberately - correctness first,
+and an index tuned for a dimension nobody has measured is premature.
+
+#### No global indexing watermark
+
+There is no `last_model_learned_at`, no `last_indexed_at`, and no fourth table
+holding one. The question a watermark answers - "when did indexing last run" -
+is not the question. The question is per record: *does a successfully indexed
+representation of this record's current searchable form exist in this
+generation?* Asking it that way catches, with one rule, the record a failed run
+dropped, the record a replayed import backdated, the record created long before
+search existed, and the record whose document semantics changed under it.
+
+Phase 07 classification provenance stays separate from index provenance: they
+answer different questions, rerun on different triggers, and merging them would
+tie a classifier decision to an embedding version it has nothing to do with.
+See `PROJECT_SPEC.md` §7.4.
 
 ---
 

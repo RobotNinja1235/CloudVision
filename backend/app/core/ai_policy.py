@@ -83,6 +83,16 @@ class AIDataPolicy(StrEnum):
     COMPANY_INTERNAL_ALLOWED = "company_internal_allowed"
 
 
+#: The settings this policy can be asked about. Named rather than free
+#: text: the name is concatenated into operator-facing messages, and those
+#: messages have to stay constants - a Codex review already caught one
+#: interpolating a URL component into an error an operator would paste
+#: somewhere. Two capabilities, one rule; not two rules.
+LLM_ENDPOINT_SETTING = "AI_LLM_BASE_URL"
+EMBEDDING_ENDPOINT_SETTING = "EMBEDDING_BASE_URL"
+_ENDPOINT_SETTINGS = frozenset({LLM_ENDPOINT_SETTING, EMBEDDING_ENDPOINT_SETTING})
+
+
 class AIPolicyError(ValueError):
     """The configured AI endpoint is not permitted under this profile.
 
@@ -130,7 +140,7 @@ def is_loopback(host: str) -> bool:
     return normalise_host(host) in {normalise_host(h) for h in LOOPBACK_HOSTS}
 
 
-def _parse_endpoint(base_url: str) -> ParseResult:
+def _parse_endpoint(base_url: str, setting_name: str) -> ParseResult:
     """Parse a URL without letting the parser describe what it choked on.
 
     ``urlparse`` can raise before any of this module's own checks run - a
@@ -142,10 +152,10 @@ def _parse_endpoint(base_url: str) -> ParseResult:
     try:
         return urlparse(base_url)
     except (ValueError, UnicodeError):
-        raise AIPolicyError(_UNPARSEABLE_URL) from None
+        raise AIPolicyError(setting_name + _UNPARSEABLE_URL) from None
 
 
-def _require_no_userinfo(parsed: object, url: str) -> None:
+def _require_no_userinfo(parsed: object, url: str, setting_name: str) -> None:
     """Refuse ``https://user:token@host/``.
 
     A credential in a URL ends up in logs, exception text, metrics labels and
@@ -153,12 +163,13 @@ def _require_no_userinfo(parsed: object, url: str) -> None:
     """
     if getattr(parsed, "username", None) or getattr(parsed, "password", None):
         raise AIPolicyError(
-            "AI_LLM_BASE_URL must not embed credentials. Put the key in "
-            "AI_LLM_API_KEY instead - a URL with userinfo leaks into every log "
+            f"{setting_name} must not embed credentials. Put the key in "
+            "its own secret setting instead - a URL with userinfo leaks into "
+            "every log "
             "line and error message that mentions it."
         )
     if "@" in url.split("//", 1)[-1].split("/", 1)[0]:
-        raise AIPolicyError("AI_LLM_BASE_URL must not embed credentials before the host.")
+        raise AIPolicyError(f"{setting_name} must not embed credentials before the host.")
 
 
 #: Deliberately constant. ``urlparse`` raises ``ValueError`` whose text
@@ -166,18 +177,18 @@ def _require_no_userinfo(parsed: object, url: str) -> None:
 #: message derived from the parser could therefore publish a credential into
 #: startup logs, so the failure is described without ever echoing the input.
 _UNPARSEABLE_URL = (
-    "AI_LLM_BASE_URL could not be parsed as a URL. Check the scheme, host, "
+    " could not be parsed as a URL. Check the scheme, host, "
     "brackets around any IPv6 literal, and that the value contains no unusual "
     "characters."
 )
 
 _INVALID_PORT = (
-    "AI_LLM_BASE_URL has an invalid port. Use a number between 1 and 65535, or "
+    " has an invalid port. Use a number between 1 and 65535, or "
     "omit the port to use the scheme default."
 )
 
 
-def _require_valid_port(parsed: object) -> None:
+def _require_valid_port(parsed: object, setting_name: str) -> None:
     """Reject a port that is not a number, or not a port.
 
     ``urlparse`` defers the parse: it keeps ``:not-a-port`` in the netloc and
@@ -190,11 +201,54 @@ def _require_valid_port(parsed: object) -> None:
     try:
         port = parsed.port
     except ValueError:
-        raise AIPolicyError(_INVALID_PORT) from None
+        raise AIPolicyError(setting_name + _INVALID_PORT) from None
     # `urlparse` counts 0 as in range, but port 0 means "allocate me one" to a
     # listener; there is nothing for a client to connect to.
     if port == 0:
-        raise AIPolicyError(_INVALID_PORT)
+        raise AIPolicyError(setting_name + _INVALID_PORT)
+
+
+def validate_ai_endpoint(
+    base_url: str,
+    *,
+    profile: DeploymentProfile,
+    allow_external_dev: bool,
+    data_policy: AIDataPolicy,
+    internal_allowlist: tuple[str, ...],
+    setting_name: str = LLM_ENDPOINT_SETTING,
+) -> None:
+    """Decide whether this endpoint may be configured at all.
+
+    One rule for both AI capabilities. The LLM gateway and the embedding
+    backend are separate transports with separate lifecycles, but "which hosts
+    may receive company operational content" is the same question for both,
+    and answering it twice is how the two answers eventually diverge.
+
+    ``setting_name`` only decides which variable the message tells the operator
+    to fix. It is restricted to names this module knows, because the value is
+    concatenated into operator-facing text and nothing derived from a URL may
+    ever reach one.
+
+    Raises :class:`AIPolicyError` with a message that says what to change.
+    Returns ``None`` when the endpoint is permitted; it does not contact it.
+    """
+    if setting_name not in _ENDPOINT_SETTINGS:
+        raise AIPolicyError("Unknown AI endpoint setting.")
+
+    parsed = _parse_endpoint(base_url, setting_name)
+    if parsed.scheme not in {"http", "https"}:
+        raise AIPolicyError(f"{setting_name} must use the http or https scheme.")
+    _require_no_userinfo(parsed, base_url, setting_name)
+    _require_valid_port(parsed, setting_name)
+
+    host = normalise_host(parsed.hostname or "")
+    if not host:
+        raise AIPolicyError(f"{setting_name} has no host.")
+
+    if profile is DeploymentProfile.COMPANY:
+        _validate_company(host, parsed.scheme, internal_allowlist, setting_name)
+        return
+    _validate_development(host, allow_external_dev, data_policy, internal_allowlist, setting_name)
 
 
 def validate_llm_endpoint(
@@ -205,31 +259,47 @@ def validate_llm_endpoint(
     data_policy: AIDataPolicy,
     internal_allowlist: tuple[str, ...],
 ) -> None:
-    """Decide whether this endpoint may be configured at all.
+    """The LLM gateway endpoint, under the shared rule above."""
+    validate_ai_endpoint(
+        base_url,
+        profile=profile,
+        allow_external_dev=allow_external_dev,
+        data_policy=data_policy,
+        internal_allowlist=internal_allowlist,
+        setting_name=LLM_ENDPOINT_SETTING,
+    )
 
-    Raises :class:`AIPolicyError` with a message that says what to change.
-    Returns ``None`` when the endpoint is permitted; it does not contact it.
+
+def validate_embedding_endpoint(
+    base_url: str,
+    *,
+    profile: DeploymentProfile,
+    allow_external_dev: bool,
+    data_policy: AIDataPolicy,
+    internal_allowlist: tuple[str, ...],
+) -> None:
+    """The embedding backend endpoint, under the same rule.
+
+    Embedding inputs are the searchable text of real changes, incidents and
+    conversations - the same operational content the classifier sends, in
+    larger volume. There is no reading under which it deserves a weaker host
+    policy than the gateway.
     """
-    parsed = _parse_endpoint(base_url)
-    if parsed.scheme not in {"http", "https"}:
-        raise AIPolicyError("AI_LLM_BASE_URL must use the http or https scheme.")
-    _require_no_userinfo(parsed, base_url)
-    _require_valid_port(parsed)
-
-    host = normalise_host(parsed.hostname or "")
-    if not host:
-        raise AIPolicyError("AI_LLM_BASE_URL has no host.")
-
-    if profile is DeploymentProfile.COMPANY:
-        _validate_company(host, parsed.scheme, internal_allowlist)
-        return
-    _validate_development(host, allow_external_dev, data_policy, internal_allowlist)
+    validate_ai_endpoint(
+        base_url,
+        profile=profile,
+        allow_external_dev=allow_external_dev,
+        data_policy=data_policy,
+        internal_allowlist=internal_allowlist,
+        setting_name=EMBEDDING_ENDPOINT_SETTING,
+    )
 
 
 def _validate_company(
     host: str,
     scheme: str,
     internal_allowlist: tuple[str, ...],
+    setting_name: str,
 ) -> None:
     # The data policy is deliberately not consulted here. Either value is
     # valid in company mode: `synthetic_only` is exactly what a smoke test
@@ -241,7 +311,8 @@ def _validate_company(
         # nobody has said which endpoint is approved, and "allow everything"
         # is the one answer that must never be the default.
         raise AIPolicyError(
-            "DEPLOYMENT_PROFILE=company requires AI_INTERNAL_HOST_ALLOWLIST to "
+            f"{setting_name} is set, and DEPLOYMENT_PROFILE=company requires "
+            "AI_INTERNAL_HOST_ALLOWLIST to "
             "name the approved internal AI host(s). There is no allow-all "
             "fallback in company mode."
         )
@@ -253,11 +324,11 @@ def _validate_company(
         # has to be approved, that is a deliberate exception mechanism to
         # design - not a side effect of the address happening to be local.
         raise AIPolicyError(
-            "AI_LLM_BASE_URL must use https in company mode. Loopback is not an implicit exception."
+            f"{setting_name} must use https in company mode. Loopback is not an implicit exception."
         )
     if not host_matches(host, internal_allowlist):
         raise AIPolicyError(
-            "AI_LLM_BASE_URL host is not in AI_INTERNAL_HOST_ALLOWLIST. Company "
+            f"{setting_name} host is not in AI_INTERNAL_HOST_ALLOWLIST. Company "
             "mode sends operational content only to approved internal "
             "endpoints, and approval is configured identity - never a guess "
             "from DNS."
@@ -269,6 +340,7 @@ def _validate_development(
     allow_external_dev: bool,
     data_policy: AIDataPolicy,
     internal_allowlist: tuple[str, ...],
+    setting_name: str,
 ) -> None:
     if is_loopback(host) or host_matches(host, internal_allowlist):
         # A model on this machine, or an explicitly approved host. Nothing
@@ -277,7 +349,7 @@ def _validate_development(
 
     if not allow_external_dev:
         raise AIPolicyError(
-            "AI_LLM_BASE_URL host is external. Setting the URL is not consent: "
+            f"{setting_name} host is external. Setting the URL is not consent: "
             "set AI_ALLOW_EXTERNAL_DEV=true to use an external development "
             "gateway, or point the URL at a local endpoint."
         )
@@ -300,7 +372,7 @@ def sanitise_endpoint(base_url: str | None) -> str | None:
     if not base_url:
         return None
     try:
-        parsed = _parse_endpoint(base_url)
+        parsed = _parse_endpoint(base_url, LLM_ENDPOINT_SETTING)
     except AIPolicyError:
         # Diagnostics describe; they never raise. Unreachable for anything
         # that passed validation, and silent here by design.
@@ -319,6 +391,8 @@ def sanitise_endpoint(base_url: str | None) -> str | None:
 
 
 __all__ = [
+    "EMBEDDING_ENDPOINT_SETTING",
+    "LLM_ENDPOINT_SETTING",
     "LOOPBACK_HOSTS",
     "AIDataPolicy",
     "AIPolicyError",
@@ -327,5 +401,7 @@ __all__ = [
     "is_loopback",
     "normalise_host",
     "sanitise_endpoint",
+    "validate_ai_endpoint",
+    "validate_embedding_endpoint",
     "validate_llm_endpoint",
 ]

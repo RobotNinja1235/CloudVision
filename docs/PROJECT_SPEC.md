@@ -223,6 +223,13 @@ Application startup and the base health endpoint must not perform model inferenc
 
 The deployment profile is a security boundary, not just a convenience flag: company mode must reject accidental configuration of public/external AI endpoints.
 
+The data policy is a separate security axis from the deployment profile:
+
+- `development` + an external/public LLM gateway requires explicit opt-in and `AI_DATA_POLICY=synthetic_only`.
+- Real company operational data must never be sent through an external development gateway.
+- Company operational data may be sent to an AI backend only when the application is running in the `company` profile, the configured gateway has passed the approved internal-host policy, and the centralized company-data permission is enabled (`company_internal_allowed` in the current configuration contract).
+- Phase-specific consumers must use the centralized policy decision rather than reimplementing endpoint/data-policy authorization locally.
+
 ---
 
 ## 5. Source Systems
@@ -354,16 +361,18 @@ They may still be useful as supporting evidence when correlated with a ServiceNo
 
 The same event may appear in both WhatsApp and ServiceNow.
 
-CloudVision must attempt to link WhatsApp messages to ServiceNow records using evidence such as:
+The accepted Phase 09 implementation is deliberately deterministic:
 
-- ticket/change/problem number
-- service name
-- customer name
-- activity title
-- timestamps
-- team names
-- textual similarity
-- message thread context
+- extract exact ServiceNow record numbers from WhatsApp text and resolve them locally
+- extract exact `sys_id` values, including those copied inside ServiceNow URL text, and resolve them locally
+- propagate one record through conversation context only when authored messages indicate exactly one unambiguous record
+- suppress propagation when a conversation points to multiple records
+- preserve occurrence-aware/repeated-canonical guards
+- store versioned correlation evidence so Phase 09 can rebuild only the evidence it owns
+
+Phase 09 does **not** use fuzzy matching, textual similarity, embeddings, or LLM-based matching.
+
+Service names, customer names, activity titles, timestamps, team names, or semantic similarity may support a future explicitly scoped correlation enhancement, but they must not be silently introduced into the accepted Phase 09 matching contract.
 
 Correlation must produce a link/evidence record instead of duplicating the event.
 
@@ -642,6 +651,11 @@ Metadata filters should include:
 The index trails a database that never stops changing. This section is the
 contract Phase 10 must satisfy; it does not prescribe the schema.
 
+**Implementation status:** the architecture contract is FINAL; the persistent
+search/index schema, embedding calls, pgvector generations, reconciliation, and
+retrieval foundation are implemented in Phase 10 and are not assumed to exist
+before that phase completes.
+
 ### The refresh path
 
 ```text
@@ -840,6 +854,158 @@ that means nothing.
 Moving to the company's `Multilingual-e5-Large-Instruct` is exactly this case,
 and Phase 25 performs it as a controlled full rebuild. The dimension is
 discovered from the real backend; it is never hard-coded.
+
+---
+
+## 7.5 Cross-phase concurrency contract
+
+Three phases write data the search index depends on, and they run
+concurrently: Phase 05 publishes the ServiceNow mirror, Phase 09 replaces the
+WhatsApp conversation projection, and Phase 10 activates search index
+generations. What follows are the invariants that hold across them. They are
+stated as invariants rather than as an implementation because the mechanisms
+may change; these must not.
+
+### The source-publication barrier
+
+One database-backed barrier is shared by every publisher of authoritative
+state and by the search index cutover.
+
+- **Authoritative publishers hold it shared, for the duration of the
+  transaction that publishes.** Phase 05 mirror pages (incremental and initial
+  import) and Phase 09 projection replacement take it before their first
+  authoritative write; their commit releases it. Shared holders never block
+  each other.
+- **The Phase 10 cutover holds it exclusively**, and only around its final
+  catch-up, completeness proof, activation and post-activation proof. Expensive
+  embedding work happens outside it.
+
+The invariant:
+
+> Every authoritative commit that occurs before a generation's activation
+> boundary is represented in that generation before it is considered safely
+> active. A commit that occurs after the boundary is discoverable as work owed
+> to the newly active generation.
+
+There is no invisible middle state, and neither case depends on a post-commit
+hook having run.
+
+### Global lock acquisition order
+
+```text
+source-publication barrier  ->  search writer barrier  ->  row locks
+```
+
+Every caller takes these in that order, or takes only a prefix of it. No caller
+acquires the source-publication barrier while holding either of the others, so
+no cycle can form. In particular, no phase waits on an advisory lock while
+holding row locks that another participant needs.
+
+### Authoritative commits never depend on indexing
+
+A ServiceNow mirror commit and a WhatsApp projection publication are
+authoritative on their own. Classification (Phase 07) and indexing (Phase 10)
+run **after** the commit, in their own transactions, and their failure never
+rolls back, delays or invalidates the source commit and never holds a
+watermark back. No embedding, model call or other network work occurs inside an
+authoritative source transaction, and the source-publication barrier is never
+held across one.
+
+ServiceNow remains strictly read-only in every phase.
+
+### A crash after a source commit remains repairable
+
+Because the index hooks are best-effort, a process may die between an
+authoritative commit and the indexing that would have followed it. That is a
+supported outcome, not an error: reconciliation asks which records lack a
+current representation — never which records were recently synchronised — so
+the work is rediscovered and repaired. The barrier removes the race; it does not
+replace this path, and this path must not be removed.
+
+### Retrieval linearizes with activation
+
+The final active-generation validation and the similarity search share one
+database linearization point. There is no execution in which a newly activated
+generation is committed and retrieval subsequently returns ordinary current
+results from the generation it replaced.
+
+A generation change causes a bounded retry, never a stale answer and never an
+empty result presented as success. "The active generation changed" and "the
+active generation held nothing close enough" remain distinguishable outcomes.
+
+Query embedding never runs inside a database transaction.
+
+### Search freshness covers every input to the searchable text
+
+A search document's freshness is defined by every input capable of changing it,
+not by the source system's timestamp alone. Where a document contains a
+CloudVision-derived field, that field has its own persistent freshness signal.
+
+Concretely: a change document depends on ServiceNow source facts, on the current
+accepted Phase 07 classification, on the document semantics version, and on the
+embedding generation's compatibility identity. A derived field changing without
+the source timestamp moving must still make the record owed work.
+
+Two decisions stay separate. **Candidate freshness** determines what must be
+rebuilt and compared; the **document hash** determines what must be re-embedded.
+A derived change that leaves the searchable text identical updates provenance
+and does not pay for a model call.
+
+Every freshness component must remain monotonic through publication: a worker
+carrying an older value of *any* component may not overwrite a newer one, and
+comparing only the source timestamp is insufficient where a derived component
+exists.
+
+Discovery is a reconciliation guarantee, never a hook guarantee. A derived-state
+commit followed by a crash, with no indexing hook running at all, must still be
+found by the next scheduled reconciliation.
+
+### A cutover finalises against the boundary it can still see
+
+The source boundary a long build captured is what it fills against, and is not
+the authority for activation. After acquiring exclusive source-publication
+protection, a cutover re-resolves the current authoritative boundary and uses
+that for its final catch-up, completeness proof, activation, post-activation
+proof and recorded provenance.
+
+Any authoritative projection committed before the cutover owns that protection
+is represented in the generation being activated. Convergence on a boundary
+that moved happens outside the protection, bounded, so authoritative publishers
+are never held behind an embedding workload; at the activation point itself the
+boundary is stable.
+
+Completeness is two-sided. A generation is not complete merely because nothing
+is missing: retrievable content belonging to a projection that has been
+replaced also makes it incomplete, and blocks activation.
+
+### Ordinary writes versus privileged cutover writes
+
+- An **ordinary runtime writer** — the post-sync hook, incremental refresh,
+  forward reconciliation — may write only the **currently active** generation.
+- A **privileged writer** may write an inactive or superseded generation, and
+  only while holding the exclusive cutover authority. This exists so a rollback
+  candidate can be caught up before being put back.
+
+This distinction is enforced centrally, in the statement that performs the
+write, rather than by a flag a caller passes down a call stack.
+
+A privileged capability is **scoped to a live cutover** and expires with it. It
+carries no lifetime state of its own, cannot be revived, copied into a second
+grant, or serialised, and the capability permitting writes to the active
+generation is issued only against proof that the exclusive barrier is held. It
+is validated at mutation time, so a capability retained past its scope — or
+expiring between planning and publication — cannot write. Every operation that can change which generation is
+active requires a real coordinator, and none of them degrade into an unbarriered
+path when configuration is missing — they refuse.
+
+### CLI exit codes tell the truth about partial failure
+
+Where a command persists some work and leaves the rest owed, its exit code says
+so. Exit `0` means the requested operation ran and completed; a run that could
+not start, or that completed with records still unindexed or unclassified,
+exits nonzero and distinctly. Successfully committed work is never rolled back
+to make an exit code simpler, and this is never turned into all-or-nothing
+behaviour: authoritative source safety and CLI success are separate concepts.
 
 ---
 

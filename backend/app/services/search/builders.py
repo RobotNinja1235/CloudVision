@@ -1,0 +1,317 @@
+"""Turning source rows into searchable documents.
+
+One builder per source, each naming exactly which fields contribute. That list
+is a semantic decision, not a convenience: it decides what a search can find,
+and changing it changes every hash, so each builder carries its own version.
+
+Two rules shape every list below.
+
+**Only text a human would search.** A `sys_id` is a 32-character hex string
+that means nothing to a reader or a model, and Phase 07 already established
+that putting one in a semantic input is wrong twice over - no meaning, and it
+puts reassignment into a fingerprint. The same reasoning applies here, with an
+extra cost: an opaque token also dilutes the vector.
+
+**Nothing that could be a secret.** Documents are embedded, and in the
+development profile that may mean leaving the machine. No URL with credential
+material, no token, no configuration value - only mirrored operational content.
+
+Timestamps, states and team identity are *metadata*: they belong in filters,
+where an exact match is what is wanted, rather than in text where they would
+be matched fuzzily and would move the hash every time a state code changed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from app.models.servicenow import (
+    CHANGE_TABLE,
+    INCIDENT_TABLE,
+    PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
+)
+from app.services.search.documents import FIELD_SEPARATOR, SearchableDocument, build_text
+
+SOURCE_SERVICENOW = "servicenow"
+SOURCE_WHATSAPP = "whatsapp"
+
+#: Phase 08 message kind whose text a person actually wrote.
+AUTHORED_KIND = "authored"
+
+#: Per-source document semantics. Bumped when the field list or the labels
+#: change meaning, which forces a rebuild rather than mixing two conventions
+#: inside one generation.
+CHANGE_DOCUMENT_VERSION = "search-change-v1"
+INCIDENT_DOCUMENT_VERSION = "search-incident-v1"
+PROBLEM_DOCUMENT_VERSION = "search-problem-v1"
+REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v1"
+WHATSAPP_DOCUMENT_VERSION = "search-whatsapp-conversation-v1"
+
+#: The document *framework* version, recorded on the generation and folded
+#: into its compatibility key. It covers what is common to every builder -
+#: normalisation, field labelling, how the hash is formed - not which fields a
+#: particular table contributes.
+#:
+#: The split is deliberate. A per-table version bump changes that table's
+#: hashes, so incremental refresh re-embeds those records inside the active
+#: generation and nothing else is disturbed. A framework bump changes what a
+#: document *is*, which nothing incremental can reconcile, so it changes the
+#: compatibility key and a full rebuild becomes the only way forward.
+INDEX_DOCUMENT_VERSION = "search-documents-v1"
+
+#: Which accepted Phase 07 classification a change document was built from.
+#: Carried in metadata rather than in the text: it is provenance, not something
+#: a reader searches for. The *label* is in the text and therefore in the hash;
+#: the revision is how Phase 10 knows to go and look.
+CLASSIFICATION_REVISION_KEY = "classification_revision"
+
+
+def build_change_document(
+    row: Any, *, classification_revision: int | None = None
+) -> SearchableDocument:
+    """`change_request` - the priority source for operational search.
+
+    `change_type_db` is included even though CloudVision derived it: a reader
+    searching "migrations last month" is searching for that conclusion, and it
+    is genuine language rather than an opaque code. It also means a
+    reclassification changes the hash and earns a re-embed, which is correct -
+    the searchable meaning really did change.
+
+    The *state* is deliberately not here, even as a readable label. A change
+    walks through eight of them, and every step moves `sys_updated_on`; putting
+    the label in the text would make each step cost an embedding call for a
+    record whose description never changed. It is the textbook non-semantic
+    update, and "how many changes are closed" is a SQL question anyway - so it
+    lives in metadata, where an exact filter can use it.
+    """
+    text = build_text(
+        [
+            ("Change", row.number),
+            ("Title", row.short_description),
+            ("Description", row.description),
+            ("Implementation plan", row.implementation_plan),
+            ("Close notes", row.close_notes),
+            ("Change type", row.change_type_db),
+        ]
+    )
+    return SearchableDocument(
+        source_kind=SOURCE_SERVICENOW,
+        source_table=CHANGE_TABLE,
+        source_identity=row.sys_id,
+        source_reference=row.number,
+        source_version=row.sys_updated_on,
+        document_version=CHANGE_DOCUMENT_VERSION,
+        text=text,
+        metadata={
+            "state": row.state,
+            "change_type": row.change_type_db,
+            # The revision this representation was built from. Phase 07 can
+            # accept a new classification without ServiceNow's
+            # ``sys_updated_on`` moving at all, so this is the only durable
+            # signal that the searchable text may have changed underneath us.
+            CLASSIFICATION_REVISION_KEY: classification_revision,
+            "planned_start": row.start_date.isoformat() if row.start_date else None,
+            "planned_end": row.end_date.isoformat() if row.end_date else None,
+        },
+    )
+
+
+def build_incident_document(row: Any) -> SearchableDocument:
+    """`incident` - customer tickets.
+
+    `comments` and `work_notes` are journal columns and the Table API returns
+    only the latest entry through them. That entry is still the most useful
+    operational text an incident carries, so it is indexed - and when the
+    journal history arrives one day, this version bumps.
+    """
+    text = build_text(
+        [
+            ("Incident", row.number),
+            ("Title", row.short_description),
+            ("Description", row.description),
+            ("Latest comment", row.comments),
+            ("Latest work note", row.work_notes),
+        ]
+    )
+    return SearchableDocument(
+        source_kind=SOURCE_SERVICENOW,
+        source_table=INCIDENT_TABLE,
+        source_identity=row.sys_id,
+        source_reference=row.number,
+        source_version=row.sys_updated_on,
+        document_version=INCIDENT_DOCUMENT_VERSION,
+        text=text,
+        metadata={
+            "state": row.state,
+            "priority": row.priority,
+            "urgency": row.urgency,
+            "opened_at": row.opened_at.isoformat() if row.opened_at else None,
+        },
+    )
+
+
+def build_problem_document(row: Any) -> SearchableDocument:
+    """`problem` - reported operational problems and outages."""
+    text = build_text(
+        [
+            ("Problem", row.number),
+            ("Title", row.short_description),
+            ("Description", row.description),
+            ("Cause", row.cause_notes),
+        ]
+    )
+    return SearchableDocument(
+        source_kind=SOURCE_SERVICENOW,
+        source_table=PROBLEM_TABLE,
+        source_identity=row.sys_id,
+        source_reference=row.number,
+        source_version=row.sys_updated_on,
+        document_version=PROBLEM_DOCUMENT_VERSION,
+        text=text,
+        metadata={
+            "state": row.state,
+            "opened_at": row.opened_at.isoformat() if row.opened_at else None,
+        },
+    )
+
+
+def build_request_item_document(row: Any) -> SearchableDocument:
+    """`sc_req_item` - customer requested items.
+
+    `cat_item` and `request` are reference columns holding `sys_id` values, so
+    they are metadata rather than text. Resolving them to catalogue names
+    would be genuine language worth indexing, but CloudVision does not mirror
+    those tables and inventing a lookup is a larger decision than this phase.
+    """
+    text = build_text(
+        [
+            ("Request item", row.number),
+            ("Title", row.short_description),
+            ("Description", row.description),
+        ]
+    )
+    return SearchableDocument(
+        source_kind=SOURCE_SERVICENOW,
+        source_table=REQUEST_ITEM_TABLE,
+        source_identity=row.sys_id,
+        source_reference=row.number,
+        source_version=row.sys_updated_on,
+        document_version=REQUEST_ITEM_DOCUMENT_VERSION,
+        text=text,
+        metadata={
+            "state": row.state,
+            "priority": row.priority,
+            "urgency": row.urgency,
+            "opened_at": row.opened_at.isoformat() if row.opened_at else None,
+        },
+    )
+
+
+#: Which builder handles which mirror.
+SERVICENOW_BUILDERS = {
+    CHANGE_TABLE: build_change_document,
+    INCIDENT_TABLE: build_incident_document,
+    PROBLEM_TABLE: build_problem_document,
+    REQUEST_ITEM_TABLE: build_request_item_document,
+}
+
+#: The document version each mirror is built under, so freshness can ask
+#: "was this row indexed under the semantics this build uses" without
+#: re-deriving it from the builder.
+SERVICENOW_DOCUMENT_VERSIONS = {
+    CHANGE_TABLE: CHANGE_DOCUMENT_VERSION,
+    INCIDENT_TABLE: INCIDENT_DOCUMENT_VERSION,
+    PROBLEM_TABLE: PROBLEM_DOCUMENT_VERSION,
+    REQUEST_ITEM_TABLE: REQUEST_ITEM_DOCUMENT_VERSION,
+}
+
+#: The searchable unit for WhatsApp. Deliberately the conversation, not the
+#: message: an operational thread's meaning lives across its messages, and a
+#: three-word reply embedded alone retrieves nothing useful.
+WHATSAPP_PROJECTION_TABLE = "conversation_groups"
+
+
+def build_conversation_document(
+    *,
+    conversation_key: str,
+    group_id: int,
+    source_import_id: int,
+    grouping_version: str | None,
+    parser_version: str,
+    fingerprint_version: str,
+    messages: Sequence[tuple[str, str]],
+    started_at: Any,
+    ended_at: Any,
+    source_version: Any,
+) -> SearchableDocument:
+    """One Phase 09 conversation, as a searchable unit.
+
+    ``messages`` is ``(kind, text)`` in membership order - the order the export
+    gave, which is the only authority for what came first.
+
+    Identity is the Phase 09 ``conversation_key``, not the group row id. The
+    key is deterministic, so re-running correlation with the same import and
+    the same gap produces the same identity and the unchanged hash then
+    prevents a pointless re-embed of every conversation. A group id changes on
+    every rebuild and would throw the whole projection away each time.
+
+    System events are excluded from the text. "Alice added Bob" is group
+    housekeeping, not operational content, and indexing it would let a search
+    for a service name match a membership notice. They remain part of the
+    conversation for Phase 09's purposes; they are simply not searchable.
+
+    Senders are not indexed either. Phase 09 deliberately resolves no person,
+    and putting a raw sender string into an embedding would quietly build the
+    identity model that was declined.
+
+    ServiceNow correlations are *not* copied in here. They are Phase 09's
+    projection and they change when correlation re-runs; a copy taken at index
+    time would silently rot, and a citation built on it would be wrong. Phase
+    11 reads ``message_record_links`` live instead.
+    """
+    bodies = [text for kind, text in messages if kind == AUTHORED_KIND and text.strip()]
+    joined = FIELD_SEPARATOR.join(bodies)
+    text = build_text([("Conversation", joined if bodies else None)])
+    return SearchableDocument(
+        source_kind=SOURCE_WHATSAPP,
+        source_table=WHATSAPP_PROJECTION_TABLE,
+        source_identity=conversation_key,
+        source_reference=str(group_id),
+        source_version=source_version,
+        document_version=WHATSAPP_DOCUMENT_VERSION,
+        text=text,
+        metadata={
+            "conversation_group_id": group_id,
+            "source_import_id": source_import_id,
+            "grouping_version": grouping_version,
+            "parser_version": parser_version,
+            "fingerprint_version": fingerprint_version,
+            "message_count": len(messages),
+            "authored_count": len(bodies),
+            "started_at": started_at.isoformat() if started_at else None,
+            "ended_at": ended_at.isoformat() if ended_at else None,
+        },
+    )
+
+
+__all__ = [
+    "AUTHORED_KIND",
+    "CHANGE_DOCUMENT_VERSION",
+    "INCIDENT_DOCUMENT_VERSION",
+    "INDEX_DOCUMENT_VERSION",
+    "PROBLEM_DOCUMENT_VERSION",
+    "REQUEST_ITEM_DOCUMENT_VERSION",
+    "SERVICENOW_BUILDERS",
+    "SERVICENOW_DOCUMENT_VERSIONS",
+    "SOURCE_SERVICENOW",
+    "SOURCE_WHATSAPP",
+    "WHATSAPP_DOCUMENT_VERSION",
+    "WHATSAPP_PROJECTION_TABLE",
+    "build_change_document",
+    "build_conversation_document",
+    "build_incident_document",
+    "build_problem_document",
+    "build_request_item_document",
+]

@@ -584,6 +584,115 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 - `ix_sc_req_item_state` on `state`
 - `ix_sc_req_item_sys_updated_on` on `sys_updated_on`
 
+### `search_chunks`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `document_id` | BIGINT | no | CloudVision local |
+| `chunk_index` | INTEGER | no | CloudVision local |
+| `content` | TEXT | no | CloudVision local |
+| `embedding` | VECTOR | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_search_chunks_position` on `document_id`, `chunk_index`
+
+**Check constraints:**
+
+- `ck_search_chunks_chunk_index_non_negative`: `chunk_index >= 0`
+
+**Indexes:**
+
+- `ix_search_chunks_document_id` on `document_id`
+
+**Foreign keys:**
+
+- `document_id` -> `search_documents.id`
+
+### `search_documents`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `generation_id` | BIGINT | no | CloudVision local |
+| `source_kind` | VARCHAR(32) | no | CloudVision local |
+| `source_table` | VARCHAR(128) | no | CloudVision local |
+| `source_identity` | VARCHAR(128) | no | CloudVision local |
+| `source_reference` | VARCHAR(128) | yes | CloudVision local |
+| `source_version` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `document_hash` | VARCHAR(64) | no | CloudVision local |
+| `document_version` | VARCHAR(64) | no | CloudVision local |
+| `status` | VARCHAR(16) | no | CloudVision local |
+| `failure_reason` | VARCHAR(64) | yes | CloudVision local |
+| `attempts` | INTEGER | no | CloudVision local |
+| `indexed_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_search_documents_source` on `generation_id`, `source_kind`, `source_table`, `source_identity`
+
+**Check constraints:**
+
+- `ck_search_documents_source_kind_allowed`: `source_kind IN ('servicenow', 'whatsapp')`
+- `ck_search_documents_status_allowed`: `status IN ('pending', 'current', 'failed', 'stale')`
+
+**Indexes:**
+
+- `ix_search_documents_generation_status` on `generation_id`, `status`
+- `ix_search_documents_hash` on `document_hash`
+
+**Foreign keys:**
+
+- `generation_id` -> `search_index_generations.id`
+
+### `search_index_generations`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `compatibility_key` | VARCHAR(256) | no | CloudVision local |
+| `status` | VARCHAR(16) | no | CloudVision local |
+| `embedding_backend` | VARCHAR(64) | no | CloudVision local |
+| `embedding_model` | VARCHAR(256) | no | CloudVision local |
+| `embedding_model_version` | VARCHAR(128) | yes | CloudVision local |
+| `dimension` | INTEGER | no | CloudVision local |
+| `document_version` | VARCHAR(64) | no | CloudVision local |
+| `source_boundary` | JSONB | no | CloudVision local |
+| `activated_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `completed_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `failure_reason` | VARCHAR(128) | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Check constraints:**
+
+- `ck_search_index_generations_dimension_positive`: `dimension > 0`
+- `ck_search_index_generations_status_allowed`: `status IN ('building', 'complete', 'active', 'superseded', 'failed')`
+
+**Indexes:**
+
+- `ix_search_index_generations_compatibility` on `compatibility_key`
+- `ix_search_index_generations_status` on `status`
+- `uq_search_index_generations_active` on  (unique)
+
 ### `source_imports`
 
 **Ownership:** CloudVision metadata

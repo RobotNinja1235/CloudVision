@@ -1,10 +1,10 @@
-"""Classify change activities with the configured local model.
+"""Classify change activities through the shared LiteLLM gateway.
 
     python -m app.jobs.classify_changes --dry-run
     python -m app.jobs.classify_changes --confirm
     python -m app.jobs.classify_changes --confirm --force
 
-Local PostgreSQL plus the configured local model. ServiceNow is never
+Local PostgreSQL plus the configured LLM gateway. ServiceNow is never
 contacted, no sync run is written and no watermark moves - classification is
 enrichment, not synchronisation.
 
@@ -18,11 +18,48 @@ the currentness key, so a swap needs a deliberate operator decision.
 Exit codes:
 
 ==  ============================================================
-0   completed successfully
+0   the requested classification ran and completed
 1   the run failed, or a bad flag
 2   confirmation missing - nothing was read or written
-3   local AI is not configured, so there was nothing to run
+3   no LLM gateway or classifier model is configured - nothing to run
+4   another classification run holds the lock - this one did nothing
+5   the run completed, but the gateway failed for some records
 ==  ============================================================
+
+Zero means the run this operator asked for actually happened. That is a
+narrower claim than "the process did not crash", and the difference is the
+point of codes 4 and 5.
+
+**4 is not success.** A run that could not take the lock classified nothing.
+Under a scheduler the previous exit code is often the only signal anybody
+sees, and reporting zero there means a backfill that never once ran looks
+identical to one that finished.
+
+**5 is not failure either.** The gateway was unreachable for some records, so
+the work they were queued for did not happen - but every record that did
+classify is committed, no previous label was overwritten, and the fingerprint
+still marks the rest as owed. Re-running is the whole remedy.
+
+What counts as a completed outcome rather than a failure is the documented
+Phase 07 contract, and it does not simply mean "accepted":
+
+============================  =====================================
+``accepted``                  classified, label written
+``low_confidence``            the model answered and was not certain
+                              enough; recorded as a rejection, the
+                              previous label is left alone
+``invalid_response``          the model answered with something
+                              outside the taxonomy; recorded, and
+                              the record stays owed
+``empty_input``               nothing classifiable in the record
+``skipped_current``           already classified at this fingerprint
+``skipped_locked``            another worker holds the row
+``failed_transport``          the gateway did not answer - the only
+                              one that is an execution failure
+============================  =====================================
+
+A model that answers "I am not sure" has done its job; a gateway that does not
+answer has not. Only the last row moves the exit code.
 """
 
 from __future__ import annotations
@@ -48,6 +85,11 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_NOT_CONFIRMED = 2
 EXIT_NOT_CONFIGURED = 3
+#: The requested run did not happen: another one holds the lock.
+EXIT_LOCKED = 4
+#: The run happened and committed what it could, but the gateway failed for
+#: some records, so the work they were queued for is still owed.
+EXIT_PARTIAL = 5
 
 DEFAULT_BATCH_SIZE = 100
 
@@ -58,29 +100,31 @@ CLASSIFICATION_LOCK_NAME = "cloudvision:change_classification:rebuild"
 CLASSIFICATION_LOCK_KEY = advisory_lock_key(CLASSIFICATION_LOCK_NAME)
 
 NOT_CONFIRMED_MESSAGE = """\
-Classifying changes calls the configured local model and writes
+Classifying changes calls the configured LLM gateway and writes
 change_request.change_type_db.
 
-It reads local PostgreSQL and the local model only - ServiceNow is never
+It reads local PostgreSQL and calls the gateway only - ServiceNow is never
 contacted, and no watermark or sync run is touched.
 
 Re-run with --confirm to proceed, or --dry-run to see what would be classified.\
 """
 
 NOT_CONFIGURED_MESSAGE = """\
-Local AI is not enabled, so there is nothing to classify.
+No LLM gateway is configured, so there is nothing to classify.
 
-Set LOCAL_AI_ENABLED=true together with LOCAL_AI_BASE_URL and LOCAL_AI_MODEL,
-pointing at an approved local or private endpoint. A public inference service
-is rejected: CloudVision runs in a closed network and change descriptions are
-customer data.\
+Set AI_LLM_BASE_URL to the approved LiteLLM gateway and
+AI_CLASSIFIER_MODEL to the model alias it should classify with.
+
+In company mode a public inference endpoint is rejected outright:
+CloudVision runs in a closed network and change descriptions are customer
+data.\
 """
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.jobs.classify_changes",
-        description="Classify change activities with the configured local model.",
+        description="Classify change activities through the configured LLM gateway.",
     )
     parser.add_argument(
         "--confirm",
@@ -178,7 +222,7 @@ def print_summary(outcome: ClassificationOutcome, *, dry_run: bool, model_id: st
     if outcome.failed_transport:
         print()
         print("Transport failures left the previous label untouched and remain")
-        print("retryable - re-run once the local model is reachable.")
+        print("retryable - re-run once the gateway is reachable.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -207,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     with servicenow_sync_lock(engine, CLASSIFICATION_LOCK_KEY) as acquired:
         if not acquired:
             print("Another classification run is already in progress; this one did nothing.")
-            return EXIT_OK
+            return EXIT_LOCKED
 
         outcome = classify_all(
             get_session_factory(),
@@ -232,7 +276,9 @@ def main(argv: list[str] | None = None) -> int:
             "failed_transport": outcome.failed_transport,
         },
     )
-    return EXIT_OK
+    # A dry run calls the gateway too, so a transport failure there is just as
+    # real: it means the answer this run reported is incomplete.
+    return EXIT_PARTIAL if outcome.failed_transport else EXIT_OK
 
 
 if __name__ == "__main__":

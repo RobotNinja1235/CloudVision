@@ -50,6 +50,7 @@ from app.services.servicenow.exceptions import (
 )
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.source_schema import ResolvedServiceNowSchema, ResolvedTable
+from app.services.source_publication import join_source_publication
 from app.services.sync import audit, watermark
 
 logger = get_logger(__name__)
@@ -523,6 +524,10 @@ class InitialServiceNowImporter:
         source_columns = list(self._source_columns(resolved))
 
         with self._session_factory() as session:
+            # The same barrier the incremental sync takes, for the same reason.
+            # An initial import is the most likely thing to be running while
+            # somebody builds the first generation.
+            join_source_publication(session)
             counts = upsert_rows(
                 session,
                 mirror,

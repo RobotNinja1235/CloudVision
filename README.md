@@ -771,9 +771,16 @@ cd backend
 .venv\Scripts\python -m app.jobs.classify_changes --confirm
 ```
 
-Local PostgreSQL and the local model only: no ServiceNow request, no sync run,
-no watermark change. Exit code 3 means local AI is not configured, so a
-runbook can tell that apart from a failure.
+Local PostgreSQL and the approved LLM gateway only: no ServiceNow request, no
+sync run, no watermark change. Configured with `AI_LLM_BASE_URL` and
+`AI_CLASSIFIER_MODEL`.
+
+The exit code says whether the classification an operator asked for actually
+ran. `3` means no gateway is configured, `4` that another run held the lock and
+this one did nothing, and `5` that it ran but the gateway failed for some
+records - each distinct from `1`, which means the run itself failed. A model
+that answers "I am not confident" has done its job and does not move the code;
+a gateway that does not answer has not.
 
 ## WhatsApp export ingestion
 
@@ -1154,8 +1161,8 @@ non-GET method before any network I/O. See
 
 Production must run without public internet access. Dependencies are installed
 during development, but no runtime behaviour may depend on a public SaaS
-service. Question answering will use local models and locally indexed company
-data only.
+service. Question answering will use the company's approved AI gateway and
+locally indexed company data only - never a public inference endpoint.
 
 ---
 

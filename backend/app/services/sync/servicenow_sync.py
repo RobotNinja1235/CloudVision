@@ -53,6 +53,7 @@ from app.services.change_timing.semantics import (
     resolve_change_state_semantics,
 )
 from app.services.change_timing.service import ChangeTimingService
+from app.services.search.service import SearchIndexService
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
@@ -75,6 +76,7 @@ from app.services.servicenow.importer import (
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.sanitizer import sanitize_message
 from app.services.servicenow.source_schema import ResolvedServiceNowSchema, ResolvedTable
+from app.services.source_publication import join_source_publication
 from app.services.sync import audit, watermark
 from app.services.sync.locking import servicenow_sync_lock
 from app.services.sync.results import (
@@ -157,6 +159,7 @@ class ServiceNowSyncService:
         overlap_seconds: int = 300,
         clock: Clock = utc_now,
         classification_service: ChangeClassificationService | None = None,
+        search_service: SearchIndexService | None = None,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
@@ -169,6 +172,12 @@ class ServiceNowSyncService:
         #: None disables Phase 07 entirely - the default, and what a
         #: deployment with no approved local model runs with.
         self._classification_service = classification_service
+        #: None disables the Phase 10 post-commit refresh. Also the default,
+        #: and never a correctness question: reconciliation finds the same
+        #: records by asking the index what it is missing, so this only
+        #: decides whether they become searchable within seconds or by the
+        #: next reconciliation pass.
+        self._search_service = search_service
 
     def timing_service(self) -> ChangeTimingService:
         """The Phase 06 timing projection, resolved once per process.
@@ -597,6 +606,19 @@ class ServiceNowSyncService:
             existing = self._load_existing(session, mirror, [row["sys_id"] for row in rows])
             counts, writable, transitions = self._classify(rows, existing, tracks_state)
 
+            # Enrol in the source-publication barrier before the first
+            # authoritative write, and hold it until this commit lands. It
+            # exists so a search index cutover cannot activate a generation in
+            # the middle of this page: either the page commits first and the
+            # cutover's final proof sees it, or the page waits and its records
+            # are indexed into the generation that is active afterwards.
+            #
+            # Taken here rather than at the top of the transaction so the reads
+            # above - which no cutover cares about - do not hold it, and never
+            # around the classification or indexing hooks below, which run
+            # after the commit that releases it.
+            join_source_publication(session)
+
             if writable:
                 upsert_rows(
                     session,
@@ -637,7 +659,56 @@ class ServiceNowSyncService:
         if tracks_state and writable:
             self._classify_changes(resolved, [row["sys_id"] for row in writable])
 
+        # Phase 10, also outside the page transaction, and for a stronger
+        # version of the same reason. Embedding is a call to a model that may
+        # be slow, unreachable or wrong; letting it share the transaction that
+        # commits ServiceNow data would make the authoritative mirror - and its
+        # watermark - depend on the availability of a derived index.
+        if writable:
+            self._refresh_search_index(resolved, [row["sys_id"] for row in writable])
+
         return counts, recorded
+
+    def _refresh_search_index(self, resolved: ResolvedTable, sys_ids: Sequence[str]) -> None:
+        """Make this page's records searchable, best effort.
+
+        Never raises, and nothing depends on it succeeding. The forward
+        candidate query finds any record this misses, because it asks which
+        records lack a current representation rather than which records were
+        recently synchronised - so a dead embedding backend costs freshness,
+        never correctness.
+        """
+        service = self._search_service
+        if service is None or not sys_ids:
+            return
+
+        try:
+            counters = service.refresh_targets(resolved.internal_name, list(sys_ids))
+        except Exception as exc:  # noqa: BLE001 - the mirror must survive anything
+            # Includes the ordinary cases: no active generation yet, and an
+            # active generation this backend is not compatible with. Both mean
+            # "no indexing right now", and neither is a synchronisation
+            # problem, so the page stays committed and the cycle continues.
+            logger.warning(
+                "search_index_refresh_skipped",
+                extra={
+                    "component": "servicenow_sync",
+                    "sn_table": resolved.internal_name,
+                    "reason": type(exc).__name__,
+                    "records_affected": len(sys_ids),
+                },
+            )
+            return
+
+        if counters.embedded or counters.failed:
+            logger.info(
+                "search_index_refresh_page",
+                extra={
+                    "component": "servicenow_sync",
+                    "sn_table": resolved.internal_name,
+                    **counters.as_dict(),
+                },
+            )
 
     def _classify_changes(self, resolved: ResolvedTable, change_sys_ids: Sequence[str]) -> None:
         """Best-effort local classification for changes this page accepted.

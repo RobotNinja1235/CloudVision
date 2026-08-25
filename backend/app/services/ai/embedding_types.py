@@ -16,6 +16,7 @@ and the company environment without touching retrieval logic.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -37,14 +38,35 @@ class EmbeddingBackendConfig:
         return self.backend != BACKEND_DISABLED
 
 
+@dataclass(frozen=True)
+class EmbeddingResult:
+    """One batch of vectors, with the identity that makes them comparable.
+
+    The identity travels *with* the vectors rather than being assumed from
+    configuration, because configuration can be edited between a build and a
+    query while the stored vectors cannot. What answered is what gets
+    recorded.
+    """
+
+    vectors: tuple[tuple[float, ...], ...]
+    model_id: str
+    model_version: str | None
+    dimension: int
+
+
 @runtime_checkable
 class EmbeddingBackend(Protocol):
-    """What Phase 10 will implement. Uninvoked in this amendment.
+    """A source of vectors, whatever produces them.
 
-    The identity properties are declared now because they are what stops two
-    incompatible vector spaces being compared: a stored vector is only
-    comparable to a query vector from the same model, version and dimension.
+    The identity properties are what stop two incompatible spaces being
+    compared: a stored vector is only comparable to a query vector from the
+    same model, version and dimension.
     """
+
+    @property
+    def backend_type(self) -> str:
+        """Which implementation this is. Part of compatibility identity."""
+        ...
 
     @property
     def model_id(self) -> str:
@@ -52,8 +74,29 @@ class EmbeddingBackend(Protocol):
         ...
 
     @property
+    def model_version(self) -> str | None:
+        """What the service reports, when it reports anything."""
+        ...
+
+    @property
     def dimension(self) -> int:
-        """Vector width. Validated against the real backend in Phase 25."""
+        """Vector width, discovered from the backend - never assumed.
+
+        The company model's width is settled in Phase 25; nothing may hard-code
+        it before then.
+        """
+        ...
+
+    def embed(self, texts: Sequence[str]) -> EmbeddingResult:
+        """Embed a batch, in order.
+
+        Raises
+        :class:`~app.services.search.exceptions.EmbeddingBackendError` for a
+        transport failure. Whether the *answer* is usable is the caller's to
+        validate - a wrong count or a mixed dimension is a contract violation,
+        not an outage, and merging the two would file a working backend under
+        the same counter as a dead one.
+        """
         ...
 
 
@@ -61,4 +104,5 @@ __all__ = [
     "BACKEND_DISABLED",
     "EmbeddingBackend",
     "EmbeddingBackendConfig",
+    "EmbeddingResult",
 ]

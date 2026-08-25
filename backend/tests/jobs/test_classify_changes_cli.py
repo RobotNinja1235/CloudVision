@@ -7,7 +7,10 @@ script branches on.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
+
+import pytest
 
 from app.jobs import classify_changes as cli
 from app.services.change_classification.types import ClassificationOutcome
@@ -50,8 +53,8 @@ class TestConfirmation:
         assert cli.build_parser().parse_args([]).force is False
 
 
-class TestLocalAiNotConfigured:
-    def test_it_exits_distinctly_when_local_ai_is_off(self, capsys: Any) -> None:
+class TestGatewayNotConfigured:
+    def test_it_exits_distinctly_when_no_gateway_is_configured(self, capsys: Any) -> None:
         """Off is the default, so this is the common path.
 
         A separate exit code lets a runbook tell "not configured" apart from
@@ -59,15 +62,49 @@ class TestLocalAiNotConfigured:
         """
         assert cli.main(["--dry-run"]) == cli.EXIT_NOT_CONFIGURED
         message = capsys.readouterr().err
-        assert "LOCAL_AI_ENABLED" in message
+        assert "AI_LLM_BASE_URL" in message
         assert "is rejected" in message
         assert "closed network" in message
 
     def test_the_message_names_every_required_setting(self, capsys: Any) -> None:
         cli.main(["--dry-run"])
         message = capsys.readouterr().err
-        for setting in ("LOCAL_AI_ENABLED", "LOCAL_AI_BASE_URL", "LOCAL_AI_MODEL"):
+        for setting in ("AI_LLM_BASE_URL", "AI_CLASSIFIER_MODEL"):
             assert setting in message
+
+    def test_every_setting_it_names_actually_exists(self, capsys: Any) -> None:
+        """Operator instructions must name real configuration.
+
+        Checked against the Settings model rather than a hand-written list,
+        because a hand-written list rots in exactly the same way the message
+        does. This message has twice told operators to set something that did
+        not exist - first the retired LOCAL_AI_* family, then AI_LLM_MODEL,
+        which was never a field at all - and both times the instructions simply
+        could not work. An operator following them concludes CloudVision is
+        broken rather than that the message is.
+        """
+        import re
+
+        from app.core.config import Settings
+
+        cli.main(["--dry-run"])
+        message = capsys.readouterr().err
+        named = set(re.findall(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", message))
+        real = {field.upper() for field in Settings.model_fields}
+        assert named, "the message names no settings at all"
+        assert named <= real, f"names configuration that does not exist: {sorted(named - real)}"
+
+    def test_the_message_does_not_name_retired_settings(self, capsys: Any) -> None:
+        """An operator told to set LOCAL_AI_* has been sent somewhere real.
+
+        Those settings were removed when classification moved to the shared
+        LiteLLM gateway. A message still naming them does not merely read as
+        dated - it is instructions that cannot work, and the operator who
+        follows them concludes CloudVision is broken rather than that the
+        message is.
+        """
+        cli.main(["--dry-run"])
+        assert "LOCAL_AI" not in capsys.readouterr().err
 
 
 class TestBatchSize:
@@ -158,3 +195,118 @@ class TestLocking:
 
     def test_the_lock_key_fits_a_signed_bigint(self) -> None:
         assert -(2**63) <= cli.CLASSIFICATION_LOCK_KEY < 2**63
+
+
+class TestSuccessMeansTheWorkRan:
+    """Exit zero is a claim about the requested operation, not the process.
+
+    Phase 07 classification is per-record isolated and every successful record
+    stays committed no matter what else happened. That is deliberate and does
+    not change here. What changes is that the exit code stops describing a run
+    which classified nothing, or which could not reach the gateway, as though
+    it had done what it was asked.
+
+    The line drawn is between a model that answered and a gateway that did
+    not. A model replying "I am not confident" has done its job; the record is
+    recorded as rejected and stays owed. A gateway that times out has not done
+    its job at all.
+    """
+
+    @staticmethod
+    def _run(monkeypatch: pytest.MonkeyPatch, *, acquired: bool = True, **counters: int):
+        from app.services.change_classification.types import ClassificationOutcome
+
+        class Service:
+            model_id = "stub-model"
+
+        monkeypatch.setattr(cli, "build_classification_service", lambda _s: Service())
+        monkeypatch.setattr(cli, "get_engine", lambda: None)
+        monkeypatch.setattr(cli, "get_session_factory", lambda: None)
+
+        @contextmanager
+        def lock(*_args: object, **_kwargs: object):  # type: ignore[no-untyped-def]
+            yield acquired
+
+        monkeypatch.setattr(cli, "servicenow_sync_lock", lock)
+        monkeypatch.setattr(
+            cli,
+            "classify_all",
+            lambda *_a, **_k: ClassificationOutcome(**counters),
+        )
+
+    def test_lock_contention_does_not_report_success(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A run that classified nothing is not a run that succeeded.
+
+        This is the case most likely to hide: two schedulers overlap, one does
+        the work, the other exits zero having done none of it, and the logs
+        show two successful backfills.
+        """
+        self._run(monkeypatch, acquired=False)
+        code = cli.main(["--confirm"])
+        assert code == cli.EXIT_LOCKED
+        assert code != cli.EXIT_OK
+        assert "already in progress" in capsys.readouterr().out
+
+    def test_transport_failures_do_not_report_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._run(
+            monkeypatch, scanned=5, eligible=5, model_called=5, accepted=3, failed_transport=2
+        )
+        assert cli.main(["--confirm"]) == cli.EXIT_PARTIAL
+
+    def test_a_wholly_successful_batch_exits_zero(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._run(monkeypatch, scanned=4, eligible=4, model_called=4, accepted=4)
+        assert cli.main(["--confirm"]) == cli.EXIT_OK
+
+    def test_low_confidence_is_a_processed_outcome_not_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The documented Phase 07 contract, and it stays that way.
+
+        The model answered and was not sure enough; the previous label is left
+        alone and the record stays owed. Turning that into a failing exit code
+        would make an honest model look like a broken deployment.
+        """
+        self._run(monkeypatch, scanned=4, eligible=4, model_called=4, accepted=1, low_confidence=3)
+        assert cli.main(["--confirm"]) == cli.EXIT_OK
+
+    def test_invalid_model_output_is_a_processed_outcome(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Recorded as a rejection, retried by fingerprint, not an execution failure."""
+        self._run(
+            monkeypatch, scanned=2, eligible=2, model_called=2, accepted=1, invalid_response=1
+        )
+        assert cli.main(["--confirm"]) == cli.EXIT_OK
+
+    def test_a_mixed_batch_is_nonzero_but_keeps_its_successes(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._run(
+            monkeypatch,
+            scanned=6,
+            eligible=6,
+            model_called=6,
+            accepted=4,
+            low_confidence=1,
+            failed_transport=1,
+        )
+        assert cli.main(["--confirm"]) == cli.EXIT_PARTIAL
+        assert "accepted:             4" in capsys.readouterr().out
+
+    def test_a_dry_run_that_could_not_reach_the_gateway_is_nonzero(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A dry run calls the gateway too, so its answer is incomplete as well."""
+        self._run(monkeypatch, scanned=3, eligible=3, model_called=3, failed_transport=3)
+        assert cli.main(["--dry-run"]) == cli.EXIT_PARTIAL
+
+    def test_the_exit_codes_are_documented(self) -> None:
+        assert cli.EXIT_LOCKED != cli.EXIT_OK
+        assert cli.EXIT_PARTIAL != cli.EXIT_OK
+        assert cli.EXIT_PARTIAL != cli.EXIT_FAILED
+        assert "4" in (cli.__doc__ or "")
+        assert "5" in (cli.__doc__ or "")

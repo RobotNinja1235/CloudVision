@@ -32,6 +32,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
+from app.services.source_publication import join_source_publication
 from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation import candidates as extraction
 from app.services.whatsapp_correlation import repository, resolver, snapshot
@@ -149,6 +150,13 @@ class WhatsAppCorrelationService:
             projection = self._project(session, record.id, outcome)
 
             if not dry_run:
+                # The grouping computation above is the expensive half and no
+                # cutover cares about it, so the barrier starts here: from the
+                # first authoritative write to the commit that publishes it.
+                # A search generation therefore cannot activate against the old
+                # projection while the new one is being written - it would go
+                # live citing conversation groups this transaction is deleting.
+                join_source_publication(session)
                 outcome.groups_deleted = repository.delete_grouping(
                     session, record.id, self._config.grouping_version
                 )

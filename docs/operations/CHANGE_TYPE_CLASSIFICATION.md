@@ -230,7 +230,7 @@ just because the enrichment has a bug.
 
 ## 8. Failure isolation
 
-**A local AI outage must never make the ServiceNow mirror stale.** That is the
+**A gateway outage must never make the ServiceNow mirror stale.** That is the
 invariant the integration is built around.
 
 ```text
@@ -399,8 +399,9 @@ cd backend
 .venv\Scripts\python -m app.jobs.classify_changes --confirm
 ```
 
-Same service as the incremental path. Local PostgreSQL plus the local model
-only: no ServiceNow request, no `sync_runs` row, no watermark change.
+Same service as the incremental path. Local PostgreSQL plus the configured
+LLM gateway only: no ServiceNow request, no `sync_runs` row, no watermark
+change.
 
 A dry run evaluates eligibility and may call the model, but writes nothing —
 no `change_type_db`, no attempt rows, no fingerprints.
@@ -412,10 +413,25 @@ on, and counted as `skipped_locked`.
 
 | Exit | Meaning |
 |---|---|
-| 0 | completed, or another run held the lock |
+| 0 | the requested classification ran and completed |
 | 1 | failed, or a bad flag |
 | 2 | confirmation missing — nothing read or written |
-| 3 | local AI not configured — nothing to run |
+| 3 | no LLM gateway or classifier model configured — nothing to run |
+| 4 | another run held the lock — this one did nothing |
+| 5 | it ran, but the gateway failed for some records |
+
+Exit `0` is a claim about the requested operation, not about the process
+surviving. A run that could not take the lock classified nothing (`4`), and a
+run the gateway would not answer for left records owed (`5`) — neither is
+success, and neither is outright failure, because everything that did classify
+is committed and re-running is the remedy.
+
+What counts as *completed* is not the same as *accepted*. A model that answers
+"I am not confident" has done its job: `low_confidence` and `invalid_response`
+are recorded rejections, the previous label is left untouched, the record stays
+owed by fingerprint, and the exit code stays `0`. Only `failed_transport` — the
+gateway not answering at all — moves it. See
+[`../phases/7/PHASE_07_CLI_CORRECTION.md`](../phases/7/PHASE_07_CLI_CORRECTION.md).
 
 ### Reading the report
 

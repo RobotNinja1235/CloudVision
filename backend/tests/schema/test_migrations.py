@@ -6,6 +6,7 @@ a constraint that was defined in Python but never migrated is caught here.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -48,6 +49,10 @@ EXPECTED_TABLES = {
     "dci_sites",
     "dci_links",
     "dci_observations",
+    # Search index
+    "search_index_generations",
+    "search_documents",
+    "search_chunks",
 }
 
 
@@ -72,12 +77,26 @@ class TestMigratedSchema:
         assert missing == set(), f"missing tables: {sorted(missing)}"
 
     def test_the_head_revision_is_applied(self, schema_engine: Engine) -> None:
+        """The database is at head, whatever head currently is.
+
+        Read from the migration scripts rather than pinned to a literal. A
+        pinned revision has to be edited every time a phase adds a migration,
+        which makes the edit routine - and a test that is edited by habit stops
+        being evidence of anything.
+        """
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        head = ScriptDirectory.from_config(
+            Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+        ).get_current_head()
+
         with schema_engine.connect() as connection:
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-        assert revision == "0010_conversation_occurrences"
+        assert revision == head
 
     def test_sync_runs_can_reference_a_parent_run(self, schema_engine: Engine) -> None:
         """Without this a partial multi-table import collapses into one status."""

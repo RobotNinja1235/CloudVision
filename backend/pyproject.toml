@@ -29,6 +29,11 @@ dependencies = [
     # Installed now so that later phases can add read-only source adapters
     # without changing the dependency baseline. Not used in Phase 01.
     "httpx>=0.27",
+    # pgvector's SQLAlchemy type and distance operators (Phase 10). The
+    # PostgreSQL extension itself is enabled by migration 0001; this is the
+    # client-side binding, and it is what lets the vector column be declared
+    # without a fixed dimension.
+    "pgvector>=0.3",
 ]
 
 [project.optional-dependencies]

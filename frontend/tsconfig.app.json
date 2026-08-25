@@ -21,9 +21,8 @@
     "verbatimModuleSyntax": true,
 
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"],
-    "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["./src/*"]
     }
   },
   "include": ["src", "tests", "vitest.setup.ts"]

@@ -38,6 +38,9 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
 from app.services.change_classification.factory import build_classification_service
+from app.services.search.exceptions import EmbeddingBackendError
+from app.services.search.factory import build_embedding_backend
+from app.services.search.service import SearchIndexService
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
@@ -125,6 +128,27 @@ def run_cycle(service: ServiceNowSyncService) -> None:
     )
 
 
+def build_search_index_service(settings: Settings) -> SearchIndexService | None:
+    """The post-commit index refresh, or None when search is switched off.
+
+    None on any configuration problem, deliberately. This hook exists to make
+    records searchable sooner; synchronisation is correct without it, and a
+    misconfigured embedding backend must not stop the mirror from being
+    updated.
+    """
+    try:
+        backend = build_embedding_backend(settings)
+    except EmbeddingBackendError:
+        logger.warning(
+            "search_index_hook_unavailable",
+            extra={"component": "servicenow_sync", "reason": "backend_not_configured"},
+        )
+        return None
+    if backend is None:
+        return None
+    return SearchIndexService(get_session_factory(), backend, engine=get_engine())
+
+
 def main(argv: list[str] | None = None) -> int:
     del argv  # No options: cadence and behaviour come from configuration.
     settings = get_settings()
@@ -146,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
             # None when local AI is disabled, which is the default. The sync
             # is fully correct without it.
             classification_service=build_classification_service(settings),
+            # Likewise None by default. Reconciliation is what makes
+            # indexing correct; this only makes it prompt.
+            search_service=build_search_index_service(settings),
             page_size=settings.servicenow_import_page_size,
             overlap_seconds=settings.servicenow_sync_overlap_seconds,
         )

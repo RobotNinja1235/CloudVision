@@ -43,6 +43,60 @@ retrained. `PROJECT_SPEC.md` §2.6 and §7.4 hold the contract; Phase 10 owns
 the implementation, Phase 24 the end-to-end freshness scenarios, and Phase 25
 the final controlled re-embed.
 
+## Current implementation status
+
+As of the current repository state:
+
+- **Phases 01–10 are completed and FINAL.**
+- Phase 01 AI Gateway Amendment is completed and FINAL.
+- The Incremental RAG Architecture Amendment is completed and FINAL.
+- Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
+- The final independent product-correctness acceptance review returned
+  **READY FOR PHASE 11**, with every phase from 01 to 10 passing and a Phase 10
+  scorecard of 33/33.
+- Claude Code is the primary implementer and Codex is the independent read-only reviewer for significant future phases.
+- **Next implementation phase: Phase 11 — Hebrew AI Assistant / AI Home.**
+- Phase 11 and later product phases have not started yet.
+
+### Phase 01–10 audit corrections
+
+Phase 10 was accepted only after four independent review rounds. The trail is
+kept deliberately: each finding was real, and the record of what was wrong is
+more useful than a clean-looking history.
+
+1. An independent Codex audit of Phases 01–10 raised **five** findings.
+2. A second review (GPT-5.6 Sol) confirmed three resolved and found **two**
+   blockers remaining, plus one operator-documentation defect.
+3. A third confirmed the boundary-recapture correction and left **one**
+   blocker: the privileged write capability was still forgeable and revivable.
+4. Two further product-correctness findings followed — `CV-FINAL-10-001`
+   (classification-derived freshness) and `CV-FINAL-10-002` (two-sided
+   completeness was documented but not binding).
+
+All are **RESOLVED**. None was a new phase, and none re-specified accepted work.
+
+| Phase | Correction | Status |
+|---|---|---|
+| 05 | original phase remains implemented as accepted; joins the shared source-publication barrier ([record](phases/5/PHASE_05_CORRECTION.md)) | **FINAL** |
+| 07 | classification correctness unchanged; CLI success semantics and obsolete operator wording corrected ([record](phases/7/PHASE_07_CLI_CORRECTION.md)) | **FINAL** |
+| 09 | original phase remains implemented as accepted; projection publication joins the same barrier ([record](phases/9/PHASE_09_CORRECTION.md)) | **FINAL** |
+| 10 | retrieval linearization, cross-phase activation serialization, boundary recapture under the exclusive barrier, guard-scoped write capability, CLI partial-failure status, classification-derived freshness, two-sided completeness ([record](phases/10/PHASE_10_CORRECTIONS.md)) | **FINAL** |
+
+Phases 02, 03, 04, 06 and 08 were not modified.
+
+The cross-phase concurrency contract these corrections establish is recorded in
+`PROJECT_SPEC.md` §7.5, and the search freshness contract in the same section.
+
+The next execution sequence is:
+
+```text
+Phase 11 Hebrew AI Assistant / AI Home
+→ Phases 12–22 Product UI, dashboards and analytics
+→ Phase 23 Closed-Network Hardening
+→ Phase 24 End-to-End Verification and Handover
+→ Phase 25 Company Network & AI Platform Cutover
+```
+
 ---
 
 # Phase 01 — Repository Foundation and Architecture
@@ -347,7 +401,7 @@ Classify change activities into the configured operational types.
 
 ## Phase 07 Amendment — LiteLLM Classification Backend
 
-**Execution note:** run after the Phase 01 AI Gateway Amendment and before Phase 10.
+**Execution note:** completed after the Phase 01 AI Gateway Amendment and before Phase 10. This amendment is FINAL.
 
 ### Goal
 
@@ -429,6 +483,32 @@ Do not create two operational events merely because both WhatsApp and ServiceNow
 ---
 
 # Phase 10 — Incremental Search Index and RAG Foundation
+
+**Status:** FINAL. The final independent product-correctness acceptance review
+returned READY FOR PHASE 11 (Phase 10 scorecard 33/33, no blockers remaining).
+
+The delivered scope below is unchanged. Four of the five Phase 01–10 audit
+findings landed here and are recorded in
+[`phases/10/PHASE_10_CORRECTIONS.md`](phases/10/PHASE_10_CORRECTIONS.md):
+retrieval now linearizes with activation in a single statement, generation
+activation is serialized against authoritative Phase 05 and Phase 09 commits
+through a shared source-publication barrier, every write primitive verifies
+generation writability in SQL under a capability rather than a caller flag, and
+the refresh and reconciliation CLIs no longer report success while records
+remain unindexed.
+
+Delivered: `search_index_generations`, `search_documents` and `search_chunks`
+(migration `0011_search_index`); deterministic per-source document builders and
+a versioned SHA-256 document hash; the `EmbeddingBackend` contract with a
+deterministic local test backend and full response validation; generation
+lifecycle with a frozen source boundary, a completeness proof and atomic
+activation and rollback; bidirectional reconciliation; exact-scan top-k
+retrieval scoped to the active generation; three CLIs and a post-commit sync
+hook that cannot fail a sync.
+
+The company embedding backend (`Multilingual-e5-Large-Instruct` over HTTP) is
+deliberately not implemented here — it arrives in Phase 25, against a service
+that exists. See `docs/operations/SEARCH_INDEX.md`.
 
 ## Goal
 

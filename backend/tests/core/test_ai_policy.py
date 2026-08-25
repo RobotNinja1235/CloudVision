@@ -402,11 +402,21 @@ class TestNoInferenceHappens:
         company(ai_llm_base_url=COMPANY_URL, ai_llm_api_key=SECRET)
 
     def test_the_contracts_package_imports_without_a_client(self) -> None:
+        """The contracts package is shapes, not clients.
+
+        Phase 10 gave ``EmbeddingBackend`` an ``embed`` member, so the old
+        form of this guard - assert the method does not exist - stopped
+        describing anything. What actually matters is unchanged and is what is
+        asserted now: these are Protocols, so importing them constructs no
+        transport and nothing here can be instantiated into something that
+        makes a request.
+        """
         import app.services.ai as ai
 
-        # Protocols only: nothing here can be called into a request.
-        assert not hasattr(ai.LLMGateway, "chat")
-        assert not hasattr(ai.EmbeddingBackend, "embed")
+        for contract in (ai.LLMGateway, ai.EmbeddingBackend):
+            assert getattr(contract, "_is_protocol", False)
+            with pytest.raises(TypeError):
+                contract()  # type: ignore[misc]
 
     def test_the_gateway_config_carries_no_secret(self) -> None:
         from app.services.ai import LLMGatewayConfig

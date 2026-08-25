@@ -48,6 +48,11 @@ CHANGE_TYPE_SEED: tuple[tuple[str, str, str, int], ...] = (
 
 CLASSIFICATION_TYPE_CHANGE_TYPE = "change_type"
 
+#: The one status that makes a classification the current answer. Every
+#: other status is an attempt that was rejected, and is stored with
+#: ``is_current`` false so it cannot become one.
+CLASSIFICATION_STATUS_ACCEPTED = "accepted"
+
 #: Outcome of one classification attempt. Only `accepted` may set
 #: `change_request.change_type_db`; the rest exist so "the model said
 #: something unusable" stays distinguishable from "the model was unreachable".
@@ -201,6 +206,7 @@ class ChangeClassification(Base):
 __all__ = [
     "CHANGE_TYPE_SEED",
     "CLASSIFICATION_STATUSES",
+    "CLASSIFICATION_STATUS_ACCEPTED",
     "CLASSIFICATION_TYPE_CHANGE_TYPE",
     "ChangeClassification",
     "ChangeStateHistory",

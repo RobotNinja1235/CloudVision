@@ -39,6 +39,7 @@ from app.models.organization import (
     Team,
     TeamMembership,
 )
+from app.models.search import SearchChunk, SearchDocument, SearchIndexGeneration
 from app.models.servicenow import (
     CHANGE_TABLE,
     INCIDENT_TABLE,
@@ -95,6 +96,9 @@ __all__ = [
     "Person",
     "Problem",
     "RequestItem",
+    "SearchChunk",
+    "SearchDocument",
+    "SearchIndexGeneration",
     "SourceImport",
     "SourceRecord",
     "SyncRun",
