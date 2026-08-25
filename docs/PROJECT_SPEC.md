@@ -1009,6 +1009,135 @@ behaviour: authoritative source safety and CLI success are separate concepts.
 
 ---
 
+## 7.6 Phase 11 assistant orchestration and evidence contract
+
+Phase 11 consumes the Phase 10 search foundation; it does not replace it. The
+assistant turn has two possible evidence authorities and may use either or both:
+
+```text
+user question
+      |
+      v
+validated question plan
+      |
+      +---------------------------+
+      |                           |
+      v                           v
+authoritative SQL            Phase 10 retrieval
+(structured facts)           (textual/semantic evidence)
+      |                           |
+      +-------------+-------------+
+                    |
+                    v
+              evidence package
+                    |
+                    v
+                LLMGateway
+                    |
+                    v
+       Hebrew answer + source references
+```
+
+### Structured, semantic and hybrid questions
+
+The routing distinction is a correctness contract, not merely an optimization:
+
+- **Structured** questions whose result is a count, average, grouping, exact
+  record lookup or explicit time-bounded list are executed through bounded
+  SQLAlchemy/repository operations over the authoritative PostgreSQL models.
+  The model may phrase the result but is not the authority that calculates it.
+- **Semantic** questions use Phase 10 retrieval from the one current compatible
+  active generation and keep the returned source provenance.
+- **Hybrid** questions execute both paths. For example, "how many migrations
+  happened this month and what were the important ones?" obtains the number
+  from SQL and the narrative evidence from retrieval.
+- A planning model may select a typed route/filter plan, but it does not return
+  executable SQL. Structured operations, tables, dimensions and limits are
+  validated against application-owned contracts.
+
+Exact ServiceNow identifiers are resolved deterministically before semantic
+similarity where possible. A nearby vector result must not displace an exact
+record identity supplied by the user.
+
+### Conversation context is not an authority for current facts
+
+The assistant is multi-turn, but conversation history exists to resolve intent
+and references such as "that service" or "what happened next". A later turn
+must reacquire current SQL/search evidence. A previous assistant answer or its
+old chunks are never treated as proof that a fact is still current.
+
+This keeps the mutable-knowledge contract from §2.6 intact:
+
+```text
+conversation remembers what the user meant
+current DB/index determines what is true now
+```
+
+If Phase 11 persists conversations locally, message/source rows preserve the
+answer trail and evidence references; they do not duplicate the authoritative
+source record as a new source of truth. Conversation context sent to the model
+is bounded.
+
+### Evidence and citations
+
+The backend owns the evidence list. Semantic evidence preserves the Phase 10
+source/generation/document/chunk provenance needed for inspection; exact-record
+evidence preserves the canonical source identity; structured aggregates record
+the source table, operation, filters, time range and contributing count.
+
+The generation model may reference only evidence identifiers supplied in that
+turn. A citation identifier that was not in the evidence package is not accepted
+as a source. Multiple chunks from one record may be collapsed into one user
+source card while retaining chunk-level provenance internally.
+
+For aggregate answers, do not manufacture a record citation for the aggregate
+number. The structured query itself is the deterministic evidence, with
+representative record references included only as supporting detail where
+useful.
+
+### No-evidence behavior
+
+If current CloudVision evidence is insufficient, the assistant says so in
+Hebrew or asks a concise clarification. It does not fill an operational gap from
+generic model knowledge and does not fabricate a source merely to produce an
+answer.
+
+### Time-aware questions
+
+Time ranges are normalized with the configured application timezone. Common
+Hebrew/English relative expressions and explicit date ranges should be resolved
+deterministically where practical. The selected timestamp must match the intent
+and source model; "created", "updated", activity execution and WhatsApp
+discussion are not all the same time axis.
+
+A vague default such as "recently" may use a configured window, but the applied
+range must be visible in the plan/evidence/answer rather than hidden as an
+unstated assumption.
+
+### Model and transaction boundary
+
+Phase 11 uses the existing `LLMGateway` and configured assistant model. The
+planned company role is `OpenAI gpt-oss--120b`, with the real alias validated in
+Phase 25; business logic does not branch on that literal alias.
+
+No planner or answer-generation call runs while holding a long-lived database
+transaction. Conversation reads, structured evidence reads and final
+message/source persistence use short database transactions. Phase 10 query
+embedding/retrieval retains its already accepted transaction and active-
+generation semantics.
+
+Application startup and the base health endpoint do not perform assistant
+inference.
+
+### Phase boundary
+
+Phase 11 builds the focused AI/Home experience and its backend workflow. Phase
+12 still owns the shared application shell, header/navigation and global
+dashboard time-filter system. Phase 11 must remain easy for that shell to wrap
+without implementing Phase 12 early.
+
+---
+
 ## 8. Application Navigation
 
 Main header/navigation:
@@ -1525,16 +1654,24 @@ At minimum test:
 
 ### AI
 
-- Hebrew question.
-- Time-filtered question.
-- Service-specific question.
-- No-evidence question.
-- Citation/provenance to internal source records.
+- Hebrew semantic question against the current Phase 10 active generation.
+- Exact ServiceNow identifier lookup beats semantic similarity.
+- Time-filtered question with timezone-aware normalization.
+- Service-specific and team-specific question where local metadata supports the filter.
+- Structured count/average/grouping is calculated from PostgreSQL, not from retrieved chunks.
+- Hybrid question preserves an exact SQL fact plus semantic narrative evidence.
+- Multi-turn follow-up resolves conversational subject while reacquiring current source evidence.
+- Source/index update between two turns is visible in the later answer.
+- No-evidence question returns no invented operational fact or fabricated source.
+- Citation/provenance to internal source records; unknown model-produced evidence IDs are not accepted.
+- Structured aggregate provenance is distinguishable from record/chunk citations.
 - Development external LiteLLM requires explicit opt-in and synthetic/test-only policy.
 - Company deployment profile rejects public/external AI endpoints.
-- LLM gateway failure does not break deterministic dashboards/synchronization.
+- LLM gateway failure does not break deterministic dashboards/synchronization/index state.
 - Embedding backend provenance and incompatible-vector-space protection.
+- Phase 11 consumes the Phase 10 retrieval contract rather than bypassing active-generation validation.
 - No startup inference/network call from configuration loading.
+- No long-lived database transaction is held across planner/answer model inference.
 
 ---
 

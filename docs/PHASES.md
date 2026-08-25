@@ -56,7 +56,8 @@ As of the current repository state:
   scorecard of 33/33.
 - Claude Code is the primary implementer and Codex is the independent read-only reviewer for significant future phases.
 - **Next implementation phase: Phase 11 — Hebrew AI Assistant / AI Home.**
-- Phase 11 and later product phases have not started yet.
+- Phase 11 planning is now specified by `phases/11/PHASE_11_PROMPT.md` and `phases/11/PHASE_11_IMPLEMENTATION.md`; implementation has not started yet.
+- Phase 12 and later product phases have not started yet.
 
 ### Phase 01–10 audit corrections
 
@@ -608,46 +609,100 @@ implements.
 
 # Phase 11 — Hebrew AI Assistant through the Approved LLM Gateway
 
+**Status:** READY TO START. Planning package prepared; implementation has not started.
+
+Implementation package:
+
+- [`phases/11/PHASE_11_PROMPT.md`](phases/11/PHASE_11_PROMPT.md)
+- [`phases/11/PHASE_11_IMPLEMENTATION.md`](phases/11/PHASE_11_IMPLEMENTATION.md)
+
 ## Goal
 
-Build the AI home page and backend Q&A workflow on the shared deployment-profile LLM gateway.
+Build the AI/Home page and backend multi-turn Q&A workflow on the shared
+deployment-profile `LLMGateway`, using Phase 10 as the current semantic
+knowledge/retrieval layer and PostgreSQL as the authority for structured facts.
 
 ## Scope
 
-- Hebrew chat UI.
-- Retrieval pipeline.
-- Time-aware questions.
-- Service/team filters inferred from the question.
-- `LLMGateway` abstraction using the LiteLLM-compatible backend established by the Phase 01/07 amendments.
-- Retrieval restricted to the **current compatible index space** built by
-  Phase 10 - never a stale or incompatible embedding version.
-- Source-backed answer generation, citing the records retrieved.
-- Deterministic questions - counts, averages, groupings, time ranges - answered
-  from the database rather than summarised out of retrieved text.
-- Conversation context.
-- No-evidence behavior.
-- Response latency instrumentation.
-- Provider/model provenance without leaking credentials.
+- Hebrew RTL GPT-style chat experience, intentionally limited to the AI/Home
+  feature; Phase 12 still owns the shared application shell/navigation.
+- Bounded multi-turn conversation context for follow-up questions.
+- Typed question planning with four routes: `semantic`, `structured`, `hybrid`
+  and `clarification`.
+- Deterministic extraction of exact ServiceNow identifiers and common time
+  expressions before model planning where possible.
+- Time-aware questions using timezone-aware, documented table/intent semantics.
+- Service/team filters inferred from the question when current local metadata
+  supports an unambiguous filter.
+- `LLMGateway` abstraction using the LiteLLM-compatible backend established by
+  the Phase 01/07 amendments.
+- Retrieval through the Phase 10 public search service, restricted to the
+  **current compatible active generation** - never a stale or incompatible
+  embedding version and never a parallel Phase 11 vector index.
+- Deterministic structured questions - counts, averages, groupings, exact
+  record lookups and time-bounded lists - answered from authoritative
+  PostgreSQL/SQLAlchemy queries rather than calculated from retrieved chunks.
+- Hybrid questions combining an exact structured fact with relevant retrieved
+  narrative evidence.
+- Source-backed answer generation with machine-readable record/query provenance
+  and validated evidence references.
+- No-evidence and clarification behavior instead of filling unsupported gaps
+  from generic model knowledge.
+- Conversation freshness: previous turns may resolve what the user means, but
+  every new factual turn reacquires current database/search evidence rather
+  than treating an earlier answer as authority.
+- Local conversation/message/source persistence when no equivalent accepted
+  model already exists; expected next migration is `0012_ai_conversations`.
+- Response latency instrumentation and sanitized provider/model provenance.
 
-## Rules
+## Correctness rules
 
-- Development external AI may receive synthetic/test data only.
+- **Conversation context is not source memory.** A follow-up may inherit the
+  subject from prior turns, but facts are re-read/re-retrieved on every turn so
+  a source update after an earlier answer is visible.
+- **Structured facts stay structured.** Counts, averages, groupings and exact
+  time filters come from the database. The model may phrase them; it is not the
+  counting authority.
+- **Semantic evidence stays current.** Phase 11 consumes Phase 10 retrieval and
+  its one-active-generation linearization contract rather than reading search
+  chunks through a weaker path.
+- **Exact identity beats similarity.** An exact supported ServiceNow record
+  identifier resolves deterministically and is not replaced by a nearby vector
+  result.
+- **Evidence is application-owned.** The backend constructs the source list and
+  validates model-produced evidence IDs; free-form model citations cannot
+  invent sources.
+- **No model inference inside a database transaction.** Conversation/source
+  reads and final message persistence are short transactions; planner/answer
+  calls happen outside them.
+
+## Deployment rules
+
+- Development external AI may receive synthetic/test data only under the
+  existing centralized policy.
 - Company profile uses approved internal AI services and indexed company data.
 - No public web retrieval in production.
 - Never invent an operational fact.
-- Clearly say when the local data does not support an answer.
+- Clearly say when current CloudVision data does not support an answer.
+- Application startup and base health do not perform assistant inference.
 
 ## Planned company role
 
-The intended assistant/reasoning model is `OpenAI gpt-oss--120b`, subject to actual LiteLLM model-alias validation during Phase 25. Do not hard-code the alias into business logic.
+The intended assistant/reasoning model is `OpenAI gpt-oss--120b`, subject to
+actual LiteLLM model-alias validation during Phase 25. The alias remains
+configuration (`AI_ASSISTANT_MODEL` or the current repository equivalent), not
+business logic.
 
 ## Acceptance criteria
 
-The assistant answers Hebrew operational questions from retrieved source data
-and references the records used, with the same application workflow under both
-deployment profiles - and an answer reflects the **current** database state
-once the index has refreshed, because retrieval reads the current compatible
-index rather than anything the model is presumed to remember.
+Phase 11 is ready for independent acceptance when the AI/Home supports a
+multi-turn Hebrew conversation in which semantic questions use Phase 10's
+current active generation, structured questions use authoritative SQL, hybrid
+questions preserve both provenance types, exact identifiers/time filters are
+deterministic, every factual answer exposes its evidence, no-evidence questions
+do not invent operational facts, and a follow-up after source/index refresh
+reflects the **new current state** rather than the model or previous answer being
+presumed to remember it. Phase 12 must not be implemented early.
 
 ---
 
