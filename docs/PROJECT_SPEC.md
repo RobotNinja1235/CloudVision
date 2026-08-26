@@ -1011,6 +1011,8 @@ behaviour: authoritative source safety and CLI success are separate concepts.
 
 ## 7.6 Phase 11 assistant orchestration and evidence contract
 
+**Implementation status:** FINAL. Phase 11 passed independent product-correctness acceptance; `CV-11-001` through `CV-11-010` are resolved.
+
 Phase 11 consumes the Phase 10 search foundation; it does not replace it. The
 assistant turn has two possible evidence authorities and may use either or both:
 
@@ -1138,14 +1140,19 @@ without implementing Phase 12 early.
 
 ---
 
-## 8. Application Navigation
+## 8. Application Navigation and Shared Shell
+
+**Implementation status:** implemented in Phase 12; awaiting independent
+product-correctness review, not yet FINAL.
+
+Phase 12 owns the common web shell. The shell wraps routed feature pages and must not duplicate feature implementation. Phase 11 AI/Home is the first real page integrated into it.
 
 Main header/navigation:
 
 1. AI / Home
 2. Cloud Statistics
    - Change Activity Dashboard
-   - Ticket Dashboard
+   - Ticket / Incident Dashboard
    - Request Dashboard
    - Problem Dashboard
 3. Big Project
@@ -1155,11 +1162,39 @@ Main header/navigation:
 
 Navigation text should be Hebrew in the actual product.
 
+### 8.1 Shell contract
+
+The shared shell must provide:
+
+- one RTL application header/navigation surface;
+- a routed page-content area;
+- clear active-route indication;
+- responsive desktop-first behavior;
+- keyboard-usable navigation and submenu controls;
+- an optional page-toolbar slot so future dashboard pages can mount shared controls without making those controls global to every feature;
+- one source of truth for route/navigation metadata where practical.
+
+The shell must preserve Phase 11 AI/Home behavior and scoped styles. A dashboard time filter must not silently become assistant conversation context.
+
+Future feature routes may use a neutral placeholder during Phase 12 so navigation is not broken, but a placeholder must not fetch data, show fake metrics, or implement business logic owned by a later phase.
+
+### 8.2 Runtime UI configuration
+
+The frontend must obtain the configured application timezone from an application-owned runtime source rather than assuming the browser timezone. Reuse an existing safe mechanism when one exists.
+
+If a minimal runtime UI-config API is required, it must be strictly allow-listed and expose only non-secret UI values such as the application timezone. It must never serialize the complete backend settings object or expose credentials, tokens, DSNs, usernames, private integration configuration, or internal policy details.
+
+Phase 12 implemented this as `GET /api/ui-config`, returning exactly one allow-listed field - `timezone`. The allow-list is declarative rather than a filtered dump of settings: a response built by excluding known-bad names leaks whichever credential is added next. It is also exactly what the frontend reads; an endpoint returning more than its consumer uses is a claim nobody checks, and it drifts. A later phase needing another safe UI value adds it to that schema deliberately, with a consumer and a test, rather than introducing a second configuration endpoint.
+
+`APP_TIMEZONE` is validated against the platform's IANA database when `Settings` is constructed, so an unusable zone cannot reach a running application at all. The frontend still validates the response before using it - defence against contract drift, since an unrecognised zone handed to `Intl` throws and would take the shared shell down over a configuration typo. When the value is unusable or the request fails, the frontend uses its documented product fallback and never the browser's zone.
+
 ---
 
 ## 9. Shared Time Filter
 
-Dashboard/statistics pages should include one visually consistent time-range control.
+**Implementation status:** the shared contract, preset semantics and backend validation are implemented in Phase 12. No dashboard consumes it yet; Phase 13 is the first.
+
+Dashboard/statistics pages should include one visually consistent time-range control. It is a shared dashboard contract, not a hidden global filter on AI/Home or the Phase 18 weekly Activity Coordination controls.
 
 Required options:
 
@@ -1173,7 +1208,7 @@ Required options:
 - Last 6 months
 - Last year
 
-Changing the selection must update all graphs and statistics on that page.
+Changing the selection must update all graphs and statistics on the consuming page. The browser must not fetch entire mirror tables and locally re-filter them.
 
 Use one normalized API representation:
 
@@ -1181,9 +1216,55 @@ Use one normalized API representation:
 {
   "from": "ISO-8601 timestamp",
   "to": "ISO-8601 timestamp",
-  "timezone": "configured application timezone"
+  "timezone": "configured IANA application timezone"
 }
 ```
+
+### 9.1 Interval semantics
+
+All structured dashboard queries use a half-open interval:
+
+```text
+from <= timestamp < to
+```
+
+The same boundary rule must be used by frontend normalization, backend validation, SQL query helpers, and dashboard tests.
+
+Custom dates are inclusive in the UI. A user selecting 10/08/2026 through 12/08/2026 is normalized to the start of 10 August through the **start of 13 August**, preserving the exclusive API upper bound.
+
+### 9.2 Preset semantics
+
+Preset boundaries are calculated in the configured application IANA timezone before they are represented as ISO instants. The user's browser timezone is not authoritative.
+
+Unless a previously accepted project contract says otherwise:
+
+- **Today:** start of the current local day → start of the next local day.
+- **Yesterday:** start of the previous local day → start of the current local day.
+- **Last week:** previous completed Sunday-through-Saturday calendar week; previous Sunday start → current Sunday start.
+- **Last month:** previous completed calendar month; previous-month start → current-month start.
+- **Last 2/3/6 months:** rolling calendar-month window from the start of the local day N calendar months before today → start of tomorrow.
+- **Last year:** rolling one-calendar-year window from the start of the corresponding local day one year before today → start of tomorrow.
+- **Custom:** start of first selected local date → start of the day after the last selected local date.
+
+A preset has one meaning across all pages. Later phases must reuse it rather than redefining `last week` or `last month` locally.
+
+### 9.3 DST and timezone correctness
+
+Do not assume a local day is always 24 hours. Calendar boundaries must be built in the named IANA timezone and converted as instants afterwards. Phase 12 tests at least one daylight-saving transition and a case where the browser timezone differs from the application timezone.
+
+### 9.4 Backend validation contract
+
+Future dashboard endpoints should reuse one validation/helper contract for the normalized time range. It validates:
+
+- timezone-aware `from`;
+- timezone-aware `to`;
+- `from < to`;
+- a valid IANA timezone;
+- safe conversion to UTC/database comparison without changing the represented interval.
+
+This shared contract is application code and does not require a database migration.
+
+Phase 12 implemented it as `app/schemas/time_range.py`: a `TimeRange` model and a `TimeRangeDep` FastAPI dependency. `TimeRange.applies_to(column)` returns the `>= from` / `< to` predicates, so the half-open bracket is written once rather than at each dashboard's call site - which is what stops one page using `<=` and counting a boundary record twice. Invalid ranges are rejected as ordinary `422` request-validation errors, without echoing the rejected input back.
 
 ---
 
@@ -1504,10 +1585,13 @@ Rules:
 
 - Store absolute timestamps in UTC where possible.
 - Preserve source raw timestamp if required for audit.
-- Convert to configured application timezone for UI.
+- Convert to the configured application timezone for shared dashboard/calendar UI semantics.
 - Never perform duration calculations using formatted strings.
 - Use datetime/interval database types.
 - Explicitly test daylight-saving transitions.
+- Shared dashboard ranges follow §9 and are half-open: `from <= timestamp < to`.
+- The frontend browser timezone must not silently replace the configured application timezone for dashboard preset boundaries.
+- Phase 11 assistant per-turn timezone is a separate question-answering contract; a dashboard filter must not silently alter it.
 
 The UI date format may be Hebrew-friendly, e.g. `DD/MM/YYYY`, but the API should use ISO-8601.
 

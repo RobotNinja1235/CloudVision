@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.jobs import initial_servicenow_import as cli
@@ -290,6 +291,26 @@ class TestApplicationClock:
 
         assert moment.tzinfo == ZoneInfo("Asia/Jerusalem")
 
-    def test_an_unknown_timezone_aborts(self) -> None:
+    def test_an_unknown_timezone_is_rejected_before_settings_exist(self) -> None:
+        """Phase 12 moved this check to the configuration boundary.
+
+        `APP_TIMEZONE` is now validated when `Settings` is constructed, so a
+        bad zone cannot reach this CLI - or the web shell - at all. The failure
+        happens where the value is configured rather than wherever it is first
+        used.
+        """
+        with pytest.raises(ValidationError):
+            configured_settings(app_timezone="Mars/Olympus_Mons")
+
+    def test_the_clock_still_refuses_an_unknown_timezone(self) -> None:
+        """The CLI's own guard is kept, and still tested.
+
+        Validation at the boundary is the real defence; this stays as
+        defence-in-depth for a `Settings` built without it. Reaching it needs
+        `model_construct`, which is precisely the point - ordinary
+        configuration can no longer produce this state.
+        """
+        unvalidated = Settings.model_construct(app_timezone="Mars/Olympus_Mons")
+
         with pytest.raises(SystemExit):
-            cli.application_now(configured_settings(app_timezone="Mars/Olympus_Mons"))
+            cli.application_now(unvalidated)

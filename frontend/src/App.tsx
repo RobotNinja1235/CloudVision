@@ -1,15 +1,50 @@
-import { Route, Routes } from "react-router-dom";
+import type { ReactElement } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
 
+import { AppShell } from "@/layout/AppShell";
+import { routableRoutes } from "@/navigation/routes";
 import { AiHomePage } from "@/pages/AiHomePage";
+import { ComingSoonPage } from "@/pages/ComingSoonPage";
 import { HomePage } from "@/pages/HomePage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
+
+/**
+ * The pages a real implementation exists for, by path.
+ *
+ * Everything else in `NAV_ROUTES` resolves to the placeholder. Driving that
+ * from the shared metadata rather than a second hand-written list means a
+ * later phase makes its page real by adding it here and flipping
+ * `implemented`, with no chance of the nav and the router disagreeing.
+ */
+const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
+  "/ai": <AiHomePage />,
+};
 
 export function App() {
   return (
     <Routes>
-      <Route path="/" element={<HomePage />} />
-      <Route path="/ai" element={<AiHomePage />} />
-      <Route path="*" element={<NotFoundPage />} />
+      <Route element={<AppShell />}>
+        {/* AI/Home is the product home: it is the first navigation item, and
+            it is the page a person opening CloudVision wants. */}
+        <Route path="/" element={<Navigate to="/ai" replace />} />
+
+        {routableRoutes().map((route) => (
+          <Route
+            key={route.path}
+            path={route.path}
+            element={IMPLEMENTED_PAGES[route.path] ?? <ComingSoonPage />}
+          />
+        ))}
+
+        {/* The Phase 01 infrastructure view. Kept reachable for operators but
+            deliberately outside the product navigation - it reports on the
+            deployment, not on the cloud estate. */}
+        <Route path="/system" element={<HomePage />} />
+
+        {/* Unknown paths render inside the shell, so the navigation is still
+            there to leave by. */}
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
     </Routes>
   );
 }

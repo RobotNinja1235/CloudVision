@@ -12,13 +12,20 @@ export function createTestQueryClient(): QueryClient {
   });
 }
 
-export function renderWithProviders(ui: ReactElement) {
+/**
+ * Render inside the app's providers.
+ *
+ * `route` sets the initial entry, so a test can start on the page it is about
+ * instead of navigating there first. It defaults to `/`, which is what every
+ * caller written before routing mattered relied on.
+ */
+export function renderWithProviders(ui: ReactElement, options: { route?: string } = {}) {
   const queryClient = createTestQueryClient();
   return {
     queryClient,
     ...render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <MemoryRouter initialEntries={[options.route ?? "/"]}>{ui}</MemoryRouter>
       </QueryClientProvider>,
     ),
   };

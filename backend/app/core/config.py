@@ -10,6 +10,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -70,6 +71,10 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     app_log_level: str = "INFO"
+    #: The zone every shared date boundary is computed in - dashboard presets,
+    #: the assistant's per-turn default, WhatsApp import interpretation.
+    #: Validated below, because a typo here has no local symptom: it reaches
+    #: the browser through `/api/ui-config` and only fails there.
     app_timezone: str = "Asia/Jerusalem"
     app_version: str = "0.1.0"
     service_name: str = "cloudvision-api"
@@ -142,6 +147,36 @@ class Settings(BaseSettings):
         if value < 1:
             raise ValueError("must be at least 1 minute")
         return value
+
+    @field_validator("app_timezone")
+    @classmethod
+    def _must_be_a_known_timezone(cls, value: str) -> str:
+        """Reject a zone the platform does not know, at construction.
+
+        The failure this prevents is remote from its cause. An unrecognised
+        zone is accepted here, travels to the browser through
+        `/api/ui-config`, reaches `Intl.DateTimeFormat`, and throws a
+        `RangeError` that takes the shared shell down - so a typo in an
+        environment variable presents as a broken web application.
+
+        Checked against the platform's own IANA database rather than a list
+        kept here: a hard-coded set would be wrong the first time a zone was
+        renamed, and would reject perfectly valid configuration.
+
+        The rejected value is not echoed. Phase 01 established that settings
+        errors must not repeat their input, and a zone string is no exception.
+        """
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("APP_TIMEZONE must be set to an IANA timezone name")
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(
+                "APP_TIMEZONE is not a timezone this system knows; "
+                "use an IANA name such as 'Asia/Jerusalem'"
+            ) from exc
+        return cleaned
 
     @field_validator("servicenow_sync_overlap_seconds")
     @classmethod

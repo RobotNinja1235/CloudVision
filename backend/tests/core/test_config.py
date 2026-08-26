@@ -160,3 +160,86 @@ class TestSynchronisationSettings:
             servicenow_sync_stale_after_minutes=60,
         )
         assert settings.servicenow_sync_stale_after_minutes == 60
+
+
+class TestApplicationTimezone:
+    """`APP_TIMEZONE` is validated where it is configured, not where it breaks.
+
+    Left unchecked, a typo has no local symptom. It is accepted at start-up,
+    served by `/api/ui-config`, handed to `Intl.DateTimeFormat` in the browser,
+    and throws a `RangeError` that takes the shared shell down - so a bad
+    environment variable presents as a broken web application, several layers
+    from its cause.
+    """
+
+    def test_the_default_is_accepted(self, isolated_env: pytest.MonkeyPatch) -> None:
+        assert make_settings().app_timezone == "Asia/Jerusalem"
+
+    @pytest.mark.parametrize("zone", ["Pacific/Honolulu", "Europe/London", "UTC", "Asia/Kolkata"])
+    def test_any_real_iana_zone_is_accepted(self, zone: str) -> None:
+        """Checked against the platform's database, not a list kept here.
+
+        A hard-coded set would reject valid configuration the first time a zone
+        was added or renamed.
+        """
+        assert make_settings(app_timezone=zone).app_timezone == zone
+
+    @pytest.mark.parametrize("zone", ["Mars/Olympus", "Not/AZone", "../../etc/passwd"])
+    def test_an_unknown_zone_is_rejected(self, zone: str) -> None:
+        with pytest.raises(ValidationError):
+            make_settings(app_timezone=zone)
+
+    @pytest.mark.parametrize("zone", ["", "   "])
+    def test_an_empty_value_is_rejected_rather_than_defaulted(self, zone: str) -> None:
+        """Blank configuration is a mistake, not a request for the default.
+
+        Silently substituting one would hide a broken deployment and make the
+        product's dates quietly depend on something nobody set.
+        """
+        with pytest.raises(ValidationError):
+            make_settings(app_timezone=zone)
+
+    def test_surrounding_whitespace_is_tolerated(self) -> None:
+        """A trailing space in a `.env` file is a typo, not a different zone."""
+        assert make_settings(app_timezone=" Europe/London ").app_timezone == "Europe/London"
+
+    def test_it_is_rejected_from_the_environment_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The real path a bad value arrives by."""
+        monkeypatch.setenv("APP_TIMEZONE", "Mars/Olympus")
+        with pytest.raises(ValidationError):
+            Settings(database_url=VALID_DSN, _env_file=None)  # type: ignore[arg-type]
+
+    def test_a_rejected_zone_is_not_echoed_in_the_error(self) -> None:
+        """Phase 01's rule applies here too: errors do not repeat their input.
+
+        A timezone is not a credential, but the habit is the point - the
+        setting after it might be.
+        """
+        marker = "Totally/MadeUpZoneName"
+        with pytest.raises(ValidationError) as caught:
+            make_settings(app_timezone=marker)
+        assert marker not in str(caught.value)
+
+    def test_an_invalid_zone_cannot_reach_a_running_application(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The property that matters: no served request can carry a bad zone.
+
+        Construction fails, so there is no `Settings` instance for the app to
+        be built from and nothing for `/api/ui-config` to return.
+        """
+        from app.main import create_app
+
+        monkeypatch.setenv("APP_TIMEZONE", "Mars/Olympus")
+        reset_settings_cache()
+        try:
+            with pytest.raises(ValidationError):
+                create_app(get_settings())
+        finally:
+            reset_settings_cache()
+
+    def test_the_validated_zone_is_usable_by_zoneinfo(self) -> None:
+        """What passes validation is what the rest of the backend can use."""
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(make_settings(app_timezone="Pacific/Honolulu").app_timezone)

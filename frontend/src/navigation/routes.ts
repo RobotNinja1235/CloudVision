@@ -1,0 +1,142 @@
+/**
+ * One description of the product's navigation, used by the router and the nav.
+ *
+ * Two lists that must agree are one list too many. The router builds its
+ * routes from this, the header renders its links from this, and a page added
+ * in a later phase becomes real by changing `implemented` here rather than by
+ * remembering to edit both.
+ *
+ * `implemented` is the field that keeps the navigation honest. A destination
+ * whose analytics belong to Phase 14 is shown, reachable and clearly labelled
+ * as not built yet - never rendered as a working dashboard with nothing in it.
+ * `phase` is what the placeholder tells the visitor.
+ */
+
+export interface NavRoute {
+  /** Router path. */
+  path: string;
+  /** Hebrew label shown in the product. */
+  label: string;
+  /** Stable English name for code and tests. */
+  name: string;
+  /** Whether the destination is a real implemented page. */
+  implemented: boolean;
+  /** Which phase owns the feature, for a truthful placeholder. */
+  phase: number;
+  /** Whether the page mounts the shared dashboard time filter. */
+  usesTimeFilter: boolean;
+  /** Nested destinations, for Cloud Statistics. */
+  children?: NavRoute[];
+}
+
+/**
+ * The product navigation.
+ *
+ * The Cloud Statistics group is a heading with destinations beneath it rather
+ * than a page of its own: there is no "all statistics" view, and inventing one
+ * would be a Phase 13+ decision made early.
+ */
+export const NAV_ROUTES: readonly NavRoute[] = [
+  {
+    path: "/ai",
+    label: "AI / בית",
+    name: "AI / Home",
+    implemented: true,
+    phase: 11,
+    usesTimeFilter: false,
+  },
+  {
+    path: "/statistics",
+    label: "סטטיסטיקות ענן",
+    name: "Cloud Statistics",
+    implemented: false,
+    phase: 13,
+    usesTimeFilter: false,
+    children: [
+      {
+        path: "/statistics/changes",
+        label: "פעילויות שינוי",
+        name: "Change Activity Dashboard",
+        implemented: false,
+        phase: 13,
+        usesTimeFilter: true,
+      },
+      {
+        path: "/statistics/incidents",
+        label: "תקלות וקריאות",
+        name: "Ticket / Incident Dashboard",
+        implemented: false,
+        phase: 14,
+        usesTimeFilter: true,
+      },
+      {
+        path: "/statistics/requests",
+        label: "בקשות",
+        name: "Request Dashboard",
+        implemented: false,
+        phase: 15,
+        usesTimeFilter: true,
+      },
+      {
+        path: "/statistics/problems",
+        label: "בעיות",
+        name: "Problem Dashboard",
+        implemented: false,
+        phase: 16,
+        usesTimeFilter: true,
+      },
+    ],
+  },
+  {
+    path: "/big-project",
+    label: "הפרויקט הגדול",
+    name: "Big Project",
+    implemented: false,
+    phase: 17,
+    usesTimeFilter: false,
+  },
+  {
+    path: "/coordination",
+    label: "תיאום פעילויות",
+    name: "Activity Coordination",
+    implemented: false,
+    phase: 18,
+    // Phase 18 owns its own week navigation. Mounting the dashboard filter
+    // here would give that page two competing time controls.
+    usesTimeFilter: false,
+  },
+  {
+    path: "/dci",
+    label: "DCI",
+    name: "DCI",
+    implemented: false,
+    phase: 20,
+    usesTimeFilter: true,
+  },
+  {
+    path: "/teams",
+    label: "צוותי ענן",
+    name: "Cloud Teams",
+    implemented: false,
+    phase: 21,
+    usesTimeFilter: false,
+  },
+] as const;
+
+/** Every route with a page, flattened - groups themselves are not pages. */
+export function routableRoutes(): NavRoute[] {
+  const flattened: NavRoute[] = [];
+  for (const route of NAV_ROUTES) {
+    if (route.children?.length) {
+      flattened.push(...route.children);
+    } else {
+      flattened.push(route);
+    }
+  }
+  return flattened;
+}
+
+/** Look up a route by path, including nested destinations. */
+export function findRoute(path: string): NavRoute | undefined {
+  return routableRoutes().find((route) => route.path === path);
+}

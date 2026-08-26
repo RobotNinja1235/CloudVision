@@ -1,0 +1,309 @@
+/**
+ * The shared shell, its navigation, and what it must not disturb.
+ *
+ * Wrapping an accepted page is the regression-sensitive part of this phase, so
+ * a good share of these assert that Phase 11 came through unchanged: one main
+ * landmark, the chat still there, no time filter bolted onto the assistant.
+ *
+ * The other theme is truthfulness. Navigation that shows six product areas
+ * when one is built is only acceptable while it says so, and a placeholder
+ * that fetched anything would be the beginning of a fake dashboard.
+ */
+
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "@/App";
+import { NAV_ROUTES } from "@/navigation/routes";
+
+import { jsonResponse, renderWithProviders } from "./testUtils";
+
+const HEALTH = {
+  status: "ok",
+  service: "cloudvision-api",
+  database: "ok",
+  environment: "development",
+  version: "0.1.0",
+};
+
+const UI_CONFIG = { timezone: "Asia/Jerusalem" };
+
+/** Answers whichever endpoint the shell happens to call. */
+function routeFetch(url: unknown) {
+  const path = String(url);
+  if (path.includes("/ui-config")) {
+    return Promise.resolve(jsonResponse(UI_CONFIG));
+  }
+  if (path.includes("/health")) {
+    return Promise.resolve(jsonResponse(HEALTH));
+  }
+  return Promise.resolve(jsonResponse({}));
+}
+
+describe("application shell", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(routeFetch));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  describe("chrome", () => {
+    it("renders one RTL shell around the routed page", async () => {
+      renderWithProviders(<App />);
+
+      const banner = await screen.findByRole("banner", { name: "כותרת CloudVision" });
+      expect(banner).toBeInTheDocument();
+      expect(within(banner).getByText("CloudVision")).toBeInTheDocument();
+    });
+
+    it("gives the document exactly one main landmark", async () => {
+      // The shell contributes chrome; the page contributes its main. Two mains
+      // would be invalid and would break every Phase 11 query for "the" main.
+      renderWithProviders(<App />);
+
+      await screen.findByRole("banner", { name: "כותרת CloudVision" });
+      expect(screen.getAllByRole("main")).toHaveLength(1);
+    });
+
+    it("marks the shell as Hebrew and right-to-left", async () => {
+      renderWithProviders(<App />);
+
+      const banner = await screen.findByRole("banner", { name: "כותרת CloudVision" });
+      const shell = banner.closest(".app-shell");
+      expect(shell).toHaveAttribute("dir", "rtl");
+      expect(shell).toHaveAttribute("lang", "he");
+    });
+  });
+
+  describe("navigation", () => {
+    it("exposes a navigation landmark", async () => {
+      renderWithProviders(<App />);
+      expect(await screen.findByRole("navigation", { name: "ניווט ראשי" })).toBeInTheDocument();
+    });
+
+    it("shows every top-level product area", async () => {
+      renderWithProviders(<App />);
+      await screen.findByRole("navigation");
+
+      for (const route of NAV_ROUTES) {
+        expect(screen.getByText(route.label)).toBeInTheDocument();
+      }
+    });
+
+    it("exposes the four Cloud Statistics destinations", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />);
+
+      await user.click(await screen.findByRole("button", { name: /סטטיסטיקות ענן/ }));
+
+      for (const label of ["פעילויות שינוי", "תקלות וקריאות", "בקשות", "בעיות"]) {
+        expect(screen.getByRole("link", { name: new RegExp(label) })).toBeInTheDocument();
+      }
+    });
+
+    it("keeps the submenu collapsed until it is opened", async () => {
+      renderWithProviders(<App />);
+
+      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות ענן/ });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("link", { name: /פעילויות שינוי/ })).not.toBeInTheDocument();
+    });
+
+    it("opens the submenu from the keyboard", async () => {
+      // A hover-only menu would be unreachable this way, which is why the
+      // disclosure is a real button.
+      const user = userEvent.setup();
+      renderWithProviders(<App />);
+
+      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות ענן/ });
+      toggle.focus();
+      await user.keyboard("{Enter}");
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("link", { name: /פעילויות שינוי/ })).toBeInTheDocument();
+    });
+
+    it("marks the current route as active", async () => {
+      renderWithProviders(<App />);
+
+      const link = await screen.findByRole("link", { name: /AI \/ בית/ });
+      await waitFor(() => expect(link.className).toContain("app-nav__link--active"));
+    });
+
+    it("moves between pages without a full reload", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />);
+
+      await user.click(await screen.findByRole("link", { name: /הפרויקט הגדול/ }));
+
+      // Client-side routing: the shell survives, only the page changed.
+      expect(screen.getByRole("banner", { name: "כותרת CloudVision" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "הפרויקט הגדול" })).toBeInTheDocument();
+    });
+
+    it("opens the submenu automatically on a deep link into it", async () => {
+      renderWithProviders(<App />, { route: "/statistics/incidents" });
+
+      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות ענן/ });
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    });
+  });
+
+  describe("future destinations are truthful", () => {
+    it("names the phase that will build the page", async () => {
+      renderWithProviders(<App />, { route: "/statistics/changes" });
+
+      expect(await screen.findByRole("heading", { name: "פעילויות שינוי" })).toBeInTheDocument();
+      expect(screen.getByText(/שלב 13/)).toBeInTheDocument();
+    });
+
+    it("fetches nothing for a placeholder page", async () => {
+      // A placeholder that called an API would be the first step towards a
+      // dashboard that looks built. The only permitted call is the shell's own
+      // UI configuration.
+      renderWithProviders(<App />, { route: "/teams" });
+
+      await screen.findByRole("heading", { name: "צוותי ענן" });
+      const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+      expect(called.every((url) => url.includes("/ui-config"))).toBe(true);
+    });
+
+    it("renders no metrics or figures", async () => {
+      renderWithProviders(<App />, { route: "/dci" });
+
+      const main = await screen.findByRole("main");
+      // Nothing that could be mistaken for data: no table, no chart region.
+      expect(within(main).queryByRole("table")).not.toBeInTheDocument();
+      expect(within(main).queryByRole("figure")).not.toBeInTheDocument();
+    });
+
+    it("distinguishes planned destinations in the navigation", async () => {
+      renderWithProviders(<App />);
+
+      const built = await screen.findByRole("link", { name: /AI \/ בית/ });
+      const planned = screen.getByRole("link", { name: /הפרויקט הגדול/ });
+
+      expect(built.className).not.toContain("app-nav__link--planned");
+      expect(planned.className).toContain("app-nav__link--planned");
+    });
+  });
+
+  describe("routing policy", () => {
+    it("sends the root to AI/Home", async () => {
+      renderWithProviders(<App />, { route: "/" });
+
+      expect(await screen.findByLabelText("שאלה לעוזר")).toBeInTheDocument();
+    });
+
+    it("renders the not-found page inside the shell", async () => {
+      // Still wrapped, so the navigation is there to leave by rather than a
+      // bare page with no way back.
+      renderWithProviders(<App />, { route: "/no-such-page" });
+
+      expect(await screen.findByRole("banner", { name: "כותרת CloudVision" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+    });
+
+    it("keeps the Phase 01 system view reachable", async () => {
+      renderWithProviders(<App />, { route: "/system" });
+
+      expect(await screen.findByText("Cloud Operations Intelligence")).toBeInTheDocument();
+    });
+  });
+
+  describe("time filter placement", () => {
+    it("mounts the filter on a dashboard route", async () => {
+      renderWithProviders(<App />, { route: "/statistics/changes" });
+
+      expect(await screen.findByRole("region", { name: "מסנן טווח זמן" })).toBeInTheDocument();
+    });
+
+    it("does not mount it on AI/Home", async () => {
+      // The assistant has its own per-turn timezone contract. A dashboard
+      // control above the chat would imply it filters the conversation.
+      renderWithProviders(<App />, { route: "/ai" });
+
+      await screen.findByLabelText("שאלה לעוזר");
+      expect(screen.queryByRole("combobox", { name: "טווח זמן" })).not.toBeInTheDocument();
+    });
+
+    it("does not mount it on Activity Coordination", async () => {
+      // Phase 18 owns that page's week navigation; two time controls would
+      // compete.
+      renderWithProviders(<App />, { route: "/coordination" });
+
+      await screen.findByRole("heading", { name: "תיאום פעילויות" });
+      expect(screen.queryByRole("combobox", { name: "טווח זמן" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("filter state across navigation", () => {
+    it("keeps the selection when moving between dashboards", async () => {
+      // The provider is mounted by the shell, not by a page, so moving from
+      // one dashboard to another must not silently reset the window every
+      // number on the page depends on. Converting that architectural
+      // assumption into evidence.
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: "/statistics/changes" });
+
+      const filter = await screen.findByLabelText("טווח זמן");
+      await user.selectOptions(filter, "yesterday");
+      expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday");
+
+      await user.click(screen.getByRole("link", { name: /תקלות וקריאות/ }));
+      expect(await screen.findByLabelText("טווח זמן")).toHaveValue("yesterday");
+
+      await user.click(screen.getByRole("link", { name: /פעילויות שינוי/ }));
+      expect(await screen.findByLabelText("טווח זמן")).toHaveValue("yesterday");
+    });
+
+    it("keeps the selection across a page with no filter", async () => {
+      // AI/Home does not mount the control. Passing through it must not
+      // discard what a dashboard was showing.
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: "/statistics/changes" });
+
+      await user.selectOptions(await screen.findByLabelText("טווח זמן"), "today");
+
+      await user.click(screen.getByRole("link", { name: /AI \/ בית/ }));
+      await screen.findByLabelText("שאלה לעוזר");
+      expect(screen.queryByLabelText("טווח זמן")).not.toBeInTheDocument();
+
+      // The group stays expanded once opened, so the destination is still
+      // there to click - no need to reopen it.
+      await user.click(screen.getByRole("link", { name: /פעילויות שינוי/ }));
+      expect(await screen.findByLabelText("טווח זמן")).toHaveValue("today");
+    });
+  });
+
+  describe("Phase 11 survives the wrapping", () => {
+    it("still renders the assistant composer and empty state", async () => {
+      renderWithProviders(<App />, { route: "/ai" });
+
+      expect(await screen.findByLabelText("שאלה לעוזר")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "שלח" })).toBeInTheDocument();
+      expect(screen.getByText(/שאל שאלה על הנתונים של CloudVision/)).toBeInTheDocument();
+    });
+
+    it("keeps the AI page's own RTL main landmark", async () => {
+      renderWithProviders(<App />, { route: "/ai" });
+
+      const main = await screen.findByRole("main");
+      expect(main).toHaveAttribute("dir", "rtl");
+      expect(main).toHaveAttribute("lang", "he");
+      expect(main.className).toContain("page--ai");
+    });
+
+    it("sends no assistant request merely by rendering the shell", async () => {
+      renderWithProviders(<App />, { route: "/ai" });
+
+      await screen.findByLabelText("שאלה לעוזר");
+      const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+      expect(called.some((url) => url.includes("/ai/chat"))).toBe(false);
+    });
+  });
+});

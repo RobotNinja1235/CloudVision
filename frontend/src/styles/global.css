@@ -433,3 +433,253 @@ body {
     max-width: 100%;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Application shell (Phase 12)
+   ---------------------------------------------------------------------------
+   Scoped under .app-shell and its own block classes. Nothing here is a bare
+   element or descendant selector that could reach into AI message content,
+   source cards or the LTR identifier spans Phase 11 relies on - a broad
+   `.app-shell p { ... }` would restyle every chat line in the product.
+   --------------------------------------------------------------------------- */
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--color-background);
+}
+
+.app-shell__header {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1.5rem;
+  background-color: var(--color-accent);
+  color: #ffffff;
+}
+
+.app-shell__brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 700;
+  font-size: 1.15rem;
+}
+
+.app-shell__logo {
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.app-shell__toolbar {
+  padding: 0.75rem 1.5rem;
+  background-color: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.app-shell__content {
+  flex: 1;
+}
+
+/* --- navigation --- */
+
+.app-nav {
+  flex: 1;
+}
+
+.app-nav__list,
+.app-nav__submenu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.app-nav__list {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.app-nav__item {
+  position: relative;
+}
+
+.app-nav__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.8rem;
+  border-radius: 0.5rem;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  text-decoration: none;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.app-nav__link:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Focus must stay visible: this navigation is keyboard-operable by design. */
+.app-nav__link:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.app-nav__link--active {
+  background-color: rgba(255, 255, 255, 0.22);
+  font-weight: 700;
+}
+
+/* A destination a later phase owns. Dimmed enough to read as "not yet", not
+   so dim that it looks disabled - it is a real, reachable link. */
+.app-nav__link--planned {
+  opacity: 0.78;
+}
+
+.app-nav__planned-marker {
+  font-size: 0.7rem;
+  opacity: 0.9;
+}
+
+.app-nav__chevron {
+  font-size: 0.7rem;
+}
+
+.app-nav__submenu {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + 0.25rem);
+  min-width: 14rem;
+  padding: 0.35rem;
+  border-radius: 0.6rem;
+  background-color: var(--color-accent);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+  z-index: 20;
+}
+
+.app-nav__submenu .app-nav__link {
+  display: flex;
+  width: 100%;
+}
+
+/* --- page frame and placeholder --- */
+
+.page-frame {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem;
+  text-align: right;
+}
+
+.page-frame__title {
+  margin: 0 0 0.5rem;
+  font-size: 1.8rem;
+  color: var(--color-accent);
+}
+
+.coming-soon__note {
+  margin: 0 0 0.75rem;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.coming-soon__detail {
+  margin: 0;
+  color: var(--color-text-muted);
+  line-height: 1.7;
+  max-width: 44rem;
+}
+
+/* --- shared time filter --- */
+
+.time-range {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  max-width: 60rem;
+  margin: 0 auto;
+}
+
+.time-range__presets,
+.time-range__custom {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.time-range__label {
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.time-range__select,
+.time-range__date {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.time-range__select:focus-visible,
+.time-range__date:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.time-range__applied {
+  margin: 0;
+  margin-inline-start: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.time-range__zone {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.time-range__error {
+  margin: 0;
+  margin-inline-start: auto;
+  font-size: 0.9rem;
+  color: var(--color-error);
+}
+
+@media (max-width: 52rem) {
+  .app-shell__header {
+    gap: 0.75rem;
+  }
+
+  /* The navigation scrolls on its own rather than letting the whole page
+     scroll sideways, which would take the content with it. */
+  .app-nav__list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+  }
+
+  .app-nav__submenu {
+    position: static;
+    box-shadow: none;
+    min-width: 0;
+  }
+
+  .time-range__applied,
+  .time-range__error {
+    margin-inline-start: 0;
+  }
+}

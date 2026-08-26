@@ -47,18 +47,18 @@ the final controlled re-embed.
 
 As of the current repository state:
 
-- **Phases 01–10 are completed and FINAL.**
+- **Phases 01–11 are completed and FINAL.**
 - Phase 01 AI Gateway Amendment is completed and FINAL.
 - The Incremental RAG Architecture Amendment is completed and FINAL.
 - Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
-- The final independent product-correctness acceptance review returned
-  **READY FOR PHASE 11**, with every phase from 01 to 10 passing and a Phase 10
-  scorecard of 33/33.
+- Phase 10 remains FINAL; its search-generation, freshness, reconciliation and publication contracts were preserved through Phase 11.
+- Phase 11 — Hebrew AI Assistant / AI Home — is FINAL. Its final independent Codex acceptance returned **READY FOR PHASE 12**, with `CV-11-001` through `CV-11-010` resolved.
+- Phase 11 implementation commit: `6791379` (`Complete Phase 11 Hebrew AI assistant`).
+- Phase 11 closure commit: `63578cd` (`Mark Phase 11 final`).
 - Claude Code is the primary implementer and Codex is the independent read-only reviewer for significant future phases.
-- Phase 11 Hebrew AI Assistant / AI Home is completed and FINAL. It was accepted
-  after three independent review rounds; CV-11-001 through CV-11-010 are resolved.
-- **Next implementation phase: Phase 12 — Product UI and dashboards.** Not started.
-- Phase 12 and later product phases have not started yet.
+- **Next implementation phase: Phase 12 — Shared Web Layout, Navigation, and Time Filter.**
+- Phase 12 planning is specified by `phases/12/PHASE_12_PROMPT.md` and `phases/12/PHASE_12_IMPLEMENTATION.md`. Implementation is complete and awaits independent product-correctness review; it is **not** accepted and **not** final.
+- Phase 13 and later product phases have not started yet.
 
 ### Phase 01–10 audit corrections
 
@@ -92,7 +92,8 @@ The cross-phase concurrency contract these corrections establish is recorded in
 The next execution sequence is:
 
 ```text
-Phases 12–22 Product UI, dashboards and analytics
+Phase 12 Shared Web Layout, Navigation, and Time Filter
+→ Phases 13–22 Product dashboards, pages and analytics
 → Phase 23 Closed-Network Hardening
 → Phase 24 End-to-End Verification and Handover
 → Phase 25 Company Network & AI Platform Cutover
@@ -609,274 +610,258 @@ implements.
 
 # Phase 11 — Hebrew AI Assistant through the Approved LLM Gateway
 
-**Status:** FINAL. The final independent product-correctness acceptance review
-returned READY FOR PHASE 12, with CV-11-001 through CV-11-010 resolved and no
-blocking correctness findings remaining.
-
-The delivered scope below is unchanged. Phase 11 was accepted after three
-independent review rounds; what each round found is recorded in the three
-review sections at the end of this phase.
+**Status:** FINAL. Final independent Codex acceptance returned **READY FOR PHASE 12**; `CV-11-001` through `CV-11-010` are resolved.
 
 Implementation package:
 
 - [`phases/11/PHASE_11_PROMPT.md`](phases/11/PHASE_11_PROMPT.md)
 - [`phases/11/PHASE_11_IMPLEMENTATION.md`](phases/11/PHASE_11_IMPLEMENTATION.md)
 
-## Goal
+Delivered implementation includes:
 
-Build the AI/Home page and backend multi-turn Q&A workflow on the shared
-deployment-profile `LLMGateway`, using Phase 10 as the current semantic
-knowledge/retrieval layer and PostgreSQL as the authority for structured facts.
+- Hebrew RTL AI/Home chat experience;
+- typed `structured`, `semantic`, `hybrid` and `clarification` routing;
+- authoritative PostgreSQL structured counts/averages/groupings;
+- Phase 10 semantic retrieval with database-native eligibility filtering before vector ranking/limit;
+- deterministic exact CHG/INC/PRB/RITM handling with no global fallback for unresolved exact identifiers;
+- typed conversation context that carries intent constraints while current DB/index facts remain authoritative;
+- application-owned evidence/citation validation;
+- explicit answer states for no evidence, record-not-found, retrieval/model unavailability, partial answers and invalid model output;
+- deterministic rendering of structured facts when optional LLM phrasing is unavailable;
+- per-turn IANA timezone support;
+- local conversation/message/source persistence through migration `0012_ai_conversations`;
+- AI/Home frontend tests and backend/PostgreSQL regressions.
 
-## Scope
+Phase 11 deliberately does not implement the shared application shell, global dashboard time filter, dashboard analytics, Big Project, DCI or Cloud Teams. Those remain later-phase work.
 
-- Hebrew RTL GPT-style chat experience, intentionally limited to the AI/Home
-  feature; Phase 12 still owns the shared application shell/navigation.
-- Bounded multi-turn conversation context for follow-up questions.
-- Typed question planning with four routes: `semantic`, `structured`, `hybrid`
-  and `clarification`.
-- Deterministic extraction of exact ServiceNow identifiers and common time
-  expressions before model planning where possible.
-- Time-aware questions using timezone-aware, documented table/intent semantics.
-- Service/team filters inferred from the question when current local metadata
-  supports an unambiguous filter.
-- `LLMGateway` abstraction using the LiteLLM-compatible backend established by
-  the Phase 01/07 amendments.
-- Retrieval through the Phase 10 public search service, restricted to the
-  **current compatible active generation** - never a stale or incompatible
-  embedding version and never a parallel Phase 11 vector index.
-- Deterministic structured questions - counts, averages, groupings, exact
-  record lookups and time-bounded lists - answered from authoritative
-  PostgreSQL/SQLAlchemy queries rather than calculated from retrieved chunks.
-- Hybrid questions combining an exact structured fact with relevant retrieved
-  narrative evidence.
-- Source-backed answer generation with machine-readable record/query provenance
-  and validated evidence references.
-- No-evidence and clarification behavior instead of filling unsupported gaps
-  from generic model knowledge.
-- Conversation freshness: previous turns may resolve what the user means, but
-  every new factual turn reacquires current database/search evidence rather
-  than treating an earlier answer as authority.
-- Local conversation/message/source persistence when no equivalent accepted
-  model already exists; expected next migration is `0012_ai_conversations`.
-- Response latency instrumentation and sanitized provider/model provenance.
+### Final correction history
 
-## Correctness rules
+Independent product-correctness review produced `CV-11-001` through `CV-11-010`. The accepted corrections covered planner metric/dimension semantics, HYBRID population equality, unresolved exact identifiers, typed multi-turn context, malformed model output, retrieval-unavailable state, timezone handling, documentation, structured graceful degradation when the gateway is unavailable, and the distinction between `unused_percent_actual_db` and utilization percentage. All are **RESOLVED**.
 
-- **Conversation context is not source memory.** A follow-up may inherit the
-  subject from prior turns, but facts are re-read/re-retrieved on every turn so
-  a source update after an earlier answer is visible.
-- **Structured facts stay structured.** Counts, averages, groupings and exact
-  time filters come from the database. The model may phrase them; it is not the
-  counting authority.
-- **Semantic evidence stays current.** Phase 11 consumes Phase 10 retrieval and
-  its one-active-generation linearization contract rather than reading search
-  chunks through a weaker path.
-- **Exact identity beats similarity.** An exact supported ServiceNow record
-  identifier resolves deterministically and is not replaced by a nearby vector
-  result.
-- **Evidence is application-owned.** The backend constructs the source list and
-  validates model-produced evidence IDs; free-form model citations cannot
-  invent sources.
-- **No model inference inside a database transaction.** Conversation/source
-  reads and final message persistence are short transactions; planner/answer
-  calls happen outside them.
-
-## Deployment rules
-
-- Development external AI may receive synthetic/test data only under the
-  existing centralized policy.
-- Company profile uses approved internal AI services and indexed company data.
-- No public web retrieval in production.
-- Never invent an operational fact.
-- Clearly say when current CloudVision data does not support an answer.
-- Application startup and base health do not perform assistant inference.
-
-## Planned company role
-
-The intended assistant/reasoning model is `OpenAI gpt-oss--120b`, subject to
-actual LiteLLM model-alias validation during Phase 25. The alias remains
-configuration (`AI_ASSISTANT_MODEL` or the current repository equivalent), not
-business logic.
-
-## Acceptance criteria
-
-Phase 11 is ready for independent acceptance when the AI/Home supports a
-multi-turn Hebrew conversation in which semantic questions use Phase 10's
-current active generation, structured questions use authoritative SQL, hybrid
-questions preserve both provenance types, exact identifiers/time filters are
-deterministic, every factual answer exposes its evidence, no-evidence questions
-do not invent operational facts, and a follow-up after source/index refresh
-reflects the **new current state** rather than the model or previous answer being
-presumed to remember it. Phase 12 must not be implemented early.
-
----
-
-## What the assistant actually supports
-
-Written from the implementation rather than from the plan, because the gap
-between the two is exactly where a confident wrong answer lives.
-
-**Structured meanings are recognised or refused.** There is no default average
-field, no default grouping dimension and no fallback grouping. A question
-asking for an average CloudVision does not compute, or a grouping by a
-dimension the table does not carry, becomes a clarification naming the term it
-could not use. It is never answered with the nearest supported alternative.
-
-| Asked for | Supported |
-|---|---|
-| Count | Every mirror table |
-| Average | `duration_actual_db`, `duration_delay_db`, `exceeded_percent_actual_db`, `unused_percent_actual_db` - changes only, since these are Phase 06 derived metrics |
-| Group by | team, change type, state, service, customer, priority - each only on a table that has the column |
-| State filter | Changes only. Their state enumeration is the one validated against the instance; mapping those words onto another table's codes would be a guess. |
-| Change-type filter | The seven Phase 07 project-defined types, and only when the question is asking for an aggregate |
-| Time axis | created, updated, planned start, actual start - and only where the table has that column |
-
-**Entity resolution is honest about its limits.** Team names resolve through
-`teams.display_name` to `servicenow_group_sys_id`, including multi-word names,
-by matching the catalogue against the question rather than pulling a word out
-of it. `business_service` and `company` are ServiceNow reference sys_ids with
-no local catalogue, so a service or customer term always produces a
-clarification. Phase 21 or a service catalogue changes that; nothing else does.
-
-**One population drives both halves of a hybrid answer.** The structured count
-and the semantic eligibility subquery are built from the same constraints over
-the same mirror columns, with the same half-open boundary. The index's
-`source_version` is never used to approximate a requested time axis.
-
-**A named record that does not exist is answered as such.** A well-formed
-identifier that resolves to nothing produces a deterministic no-evidence
-answer, not a broadened search. Describing whichever record ranked nearest
-would be a confident answer about something the user did not ask for.
-
-**Conversation context is typed and application-generated.** A follow-up
-inherits tables, record identities, filters and a window - recorded by the
-application from its own plan. The previous assistant message is never read
-back as an authority; every fact is recomputed from current data.
-
-**Bounded behaviour is configurable.**
-`AI_ASSISTANT_MAX_CONVERSATION_TURNS`, `AI_ASSISTANT_DEFAULT_RECENT_DAYS` and
-`AI_ASSISTANT_RETRIEVAL_TOP_K` each have a validated range.
-
-**Answers carry a typed status.** `answered`, `clarification`, `no_evidence`,
-`record_not_found`, `retrieval_unavailable`, `partial`,
-`gateway_unavailable`, `invalid_model_response`. "Search found nothing" and
-"search could not run" are different facts and are reported differently.
-**An authoritative answer survives an unavailable model.** The gateway is
-phrasing infrastructure for a structured question; PostgreSQL is the authority.
-When a turn has computed structured facts and the model cannot phrase them -
-absent, unreachable, or replying with something unusable - the facts are
-rendered deterministically by the application and the turn succeeds. A count of
-17 is still 17 when the model is down. This satisfies the degradation principle
-in `PROJECT_SPEC.md` §22.
-
-| Route | Gateway available | Gateway absent or failing | Malformed model output |
-|---|---|---|---|
-| `structured` | Model phrases the fact - `answered` | Fact rendered deterministically - `answered` | Model text discarded, fact rendered - `answered` |
-| `semantic` | Model answers from evidence - `answered` / `no_evidence` | Nothing to render - `gateway_unavailable` | Model text discarded - `invalid_model_response` |
-| `hybrid` | Both halves - `answered`, or `partial` if retrieval was unavailable | Fact rendered, narrative half disclosed as missing - `partial` | Fact rendered, narrative half disclosed - `partial` |
-| `clarification` | Never reaches the model - `clarification` | Unaffected - `clarification` | Unaffected - `clarification` |
-
-Two rules hold across the whole table. Unvalidated model text is **never**
-displayed as an answer. And a question with no structured fact to fall back on
-fails truthfully rather than being answered anyway - an outage is not a licence
-to invent. A deterministically rendered answer cites only the facts it
-describes, so retrieved records it never referred to are not shown beside it.
-
----
-
-## Phase 11 independent review, round three
-
-The third review verified CV-11-001 through CV-11-009 as resolved and returned
-one final finding.
-
-| Finding | What was wrong |
-|---|---|
-| CV-11-010 | The deterministic renderer labelled `unused_percent_actual_db` as "אחוז הניצול" - the *utilisation* percentage. That column is `(planned - actual) / planned * 100`, the share of the planned window **not** used, so a stored 20 was presented as the opposite claim: 20% utilised rather than 20% unused. |
-
-The same inversion was found in three further Phase 11 places while tracing the
-terminology - the planner's input vocabulary mapped "ניצול" and "אחוז הניצול"
-to the unused metric, the clarification offered it under that name, and a
-planner test encoded the mapping. All four were corrected together. A question
-about utilisation now clarifies, because CloudVision computes no utilisation
-column. The stored value is relabelled and never recomputed.
-
----
-
-## Phase 11 independent review, round two
-
-The second independent review verified CV-11-001 through CV-11-007 as resolved
-and returned one further finding.
-
-| Finding | What was wrong |
-|---|---|
-| CV-11-009 | A structured question whose count PostgreSQL had already computed returned a generic "the AI is unavailable" message when the gateway was absent or failing. The number was in `sources` and never in the answer, and the turn was flagged as having insufficient evidence. |
-| CV-11-008 | The documentation described the corrected degradation behaviour before the implementation had it. |
-
-CV-11-009 is fixed in the Phase 11 assistant layer only, by a deterministic
-renderer over facts PostgreSQL had already produced. No Phase 10 code changed.
-
----
-
-## Phase 11 independent review, round one
-
-The first independent Codex product-correctness review returned
-**NOT READY FOR PHASE 12** with eight findings. All eight were reproduced
-against the working tree before any code changed, and all eight are corrected.
-
-| Finding | What was wrong |
-|---|---|
-| CV-11-001 | The planner substituted meanings: every average became delay, every grouping became team unless it said "סוג", state and change-type filters were never extracted, every window used the created axis, and a multi-word team name was truncated to its first word. |
-| CV-11-002 | Hybrid halves could describe different populations - the semantic side bounded the index's `source_version` while the structured side bounded the axis column, and the two brackets disagreed at the end boundary. |
-| CV-11-003 | A well-formed identifier that resolved to nothing lost that fact and broadened into unrestricted semantic search. |
-| CV-11-004 | Follow-ups recognised only a short pronoun list, and the inherited context was passed to the planner without ever being read. |
-| CV-11-005 | Malformed gateway output was displayed as a normal grounded answer. |
-| CV-11-006 | Retrieval being unavailable was reported as an absence of evidence. |
-| CV-11-007 | `ChatRequest.timezone` was documented as an override and ignored. |
-| CV-11-008 | `PHASES.md` gave two different Phase 11 states. |
-
-Two of the corrections changed tests that encoded the wrong behaviour: the
-malformed-output tests asserted that raw model text became an answer, and an
-evidence test asserted that uncited records should still be displayed. Both
-expectations were themselves the defect.
+- Implementation commit: `6791379`
+- Closure commit: `63578cd`
 
 ---
 
 # Phase 12 — Shared Web Layout, Navigation, and Time Filter
 
+**Status:** IMPLEMENTATION COMPLETE - AWAITING INDEPENDENT REVIEW.
+Phase 12 is **not** accepted and **not** final.
+
+Implementation package:
+
+- [`phases/12/PHASE_12_PROMPT.md`](phases/12/PHASE_12_PROMPT.md)
+- [`phases/12/PHASE_12_IMPLEMENTATION.md`](phases/12/PHASE_12_IMPLEMENTATION.md)
+
 ## Goal
 
-Create the common application shell.
+Create the common CloudVision web shell around the already-FINAL AI/Home page, add consistent Hebrew navigation, and establish one timezone-correct shared dashboard time-range contract for the later product pages.
 
 ## Scope
 
-Header navigation:
+### Shared application shell
 
-- AI / Home
-- Cloud Statistics
-- Big Project
-- Activity Coordination
-- DCI
-- Cloud Teams
+- Hebrew RTL header/navigation around routed page content.
+- Preserve Phase 11 AI/Home behavior instead of rewriting it.
+- Reusable page frame/toolbar composition for future pages.
+- Responsive desktop-first navigation with keyboard-usable controls.
+- Truthful placeholders for future routes only where needed; no future feature data or fake metrics.
 
-Shared dashboard date filter:
+### Navigation
 
-- Custom
-- Today
-- Yesterday
-- Last week
-- Last month
-- Last 2 months
-- Last 3 months
-- Last 6 months
-- Last year
+- AI / Home.
+- Cloud Statistics, with destinations for Change Activity, Ticket/Incident, Request and Problem dashboards.
+- Big Project.
+- Activity Coordination.
+- DCI.
+- Cloud Teams.
+
+Actual product labels are Hebrew. Current/active route state must be clear.
+
+### Shared dashboard time filter
+
+Required options:
+
+- Custom.
+- Today.
+- Yesterday.
+- Last week.
+- Last month.
+- Last 2 months.
+- Last 3 months.
+- Last 6 months.
+- Last year.
+
+Normalized API/query representation:
+
+```json
+{
+  "from": "ISO-8601 timestamp",
+  "to": "ISO-8601 timestamp",
+  "timezone": "IANA application timezone"
+}
+```
+
+All later dashboard queries use half-open semantics:
+
+```text
+from <= timestamp < to
+```
+
+Preset boundaries are calculated in the configured application timezone, not the browser timezone. Custom UI dates are inclusive to the user but normalize to an exclusive next-day upper boundary. DST behavior must not assume 24-hour days.
+
+## Correctness rules
+
+- **Phase 11 stays intact.** Shell wrapping must not alter assistant routing, conversation, source, status or per-turn timezone behavior.
+- **Dashboard time state is not assistant context.** Do not silently inject the shared filter into AI/Home questions.
+- **One time contract.** Future dashboards must not invent page-specific `from/to` semantics.
+- **Application timezone is authoritative.** The frontend must learn it from an application-owned safe runtime source, not from browser locale assumptions.
+- **No secrets in UI config.** If Phase 12 adds a runtime UI-config endpoint, it is strictly allow-listed and must never expose the full backend settings object.
+- **No Phase 13+ implementation.** Navigation/placeholders are allowed; analytics, calendars, DCI data and organization editing are not.
+- **No migration expected.** Shared shell/time-range behavior is application code unless actual repository evidence proves otherwise.
 
 ## Acceptance criteria
 
-- Hebrew RTL UI.
-- Responsive desktop-first design.
-- Common API time-range representation.
-- Page navigation is consistent.
+- Existing AI/Home runs inside one shared RTL shell with its Phase 11 regressions green.
+- Required navigation and Cloud Statistics submenu are consistent, responsive and keyboard-usable.
+- Future pages are represented truthfully without fake implementation.
+- One reusable shared time-range component/domain model exists.
+- Every required preset has deterministic, fixed-clock tests.
+- Week semantics are Sunday through Saturday; `Last week` is the previous completed week.
+- `Last month` is the previous completed calendar month.
+- API/query bounds are consistently `>= from` and `< to`.
+- Custom end-date handling is inclusive in the UI and exclusive at the API boundary.
+- DST, month/year rollover and application-vs-browser-timezone differences are tested.
+- Future backend dashboard endpoints can reuse one validated `{from,to,timezone}` contract.
+- Any UI runtime configuration exposes only safe allow-listed fields.
+- No dashboard analytics or Phase 13+ source calls are implemented.
+- Relevant backend/frontend tests, lint/typecheck/format/build and `git diff --check` pass.
+- Phase 12 remains not FINAL until independent product-correctness review accepts it.
+
+
+## Delivered implementation
+
+Written from the code rather than from the plan.
+
+**One shell, one navigation source.** `AppShell` is a React Router layout route
+holding the RTL header, the navigation and an opt-in toolbar slot; routed pages
+render into its outlet. `navigation/routes.ts` is the single source of route
+metadata - path, Hebrew label, `implemented`, owning `phase`, `usesTimeFilter` -
+and both the router and the header are built from it, so the two cannot
+disagree about what exists.
+
+The shell contributes chrome only and deliberately does **not** render a
+`<main>`: every page already provides its own landmark, AI/Home since Phase 11,
+and nesting one inside another is invalid. The shell's `<header>` is labelled,
+because the accepted Phase 11 page renders its own header inside its main and
+some accessibility mappings still treat that as a second banner.
+
+**Future destinations are links to a truthful placeholder.** `ComingSoonPage`
+names the feature and the phase that will build it. It fetches nothing, renders
+no chart and shows no number: a placeholder with plausible demo metrics looks
+finished, and someone eventually decides from a figure that was never real. The
+navigation marks planned destinations rather than presenting six built areas.
+
+**Root resolves to AI/Home.** It is the first navigation item and the page a
+person opening CloudVision wants. The Phase 01 infrastructure view stays
+reachable at `/system`, outside the product navigation - it reports on the
+deployment, not on the cloud estate. Unknown paths render the not-found page
+inside the shell, so the navigation is there to leave by.
+
+**Time ranges are computed in the configured zone, never the browser's.**
+`features/time-range/zonedTime.ts` does the calendar arithmetic against a named
+IANA zone using `Intl`, which is part of the JavaScript engine - no timezone
+database is fetched and no date library was added, which matters for the
+closed-network target. `presets.ts` is pure functions over an explicit clock,
+so every boundary is testable at a fixed instant.
+
+A local day is never assumed to be 24 hours. The tests assert 23- and 25-hour
+days across both Israeli transitions, and a week containing one at 167 hours.
+
+**The frontend learns the zone from the application.** `GET /api/ui-config`
+returns one allow-listed field, `timezone` - which is exactly what the
+frontend reads. It is an allow-list rather than a filtered dump: `Settings`
+carries the database DSN, the ServiceNow password, the Grafana token and the
+AI gateway key, and a response built by excluding known-bad names would
+publish whichever credential is added next. It opens no database session, so
+the shell still knows what "today" means while the database is degraded.
+
+`APP_TIMEZONE` is validated against the platform's IANA database when
+`Settings` is constructed, so an unusable zone cannot reach a running
+application. The frontend validates the response anyway - an unrecognised
+zone reaching `Intl` throws, and that would take the shell down over a
+configuration typo. If the value is unusable or the request fails, the
+product fallback is used and the browser's zone never is.
+
+Custom dates are reconciled when the authoritative zone arrives. The shell
+renders before `/api/ui-config` answers, so the first defaults come from the
+fallback; presets recompute on their own, but those dates are state and do
+not. Untouched defaults follow the authoritative zone, and a date the user
+edited is left exactly as they typed it - tracked with an explicit flag
+rather than by comparing against whatever a default would have been, which
+would overwrite a deliberate choice whenever it happened to match today.
+
+**One backend contract for every future dashboard.** `app/schemas/time_range.py`
+provides `TimeRange` and a `TimeRangeDep` dependency validating that both
+bounds are timezone-aware, that `from < to` strictly, and that the zone is real.
+`TimeRange.applies_to(column)` builds the `>= from` / `< to` predicates, so the
+half-open bracket lives in one place instead of at each dashboard's call site.
+No migration: it is a query contract, not stored state.
+
+**Phase 11 is untouched.** No file under `app/services/assistant/` or
+`features/ai/` changed. The dashboard filter is not mounted on AI/Home, is not
+injected into assistant requests, and is not conversation state; the assistant
+keeps its own per-turn timezone contract. Activity Coordination is likewise
+excluded, since Phase 18 owns its week navigation.
+
+### Preset semantics as implemented
+
+| Preset | Window |
+|---|---|
+| Today | start of the current local day → start of the next |
+| Yesterday | start of the previous local day → start of the current |
+| Last week | previous completed Sunday→Saturday; previous Sunday start → current Sunday start |
+| Last month | previous completed calendar month |
+| Last 2/3/6 months | start of the local day N calendar months before today → start of tomorrow |
+| Last year | start of the corresponding local day one year before today → start of tomorrow |
+| Custom | start of the first selected day → start of the day *after* the last |
+
+Month arithmetic clamps rather than overflows: 31 March minus one month is
+28 February, not 3 March. `Last month` is the previous completed month and not
+a rolling 30 days; the 2/3/6-month and year windows are rolling and do run up
+to today, because that is what those words mean.
+
+### Phase 12 independent review, round one
+
+The first independent review accepted the architecture and returned four
+findings, all corrected.
+
+| Finding | What was wrong |
+|---|---|
+| CV-12-001 | Custom-date defaults were initialised under the temporary fallback timezone and never reconciled, so an untouched custom range stayed anchored to a day the application was not on once `/api/ui-config` resolved to a zone on a different local date. |
+| CV-12-002 | `APP_TIMEZONE` was an unvalidated string. A typo reached the browser and threw a `RangeError` in `Intl`, taking the shared shell down - a broken web application caused by an environment variable several layers away. |
+| CV-12-003 | `PHASE_12_IMPLEMENTATION.md` still claimed the phase was planned and not started. |
+| CV-12-004 | `/api/ui-config` exposed and documented an `environment` field the frontend never rendered. |
+
+Fixing CV-12-002 also exposed that the frontend would pass an unvalidated
+timezone straight into `Intl`; it now validates at the parsing boundary and
+falls back explicitly, and there are direct tests for a failed and a malformed
+UI-config response.
+
+### Known limitations and deferred work
+
+- No dashboard analytics exist. Every Cloud Statistics destination, Big
+  Project, Activity Coordination, DCI and Cloud Teams is a placeholder owned by
+  Phases 13-21.
+- The navigation collapses to a horizontally scrolling strip on narrow screens
+  rather than a hamburger drawer. It stays usable and the page itself never
+  scrolls sideways; a drawer is a Phase 13+ refinement if one is wanted.
+- `TimeRangeDep` has no production consumer yet - the first real dashboard is
+  Phase 13. It is proved against a test-only endpoint rather than by shipping
+  an analytics route early.
+- The time filter's state is per shell mount. It is not reflected in the URL,
+  so a filtered dashboard view is not yet shareable as a link; that becomes
+  worth doing when there is a dashboard to share.
 
 ---
 
