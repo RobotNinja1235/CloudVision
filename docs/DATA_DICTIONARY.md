@@ -24,6 +24,88 @@ Columns ending in `_db` are **always** CloudVision-derived, never source facts.
 
 ## Tables
 
+### `ai_conversations`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `title` | VARCHAR(256) | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+### `ai_message_sources`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `message_id` | BIGINT | no | CloudVision local |
+| `evidence_id` | VARCHAR(16) | no | CloudVision local |
+| `evidence_type` | VARCHAR(24) | no | CloudVision local |
+| `ordinal` | INTEGER | no | CloudVision local |
+| `source_kind` | VARCHAR(32) | yes | CloudVision local |
+| `source_table` | VARCHAR(128) | yes | CloudVision local |
+| `source_identity` | VARCHAR(128) | yes | CloudVision local |
+| `source_reference` | VARCHAR(128) | yes | CloudVision local |
+| `search_generation_id` | BIGINT | yes | CloudVision local |
+| `search_document_id` | BIGINT | yes | CloudVision local |
+| `search_chunk_index` | INTEGER | yes | CloudVision local |
+| `score` | FLOAT | yes | CloudVision local |
+| `source_timestamp` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_ai_message_sources_evidence` on `message_id`, `evidence_id`
+
+**Indexes:**
+
+- `ix_ai_message_sources_message` on `message_id`, `ordinal`
+
+**Foreign keys:**
+
+- `message_id` -> `ai_messages.id`
+
+### `ai_messages`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `conversation_id` | BIGINT | no | CloudVision local |
+| `role` | VARCHAR(16) | no | CloudVision local |
+| `content` | TEXT | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `route` | VARCHAR(16) | yes | CloudVision local |
+| `model` | VARCHAR(128) | yes | CloudVision local |
+| `model_version` | VARCHAR(64) | yes | CloudVision local |
+| `latency_ms` | INTEGER | yes | CloudVision local |
+| `insufficient_evidence` | BOOLEAN | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+
+**Check constraints:**
+
+- `ck_ai_messages_ai_messages_role_allowed`: `role IN ('user', 'assistant')`
+
+**Indexes:**
+
+- `ix_ai_messages_conversation` on `conversation_id`, `id`
+
+**Foreign keys:**
+
+- `conversation_id` -> `ai_conversations.id`
+
 ### `change_classifications`
 
 **Ownership:** CloudVision derived

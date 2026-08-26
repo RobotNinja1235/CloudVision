@@ -1,0 +1,180 @@
+"""Turning what the user called something into what the database calls it.
+
+ServiceNow reference columns hold sys_ids. A question says "צוות הפלטפורמה".
+Bridging those two is only legitimate where CloudVision actually holds the
+mapping, and this module is deliberately blunt about where it does not.
+
+**Teams can be resolved.** Phase 21's ``teams`` table carries ``display_name``
+beside ``servicenow_group_sys_id``, so a name maps to a group identity - when
+the row exists, and when exactly one row matches.
+
+**Services and customers cannot.** ``business_service`` and ``company`` are
+reference sys_ids on the mirror, and nothing local maps a display name to them.
+There is no table to join, so there is no deterministic answer.
+
+What this module will not do is guess. An unresolvable term becomes a
+clarification, because the alternatives are worse in a way the user cannot
+see: picking the closest-looking team silently answers a question about the
+wrong team, and dropping the constraint silently answers a broader question
+than the one asked. Both produce a confident, well-sourced, wrong answer.
+
+If Phase 21 later populates ``servicenow_group_sys_id`` for more teams, or a
+service catalogue arrives, resolution improves here and nowhere else.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.models.organization import Team
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """What a term resolved to, or why it did not.
+
+    ``clarification`` being set is the signal to stop and ask. It carries the
+    Hebrew question to put to the user, because the reason one term failed -
+    unknown, ambiguous, unmappable - changes what is worth asking.
+    """
+
+    identities: tuple[str, ...] = ()
+    clarification: str = ""
+
+    @property
+    def resolved(self) -> bool:
+        return bool(self.identities)
+
+    @property
+    def needs_clarification(self) -> bool:
+        return bool(self.clarification)
+
+
+def resolve_team(session: Session, term: str) -> Resolution:
+    """A team name to its ServiceNow group identity.
+
+    Case-insensitive exact match first. If that finds nothing, a contains match
+    - people say "פלטפורמה" for "צוות פלטפורמה" - but only when it is
+    unambiguous. Two matches is not a near miss to be broken by a heuristic; it
+    is a genuinely ambiguous question.
+    """
+    cleaned = term.strip()
+    if not cleaned:
+        return Resolution()
+
+    exact = (
+        session.execute(
+            select(Team.servicenow_group_sys_id).where(
+                func.lower(Team.display_name) == cleaned.lower(),
+                Team.servicenow_group_sys_id.isnot(None),
+                Team.active.is_(True),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(exact) == 1:
+        return Resolution(identities=(exact[0],))
+    if len(exact) > 1:
+        return Resolution(clarification=f"יש כמה צוותים בשם '{cleaned}'. לאיזה מהם התכוונת?")
+
+    partial = session.execute(
+        select(Team.display_name, Team.servicenow_group_sys_id).where(
+            Team.display_name.ilike(f"%{cleaned}%"),
+            Team.servicenow_group_sys_id.isnot(None),
+            Team.active.is_(True),
+        )
+    ).all()
+    if len(partial) == 1:
+        return Resolution(identities=(partial[0][1],))
+    if len(partial) > 1:
+        names = ", ".join(sorted(name for name, _ in partial)[:5])
+        return Resolution(clarification=f"למי מהצוותים האלה התכוונת: {names}?")
+
+    return Resolution(
+        clarification=(
+            f"לא מצאתי צוות בשם '{cleaned}' בנתונים של CloudVision. "
+            "אפשר לנסח את שם הצוות כפי שהוא מופיע במערכת?"
+        )
+    )
+
+
+def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
+    """Every known team the question names, matched by full display name.
+
+    Matching the *catalogue against the question* rather than pulling a word
+    out of the question and looking it up. That inversion is what makes a
+    multi-word name work: "צוות תשתיות ליבה" is one team, and a pattern that
+    captures a single token after "צוות" silently constrains to "תשתיות" - a
+    team that may not exist, or worse, one that does.
+
+    Longest name first, so a team whose name contains another team's name is
+    not decided by the shorter one. Names already matched are blanked out of
+    the working copy so an overlapping shorter name cannot match the same span
+    twice.
+    """
+    lowered = question.lower()
+    rows = session.execute(
+        select(Team.display_name, Team.servicenow_group_sys_id).where(
+            Team.servicenow_group_sys_id.isnot(None),
+            Team.active.is_(True),
+            Team.display_name.isnot(None),
+        )
+    ).all()
+
+    by_name: dict[str, list[str]] = {}
+    for name, identity in rows:
+        by_name.setdefault(str(name).lower(), []).append(identity)
+
+    found: list[Resolution] = []
+    remaining = lowered
+    for name in sorted(by_name, key=len, reverse=True):
+        if not name or name not in remaining:
+            continue
+        remaining = remaining.replace(name, " " * len(name))
+        identities = by_name[name]
+        if len(identities) > 1:
+            found.append(
+                Resolution(clarification=f"יש כמה צוותים בשם '{name}'. לאיזה מהם התכוונת?")
+            )
+        else:
+            found.append(Resolution(identities=(identities[0],)))
+    return tuple(found)
+
+
+def resolve_service(session: Session, term: str) -> Resolution:
+    """Always a clarification, and the message says why.
+
+    CloudVision holds ``business_service`` as a reference sys_id with no local
+    catalogue to translate a name into one. Returning "no records" for a
+    service the user can see in ServiceNow would be a worse answer than
+    admitting the mapping is missing.
+    """
+    return Resolution(
+        clarification=(
+            f"אין ל-CloudVision מיפוי מקומי של שם השירות '{term.strip()}' למזהה שירות. "
+            "אפשר לציין מספר רשומה (למשל CHG0012345) או לשאול על הצוות?"
+        )
+    )
+
+
+def resolve_customer(session: Session, term: str) -> Resolution:
+    """Same position as services, for the same reason."""
+    return Resolution(
+        clarification=(
+            f"אין ל-CloudVision מיפוי מקומי של שם הלקוח '{term.strip()}' למזהה לקוח. "
+            "אפשר לציין מספר רשומה או לשאול על הצוות?"
+        )
+    )
+
+
+__all__ = [
+    "Resolution",
+    "resolve_customer",
+    "resolve_service",
+    "resolve_team",
+    "team_mentions",
+]

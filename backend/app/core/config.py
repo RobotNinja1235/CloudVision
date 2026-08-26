@@ -243,6 +243,21 @@ class Settings(BaseSettings):
     #: a mirror that is correct and late beats one that is blocked.
     ai_llm_timeout_seconds: float = 60.0
 
+    #: Bounded assistant behaviour. Each of these is a cost an operator should
+    #: be able to tune without a code change, and each has a hard ceiling
+    #: because the failure mode is an unbounded prompt or an unbounded query.
+    #:
+    #: How many earlier turns a follow-up may see. Measured in turns rather
+    #: than characters: a conversation's tenth turn rarely needs its first,
+    #: and a budget in messages is one a reader can reason about.
+    ai_assistant_max_conversation_turns: int = Field(default=6, ge=1, le=50)
+    #: What "לאחרונה" means when a question uses a phrase with no defined
+    #: boundary. The resolved range is always surfaced in the answer, so this
+    #: is a stated assumption rather than a hidden one.
+    ai_assistant_default_recent_days: int = Field(default=30, ge=1, le=365)
+    #: How many chunks one semantic question may retrieve.
+    ai_assistant_retrieval_top_k: int = Field(default=8, ge=1, le=50)
+
     #: Which embedding implementation to build, or "disabled" - the default,
     #: and never an error. Ingestion, synchronisation and the dashboards do
     #: not need vectors.

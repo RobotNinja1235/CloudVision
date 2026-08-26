@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.routes import health, sync
+from app.api.routes import assistant, health, sync
 
 api_router = APIRouter()
 api_router.include_router(health.router, tags=["health"])
 api_router.include_router(sync.router, tags=["sync"])
+api_router.include_router(assistant.router, tags=["ai"])
 
 __all__ = ["api_router"]

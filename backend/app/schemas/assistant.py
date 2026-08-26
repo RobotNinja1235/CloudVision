@@ -1,0 +1,145 @@
+"""Request and response shapes for the assistant endpoints.
+
+The response is narrow on purpose, matching the policy the health and sync
+endpoints already follow. It carries the answer, the evidence the backend
+assembled, and sanitised model provenance - the alias that answered, and how
+long each stage took.
+
+It never carries the gateway URL, an API key, an authorization header, or a
+configuration dump. The model alias is provenance; everything around it is a
+credential or a deployment detail, and neither belongs in a chat response.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, Field, field_validator
+
+Route = Literal["structured", "semantic", "hybrid", "clarification"]
+
+#: Why a turn ended as it did. Mirrors
+#: :class:`app.services.assistant.outcomes.AnswerStatus` so a client can tell
+#: "nothing matched" from "the index is not built" without parsing prose.
+Status = Literal[
+    "answered",
+    "clarification",
+    "no_evidence",
+    "record_not_found",
+    "retrieval_unavailable",
+    "partial",
+    "gateway_unavailable",
+    "invalid_model_response",
+]
+
+
+class ChatRequest(BaseModel):
+    """One turn from the user."""
+
+    message: str = Field(
+        min_length=1, max_length=4000, description="The question, in Hebrew or English"
+    )
+    conversation_id: int | None = Field(
+        default=None,
+        description="Continue an existing conversation, or start one when omitted",
+    )
+    timezone: str | None = Field(
+        default=None,
+        description=(
+            "IANA timezone name overriding the configured application timezone for "
+            "this turn. Affects how relative dates and day/week boundaries are "
+            "resolved. Rejected with 422 when it is not a known zone."
+        ),
+    )
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_zone(cls, value: str | None) -> str | None:
+        """Reject an unknown zone rather than quietly falling back.
+
+        A silent fallback would answer "what happened today?" against a
+        different day than the user meant, and every number in the reply would
+        be correct for a day they did not ask about.
+        """
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown timezone: {cleaned!r}") from exc
+        return cleaned
+
+
+class ModelProvenance(BaseModel):
+    """What answered. Never how to reach it."""
+
+    name: str | None = Field(default=None, description="Sanitised model alias the gateway reported")
+    version: str | None = Field(
+        default=None, description="Model version, when the gateway reports one"
+    )
+
+
+class TimingsMs(BaseModel):
+    """Per-stage latency in milliseconds."""
+
+    planning: int = 0
+    structured: int = 0
+    retrieval: int = 0
+    generation: int = 0
+    total: int = 0
+
+
+class ChatResponse(BaseModel):
+    """One assistant turn and the evidence behind it."""
+
+    conversation_id: int
+    message_id: int
+    answer: str
+    route: Route
+    status: Status = Field(
+        default="answered",
+        description="Why the turn ended as it did; see the Status literal",
+    )
+    sources: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Application-assembled evidence, never model-produced citations",
+    )
+    insufficient_evidence: bool = Field(
+        default=False,
+        description="True when CloudVision held nothing that supports an answer",
+    )
+    model: ModelProvenance = Field(default_factory=ModelProvenance)
+    timings_ms: TimingsMs = Field(default_factory=TimingsMs)
+
+
+class ConversationMessage(BaseModel):
+    message_id: int
+    role: Literal["user", "assistant"]
+    content: str
+    route: str | None = None
+    status: str | None = None
+    created_at: str
+    insufficient_evidence: bool = False
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ConversationResponse(BaseModel):
+    """Enough to restore the open conversation on the AI/Home page."""
+
+    conversation_id: int
+    messages: list[ConversationMessage] = Field(default_factory=list)
+
+
+__all__ = [
+    "ChatRequest",
+    "ChatResponse",
+    "ConversationMessage",
+    "ConversationResponse",
+    "ModelProvenance",
+    "Status",
+    "TimingsMs",
+]

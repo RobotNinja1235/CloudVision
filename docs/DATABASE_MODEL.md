@@ -488,6 +488,7 @@ gives and defers the history decision.
 | `0009_whatsapp_message_kind` | `whatsapp_messages` gains `kind` (authored/system) and `fingerprint_version` |
 | `0010_conversation_occurrences` | conversation membership becomes occurrence-based; groups gain their import, gap and index span |
 | `0011_search_index` | `search_index_generations`, `search_documents`, `search_chunks` - the incremental search index (Phase 10) |
+| `0012_ai_conversations` | `ai_conversations`, `ai_messages`, `ai_message_sources` - the assistant's conversation trail and the evidence each answer cited (Phase 11) |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.
@@ -610,6 +611,55 @@ Phase 07 classification provenance stays separate from index provenance: they
 answer different questions, rerun on different triggers, and merging them would
 tie a classifier decision to an embedding version it has nothing to do with.
 See `PROJECT_SPEC.md` §7.4.
+
+---
+
+### 4.3 Phase 11 assistant conversations, as implemented
+
+```
+ai_conversations     one thread, with the question that started it
+ai_messages          one turn, user or assistant
+ai_message_sources   one citation an assistant turn actually stood on
+```
+
+Three tables, and the shape of the third is the point.
+
+**What is stored is the trail, never a copy of a source record.**
+`ai_message_sources` holds *identities* - the table, the `sys_id`, the record
+number, the Phase 10 generation, document and chunk that produced the excerpt.
+It does not hold the change's description, its state or its dates. A follow-up
+question inherits the identities so it can be understood as being about the
+same record, and what that record currently says is read again from the mirror
+on every turn.
+
+That distinction is the freshness guarantee in relational form. Storing the
+record's text here would make an answer given at 10:00 into evidence at 10:30,
+and no amount of care elsewhere would undo it.
+
+**Only cited evidence is written.** Retrieval returns *k* candidates and an
+answer typically uses three. Recording the rest as sources would tell a reader
+the answer rested on records it never mentioned. The filter runs before the
+insert, against the evidence package the application built - not against what
+the model claimed to have used.
+
+| Constraint | What it prevents |
+|---|---|
+| `ai_messages.conversation_id` → `ai_conversations.id`, `ON DELETE CASCADE` | Turns outliving the thread they belong to. |
+| `ai_message_sources.message_id` → `ai_messages.id`, `ON DELETE CASCADE` | A citation outliving the answer that made it. |
+| `ix_ai_messages_conversation_id`, `ix_ai_message_sources_message_id` | The two reads every turn performs - recent turns, and the sources of a transcript - degrading to sequential scans as the trail grows. |
+
+`ai_message_sources.evidence_type` separates a retrieved record from a
+deterministic database result. They are evidence of different things: a count
+over two hundred records is evidenced by the query that computed it, not by
+whichever chunks happened to rank beside it, and presenting them identically
+would misattribute the number.
+
+There is no foreign key from `ai_message_sources` to `search_documents` or to
+any mirror table. Deliberately: an index generation is disposable and a source
+record can be deleted at the source, and neither should be able to cascade a
+past conversation out of existence or block a rebuild. The identities are
+recorded as values, and a citation whose record no longer exists reads as
+exactly what it is - something CloudVision cited when it was true.
 
 ---
 

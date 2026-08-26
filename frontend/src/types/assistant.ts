@@ -1,0 +1,139 @@
+/**
+ * Shapes returned by the assistant endpoints.
+ *
+ * Deliberately narrow. The backend sends a model *alias* as provenance and
+ * nothing about how to reach it - no gateway URL, no key, no configuration -
+ * so there is nothing of that kind to type here, and adding a field for it
+ * would be the first step to leaking one into the bundle.
+ *
+ * Source cards arrive in two kinds. A record card points at something in the
+ * mirror; a structured card carries a number the database computed. They are
+ * kept apart in the UI because they are evidence of different things: a count
+ * over two hundred records is evidenced by the query, not by whichever chunks
+ * happened to be retrieved beside it.
+ */
+
+export type AssistantRoute = "structured" | "semantic" | "hybrid" | "clarification";
+
+/**
+ * Why a turn ended as it did.
+ *
+ * These are not shades of the same thing. "Nothing matched" means the data
+ * does not answer the question; "the index is not built" means nothing was
+ * searched at all. Rendering both as a generic no-answer notice tells a user
+ * their data is empty when it is not, and they have no way to tell from the
+ * prose which one they are looking at.
+ */
+export type AnswerStatus =
+  | "answered"
+  | "clarification"
+  | "no_evidence"
+  | "record_not_found"
+  | "retrieval_unavailable"
+  | "partial"
+  | "gateway_unavailable"
+  | "invalid_model_response";
+
+export const EVIDENCE_STRUCTURED = "structured";
+export const EVIDENCE_EXACT_RECORD = "exact_record";
+export const EVIDENCE_SEMANTIC = "semantic";
+
+/** The window a turn applied, when it applied one. */
+export interface TimeRangeSummary {
+  start?: string | null;
+  end?: string | null;
+  axis?: string | null;
+  label?: string | null;
+}
+
+/**
+ * One source card.
+ *
+ * Every field past `evidence_id` is optional because the two card kinds carry
+ * different things, and because the conversation transcript returns a narrower
+ * projection than a live turn does. A card is rendered from what it has.
+ */
+export interface AssistantSource {
+  evidence_id: string;
+  evidence_type: string;
+  source_kind?: string | null;
+  source_table?: string | null;
+  source_identity?: string | null;
+  source_reference?: string | null;
+  title?: string | null;
+  source_timestamp?: string | null;
+  search_generation_id?: number | null;
+  search_document_id?: number | null;
+  chunk_indexes?: number[];
+  score?: number | null;
+  metadata?: Record<string, unknown>;
+  /** Structured cards only. */
+  operation?: string | null;
+  value?: unknown;
+  unit?: string | null;
+  time_range?: TimeRangeSummary | null;
+  contributing_count?: number | null;
+  representative_records?: Record<string, unknown>[];
+}
+
+export interface ModelProvenance {
+  name?: string | null;
+  version?: string | null;
+}
+
+export interface TimingsMs {
+  planning: number;
+  structured: number;
+  retrieval: number;
+  generation: number;
+  total: number;
+}
+
+export interface ChatRequest {
+  message: string;
+  conversation_id?: number | null;
+  timezone?: string | null;
+}
+
+export interface ChatResponse {
+  conversation_id: number;
+  message_id: number;
+  answer: string;
+  route: AssistantRoute;
+  status: AnswerStatus;
+  sources: AssistantSource[];
+  insufficient_evidence: boolean;
+  model: ModelProvenance;
+  timings_ms: TimingsMs;
+}
+
+export interface ConversationMessage {
+  message_id: number;
+  role: "user" | "assistant";
+  content: string;
+  route?: string | null;
+  status?: string | null;
+  created_at: string;
+  insufficient_evidence: boolean;
+  sources: AssistantSource[];
+}
+
+export interface ConversationResponse {
+  conversation_id: number;
+  messages: ConversationMessage[];
+}
+
+/** A turn as the page holds it, before or after the server has answered. */
+export interface ChatTurn {
+  key: string;
+  role: "user" | "assistant";
+  content: string;
+  route?: AssistantRoute | string | null;
+  status?: AnswerStatus | string | null;
+  insufficientEvidence?: boolean;
+  sources?: AssistantSource[];
+}
+
+export function isStructuredSource(source: AssistantSource): boolean {
+  return source.evidence_type === EVIDENCE_STRUCTURED;
+}

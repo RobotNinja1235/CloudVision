@@ -24,6 +24,11 @@ Derived CloudVision facts     the ``*_db`` columns on ``change_request``,
 ============================  =====================================================
 """
 
+from app.models.assistant import (
+    AiConversation,
+    AiMessage,
+    AiMessageSource,
+)
 from app.models.change_analysis import (
     CHANGE_TYPE_SEED,
     ChangeClassification,
@@ -73,6 +78,9 @@ CHANGE_DERIVED_COLUMNS = (
 )
 
 __all__ = [
+    "AiConversation",
+    "AiMessage",
+    "AiMessageSource",
     "CHANGE_DERIVED_COLUMNS",
     "CHANGE_TABLE",
     "CHANGE_TYPE_SEED",

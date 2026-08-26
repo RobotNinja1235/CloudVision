@@ -1,0 +1,149 @@
+"""The one door Phase 11 uses into Phase 10 retrieval.
+
+Everything semantic goes through here, and this module calls
+``retrieval.search`` and nothing else. It never reads ``search_chunks``, never
+resolves a generation itself, and never assembles its own similarity query -
+those are Phase 10's, along with the guarantees that come with them: one active
+generation proven in the same statement as the search, bounded retry when a
+cutover lands mid-query, and provenance on every row.
+
+What this adds is the eligible population. A constraint the index cannot
+express - a team, a service, a customer - is resolved authoritatively in SQL and
+handed over as a ``SELECT``, so PostgreSQL narrows the candidates *before* the
+vector ordering. The alternative, ranking globally and dropping rows
+afterwards, returns nothing whenever the nearest chunks all belong to records
+the question excluded.
+
+No database transaction is open while the query is embedded. That is Phase 10's
+rule and this module does not get to relax it: it passes the session factory
+down rather than a session, so retrieval keeps owning its own short reads.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy import Select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.services.ai.embedding_types import EmbeddingBackend
+from app.services.assistant.plans import QuestionPlan, RecordRef
+from app.services.assistant.structured_queries import eligible_identities
+from app.services.search import retrieval
+from app.services.search.exceptions import (
+    IncompatibleGenerationError,
+    NoActiveGenerationError,
+)
+from app.services.search.filters import SearchFilters
+from app.services.search.retrieval import SearchResult
+
+DEFAULT_TOP_K = 8
+
+
+@dataclass(frozen=True)
+class RetrievalOutcome:
+    """What retrieval produced, and whether it could run at all.
+
+    ``unavailable`` is not the same as "found nothing", and collapsing them
+    would let a missing index masquerade as an empty answer. No active
+    generation means the index has not been built; that is worth saying out
+    loud rather than reporting as absence of evidence.
+    """
+
+    results: list[SearchResult]
+    unavailable_reason: str = ""
+
+    @property
+    def available(self) -> bool:
+        return not self.unavailable_reason
+
+
+def eligibility_for(plan: QuestionPlan) -> Select[tuple[str]] | None:
+    """The population this plan permits, or None when it permits everything.
+
+    Built from :func:`structured_queries.constraints` - the *same* function the
+    structured count uses - so the two halves of a hybrid answer cannot be
+    describing different sets of records. That is the entire reason this
+    returns a query built there rather than predicates assembled here.
+
+    Skipped only when the plan carries no constraint at all, since a subquery
+    that excludes nothing is cost without meaning.
+    """
+    table = plan.source_tables[0] if plan.source_tables else None
+    if table is None:
+        return None
+    if plan.filters.is_empty and plan.time_range is None:
+        return None
+    return eligible_identities(table, filters=plan.filters, time_range=plan.time_range)
+
+
+def filters_for(plan: QuestionPlan) -> SearchFilters:
+    """Translate a plan into constraints the retrieval statement can apply.
+
+    **One population, defined once.** Every constraint the question carried -
+    team, state, classification, and the time window on whichever axis was
+    asked for - goes into the eligibility subquery against the authoritative
+    mirror. None of it is re-expressed as index-metadata predicates here.
+
+    That is a deliberate correction rather than an omission. ``SearchFilters``
+    can bound ``source_version``, and ``source_version`` is the indexed
+    document's *update* stamp. Using it for a question about when records were
+    *opened* silently answers a different question, and it brackets inclusively
+    (``<=``) where the structured half brackets half-open (``<``), so even the
+    matching axis disagreed at the boundary. The mirror column named by the
+    plan's ``TimeAxis`` is the only authority for both halves.
+
+    ``source_tables`` stays a direct predicate: it scopes which documents exist
+    to rank, which is a property of the corpus rather than of the population.
+    """
+    exact = tuple(ref.sys_id for ref in plan.exact_records if ref.sys_id)
+    if exact:
+        # A record was named outright. It is the subject regardless of any
+        # window the sentence also carried - the window describes which records
+        # to consider, not which named record to believe in.
+        return SearchFilters(source_tables=plan.source_tables, source_identities=exact)
+    return SearchFilters(
+        source_tables=plan.source_tables,
+        eligible_identities=eligibility_for(plan),
+    )
+
+
+def retrieve(
+    session_factory: sessionmaker[Session],
+    backend: EmbeddingBackend,
+    plan: QuestionPlan,
+    *,
+    top_k: int = DEFAULT_TOP_K,
+) -> RetrievalOutcome:
+    """Search the active generation within the population this plan allows."""
+    query = plan.semantic_query or plan.normalized_question
+    try:
+        results = retrieval.search(
+            session_factory,
+            backend,
+            query,
+            limit=top_k,
+            filters=filters_for(plan),
+        )
+    except NoActiveGenerationError:
+        return RetrievalOutcome(results=[], unavailable_reason="no_active_generation")
+    except IncompatibleGenerationError:
+        # Either the configured backend does not match the active generation,
+        # or activation churned through every retry. Both mean "cannot answer
+        # semantically right now" and neither means "nothing matched".
+        return RetrievalOutcome(results=[], unavailable_reason="incompatible_generation")
+    return RetrievalOutcome(results=results)
+
+
+def exact_identities(refs: tuple[RecordRef, ...]) -> set[str]:
+    return {ref.sys_id for ref in refs if ref.sys_id}
+
+
+__all__ = [
+    "DEFAULT_TOP_K",
+    "RetrievalOutcome",
+    "eligibility_for",
+    "exact_identities",
+    "filters_for",
+    "retrieve",
+]

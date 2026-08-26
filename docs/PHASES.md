@@ -56,7 +56,7 @@ As of the current repository state:
   scorecard of 33/33.
 - Claude Code is the primary implementer and Codex is the independent read-only reviewer for significant future phases.
 - **Next implementation phase: Phase 11 — Hebrew AI Assistant / AI Home.**
-- Phase 11 planning is now specified by `phases/11/PHASE_11_PROMPT.md` and `phases/11/PHASE_11_IMPLEMENTATION.md`; implementation has not started yet.
+- Phase 11 planning is specified by `phases/11/PHASE_11_PROMPT.md` and `phases/11/PHASE_11_IMPLEMENTATION.md`. Implementation is complete, a first independent review returned eight findings, and the corrections for all eight have been applied. Phase 11 is **not** accepted and awaits a second independent review.
 - Phase 12 and later product phases have not started yet.
 
 ### Phase 01–10 audit corrections
@@ -609,7 +609,8 @@ implements.
 
 # Phase 11 — Hebrew AI Assistant through the Approved LLM Gateway
 
-**Status:** READY TO START. Planning package prepared; implementation has not started.
+**Status:** IMPLEMENTATION COMPLETE - CORRECTIONS APPLIED, INDEPENDENT REVIEW PENDING.
+Phase 11 is **not** accepted and **not** final.
 
 Implementation package:
 
@@ -703,6 +704,118 @@ deterministic, every factual answer exposes its evidence, no-evidence questions
 do not invent operational facts, and a follow-up after source/index refresh
 reflects the **new current state** rather than the model or previous answer being
 presumed to remember it. Phase 12 must not be implemented early.
+
+---
+
+## What the assistant actually supports
+
+Written from the implementation rather than from the plan, because the gap
+between the two is exactly where a confident wrong answer lives.
+
+**Structured meanings are recognised or refused.** There is no default average
+field, no default grouping dimension and no fallback grouping. A question
+asking for an average CloudVision does not compute, or a grouping by a
+dimension the table does not carry, becomes a clarification naming the term it
+could not use. It is never answered with the nearest supported alternative.
+
+| Asked for | Supported |
+|---|---|
+| Count | Every mirror table |
+| Average | `duration_actual_db`, `duration_delay_db`, `exceeded_percent_actual_db`, `unused_percent_actual_db` - changes only, since these are Phase 06 derived metrics |
+| Group by | team, change type, state, service, customer, priority - each only on a table that has the column |
+| State filter | Changes only. Their state enumeration is the one validated against the instance; mapping those words onto another table's codes would be a guess. |
+| Change-type filter | The seven Phase 07 project-defined types, and only when the question is asking for an aggregate |
+| Time axis | created, updated, planned start, actual start - and only where the table has that column |
+
+**Entity resolution is honest about its limits.** Team names resolve through
+`teams.display_name` to `servicenow_group_sys_id`, including multi-word names,
+by matching the catalogue against the question rather than pulling a word out
+of it. `business_service` and `company` are ServiceNow reference sys_ids with
+no local catalogue, so a service or customer term always produces a
+clarification. Phase 21 or a service catalogue changes that; nothing else does.
+
+**One population drives both halves of a hybrid answer.** The structured count
+and the semantic eligibility subquery are built from the same constraints over
+the same mirror columns, with the same half-open boundary. The index's
+`source_version` is never used to approximate a requested time axis.
+
+**A named record that does not exist is answered as such.** A well-formed
+identifier that resolves to nothing produces a deterministic no-evidence
+answer, not a broadened search. Describing whichever record ranked nearest
+would be a confident answer about something the user did not ask for.
+
+**Conversation context is typed and application-generated.** A follow-up
+inherits tables, record identities, filters and a window - recorded by the
+application from its own plan. The previous assistant message is never read
+back as an authority; every fact is recomputed from current data.
+
+**Bounded behaviour is configurable.**
+`AI_ASSISTANT_MAX_CONVERSATION_TURNS`, `AI_ASSISTANT_DEFAULT_RECENT_DAYS` and
+`AI_ASSISTANT_RETRIEVAL_TOP_K` each have a validated range.
+
+**Answers carry a typed status.** `answered`, `clarification`, `no_evidence`,
+`record_not_found`, `retrieval_unavailable`, `partial`,
+`gateway_unavailable`, `invalid_model_response`. "Search found nothing" and
+"search could not run" are different facts and are reported differently.
+**An authoritative answer survives an unavailable model.** The gateway is
+phrasing infrastructure for a structured question; PostgreSQL is the authority.
+When a turn has computed structured facts and the model cannot phrase them -
+absent, unreachable, or replying with something unusable - the facts are
+rendered deterministically by the application and the turn succeeds. A count of
+17 is still 17 when the model is down. This satisfies the degradation principle
+in `PROJECT_SPEC.md` §22.
+
+| Route | Gateway available | Gateway absent or failing | Malformed model output |
+|---|---|---|---|
+| `structured` | Model phrases the fact - `answered` | Fact rendered deterministically - `answered` | Model text discarded, fact rendered - `answered` |
+| `semantic` | Model answers from evidence - `answered` / `no_evidence` | Nothing to render - `gateway_unavailable` | Model text discarded - `invalid_model_response` |
+| `hybrid` | Both halves - `answered`, or `partial` if retrieval was unavailable | Fact rendered, narrative half disclosed as missing - `partial` | Fact rendered, narrative half disclosed - `partial` |
+| `clarification` | Never reaches the model - `clarification` | Unaffected - `clarification` | Unaffected - `clarification` |
+
+Two rules hold across the whole table. Unvalidated model text is **never**
+displayed as an answer. And a question with no structured fact to fall back on
+fails truthfully rather than being answered anyway - an outage is not a licence
+to invent. A deterministically rendered answer cites only the facts it
+describes, so retrieved records it never referred to are not shown beside it.
+
+---
+
+## Phase 11 independent review, round two
+
+The second independent review verified CV-11-001 through CV-11-007 as resolved
+and returned one further finding.
+
+| Finding | What was wrong |
+|---|---|
+| CV-11-009 | A structured question whose count PostgreSQL had already computed returned a generic "the AI is unavailable" message when the gateway was absent or failing. The number was in `sources` and never in the answer, and the turn was flagged as having insufficient evidence. |
+| CV-11-008 | The documentation described the corrected degradation behaviour before the implementation had it. |
+
+CV-11-009 is fixed in the Phase 11 assistant layer only, by a deterministic
+renderer over facts PostgreSQL had already produced. No Phase 10 code changed.
+
+---
+
+## Phase 11 independent review, round one
+
+The first independent Codex product-correctness review returned
+**NOT READY FOR PHASE 12** with eight findings. All eight were reproduced
+against the working tree before any code changed, and all eight are corrected.
+
+| Finding | What was wrong |
+|---|---|
+| CV-11-001 | The planner substituted meanings: every average became delay, every grouping became team unless it said "סוג", state and change-type filters were never extracted, every window used the created axis, and a multi-word team name was truncated to its first word. |
+| CV-11-002 | Hybrid halves could describe different populations - the semantic side bounded the index's `source_version` while the structured side bounded the axis column, and the two brackets disagreed at the end boundary. |
+| CV-11-003 | A well-formed identifier that resolved to nothing lost that fact and broadened into unrestricted semantic search. |
+| CV-11-004 | Follow-ups recognised only a short pronoun list, and the inherited context was passed to the planner without ever being read. |
+| CV-11-005 | Malformed gateway output was displayed as a normal grounded answer. |
+| CV-11-006 | Retrieval being unavailable was reported as an absence of evidence. |
+| CV-11-007 | `ChatRequest.timezone` was documented as an override and ignored. |
+| CV-11-008 | `PHASES.md` gave two different Phase 11 states. |
+
+Two of the corrections changed tests that encoded the wrong behaviour: the
+malformed-output tests asserted that raw model text became an answer, and an
+evidence test asserted that uncited records should still be displayed. Both
+expectations were themselves the defect.
 
 ---
 

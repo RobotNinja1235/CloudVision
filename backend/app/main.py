@@ -63,10 +63,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # responses from any origin.
         allow_origins=allowed_origins,
         allow_credentials=True,
-        # Least privilege: Phase 01 exposes read-only endpoints. Later phases
-        # widen this when they add writes against CloudVision's own local data
-        # - never against ServiceNow, which stays read-only.
-        allow_methods=["GET", "OPTIONS"],
+        # Least privilege, widened once. Phase 01 exposed read-only endpoints
+        # only; Phase 11 adds POST /api/ai/chat, which writes a conversation
+        # turn to CloudVision's own tables. That is the case the original
+        # comment anticipated, and it is the only reason POST is here.
+        #
+        # ServiceNow remains read-only regardless: no route in this application
+        # writes to it, and widening a browser CORS policy could not create one.
+        allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         expose_headers=["X-Request-ID"],
     )

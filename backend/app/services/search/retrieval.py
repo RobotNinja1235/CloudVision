@@ -50,6 +50,7 @@ from app.services.search.exceptions import (
     IncompatibleGenerationError,
     NoActiveGenerationError,
 )
+from app.services.search.filters import NO_FILTERS, SearchFilters
 
 #: The similarity metric, fixed for Phase 10. Cosine distance: 0 identical,
 #: 2 opposite. Recorded on every result so a caller never has to guess whether
@@ -170,6 +171,7 @@ def build_query(
     limit: int,
     source_kinds: tuple[str, ...] | None = None,
     source_tables: tuple[str, ...] | None = None,
+    filters: SearchFilters = NO_FILTERS,
 ) -> Select[Any]:
     """One statement that proves the generation is still active *and* searches it.
 
@@ -232,10 +234,16 @@ def build_query(
             SearchDocument.status == repository.DOC_CURRENT,
         )
     )
-    if source_kinds:
-        matches = matches.where(SearchDocument.source_kind.in_(list(source_kinds)))
-    if source_tables:
-        matches = matches.where(SearchDocument.source_table.in_(list(source_tables)))
+    # Every metadata constraint lands here: in the same WHERE as the join,
+    # *above* the ORDER BY and LIMIT below. That placement is the whole point.
+    # Ranking first and filtering the rows afterwards answers a different
+    # question - if the nearest ten chunks all belong to other records, a
+    # post-filter returns nothing while the evidence the question asked about
+    # sits just outside the cut, indexed and current and unreachable.
+    for predicate in filters.merged_with(
+        source_kinds=source_kinds, source_tables=source_tables
+    ).predicates():
+        matches = matches.where(predicate)
 
     # Ordering is (distance, document_id, chunk_index). Ties are real - two
     # identical descriptions produce identical vectors - and without the second
@@ -269,6 +277,7 @@ def search(
     limit: int = DEFAULT_LIMIT,
     source_kinds: tuple[str, ...] | None = None,
     source_tables: tuple[str, ...] | None = None,
+    filters: SearchFilters = NO_FILTERS,
     max_attempts: int = MAX_RESOLUTION_ATTEMPTS,
 ) -> list[SearchResult]:
     """Top-k chunks from the active generation, with provenance.
@@ -293,6 +302,10 @@ def search(
 
     A cutover therefore causes a retry rather than a wrong answer. Retries are
     bounded: under pathological churn this fails loudly instead of looping.
+
+    ``filters`` narrows which records may be ranked at all, inside the same
+    statement. An empty filter set produces no predicates, so a caller that
+    passes none gets exactly the query it always got.
     """
     if limit < 1:
         raise ValueError("limit must be at least 1")
@@ -311,6 +324,7 @@ def search(
                 limit=limit,
                 source_kinds=source_kinds,
                 source_tables=source_tables,
+                filters=filters,
             )
             rows = session.execute(statement).all()
 
@@ -358,6 +372,8 @@ def search(
 
 __all__ = [
     "DEFAULT_LIMIT",
+    "NO_FILTERS",
+    "SearchFilters",
     "MAX_RESOLUTION_ATTEMPTS",
     "METRIC",
     "ResolvedGeneration",

@@ -59,4 +59,25 @@ def build_classifier_gateway(
     )
 
 
-__all__ = ["build_classifier_gateway", "gateway_config"]
+def build_assistant_gateway(
+    settings: Settings, *, transport: httpx.BaseTransport | None = None
+) -> LiteLLMGateway | None:
+    """The gateway the Hebrew assistant should use, or None if unavailable.
+
+    Symmetric with the classifier's, and separate for the same reason the
+    config carries two aliases: the two roles are different models in the
+    intended company deployment, and one being configured says nothing about
+    the other.
+    """
+    config = gateway_config(settings)
+    if config is None or not config.assistant_model:
+        return None
+    return LiteLLMGateway(
+        config,
+        config.assistant_model,
+        api_key=settings.ai_llm_api_key,
+        transport=transport,
+    )
+
+
+__all__ = ["build_assistant_gateway", "build_classifier_gateway", "gateway_config"]
