@@ -56,8 +56,10 @@ As of the current repository state:
 - Phase 11 implementation commit: `6791379` (`Complete Phase 11 Hebrew AI assistant`).
 - Phase 11 closure commit: `63578cd` (`Mark Phase 11 final`).
 - Claude Code is the primary implementer and Codex is the independent read-only reviewer for significant future phases.
-- **Next implementation phase: Phase 12 — Shared Web Layout, Navigation, and Time Filter.**
-- Phase 12 planning is specified by `phases/12/PHASE_12_PROMPT.md` and `phases/12/PHASE_12_IMPLEMENTATION.md`. Implementation is complete and awaits independent product-correctness review; it is **not** accepted and **not** final.
+- Phase 12 Shared Web Layout, Navigation, and Time Filter is completed and FINAL.
+  Its final independent Codex acceptance returned **READY FOR PHASE 13**, with
+  `CV-12-001` through `CV-12-004` resolved.
+- **Next implementation phase: Phase 13 — Change Activity Statistics Dashboard.** Not started.
 - Phase 13 and later product phases have not started yet.
 
 ### Phase 01–10 audit corrections
@@ -92,8 +94,7 @@ The cross-phase concurrency contract these corrections establish is recorded in
 The next execution sequence is:
 
 ```text
-Phase 12 Shared Web Layout, Navigation, and Time Filter
-→ Phases 13–22 Product dashboards, pages and analytics
+Phases 13–22 Product dashboards, pages and analytics
 → Phase 23 Closed-Network Hardening
 → Phase 24 End-to-End Verification and Handover
 → Phase 25 Company Network & AI Platform Cutover
@@ -645,8 +646,12 @@ Independent product-correctness review produced `CV-11-001` through `CV-11-010`.
 
 # Phase 12 — Shared Web Layout, Navigation, and Time Filter
 
-**Status:** IMPLEMENTATION COMPLETE - AWAITING INDEPENDENT REVIEW.
-Phase 12 is **not** accepted and **not** final.
+**Status:** FINAL. The final independent product-correctness acceptance review
+returned READY FOR PHASE 13, with `CV-12-001` through `CV-12-004` resolved and
+no blocking correctness findings remaining.
+
+The delivered scope below is unchanged. Phase 12 was accepted after one
+independent review round; what it found is recorded at the end of this phase.
 
 Implementation package:
 
@@ -737,6 +742,7 @@ Preset boundaries are calculated in the configured application timezone, not the
 - No dashboard analytics or Phase 13+ source calls are implemented.
 - Relevant backend/frontend tests, lint/typecheck/format/build and `git diff --check` pass.
 - Phase 12 remains not FINAL until independent product-correctness review accepts it.
+  **Satisfied:** independent acceptance returned READY FOR PHASE 13.
 
 
 ## Delivered implementation
@@ -830,6 +836,16 @@ Month arithmetic clamps rather than overflows: 31 March minus one month is
 28 February, not 3 March. `Last month` is the previous completed month and not
 a rolling 30 days; the 2/3/6-month and year windows are rolling and do run up
 to today, because that is what those words mean.
+
+### Phase 12 independent acceptance
+
+The final independent product-correctness review returned **READY FOR PHASE 13**.
+`CV-12-001` through `CV-12-004` are verified resolved, Phase 11's accepted
+AI/Home behaviour is preserved, and no blocking Phase 12 correctness findings
+remain.
+
+- Implementation commit: `a7236a8`
+- Closure commit: recorded below
 
 ### Phase 12 independent review, round one
 

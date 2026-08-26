@@ -1142,8 +1142,8 @@ without implementing Phase 12 early.
 
 ## 8. Application Navigation and Shared Shell
 
-**Implementation status:** implemented in Phase 12; awaiting independent
-product-correctness review, not yet FINAL.
+**Implementation status:** FINAL. Implemented in Phase 12 and independently
+accepted; `CV-12-001` through `CV-12-004` are resolved.
 
 Phase 12 owns the common web shell. The shell wraps routed feature pages and must not duplicate feature implementation. Phase 11 AI/Home is the first real page integrated into it.
 
@@ -1192,7 +1192,7 @@ Phase 12 implemented this as `GET /api/ui-config`, returning exactly one allow-l
 
 ## 9. Shared Time Filter
 
-**Implementation status:** the shared contract, preset semantics and backend validation are implemented in Phase 12. No dashboard consumes it yet; Phase 13 is the first.
+**Implementation status:** FINAL. The shared contract, preset semantics and backend validation were implemented in Phase 12 and independently accepted. No dashboard consumes it yet; Phase 13 is the first.
 
 Dashboard/statistics pages should include one visually consistent time-range control. It is a shared dashboard contract, not a hidden global filter on AI/Home or the Phase 18 weekly Activity Coordination controls.
 
