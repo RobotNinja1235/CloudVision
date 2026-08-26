@@ -55,8 +55,9 @@ As of the current repository state:
   **READY FOR PHASE 11**, with every phase from 01 to 10 passing and a Phase 10
   scorecard of 33/33.
 - Claude Code is the primary implementer and Codex is the independent read-only reviewer for significant future phases.
-- **Next implementation phase: Phase 11 — Hebrew AI Assistant / AI Home.**
-- Phase 11 planning is specified by `phases/11/PHASE_11_PROMPT.md` and `phases/11/PHASE_11_IMPLEMENTATION.md`. Implementation is complete, a first independent review returned eight findings, and the corrections for all eight have been applied. Phase 11 is **not** accepted and awaits a second independent review.
+- Phase 11 Hebrew AI Assistant / AI Home is completed and FINAL. It was accepted
+  after three independent review rounds; CV-11-001 through CV-11-010 are resolved.
+- **Next implementation phase: Phase 12 — Product UI and dashboards.** Not started.
 - Phase 12 and later product phases have not started yet.
 
 ### Phase 01–10 audit corrections
@@ -91,8 +92,7 @@ The cross-phase concurrency contract these corrections establish is recorded in
 The next execution sequence is:
 
 ```text
-Phase 11 Hebrew AI Assistant / AI Home
-→ Phases 12–22 Product UI, dashboards and analytics
+Phases 12–22 Product UI, dashboards and analytics
 → Phase 23 Closed-Network Hardening
 → Phase 24 End-to-End Verification and Handover
 → Phase 25 Company Network & AI Platform Cutover
@@ -609,8 +609,13 @@ implements.
 
 # Phase 11 — Hebrew AI Assistant through the Approved LLM Gateway
 
-**Status:** IMPLEMENTATION COMPLETE - CORRECTIONS APPLIED, INDEPENDENT REVIEW PENDING.
-Phase 11 is **not** accepted and **not** final.
+**Status:** FINAL. The final independent product-correctness acceptance review
+returned READY FOR PHASE 12, with CV-11-001 through CV-11-010 resolved and no
+blocking correctness findings remaining.
+
+The delivered scope below is unchanged. Phase 11 was accepted after three
+independent review rounds; what each round found is recorded in the three
+review sections at the end of this phase.
 
 Implementation package:
 
@@ -777,6 +782,24 @@ displayed as an answer. And a question with no structured fact to fall back on
 fails truthfully rather than being answered anyway - an outage is not a licence
 to invent. A deterministically rendered answer cites only the facts it
 describes, so retrieved records it never referred to are not shown beside it.
+
+---
+
+## Phase 11 independent review, round three
+
+The third review verified CV-11-001 through CV-11-009 as resolved and returned
+one final finding.
+
+| Finding | What was wrong |
+|---|---|
+| CV-11-010 | The deterministic renderer labelled `unused_percent_actual_db` as "אחוז הניצול" - the *utilisation* percentage. That column is `(planned - actual) / planned * 100`, the share of the planned window **not** used, so a stored 20 was presented as the opposite claim: 20% utilised rather than 20% unused. |
+
+The same inversion was found in three further Phase 11 places while tracing the
+terminology - the planner's input vocabulary mapped "ניצול" and "אחוז הניצול"
+to the unused metric, the clarification offered it under that name, and a
+planner test encoded the mapping. All four were corrected together. A question
+about utilisation now clarifies, because CloudVision computes no utilisation
+column. The stored value is relabelled and never recomputed.
 
 ---
 

@@ -2,7 +2,7 @@
 
 ## Phase 11 — Hebrew AI Assistant / AI Home through the Approved LLM Gateway
 
-**Status:** PLANNED — READY TO IMPLEMENT
+**Status:** FINAL — implemented, corrected and independently accepted (CV-11-001 through CV-11-010 resolved).
 
 **Depends on:** Phases 01–10 FINAL, especially the Phase 01 AI gateway foundation and the Phase 10 incremental search/RAG foundation.
 
