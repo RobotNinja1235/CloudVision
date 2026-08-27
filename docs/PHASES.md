@@ -47,7 +47,7 @@ the final controlled re-embed.
 
 As of the current repository state:
 
-- **Phases 01–11 are completed and FINAL.**
+- **Phases 01–12 are completed and FINAL.**
 - Phase 01 AI Gateway Amendment is completed and FINAL.
 - The Incremental RAG Architecture Amendment is completed and FINAL.
 - Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
@@ -59,8 +59,21 @@ As of the current repository state:
 - Phase 12 Shared Web Layout, Navigation, and Time Filter is completed and FINAL.
   Its final independent Codex acceptance returned **READY FOR PHASE 13**, with
   `CV-12-001` through `CV-12-004` resolved.
-- **Next implementation phase: Phase 13 — Change Activity Statistics Dashboard.** Not started.
-- Phase 13 and later product phases have not started yet.
+- **Phase 13 — Change Activity Statistics Dashboard — implementation is
+  COMPLETE and corrected. It is NOT FINAL.**
+  - Specified by `phases/13/PHASE_13_PROMPT.md` and
+    `phases/13/PHASE_13_IMPLEMENTATION.md`.
+  - The first independent review accepted the analytics architecture and raised
+    ten findings, `CV-13-001` through `CV-13-010`. All were corrected in one
+    pass.
+  - The second independent review verified `CV-13-001` through `CV-13-008` and
+    `CV-13-010` as **resolved**, and left one blocker: `CV-13-009`,
+    contradictory lifecycle and mapping documentation.
+  - `CV-13-009` corrections are applied; focused independent verification is
+    pending.
+  - Phase 13 is left **uncommitted** for that verification, so the working tree
+    is the artefact under review.
+- **Phase 14 and later product phases have NOT started.**
 
 ### Phase 01–10 audit corrections
 
@@ -844,8 +857,8 @@ The final independent product-correctness review returned **READY FOR PHASE 13**
 AI/Home behaviour is preserved, and no blocking Phase 12 correctness findings
 remain.
 
-- Implementation commit: `a7236a8`
-- Closure commit: recorded below
+- Implementation commit: `a7236a8` (`Complete Phase 12 shared application foundation`)
+- Closure commit: `33312d7` (`Mark Phase 12 final`)
 
 ### Phase 12 independent review, round one
 
@@ -883,9 +896,54 @@ UI-config response.
 
 # Phase 13 — Change Activity Statistics Dashboard
 
+**Status:** IMPLEMENTATION COMPLETE — CORRECTIONS APPLIED — FOCUSED INDEPENDENT
+RE-REVIEW PENDING. **Phase 13 is NOT FINAL.** Phase 14 has NOT started.
+
+The first independent review accepted the analytics architecture and raised ten
+findings, CV-13-001 through CV-13-010, all corrected in one pass. The second
+independent review verified CV-13-001..008 and CV-13-010 resolved, and left
+CV-13-009 — contradictory lifecycle and mapping documentation — as the single
+blocker. That correction is applied and awaits focused verification.
+
+The working tree is left uncommitted, so what a reviewer inspects is the
+artefact itself rather than a commit describing it.
+
+Implementation package:
+
+- [`phases/13/PHASE_13_PROMPT.md`](phases/13/PHASE_13_PROMPT.md)
+- [`phases/13/PHASE_13_IMPLEMENTATION.md`](phases/13/PHASE_13_IMPLEMENTATION.md)
+
+## Endpoints
+
+Six read-only endpoints, all taking the Phase 12 `{from,to,timezone}` contract
+through the shared `TimeRangeDep`, all aggregating in PostgreSQL:
+
+| Endpoint | Axis | Answers |
+|---|---|---|
+| `GET /api/analytics/changes/summary` | both | headline counts and averages across all teams |
+| `GET /api/analytics/changes/by-team` | `date_end_actual_db` | execution-quality averages per team |
+| `GET /api/analytics/changes/by-type` | `start_date` | scheduled counts per change type |
+| `GET /api/analytics/changes/volume` | `start_date` | scheduled volume per team |
+| `GET /api/analytics/changes/trend` | `start_date` | change-type mix over time |
+| `GET /api/analytics/changes/longest-delayed` | `date_end_actual_db` | the delayed records behind the averages |
+
+`by-team` and `volume` are both "per team" and are deliberately not merged.
+They describe different populations on different axes: `by-team` reports how
+executions that *finished* in the range went, `volume` reports how much work
+was *scheduled* to start in it. Most of the corpus has no observed execution
+history, so folding volume into `by-team` would silently discard it - and the
+merged endpoint would have to pick one axis, which is exactly the confusion the
+two-axis rule exists to prevent.
+
+`summary` reports both populations as separately labelled counts rather than
+one total, for the same reason.
+
 ## Goal
 
-Build analytics for operational change activities.
+Build analytics for operational change activities, as the first real Cloud
+Statistics page inside the Phase 12 shell. Every number is computed in
+PostgreSQL from Phase 06 derived columns and the Phase 07 accepted
+classification; the browser receives aggregates, never rows to add up.
 
 ## Required metrics
 
@@ -896,12 +954,99 @@ Build analytics for operational change activities.
 
 ## Additional analytics
 
-- Planned vs actual duration.
-- On-time completion rate.
-- Activity volume by team.
-- Activity type trend.
-- Top changed services.
-- Longest delayed activities.
+Planning accepted: planned vs actual duration, on-time completion rate,
+activity volume by team, change-type trend, longest delayed activities.
+
+Planning **deferred**, with reasons recorded in the implementation contract:
+
+- **Top changed services.** `business_service` is a raw ServiceNow sys_id and
+  CloudVision holds no local catalogue for it - the same limitation Phase 11
+  documented when it made service terms a clarification. A chart of 32-character
+  identities answers nothing, and inventing names is worse.
+- **Reopened activity rate.** Detectable from `change_state_history`, but the
+  denominator is not yet truthful: history exists only for transitions
+  CloudVision observed, and the historical import produces none. The figure
+  would read as a rate over all changes while being a rate over the watched
+  subset.
+
+## Settled semantics
+
+Planning resolved the ambiguities that would otherwise have been decided
+silently during implementation:
+
+- **Two time axes.** Execution-quality metrics (unused %, exceeded %, delay,
+  on-time, planned vs actual) are filtered on `date_end_actual_db`, because
+  those values do not exist until a change closes. Volume and mix metrics
+  (count by type, volume by team, trend) are filtered on planned `start_date`,
+  because most of the corpus has no observed history and would otherwise
+  vanish. Each panel states its axis.
+- **Point membership, not overlap.** An activity spanning the selected range
+  but starting before it does not appear. Overlap semantics belong to the
+  Phase 18 calendar.
+- **A missing metric is not zero.** NULL is excluded from an average and never
+  coerced; an empty group returns `null`; every average reports qualifying and
+  contributing counts.
+- **No range-scoped count of records "excluded for a missing axis".** A record
+  whose axis timestamp is NULL has no position on that axis, so no window
+  includes or excludes it; a corpus-wide count of such rows presented beside
+  range-scoped metrics asserted otherwise, and never changed when the range
+  changed. Per-metric `qualifying`/`contributing` counts remain, because those
+  describe the selected population and do move with it. *(CV-13-002)*
+- **Team grouping is by `assignment_group` identity**, never display-name text.
+  Names are resolved after aggregation, because `teams.servicenow_group_sys_id`
+  has no unique constraint and a naive join would inflate every number.
+- **A contested team mapping is reported, not resolved by tie-break.** Each
+  group carries a four-state `mapping_status`. `mapped` means the group
+  resolves to one unambiguous display name - from a single active team, or from
+  several active teams that all carry the same name; it does **not** claim a
+  unique `teams` row was identified, which the schema cannot guarantee.
+  `unmapped` means no active team claims the group; `ambiguous` means two or
+  more active teams claim it under **differing** names, and no name is shown;
+  `none` means ServiceNow never assigned the work. No lowest-`teams.id` or
+  other canonical-row selection occurs: it would be deterministic but unfounded,
+  and a wrong team name is invisible to the reader in a way an admitted
+  ambiguity is not. *(CV-13-001)*
+- **Scheduled volume and mix include cancelled activities**, and the page says
+  so. A change that was booked and then called off was still planned, so it
+  belongs in a question about planning - but nobody would infer that from a bar
+  chart, so the affected panels carry the disclosure
+  "הנתונים כוללים פעילויות מתוכננות שבוטלו." *(CV-13-003)*
+- **Change type comes from `change_request.change_type_db`**, which only an
+  accepted Phase 07 classification sets; NULL is an explicit unclassified
+  bucket, and rendering triggers no classification work.
+- **Trend buckets are application-local and Sunday-aligned.** PostgreSQL's
+  `date_trunc('week')` starts on Monday, which would silently disagree by one
+  day with the Phase 12 `Last week` preset that produced the range.
+
+## Presentation contract
+
+- **A failed request never renders as an empty result.** The summary cards and
+  every panel distinguish pending, loaded-and-empty, and failed-with-retry.
+  Em dashes for a failure would be indistinguishable from a successful query
+  over a quiet period. *(CV-13-004)*
+- **Every chart carries its exact numbers.** Each chart family is accompanied
+  by a real `<table>` behind a "הצג נתונים" disclosure, holding labels, exact
+  values, units and the counts that qualify an average. An SVG is a picture of
+  the data, unreadable to a screen reader and approximate to everyone else.
+  *(CV-13-005)*
+- **An entirely quiet trend shows an empty state, not an empty chart frame.**
+  Emptiness is decided by whether any series exists, not by whether buckets
+  were emitted - the backend always emits zero-filled buckets, and that
+  zero-fill is preserved so a quiet week inside a busy month stays a visible
+  zero. *(CV-13-006)*
+- **A malformed response fails its own panel.** Responses are shape-checked at
+  the API boundary before they are cached, because a shape error discovered
+  during render throws inside React and unmounts the whole page. Invalid values
+  are rejected, never repaired into zeroes. *(CV-13-008)*
+
+## Performance
+
+No migration. The one unindexed filter column, `date_end_actual_db`, was
+measured rather than argued about: at a deliberately pessimistic 500,000-row
+corpus the candidate index saves roughly 12 ms on a ~190 ms page, against a
+write cost on every ServiceNow upsert forever. Reproduce with
+`scripts/benchmark_change_analytics.py --rows 500000 --compare-index`.
+*(CV-13-010)*
 
 ## Acceptance criteria
 

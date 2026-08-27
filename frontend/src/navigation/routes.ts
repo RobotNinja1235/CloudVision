@@ -57,7 +57,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
         path: "/statistics/changes",
         label: "פעילויות שינוי",
         name: "Change Activity Dashboard",
-        implemented: false,
+        implemented: true,
         phase: 13,
         usesTimeFilter: true,
       },

@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/layout/AppShell";
 import { routableRoutes } from "@/navigation/routes";
 import { AiHomePage } from "@/pages/AiHomePage";
+import { ChangeActivityPage } from "@/pages/ChangeActivityPage";
 import { ComingSoonPage } from "@/pages/ComingSoonPage";
 import { HomePage } from "@/pages/HomePage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
@@ -18,6 +19,7 @@ import { NotFoundPage } from "@/pages/NotFoundPage";
  */
 const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/ai": <AiHomePage />,
+  "/statistics/changes": <ChangeActivityPage />,
 };
 
 export function App() {

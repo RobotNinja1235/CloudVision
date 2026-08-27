@@ -1290,6 +1290,160 @@ Recommended additional analytics:
 
 All statistics must honor the shared time filter.
 
+### 10.1 Which timestamp the filter applies to
+
+"Honours the shared time filter" is not by itself a specification. Which
+timestamp decides membership changes the answer, so it is stated per metric
+rather than left to whichever column an implementation reaches for first.
+
+Dashboard metrics divide into two groups with two different axes:
+
+- **Execution-quality metrics** - average unused percentage, exceeded
+  percentage, delay, on-time rate, planned versus actual duration - are
+  filtered on `date_end_actual_db`. These values describe a finished execution
+  and do not exist until a change closes; Phase 06 leaves them NULL. Filtering
+  them by planned start would place a change that ran in January and closed in
+  March into January, reporting a delay that was not knowable there.
+- **Volume and mix metrics** - count by type, activity volume, type trend - are
+  filtered on the planned `start_date`. These are questions about what was
+  scheduled, and most of the corpus has no observed transition history at all,
+  so putting them on the execution axis would silently discard it.
+
+A page presenting both must say which axis each panel uses.
+
+Membership is by **point**, not overlap: an activity spanning the selected
+range but whose axis timestamp falls before it does not appear. Overlap
+semantics belong to the Phase 18 weekly calendar, which has a real reason for
+them. Records whose axis field is NULL are excluded from that metric **and
+counted**, so a chart never quietly represents a fraction of the data while
+looking complete.
+
+### 10.2 Missing values are not zero
+
+A NULL derived metric is excluded from an average and never coerced to zero. An
+empty group reports no average rather than a zero. Every average exposes both
+the number of qualifying records and the number contributing a non-NULL value,
+because an average resting on two of forty records should be readable as such.
+
+Those two counts are the *only* coverage figures a range-scoped response
+carries, and they are scoped to the selected range. A record whose axis
+timestamp is NULL has no position on that axis, so no window includes or
+excludes it; reporting a corpus-wide count of such records beside range-scoped
+metrics claimed they had been left out of the chosen period, which was not
+true and did not change when the period changed.
+
+A request that fails is not a period with no data. Loading, loaded-and-empty,
+and failed-with-retry are distinct states everywhere on the page, including the
+headline cards, because "we could not ask" and "we asked, and the answer was
+nothing" are opposite facts that would otherwise render identically.
+
+`unused_percent_actual_db` is the share of the planned window that was **not**
+used. It is never presented as utilisation, in any field name, label or
+tooltip: 20 % unused describes a change that used 80 % of its window, and the
+inverted wording is a correct number attached to the opposite claim.
+
+`calendar_duration` is never the planned-duration authority. Planned duration
+is `end_date - start_date`, per Section 6.2.
+
+### 10.3 Grouping identity
+
+Team grouping uses `change_request.assignment_group`, the stable ServiceNow
+reference identity - never display-name text, which is edited locally and is
+not identity. Display names are resolved after aggregation through
+`teams.servicenow_group_sys_id`. That column carries no unique constraint, so
+resolution must be de-duplicated: joining before aggregating would multiply
+rows and inflate every count and average whenever two team rows map to one
+group.
+
+Every bucket carries how its identity resolved, in four states rather than one
+boolean.
+
+**`mapped` is a statement about the label, not about the row.** It means the
+assignment group resolves to exactly one unambiguous display name. It does
+**not** claim that a single authoritative `teams` row was identified, because
+in general none was: `teams.servicenow_group_sys_id` has no unique constraint,
+and no canonical-row rule exists in the model. Reading `mapped` as "one Team
+row owns this group" would be reading in a guarantee the database does not
+make.
+
+| State | Meaning | Display |
+|---|---|---|
+| `mapped` | the group resolves to one unambiguous display name — whether from a single active team, or from several active teams that all carry the same name | that name |
+| `unmapped` | no active local team claims the group | צוות לא ממופה |
+| `ambiguous` | two or more active teams claim the group under **differing** names | מיפוי צוות לא חד-משמעי |
+| `none` | the record has no assignment group at all; ServiceNow never assigned it | ללא צוות |
+
+Restated as the five cases the resolver actually distinguishes:
+
+| Claimants | Names | Result |
+|---|---|---|
+| one active row | one name | `mapped`, that name |
+| several active rows | all identical | `mapped`, the shared name |
+| several active rows | differing | `ambiguous`, **no name** |
+| none | — | `unmapped` |
+| — (`assignment_group IS NULL`) | — | `none` |
+
+Identical duplicate rows collapse because the collapse is objective, not
+because one row was chosen: every candidate yields the same string, so there is
+no attribution decision to get wrong and nothing a reader could be misled
+about. Row-level duplication remains a local data-hygiene issue, and this is
+not a claim that it has been resolved — only that it does not affect what is
+displayed.
+
+Conflicting names do **not** collapse. **No lowest-`teams.id` or other
+canonical-row selection occurs anywhere.** Such a tie-break would be perfectly
+deterministic and entirely unfounded: nothing establishes the older row as the
+true owner, and a confident wrong team name attached to another team's work is
+worse than an admitted ambiguity, because the reader cannot see that it is
+wrong. Duplicate mappings are resolved after aggregation in every case, so they
+can never affect a count or an average — at worst they affect a label.
+
+The four states are kept distinct because they call for different actions:
+`unmapped` means a team row should be added, `ambiguous` means someone must
+decide which existing team is right, and `none` means nothing is wrong locally
+at all. Collapsing them into "not mapped" would hide the one that is a genuine
+local data conflict.
+
+No bucket is ever dropped, and none is given an invented name.
+
+### 10.3a Which activities the scheduled axis counts
+
+Volume and mix metrics count activities *planned to start* in the range,
+cancelled ones included. A change that was booked and then called off was still
+planned, and dropping it would quietly rewrite the plan after the fact - making
+capacity look smaller than it was.
+
+Because a bar chart gives no hint of that, the affected panels state it:
+"הנתונים כוללים פעילויות מתוכננות שבוטלו." A cancelled change still contributes
+nothing to execution-quality metrics, since Phase 06 gives it no timing rule and
+leaves its derived columns NULL.
+
+### 10.4 Classification authority
+
+Dashboard change-type counts read `change_request.change_type_db`. Only an
+accepted Phase 07 classification sets that column - a below-threshold attempt
+is recorded but never promoted - so it already is the accepted-classification
+authority and needs no confidence filtering. A NULL value is an explicit
+unclassified bucket, never merged into another type.
+
+Rendering a dashboard performs no classification work: no model call, no
+queueing, no lazy backfill. Displaying a page must not mutate derived state.
+
+### 10.5 Trend bucketing
+
+Where a dashboard buckets time, buckets are computed in the configured
+application timezone and are half-open like every other range. Bucketing in UTC
+would put several hours of each local evening into the wrong day, and the bars
+would disagree with the preset that produced them.
+
+Week buckets start on **Sunday**, matching Section 9.2. PostgreSQL's
+`date_trunc('week', ...)` starts on Monday, so week alignment is computed
+explicitly rather than taken from that function - otherwise a trend silently
+disagrees by one day with the `Last week` filter that generated it.
+
+Zero-count buckets are emitted explicitly, so a quiet period is a visible zero
+rather than a gap a chart interpolates through.
+
 ---
 
 ## 11. Ticket / Incident Dashboard

@@ -683,3 +683,213 @@ body {
     margin-inline-start: 0;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Change Activity dashboard (Phase 13)
+   ---------------------------------------------------------------------------
+   Scoped under .dashboard and its own block classes, so nothing here can reach
+   into AI message content, source cards or the shell's navigation.
+   --------------------------------------------------------------------------- */
+
+.dashboard {
+  max-width: 72rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.dashboard__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.dashboard__range {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.dashboard__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+}
+
+.metric-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+}
+
+.metric-card__title {
+  margin: 0 0 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.metric-card__value {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--color-accent);
+  line-height: 1.2;
+}
+
+.metric-card__caption {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+  min-height: 1rem;
+}
+
+.panel {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  padding: 1rem 1.1rem;
+}
+
+.panel__header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.panel__title {
+  margin: 0;
+  font-size: 1.05rem;
+  color: var(--color-text);
+}
+
+/* Which timestamp this panel filtered on. Two panels here describe different
+   populations by design, and the label is what keeps them readable together. */
+.panel__axis {
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+}
+
+.panel__note,
+.panel__excluded {
+  margin: 0.4rem 0 0;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+
+.panel__state {
+  margin: 1.25rem 0;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+
+.panel__state--error {
+  color: var(--color-error);
+}
+
+.panel__retry {
+  margin-top: 0.5rem;
+  border: 1px solid var(--color-error);
+  background-color: var(--color-surface);
+  color: var(--color-error);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.9rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.panel__retry:focus-visible {
+  outline: 2px solid var(--color-error);
+  outline-offset: 2px;
+}
+
+.dashboard__table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 0.75rem;
+  font-size: 0.9rem;
+}
+
+.dashboard__table th,
+.dashboard__table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: right;
+}
+
+.dashboard__table th {
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+/* Recharts renders SVG text; keep it legible against the surface colour. */
+.panel .recharts-text {
+  fill: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 52rem) {
+  .dashboard__table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+/* --- Phase 13 corrections ------------------------------------------------ */
+
+/* The population a panel actually describes, said in words. Styled apart from
+   a note so "includes cancelled activities" does not read as a caption. */
+.panel__population {
+  margin: 0.5rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+}
+
+/* A chart's exact numbers, collapsed until asked for. */
+.data-table {
+  margin-top: 0.75rem;
+}
+
+.data-table__toggle {
+  cursor: pointer;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  padding: 0.25rem 0;
+}
+
+.data-table__toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Wide tables scroll inside the panel rather than widening the page. */
+.data-table__scroll {
+  overflow-x: auto;
+  margin-top: 0.5rem;
+}
+
+.data-table__caption {
+  text-align: right;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  padding-bottom: 0.4rem;
+}
+
+.data-table__summary {
+  margin: 0.4rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+/* The summary cards' failure state replaces the whole row of cards, so a
+   failed request cannot be mistaken for six legitimately empty metrics. */
+.dashboard__cards-error {
+  margin-bottom: 1.5rem;
+}

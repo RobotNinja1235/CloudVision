@@ -155,10 +155,12 @@ describe("application shell", () => {
 
   describe("future destinations are truthful", () => {
     it("names the phase that will build the page", async () => {
-      renderWithProviders(<App />, { route: "/statistics/changes" });
+      // Change Activity became a real page in Phase 13, so the placeholder
+      // contract is now demonstrated on a destination a later phase still owns.
+      renderWithProviders(<App />, { route: "/statistics/incidents" });
 
-      expect(await screen.findByRole("heading", { name: "פעילויות שינוי" })).toBeInTheDocument();
-      expect(screen.getByText(/שלב 13/)).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "תקלות וקריאות" })).toBeInTheDocument();
+      expect(screen.getByText(/שלב 14/)).toBeInTheDocument();
     });
 
     it("fetches nothing for a placeholder page", async () => {
