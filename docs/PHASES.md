@@ -47,7 +47,7 @@ the final controlled re-embed.
 
 As of the current repository state:
 
-- **Phases 01–12 are completed and FINAL.**
+- **Phases 01–13 are completed and FINAL.**
 - Phase 01 AI Gateway Amendment is completed and FINAL.
 - The Incremental RAG Architecture Amendment is completed and FINAL.
 - Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
@@ -59,21 +59,22 @@ As of the current repository state:
 - Phase 12 Shared Web Layout, Navigation, and Time Filter is completed and FINAL.
   Its final independent Codex acceptance returned **READY FOR PHASE 13**, with
   `CV-12-001` through `CV-12-004` resolved.
-- **Phase 13 — Change Activity Statistics Dashboard — implementation is
-  COMPLETE and corrected. It is NOT FINAL.**
+- **Phase 13 — Change Activity Statistics Dashboard — is FINAL.** Its final
+  independent Codex acceptance returned **READY FOR CLOSURE**, with
+  `CV-13-001` through `CV-13-012` resolved and no blocking correctness findings
+  remaining.
   - Specified by `phases/13/PHASE_13_PROMPT.md` and
     `phases/13/PHASE_13_IMPLEMENTATION.md`.
-  - The first independent review accepted the analytics architecture and raised
-    ten findings, `CV-13-001` through `CV-13-010`. All were corrected in one
-    pass.
-  - The second independent review verified `CV-13-001` through `CV-13-008` and
-    `CV-13-010` as **resolved**, and left one blocker: `CV-13-009`,
-    contradictory lifecycle and mapping documentation.
-  - `CV-13-009` corrections are applied; focused independent verification is
-    pending.
-  - Phase 13 is left **uncommitted** for that verification, so the working tree
-    is the artefact under review.
-- **Phase 14 and later product phases have NOT started.**
+  - Six read-only endpoints under `/api/analytics/changes`, all aggregating in
+    PostgreSQL, all taking the Phase 12 `{from,to,timezone}` contract.
+  - **No Phase 13 migration was required.** The one unindexed filter column was
+    measured rather than argued about; `alembic/` is untouched by this phase.
+  - Phase 13 implementation commit: `96fccd5`
+    (`Complete Phase 13 change activity dashboard`).
+  - Phase 13 closure commit: `Mark Phase 13 final`.
+- **Phase 14 — Incident / Ticket Dashboard — has not started.**
+  It is the next phase, and may begin once this closure commit is pushed and
+  the working tree is clean.
 
 ### Phase 01–10 audit corrections
 
@@ -896,17 +897,26 @@ UI-config response.
 
 # Phase 13 — Change Activity Statistics Dashboard
 
-**Status:** IMPLEMENTATION COMPLETE — CORRECTIONS APPLIED — FOCUSED INDEPENDENT
-RE-REVIEW PENDING. **Phase 13 is NOT FINAL.** Phase 14 has NOT started.
+**Status:** FINAL. Phase 14 has NOT started.
 
-The first independent review accepted the analytics architecture and raised ten
-findings, CV-13-001 through CV-13-010, all corrected in one pass. The second
-independent review verified CV-13-001..008 and CV-13-010 resolved, and left
-CV-13-009 — contradictory lifecycle and mapping documentation — as the single
-blocker. That correction is applied and awaits focused verification.
+Implementation commit `96fccd5` (`Complete Phase 13 change activity dashboard`).
 
-The working tree is left uncommitted, so what a reviewer inspects is the
-artefact itself rather than a commit describing it.
+Accepted after four independent review rounds. The trail is kept because each
+finding was real, and the record of what was wrong is more useful than a
+clean-looking history:
+
+1. The first review accepted the analytics architecture and raised ten
+   findings, `CV-13-001` through `CV-13-010`, all corrected in one pass.
+2. The second verified `CV-13-001`..`CV-13-008` and `CV-13-010`, and left
+   `CV-13-009` — contradictory lifecycle and mapping documentation.
+3. A focused pass resolved `CV-13-009` and raised `CV-13-011`: a test file
+   destroyed by a tooling mistake had been rebuilt with guards weak enough to
+   permit real regressions. They were rewritten to bind to compiled SQL rather
+   than to source tokens.
+4. `CV-13-012` completed the Phase 10/11 owned-table guard, which had covered
+   three of the six tables. The set is now derived from the model classes.
+
+All twelve are resolved.
 
 Implementation package:
 

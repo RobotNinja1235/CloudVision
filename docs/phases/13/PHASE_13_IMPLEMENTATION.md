@@ -1,8 +1,8 @@
 # CloudVision — Phase 13 Implementation Contract
 
 - **Phase:** 13 — Change Activity Statistics Dashboard
-- **Status:** IMPLEMENTATION COMPLETE — CORRECTIONS APPLIED — FOCUSED
-  INDEPENDENT RE-REVIEW PENDING. Not FINAL.
+- **Status:** FINAL — independently accepted, `CV-13-001`..`CV-13-012` resolved
+- **Implementation commit:** `96fccd5` (`Complete Phase 13 change activity dashboard`)
 - **Depends on:** Phases 01–12 FINAL, especially Phase 06 derived timing metrics, Phase 07 change classification, and the Phase 12 shared shell and time-range contract
 - **Must not start:** Phase 14 or any later feature phase
 
@@ -10,30 +10,50 @@
 
 ## 1. Status
 
-**Phases 01-12 FINAL. Phase 13 implementation is COMPLETE, corrections are
-APPLIED, and Phase 13 is NOT FINAL. Phase 14 has NOT started.**
+**Phases 01-12 FINAL. Phase 13 is FINAL. Phase 14 has NOT started.**
 
-Where this document stands in its own lifecycle:
+Implementation commit `96fccd5`. Independent product-correctness acceptance is
+complete; `CV-13-001` through `CV-13-012` are all resolved and no blocking
+findings remain.
 
-1. It began as a planning contract, written before any Phase 13 code existed,
-   so that the implementation session would not have to invent business
-   semantics. Every metric below still carries a stated source column,
-   population, time axis, null rule and unit - that part has not changed, and
-   the sections after this one are the binding contract.
-2. Phase 13 was implemented against it.
-3. The first independent review accepted the analytics architecture and raised
-   ten findings, `CV-13-001` through `CV-13-010`.
-4. A correction pass resolved all ten, including every runtime and product
-   finding.
-5. The second independent review verified `CV-13-001` through `CV-13-008` and
-   `CV-13-010` as resolved, and left one blocker: `CV-13-009`, contradictory
-   lifecycle and mapping documentation - of which the header and this section
-   were themselves part.
-6. This correction aligns the binding documentation with the accepted runtime
-   behaviour. Focused independent verification is pending.
+This document began as a planning contract, written before any Phase 13 code
+existed, so the implementation session would not have to invent business
+semantics. That role has not changed: every metric below still carries a stated
+source column, population, time axis, null rule and unit, and the sections after
+this one remain the binding contract for the shipped dashboard.
 
-Phase 13 remains **NOT FINAL** until that verification passes. Nothing here
-should be read as acceptance.
+### How it was accepted
+
+Four independent review rounds, kept on the record because each finding was
+real and the account of what was wrong is more useful than a tidy history.
+
+1. **Implementation**, against the contract below.
+2. **First review** — accepted the analytics architecture and raised ten
+   findings, `CV-13-001`..`CV-13-010`. One correction pass resolved all ten,
+   covering every runtime and product finding. The table below is that pass.
+3. **Second review** — verified `CV-13-001`..`CV-13-008` and `CV-13-010`, and
+   left `CV-13-009`: lifecycle and mapping documentation contradicting the
+   implementation. A header nobody re-read, a status section written before the
+   code existed, and a `mapped` definition claiming a unique `teams` row the
+   schema cannot guarantee.
+4. **Focused re-review** — accepted `CV-13-009` and raised `CV-13-011`. During
+   the previous pass a patch script had truncated `test_analytics_api.py` to
+   zero bytes (`open(path, "w")` truncates before validating its `newline`
+   argument, and the file was untracked). It was rebuilt from the session
+   transcript, saved patch scripts and pytest's node-id cache - but four
+   rebuilt guards were weak enough to permit real regressions, checking source
+   tokens where they should have checked behaviour. They were rewritten to
+   inspect compiled SQL: type grouping proved against the `GROUP BY` clause,
+   analytics statements proved `SELECT`-only against a capturing session and a
+   live connection, and the lifecycle and mapping documentation guards given
+   scoping that a contradiction cannot slip through.
+5. **Final review** — raised `CV-13-012`: the Phase 10/11 owned-table guard
+   listed three of the six owned tables, so a direct `SELECT ... FROM
+   ai_messages` passed every check. The set is now derived from the model
+   classes, with a companion test that fails if either module gains a table the
+   guard does not cover.
+
+All twelve findings are resolved. Phase 13 is FINAL.
 
 ### First-review corrections (CV-13-001..010)
 
@@ -966,5 +986,6 @@ project history.
 ## 27. Known limitations and deferred work
 ```
 
-Phase 13 remains **not FINAL** until independent product-correctness review
-accepts it.
+That review gate has been passed: independent product-correctness acceptance is
+complete, `CV-13-001` through `CV-13-012` are resolved, and **Phase 13 is
+FINAL**. See §1 for the chronology.

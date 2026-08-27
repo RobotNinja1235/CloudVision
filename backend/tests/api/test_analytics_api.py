@@ -740,19 +740,23 @@ class TestLifecycleDocumentationIsTruthful:
             for marker in NOT_STARTED_MARKERS:
                 assert marker not in lowered, f"stale live claim in PHASES.md: {line.strip()!r}"
 
-    def test_the_live_status_block_states_phase_13_is_complete_and_not_final(self) -> None:
+    def test_the_live_status_block_states_phase_13_is_final(self) -> None:
         block = DocumentationFiles.live_status_block().lower()
         assert "phase 13" in block
-        assert "complete" in block, "the live status block does not say Phase 13 is complete"
-        assert "not final" in block, "the live status block does not say Phase 13 is NOT FINAL"
+        assert "phases 01–13 are completed and final" in block, (
+            "the live status block does not declare Phase 13 FINAL"
+        )
+        assert "not final" not in block, "the live status block still hedges on Phase 13"
 
     def test_the_live_status_block_states_phase_14_has_not_started(self) -> None:
+        """Closure ends Phase 13. It does not begin Phase 14."""
         block = DocumentationFiles.live_status_block().lower()
         assert "phase 14" in block
         assert "not started" in block
 
-    def test_phases_01_to_12_are_still_declared_final(self) -> None:
-        assert "Phases 01–12 are completed and FINAL" in DocumentationFiles.live_status_block()
+    def test_the_earlier_phases_are_still_declared_final(self) -> None:
+        """Closing Phase 13 must not disturb the phases behind it."""
+        assert "Phases 01–13 are completed and FINAL" in DocumentationFiles.live_status_block()
 
     def test_the_contract_header_is_not_a_planning_header(self) -> None:
         header = DocumentationFiles.contract_header().lower()
@@ -761,8 +765,9 @@ class TestLifecycleDocumentationIsTruthful:
 
     def test_the_contract_header_states_the_real_lifecycle(self) -> None:
         header = DocumentationFiles.contract_header().lower()
-        assert "implementation complete" in header
-        assert "not final" in header
+        assert "final" in header
+        assert "not final" not in header, "the contract header still hedges"
+        assert "cv-13-001" in header, "the header does not record the accepted findings"
 
     def test_the_contract_status_section_does_not_deny_the_code_exists(self) -> None:
         section = DocumentationFiles.contract_status().lower()
@@ -771,23 +776,21 @@ class TestLifecycleDocumentationIsTruthful:
 
     def test_the_contract_status_section_states_the_real_lifecycle(self) -> None:
         section = DocumentationFiles.contract_status().lower()
-        assert "complete" in section
-        assert "not final" in section
-        assert "cv-13-009" in section, "section 1 does not record the outstanding review gate"
+        assert "phase 13 is final" in section
+        assert "96fccd5" in section, "section 1 does not record the implementation commit"
+        # The chronology stays on the record. A finding that was real is worth
+        # more as history than a document that looks like it never went wrong.
+        for finding in ("cv-13-009", "cv-13-011", "cv-13-012"):
+            assert finding in section, f"section 1 no longer records {finding}"
 
-    def test_no_document_declares_phase_13_final(self) -> None:
-        """The gate this review exists to hold.
+    def test_no_document_still_hedges_on_phase_13(self) -> None:
+        """The inverse of the gate this once held.
 
-        Matching two literal spellings was too narrow - "Phase 13 status:
-        FINAL" slipped past - and searching the word FINAL globally is too
-        broad, because Phases 01-12 are legitimately FINAL and "NOT FINAL"
-        contains it.
-
-        So: any place "final" follows "Phase 13" closely enough to be a status
-        claim about it, that claim must be negated. Deliberately directional.
-        "Its **final** independent acceptance returned READY FOR PHASE 13" is a
-        Phase 12 sentence in which "final" is an adjective, and reading it as a
-        Phase 13 status would make this test cry wolf on correct prose.
+        Until acceptance, every "Phase 13 ... FINAL" had to be negated. Now the
+        opposite: none of them may be. The matcher is unchanged and still
+        directional, so "Its **final** independent acceptance returned READY FOR
+        PHASE 13" - a Phase 12 sentence where "final" is an adjective - is not
+        read as a Phase 13 status claim.
         """
         claim = re.compile(r"phase 13\b[^.]{0,60}?\bfinal\b", re.IGNORECASE)
         for name, text in (
@@ -796,8 +799,8 @@ class TestLifecycleDocumentationIsTruthful:
         ):
             for match in claim.finditer(text):
                 span = match.group(0).lower()
-                assert "not final" in span, (
-                    f"{name} declares Phase 13 final: {match.group(0).strip()!r}"
+                assert "not final" not in span, (
+                    f"{name} still says Phase 13 is not final: {match.group(0).strip()!r}"
                 )
 
 
@@ -943,14 +946,16 @@ class TestDocumentationMatchesTheRoutes:
     def test_the_phase_13_section_agrees_with_the_live_status_block(self) -> None:
         """A document may not contradict itself.
 
-        The Phase 13 section was correct while the summary block above it was
-        stale, which is how the contradiction survived a review: whichever one
-        a reader happened to open, it looked right.
+        The Phase 13 section was once correct while the summary block above it
+        was stale, which is how that contradiction survived a review: whichever
+        one a reader happened to open, it looked right. Both now declare the
+        same FINAL state, and this holds them together.
         """
         text = self._phases_text()
         marker = text.index("# Phase 13 — Change Activity Statistics Dashboard")
         section = text[marker : marker + 900].lower()
-        assert "implementation complete" in section
-        assert "not final" in section
+        assert "**status:** final" in section
+        assert "not final" not in section
+        assert "96fccd5" in section, "the section does not record the implementation commit"
         for stale in ("ready to implement", "ready to start", "planned —", "planned -"):
             assert stale not in section
