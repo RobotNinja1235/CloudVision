@@ -1268,6 +1268,59 @@ Phase 12 implemented it as `app/schemas/time_range.py`: a `TimeRange` model and 
 
 ---
 
+## 10a. Incident dashboard — planned contract
+
+Phase 14 is planned, not implemented. The binding contract is
+`docs/phases/14/PHASE_14_IMPLEMENTATION.md`; this section records only the
+data-authority decisions that constrain it, because they are properties of the
+mirrored schema rather than of one dashboard.
+
+**Incident time axes.** Two, and they answer different questions. Arrival is
+filtered on `opened_at`; completion, including resolution duration, is filtered
+on `resolved_at`. `sys_updated_on` is the synchronisation watermark and is never
+a business event timestamp — an unrelated field edit moves it, so any duration
+derived from it would change without the incident changing.
+
+**No incident state history.** CloudVision stores no observed incident state
+transitions. The state of the backlog at a past instant therefore cannot be
+reconstructed, and no dashboard may present current-state facts under a
+historical date filter. "How many are open" is a current snapshot, served by
+endpoints that accept no time parameters, so the distinction is structural
+rather than a matter of caption wording.
+
+**Incident state labels.** The Phase 02 discovery record verified six choices
+for `incident.state` from instance choice metadata: 1 New, 2 In Progress, 3 On
+Hold, 6 Resolved, 7 Closed, 8 Canceled. Those are the authority. A value outside
+the set is displayed as its raw number, never dropped and never renamed. Whether
+an incident is open is read from `active`, which the sync contract documents as
+"whether the record is open", so a new state on the instance cannot silently
+change what the dashboard counts as open.
+
+**Incident priority has no label authority.** Discovery captured no choice
+metadata for `priority`, `urgency` or `impact`, so CloudVision holds no accepted
+evidence of what the numbers mean.
+
+`priority` remains the raw integer mirrored from ServiceNow, and the dashboard
+groups by that value. Non-NULL values are sorted numerically ascending **solely
+to make the output deterministic and readable** — the sort order assigns no
+severity and infers none. NULL is a separate bucket sorted last, and a
+previously unseen integer remains visible rather than being dropped or mapped.
+
+Because no accepted priority-choice metadata exists, CloudVision does not
+translate the numbers into Critical/High/Medium/Low or any equivalent severity
+taxonomy, and does not claim that one value is more or less severe than another.
+The names commonly attached to these numbers on ServiceNow instances are a
+platform convention, not a source fact this repository has verified. Priority is
+displayed as the stored number, and the original ServiceNow value is never
+modified.
+
+**Incident reference fields have no local catalogue.** `business_service`,
+`company` and `caller_id` are raw ServiceNow sysids, and `business_service` is
+not populated. No dashboard may present any of them as a service, customer or
+person name. They are deferred until a catalogue exists.
+
+---
+
 ## 10. Change Activity Dashboard
 
 Required analytics include:
@@ -1448,17 +1501,44 @@ rather than a gap a chart interpolates through.
 
 ## 11. Ticket / Incident Dashboard
 
-Primary source: incident data, enriched by correlated WhatsApp context when useful.
+Primary source: the mirrored `incident` table. Deterministic analytics computed
+in PostgreSQL; no AI, classification, retrieval or WhatsApp correlation
+participates in any dashboard number.
 
-Required goals:
+Required goals, each with a stated axis:
 
-- Average first meaningful response time for urgent/high tickets by responsible team.
-- Identify teams with the longest response time.
-- Identify tickets incorrectly opened as urgent when later evidence indicates a lower priority.
-- Identify customers with the highest count/rate of incorrect urgent ticket creation.
-- Add additional useful graphs.
+- Incidents opened in the selected range, on `opened_at`.
+- Incidents resolved in the selected range, on the currently mirrored
+  `resolved_at`.
+- Average resolution duration over that resolved population.
+- Opened incidents grouped by team, and by the raw `priority` integer.
+- Opened versus resolved over time, as two series on their own axes.
+- A clearly separated current-state section: what is open now, and the oldest
+  of those — served by endpoints that take no time parameters at all.
 
-Priority-misuse classification should be explainable and should not overwrite the original ServiceNow priority.
+The binding contract is §10a and `docs/phases/14/PHASE_14_IMPLEMENTATION.md`.
+
+### Superseded earlier concept — historical, non-binding
+
+An earlier draft required average first meaningful response time by team,
+longest-response teams, detection of tickets incorrectly opened as urgent,
+customer-level incorrect-urgent rates, and an explainable priority-misuse
+classification kept separate from the original ServiceNow priority.
+
+**None of that is required Phase 14 work.** It is kept because the questions are
+worth returning to once the data supports them, and it was superseded for
+reasons that are properties of the mirror rather than preferences:
+
+- No first-response timestamp is stored, and the journal columns hold only the
+  latest entry.
+- Priority-misuse detection is a classification judgement; Phase 14 is
+  deterministic.
+- Customer-level analytics need a displayable customer identity, and `company`
+  is a raw sysid with no local catalogue.
+
+One rule from that draft survives and is reaffirmed: **the original ServiceNow
+priority is never overwritten.** CloudVision does not write to ServiceNow at
+all, and the stored `priority` is displayed as the number it is.
 
 ---
 

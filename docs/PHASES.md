@@ -72,9 +72,19 @@ As of the current repository state:
   - Phase 13 implementation commit: `96fccd5`
     (`Complete Phase 13 change activity dashboard`).
   - Phase 13 closure commit: `Mark Phase 13 final`.
-- **Phase 14 — Incident / Ticket Dashboard — has not started.**
-  It is the next phase, and may begin once this closure commit is pushed and
-  the working tree is clean.
+- **Phase 14 — Incident / Ticket Dashboard — is PLANNED, and has not started.**
+  - Specified by `phases/14/PHASE_14_PROMPT.md` and
+    `phases/14/PHASE_14_IMPLEMENTATION.md`.
+  - Planning was done against the real schema rather than against what
+    ServiceNow usually has, and the shape of the phase follows from that: there
+    is no incident state history, so backlog-over-time is not knowable; there is
+    no catalogue for service, customer or caller, so those dimensions are
+    deferred; and `priority` has no choice metadata, so it is shown as a number
+    and never as a severity name.
+  - Six endpoints, split into range-scoped metrics on two axes (`opened_at`,
+    `resolved_at`) and a clearly separated current-state snapshot whose
+    endpoints take no time parameters at all.
+  - No migration expected.
 
 ### Phase 01–10 audit corrections
 
@@ -1066,27 +1076,108 @@ All charts respond to the shared time filter and are calculated server-side from
 
 # Phase 14 — Incident / Ticket Dashboard
 
+**Status:** PLANNED — READY TO IMPLEMENT. Planning package prepared;
+implementation has not started.
+
+Implementation package:
+
+- [`phases/14/PHASE_14_PROMPT.md`](phases/14/PHASE_14_PROMPT.md)
+- [`phases/14/PHASE_14_IMPLEMENTATION.md`](phases/14/PHASE_14_IMPLEMENTATION.md)
+
+## What the data supports
+
+Planning inspected the `incident` mirror, the Phase 02 discovery record and the
+live table before choosing any metric. Three findings shaped the phase:
+
+- **No incident state history exists.** `change_state_history` has no incident
+  equivalent, so the state of the backlog at a past instant cannot be
+  reconstructed. Backlog-over-time, reopen rate and historical age distribution
+  are deferred rather than approximated.
+- **`opened_at` and `resolved_at` are real business timestamps**, mirrored and
+  internally consistent (no resolved-before-opened rows, no resolved-but-active
+  rows). They give two honest range axes. `sys_updated_on` is the sync watermark
+  and is never used as a business event.
+- **Reference fields have no local catalogue.** `business_service` is not
+  populated at all; `company` and `caller_id` are raw ServiceNow sysids. Those
+  dimensions are deferred rather than rendered as identifiers pretending to be
+  names.
+
+## Settled semantics
+
+- **Two range axes and one snapshot.** Arrival is filtered on `opened_at`,
+  completion on `resolved_at`, and "what is open now" is a current-state
+  snapshot whose endpoints accept no time parameters — so it cannot be served
+  under a date filter by accident.
+- **State labels come from verified discovery choices** (New, In Progress, On
+  Hold, Resolved, Closed, Canceled) as a code constant beside the existing
+  `CHANGE_STATE_LABELS`. An unrecognised state survives as its raw number.
+- **Open/closed is decided by `active`**, the field the sync contract documents
+  as "whether the record is open", not by a hardcoded state list.
+- **Priority is displayed as the stored number.** Discovery captured no choice
+  metadata for it, so no severity names are asserted.
+- **Team grouping reuses the Phase 13 contract**: aggregate by
+  `assignment_group` first, four-state `mapping_status`, and no canonical-row
+  tie-break.
+
 ## Goal
 
-Analyze urgent/high customer incidents.
+Answer operational incident questions from mirrored ServiceNow facts, computed
+in PostgreSQL.
 
-## Required metrics
+## Required metrics — the binding set
 
-- Average first meaningful response time by team.
-- Slowest-response teams.
-- Suspected incorrect urgent priority.
-- Customers with highest incorrect-urgent count/rate.
+Range-scoped, each stating its axis:
+
+- **R1** Incidents opened — `opened_at`.
+- **R2** Incidents resolved — `resolved_at`, as currently mirrored.
+- **R3** Average resolution duration — `resolved_at - opened_at`, over the
+  `resolved_at` population.
+- **R4** Opened by team — `opened_at`, grouped by `assignment_group`.
+- **R5** Opened by priority — `opened_at`, grouped by the raw `priority` integer.
+- **R6** Opened versus resolved trend — two series, each on its own axis.
+
+Current-state snapshot, not filtered by the time range:
+
+- **S1** Currently open by state — `active IS TRUE`.
+- **S2** Oldest currently open — bounded list.
+
+Optional, and optional until explicitly promoted: currently open by team, and
+currently open by priority.
 
 ## Scope
 
-- Define measurable response-time logic.
-- Preserve original priority.
-- Store AI-derived priority assessment separately.
-- Support ServiceNow + correlated WhatsApp evidence.
+Deterministic analytics only. No AI, no classification, no retrieval, no
+WhatsApp correlation. ServiceNow stays read-only.
 
 ## Acceptance criteria
 
-Every derived classification is explainable back to source evidence.
+Every number is computed by PostgreSQL from a stated source column, with a
+stated population, axis, null rule and unit. No metric is presented that the
+mirrored data cannot support.
+
+## Superseded earlier concept
+
+An earlier draft of this phase asked for average first meaningful response time
+by team, slowest-response teams, suspected incorrect urgent priority, customers
+with the highest incorrect-urgent rate, an AI-derived priority assessment stored
+alongside the original, and ServiceNow/WhatsApp evidence correlation.
+
+**That concept is historical and non-binding.** It is recorded here because the
+questions are good ones and worth returning to, not because Phase 14 implements
+them. It was superseded when planning checked the mirror against what those
+metrics require:
+
+- **Response time** needs a first-response timestamp. None is stored. The
+  `comments` and `work_notes` columns are `journal_input` fields carrying only
+  the most recent entry; the full journal is out of scope from Phase 02.
+- **Incorrect-urgent detection** is a classification judgement, not a stored
+  fact, and Phase 14 is deterministic by contract.
+- **Customer-level rates** need a customer identity that can be displayed.
+  `company` is a raw ServiceNow sysid and CloudVision holds no catalogue for it.
+- **AI-derived priority assessment** belongs to whatever phase owns incident AI
+  analysis. It is not Phase 14.
+
+The binding Phase 14 scope is the R1–R6 and S1–S2 set above, and nothing else.
 
 ---
 
