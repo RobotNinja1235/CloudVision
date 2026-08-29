@@ -9,13 +9,18 @@
 
 ## 1. Status
 
-Planning only. No Phase 14 code exists. This document exists so the
-implementation session does not have to invent business semantics: every metric
-below has a stated source column, population, time axis, null rule and unit,
-and every one was checked against the schema and the data actually in the
-repository rather than against what ServiceNow usually has.
+**Phase 14 is FINAL.** Implementation commit `514a97c`
+(`Complete Phase 14 incident dashboard`). `CV-14-001` through `CV-14-007` are
+resolved and no BLOCKER, P1 or P2 findings remain.
 
-Baseline: `main` at `75fb6a4` (`Mark Phase 13 final`), working tree clean.
+This document is the binding contract for what was built. Every metric below
+has a stated source column, population, time axis, null rule and unit, and
+every one was checked against the schema and the data actually in the
+repository rather than against what ServiceNow usually has — which is why the
+implementation session did not have to invent business semantics.
+
+Planning baseline: `main` at `75fb6a4` (`Mark Phase 13 final`), working tree
+clean.
 
 ---
 

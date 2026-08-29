@@ -72,19 +72,29 @@ As of the current repository state:
   - Phase 13 implementation commit: `96fccd5`
     (`Complete Phase 13 change activity dashboard`).
   - Phase 13 closure commit: `Mark Phase 13 final`.
-- **Phase 14 — Incident / Ticket Dashboard — is PLANNED, and has not started.**
+- **Phase 14 — Incident / Ticket Dashboard — is FINAL**, so Phases 01–14 are
+  all completed and FINAL. Its final independent acceptance returned
+  **PHASE 14 READY**, with `CV-14-001` through `CV-14-007` resolved and no
+  blocking correctness findings remaining.
   - Specified by `phases/14/PHASE_14_PROMPT.md` and
     `phases/14/PHASE_14_IMPLEMENTATION.md`.
-  - Planning was done against the real schema rather than against what
-    ServiceNow usually has, and the shape of the phase follows from that: there
-    is no incident state history, so backlog-over-time is not knowable; there is
-    no catalogue for service, customer or caller, so those dimensions are
-    deferred; and `priority` has no choice metadata, so it is shown as a number
-    and never as a severity name.
-  - Six endpoints, split into range-scoped metrics on two axes (`opened_at`,
-    `resolved_at`) and a clearly separated current-state snapshot whose
-    endpoints take no time parameters at all.
-  - No migration expected.
+  - The shape of the phase followed from the real schema rather than from what
+    ServiceNow usually has: there is no incident state history, so
+    backlog-over-time is not knowable; there is no catalogue for service,
+    customer or caller, so those dimensions are deferred; and `priority` has no
+    choice metadata, so it is shown as a number and never as a severity name.
+  - Six read-only endpoints under `/api/analytics/incidents`, split into
+    range-scoped metrics on two axes (`opened_at`, `resolved_at`) and a clearly
+    separated current-state snapshot whose endpoints take no time parameters at
+    all. Each snapshot answers from one coherent PostgreSQL statement, so its
+    capture instant describes the state it actually returned.
+  - **No Phase 14 migration was required.** A candidate `resolved_at` index was
+    measured rather than argued about and was slower at every 500,000-row run;
+    `alembic/` is untouched by this phase.
+  - Phase 14 implementation commit: `514a97c`
+    (`Complete Phase 14 incident dashboard`).
+  - Phase 14 closure commit: `Mark Phase 14 final`.
+- **Phase 15 — Request Dashboard — has not started.**
 
 ### Phase 01–10 audit corrections
 
@@ -907,7 +917,7 @@ UI-config response.
 
 # Phase 13 — Change Activity Statistics Dashboard
 
-**Status:** FINAL. Phase 14 has NOT started.
+**Status:** FINAL.
 
 Implementation commit `96fccd5` (`Complete Phase 13 change activity dashboard`).
 
@@ -1076,8 +1086,25 @@ All charts respond to the shared time filter and are calculated server-side from
 
 # Phase 14 — Incident / Ticket Dashboard
 
-**Status:** PLANNED — READY TO IMPLEMENT. Planning package prepared;
-implementation has not started.
+**Status:** FINAL. Phase 15 has NOT started.
+
+Implementation commit `514a97c` (`Complete Phase 14 incident dashboard`).
+
+Accepted after three independent review rounds. As with Phase 13 the trail is
+kept, because each finding was real:
+
+1. The first implementation review raised six findings, `CV-14-001` through
+   `CV-14-006`, all corrected in one pass.
+2. The re-review confirmed five and left `CV-14-003` partially resolved — the
+   trend validator never checked a series total against the points it claimed
+   to summarise — and raised `CV-14-007`: the S2 ordering test read the first
+   `ORDER BY` in the compiled SQL, which belongs to the bounded CTE, so
+   deleting the outer one would have gone unnoticed.
+3. A final micro-correction closed both. The two orderings are now protected
+   independently, and a trend whose totals disagree with its points fails its
+   own panel instead of rendering as a quiet range.
+
+All seven are resolved, and no BLOCKER, P1 or P2 findings remain.
 
 Implementation package:
 

@@ -1192,7 +1192,7 @@ Phase 12 implemented this as `GET /api/ui-config`, returning exactly one allow-l
 
 ## 9. Shared Time Filter
 
-**Implementation status:** FINAL. The shared contract, preset semantics and backend validation were implemented in Phase 12 and independently accepted. No dashboard consumes it yet; Phase 13 is the first.
+**Implementation status:** FINAL. The shared contract, preset semantics and backend validation were implemented in Phase 12 and independently accepted. The Phase 13 Change Activity dashboard and the Phase 14 Incident dashboard both consume it; the Incident dashboard's current-state snapshot panels deliberately do not, and take no time parameters at all.
 
 Dashboard/statistics pages should include one visually consistent time-range control. It is a shared dashboard contract, not a hidden global filter on AI/Home or the Phase 18 weekly Activity Coordination controls.
 
@@ -1268,9 +1268,9 @@ Phase 12 implemented it as `app/schemas/time_range.py`: a `TimeRange` model and 
 
 ---
 
-## 10a. Incident dashboard — planned contract
+## 10a. Incident dashboard — implemented contract
 
-Phase 14 is planned, not implemented. The binding contract is
+Phase 14 is implemented and FINAL. The binding contract is
 `docs/phases/14/PHASE_14_IMPLEMENTATION.md`; this section records only the
 data-authority decisions that constrain it, because they are properties of the
 mirrored schema rather than of one dashboard.
