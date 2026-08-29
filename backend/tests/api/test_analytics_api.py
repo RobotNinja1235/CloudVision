@@ -209,8 +209,16 @@ class TestSurface:
         assert set(app.openapi()["paths"][endpoint]) == {"get"}
 
     def test_the_analytics_surface_is_exactly_these_routes(self, app: FastAPI) -> None:
-        """No incident, request or problem analytics exist yet."""
-        found = {path for path in app.openapi()["paths"] if path.startswith("/api/analytics")}
+        """The Change Activity surface is exactly these six.
+
+        Scoped to `/api/analytics/changes` rather than to all of
+        `/api/analytics`: Phase 14 added the incident dashboard alongside this
+        one. What this guards is that *this* phase's surface has not grown, not
+        that no other dashboard may exist.
+        """
+        found = {
+            path for path in app.openapi()["paths"] if path.startswith("/api/analytics/changes")
+        }
         assert found == set(ENDPOINTS)
 
 
@@ -911,7 +919,11 @@ class TestDocumentationMatchesTheRoutes:
         # The OpenAPI schema, not `app.routes`: an included router stays lazy
         # in this FastAPI version, and the schema is the published surface
         # anyway - which is what the docs are supposed to describe.
-        return {path for path in app.openapi()["paths"] if path.startswith("/api/analytics")}
+        # Scoped to this dashboard: Phase 14 documents its own endpoints in
+        # its own section, and this check is about Phase 13's.
+        return {
+            path for path in app.openapi()["paths"] if path.startswith("/api/analytics/changes")
+        }
 
     @staticmethod
     def _phases_text() -> str:

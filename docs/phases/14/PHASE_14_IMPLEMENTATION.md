@@ -355,7 +355,11 @@ with its axis so the pair can never be read as one total.
 | S1 | Currently open by state | `count(*)` | `active IS TRUE` | `active IS NULL` reported separately | records | `state` |
 | S2 | Oldest currently open | bounded list | `active IS TRUE`, `opened_at IS NOT NULL` | rows without `opened_at` excluded and counted | seconds (age) | none |
 
-**S2 detail.** Age is `now() - opened_at`, computed in PostgreSQL at query time.
+**S2 detail.** Age is `captured_at - opened_at`, where `captured_at` is the
+endpoint's database-side capture value defined in §21.5 — not `now()`, and not
+any clock read outside the snapshot statement. The age and the eligibility rule
+use that same value, and §21.5 is the authority for how it is obtained.
+
 Default limit 10, hard cap 50, ordered by `opened_at` ascending with `sys_id` as
 a deterministic tie-break. It returns `number`, `short_description`, the team
 bucket and the age — the same "path back to the records" role the Phase 13
@@ -445,13 +449,21 @@ mapping backlog, not a defect.
 metadata** captured by discovery.
 
 - **Grouping identity:** the raw integer.
-- **Ordering:** numeric ascending by the stored raw integer, so `1, 2, 10` stays
-  in numeric order. This is a deterministic display order only; it assigns no
-  CloudVision severity meaning to any value.
+- **Ordering:** numeric ascending by the stored raw integer with NULL last,
+  expressed structurally as `ORDER BY priority ASC NULLS LAST`, so `1, 2, 10`
+  stays in numeric order. This is a deterministic display order only; it assigns
+  no CloudVision severity meaning to any value.
 - **Display:** `עדיפות 1` … `עדיפות 5` — the stored number, presented as a
   number. **No severity names.**
 - **NULL:** an explicit `ללא עדיפות` bucket, sorted last, never merged into a
-  numbered bucket.
+  numbered bucket. **NULL-last is structural, never a sentinel value.** A magic
+  number such as 1,000,000 only holds while no real priority exceeds it, and
+  `priority` is a PostgreSQL `integer` whose unknown values this contract
+  explicitly preserves - so a legitimate `2000000000` would sort *after* NULL.
+  `NULLS LAST` has no such ceiling.
+- **`sort_order`** is the bucket's ordinal position in that ordering - a display
+  index - rather than a number derived from the priority itself. Nothing
+  downstream re-sorts; the database's order is authoritative.
 - **Unseen values:** rendered as `עדיפות <n>`. The panel does not assume the
   range is 1–5.
 
@@ -754,15 +766,41 @@ echo of one would invite exactly the misreading section 9 exists to prevent.
 
 **One clock authority, and it is PostgreSQL.**
 
-`captured_at` is `statement_timestamp()`, evaluated inside the endpoint's own
-snapshot statement and returned as an aware ISO-8601 timestamp. It is never
-produced from the browser clock, and never from Python's clock.
+`captured_at` is `statement_timestamp()`, and it is evaluated **inside the
+single statement that produces the whole response** - not read first and then
+used to parameterise later queries.
 
-**The two snapshot endpoints are not one atomic snapshot.** `/open` and
-`/open/oldest` are separate requests against separate statements. Their
-`captured_at` values will usually differ by milliseconds and are permitted to
-differ by more. Nothing in the API, the UI or the tests may assume they are
-equal, and no test may assert equality between them.
+That distinction is the whole of the guarantee. PostgreSQL runs at READ
+COMMITTED, so every statement takes its own snapshot. Reading the clock in one
+statement and the rows in another leaves `captured_at` timestamping a database
+state the response never reflected if anything commits in between - and nothing
+in the payload would reveal it. The numbers would look entirely reasonable.
+
+So each snapshot endpoint issues **exactly one statement**, built as a set of
+CTEs:
+
+- `/open` - one statement whose `capture` CTE supplies `captured_at`, joined to
+  the `active IS TRUE` state grouping and to the `total_open` /
+  `unknown_active_count` totals. The bucket join is an outer join from the
+  capture row, so a database with no open incidents still returns the capture
+  instant and the unknown count rather than no rows.
+- `/open/oldest` - one statement whose `capture` CTE supplies `captured_at` to
+  the eligibility predicate, to each row's `age_seconds`, and to both exclusion
+  counts. Team display names are resolved in the same statement through a
+  lateral that aggregates the *distinct* active display names claiming each
+  group; aggregating before joining is what keeps a duplicate mapping row from
+  multiplying an incident into the list, and the four-state rule is applied to
+  that aggregate exactly as `resolve_team` applies it elsewhere.
+
+The final `ORDER BY` is repeated on the outer select, because a CTE's internal
+ordering is not guaranteed to survive.
+
+**The two snapshot endpoints are still not one atomic snapshot.** `/open` and
+`/open/oldest` are separate requests against separate statements. Each is
+internally coherent; their `captured_at` values will usually differ by
+milliseconds and are permitted to differ by more. Nothing in the API, the UI or
+the tests may assume they are equal, and no test may assert equality between
+them.
 
 `/open/oldest` eligibility, evaluated against that endpoint's own `captured_at`:
 
@@ -886,17 +924,57 @@ section headers are real headings so the range/snapshot split is navigable.
 Carry the CV-13-008 lesson. TypeScript is erased at build time; a malformed
 payload discovered during render throws inside React and unmounts the page.
 
-A small shape check in `api/incidentValidate.ts`, applied in the query function
-before the response is cached:
+A check in `api/incidentValidate.ts`, applied in the query function before the
+response is cached.
+
+**Shape alone is not enough.** `age_seconds: -1` is a number, `count: 1.5` is a
+number, and `contributing_count: 9` beside `qualifying_count: 3` is two
+numbers. Every one of them satisfies the declared types, renders without
+throwing, and is a lie. So the validator checks the invariants the contract
+actually asserts:
+
+Shape:
 
 - arrays are arrays; every element has the fields the render reads;
 - numbers are finite numbers, not `NaN`;
 - `mapping_status` is one of the four states;
 - nullable fields are the declared type or `null`.
 
+Per value:
+
+- counts are non-negative **integers**;
+- timestamps are timezone-**aware** ISO-8601 (`Date.parse` alone accepts a
+  naive string, which is ambiguous by exactly the offset it omits);
+- `age_seconds` is non-negative, because eligibility already excluded future
+  openings;
+- a duration average is `null` with no contributors, and strictly positive with
+  them;
+- `bucket` is one of `day` / `week` / `month`.
+
+Across fields, where two halves of one response can disagree while each half
+looks ordinary:
+
+- `contributing_count <= qualifying_count`;
+- each axis pair is exact — `opened`/`opened_at` or
+  `resolved_current_mirror`/`resolved_at`, never crossed;
+- `/by-team` and `/by-priority` carry the opened envelope; `/summary` and
+  `/trend` carry their per-metric and per-series axes;
+- the trend has exactly one opened series and one resolved series;
+- **each trend series total equals the sum of the points it summarises**,
+  checked independently for each series;
+- open-state counts sum to `total_open`;
+- no listed incident opened after its own capture instant.
+
+The trend-total rule earns its place: the page decides the trend is empty from
+the series totals, so `total: 0` beside points carrying real activity would not
+render as a wrong number — it would render as "nothing happened in this range",
+which is a confident, specific and false statement a reader cannot distinguish
+from a genuinely quiet week.
+
 A malformed response **fails that query**, rendering that panel's error state
-with a retry. It is never repaired — coercing a missing average to zero turns a
-backend fault into a confident, wrong dashboard.
+with a retry. It is never repaired — coercing a missing average to zero, or
+substituting a computed point sum for a declared total, turns a backend fault
+into a confident, wrong dashboard.
 
 ---
 
@@ -1008,6 +1086,75 @@ the assumed one. Record the measured numbers either way.
 refreshing, and a stale summary is worse than a slow correct query.
 
 `alembic/` stays untouched unless the measurement justifies the index.
+
+### 29.1 Measured outcome — **no migration**
+
+Reproduce with:
+
+```bash
+python scripts/benchmark_incident_analytics.py --rows 500000 --compare-index --repeats 3
+python scripts/benchmark_incident_analytics.py --rows 500000 --show-plan summary
+```
+
+Corpus: 120 assignment groups, priorities 1-5, ~50% of rows carrying a
+resolution timestamp, and ~2% of those deliberately inverted so the contributor
+rule is exercised at scale. Window: 1 June - 1 September 2024 (`Asia/Jerusalem`).
+
+**These figures were re-measured after the CV-14-001 snapshot consolidation.**
+The two snapshot endpoints became single CTE statements, which begin with
+`WITH` rather than `SELECT` - and the benchmark's capture filter matched only
+`SELECT`, so it briefly reported them as zero work while still printing a
+whole-page total. The filter now accepts both, and the numbers below include
+the snapshot endpoints.
+
+Whole page, all six endpoints:
+
+| Corpus | Without index | With index |
+|---|---|---|
+| 5,000 | 3.4 ms | 3.2 ms |
+| 100,000 | 62.4 / 63.1 ms | 58.1 / 59.1 ms |
+| 500,000 | 228.8 / 231.8 / **227.1** ms | 237.7 / 238.0 / **241.3** ms |
+
+**At 500,000 rows the index is not merely neutral - every indexed run was
+slower than every unindexed one.** There is no benefit to weigh against its
+write cost.
+
+The plans explain why. PostgreSQL does adopt the index when it exists, but the
+window selects roughly half of ~250,000 resolved rows, scattered across the
+heap, so the bitmap heap scan still visits essentially the whole table. That is
+the same work the parallel sequential scan was already doing, plus the bitmap.
+
+The 100k row shows a ~4 ms edge and it inverts by 500k. Reading that as a reason
+to index would mean trusting the size where it happens to favour the index and
+ignoring the size where it does not.
+
+**Decision: no index, and no Phase 14 migration.** `incident` is written
+continuously by the ServiceNow synchronisation, so this would be a write cost on
+every upsert forever in exchange for nothing measurable. `alembic/` is untouched
+by this phase.
+
+#### Snapshot query shape after CV-14-001
+
+The consolidation replaced three statements with one on `/open`, and four with
+one on `/open/oldest`. At 500,000 rows those cost 40.3 ms and 50.4 ms
+respectively, and their plans are what the work requires rather than an
+accident:
+
+- `/open` — two parallel sequential scans of `incident`. Both are full
+  aggregates by nature: "how many are open, by state" and "how many have an
+  unknown open status" each have to look at every row. No predicate narrows
+  them, so no index would.
+- `/open/oldest` — an `Index Scan using ix_incident_opened_at` for the ranked
+  rows, which is the ordered access that index exists for, plus a sequential
+  scan for the two exclusion counts and a small scan of `teams`.
+
+Consolidating did not make either endpoint slower than the statements it
+replaced; it removed the round trips between them. Nothing here changes the
+index decision, which is about `resolved_at` on the range endpoints.
+
+Revisit if the corpus greatly exceeds 500,000 rows, or if a future endpoint
+needs resolved rows *ordered* rather than aggregated — that is the access
+pattern which would actually reward the index.
 
 ---
 

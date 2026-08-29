@@ -80,6 +80,27 @@ CHANGE_STATE_LABELS: dict[str, str] = {
     CHANGE_STATE_CANCELED: "Canceled",
 }
 
+#: Incident state display values, as verified by Phase 02 discovery from the
+#: instance's own choice metadata.
+#:
+#: Keyed by the raw **integer**, because `incident.state` is an integer column
+#: and the integer is the grouping identity everywhere downstream. Change states
+#: are strings above because that is what that table's choices are; the two
+#: differ because the source differs, not by accident.
+#:
+#: This is a display lookup, not an enumeration of what may exist. A value the
+#: instance adds later is not in this table, and the dashboard shows it as its
+#: raw number rather than dropping the records - a silently under-reporting
+#: chart has no visible symptom.
+INCIDENT_STATE_LABELS: dict[int, str] = {
+    1: "New",
+    2: "In Progress",
+    3: "On Hold",
+    6: "Resolved",
+    7: "Closed",
+    8: "Canceled",
+}
+
 
 def _sys_id() -> Mapped[str]:
     return mapped_column(String(SYS_ID_LENGTH), primary_key=True)
@@ -281,6 +302,7 @@ __all__ = [
     "CHANGE_STATE_CLOSED",
     "CHANGE_STATE_IMPLEMENT",
     "CHANGE_STATE_LABELS",
+    "INCIDENT_STATE_LABELS",
     "CHANGE_STATE_NEW",
     "CHANGE_STATE_REVIEW",
     "CHANGE_STATE_SCHEDULED",

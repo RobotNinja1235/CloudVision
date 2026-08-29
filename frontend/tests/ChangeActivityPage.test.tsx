@@ -505,9 +505,9 @@ describe("Change Activity dashboard", () => {
     });
 
     it("leaves the other statistics destinations as placeholders", async () => {
-      renderWithProviders(<App />, { route: "/statistics/incidents" });
+      renderWithProviders(<App />, { route: "/statistics/requests" });
 
-      expect(await screen.findByText(/שלב 14/)).toBeInTheDocument();
+      expect(await screen.findByText(/שלב 15/)).toBeInTheDocument();
     });
   });
 

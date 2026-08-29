@@ -38,15 +38,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import Integer, Select, func, select
 from sqlalchemy.orm import Session
 
 from app.models.change_analysis import ChangeTypeValue
-from app.models.organization import Team
 from app.models.servicenow import ChangeRequest
 from app.schemas.time_range import TimeRange
+from app.services.analytics.common import (
+    MAPPING_AMBIGUOUS,
+    MAPPING_MAPPED,
+    MAPPING_NONE,
+    MAPPING_UNMAPPED,
+    Average,
+    TeamMapping,
+    bucket_expression,
+    bucket_series,
+    bucket_size,
+    build_average,
+    resolve_team,
+    team_resolution,
+)
 
 #: The column each metric group is filtered on. Named rather than implied,
 #: because the difference between them is the difference between two answers.
@@ -57,42 +69,11 @@ PLANNED_AXIS = ChangeRequest.start_date
 MAX_ACTIVITY_LIMIT = 50
 DEFAULT_ACTIVITY_LIMIT = 10
 
-#: Trend granularity, decided from the span so the frontend cannot label a
-#: bucket differently from the way the backend built it.
-DAY_BUCKET_MAX_DAYS = 31
-WEEK_BUCKET_MAX_DAYS = 184
-
 #: The key used for records with no accepted classification.
 UNCLASSIFIED_KEY = ""
 UNCLASSIFIED_LABEL = "לא סווג"
 #: Sorted after every real type, which all use the Phase 07 seed order.
 UNCLASSIFIED_SORT = 10_000
-
-#: How an assignment group resolved against the local team table. Four states,
-#: not one boolean: "we have no team for this group" and "we have two teams
-#: claiming it and cannot tell which" are different problems for whoever has to
-#: fix the mapping, and collapsing them hides the one that is actionable.
-MAPPING_MAPPED = "mapped"
-MAPPING_UNMAPPED = "unmapped"
-MAPPING_AMBIGUOUS = "ambiguous"
-MAPPING_NONE = "none"
-
-
-@dataclass(frozen=True)
-class TeamMapping:
-    """How one assignment group resolves, and the name to use if it does."""
-
-    status: str
-    name: str | None
-
-
-@dataclass(frozen=True)
-class Average:
-    """An average plus the two counts needed to read it honestly."""
-
-    average: float | None
-    qualifying: int
-    contributing: int
 
 
 @dataclass
@@ -132,76 +113,8 @@ def _planned_duration_seconds() -> Any:
     return func.nullif(func.greatest(func.extract("epoch", delta), 0), 0)
 
 
-def _team_resolution(session: Session) -> dict[str, TeamMapping]:
-    """ServiceNow assignment-group sys_id to how it resolves locally.
-
-    Read as a small dictionary and applied **after** aggregation, on purpose.
-    ``teams.servicenow_group_sys_id`` carries no unique constraint, so joining
-    it to ``change_request`` before grouping would multiply rows and inflate
-    every count and average whenever two team rows map to the same group. A
-    duplicate mapping can then only affect a label, never a number.
-
-    What that label may be is the harder question, and it is answered here
-    rather than papered over.
-
-    Two active teams claiming one assignment group is a local data problem with
-    no correct answer in the data. Picking the lower ``teams.id`` would produce
-    a stable label, but stability is not correctness: nothing makes the older
-    row the true owner, and a confident team name shown against another team's
-    work is worse than admitting the mapping is broken - it is wrong in a way
-    the reader cannot see.
-
-    So a conflict is reported as a conflict. The single exception is objective:
-    if every active claimant carries the *same* display name, the answer does
-    not depend on which row is chosen, so there is nothing to be ambiguous
-    about and the shared name is used.
-    """
-    rows = session.execute(
-        select(Team.servicenow_group_sys_id, Team.display_name)
-        .where(Team.servicenow_group_sys_id.isnot(None), Team.active.is_(True))
-        .order_by(Team.servicenow_group_sys_id, Team.id)
-    ).all()
-
-    claimants: dict[str, set[str]] = {}
-    for group, name in rows:
-        if group:
-            claimants.setdefault(group, set()).add(name)
-
-    resolved: dict[str, TeamMapping] = {}
-    for group, names in claimants.items():
-        if len(names) == 1:
-            resolved[group] = TeamMapping(MAPPING_MAPPED, next(iter(names)))
-        else:
-            # Deliberately no name. There is no basis for choosing one, and
-            # every candidate would be an assertion the data does not support.
-            resolved[group] = TeamMapping(MAPPING_AMBIGUOUS, None)
-    return resolved
-
-
-def _resolve_team(group: str | None, resolution: dict[str, TeamMapping]) -> TeamMapping:
-    """How one assignment group should be presented.
-
-    A group absent from the map has no active local team; a NULL group is not a
-    mapping failure at all, but work ServiceNow never assigned. Those are
-    different facts and they get different states.
-    """
-    if group is None:
-        return TeamMapping(MAPPING_NONE, None)
-    return resolution.get(group, TeamMapping(MAPPING_UNMAPPED, None))
-
-
-def _average(value: Any, qualifying: int, contributing: int) -> Average:
-    """Build an average, keeping NULL as None.
-
-    Coercing a missing measurement to zero is the single most tempting mistake
-    in this module: it makes a chart look complete and silently drags every
-    aggregate towards zero.
-    """
-    return Average(
-        average=float(value) if value is not None else None,
-        qualifying=qualifying,
-        contributing=contributing,
-    )
+#: The shared builder, under this module's historical name.
+_average = build_average
 
 
 def _in_range(range_: TimeRange, axis: Any) -> list[Any]:
@@ -257,11 +170,11 @@ def team_metrics(session: Session, range_: TimeRange) -> list[TeamMetrics]:
         .order_by(func.count().desc(), ChangeRequest.assignment_group)
     )
 
-    resolution = _team_resolution(session)
+    resolution = team_resolution(session)
     results: list[TeamMetrics] = []
     for row in session.execute(statement).all():
         group = row.assignment_group
-        mapping = _resolve_team(group, resolution)
+        mapping = resolve_team(group, resolution)
         # An assignment group with no local mapping is reported as itself.
         # Dropping it would remove real work from the page; naming it would be
         # an invention.
@@ -379,11 +292,11 @@ def volume_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
         .order_by(func.count().desc(), ChangeRequest.assignment_group)
     ).all()
 
-    resolution = _team_resolution(session)
+    resolution = team_resolution(session)
     buckets: list[dict[str, Any]] = []
     total = 0
     for group, count in rows:
-        mapping = _resolve_team(group, resolution)
+        mapping = resolve_team(group, resolution)
         buckets.append(
             {
                 "team_id": group,
@@ -396,76 +309,14 @@ def volume_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     return buckets, total
 
 
-def bucket_size(range_: TimeRange) -> str:
-    """Trend granularity, decided from the span.
-
-    Deterministic rather than a caller's choice, so a frontend label and a
-    backend bucket cannot describe different periods.
-    """
-    span = range_.end_utc - range_.start_utc
-    if span <= timedelta(days=DAY_BUCKET_MAX_DAYS):
-        return "day"
-    if span <= timedelta(days=WEEK_BUCKET_MAX_DAYS):
-        return "week"
-    return "month"
-
-
+#: Trend helpers, shared with the incident dashboard so the two dashboards
+#: cannot disagree about when a week starts. `bucket_expression` takes the axis
+#: as an argument; this one always buckets the planned-start column.
 def _bucket_expression(size: str, timezone: str) -> Any:
-    """The bucket a row falls into, computed in the application timezone.
-
-    Bucketing in UTC would put several hours of every local evening into the
-    wrong day, and the bars would disagree with the preset that produced them.
-
-    Week alignment is computed rather than delegated: PostgreSQL's
-    ``date_trunc('week', ...)`` starts on **Monday**, while the accepted
-    CloudVision week - and the Phase 12 ``Last week`` preset - starts on
-    Sunday. Using it directly produces a trend that silently disagrees, by one
-    day, with the filter that generated it.
-    """
-    local = func.timezone(timezone, PLANNED_AXIS)
-    if size == "day":
-        truncated = func.date_trunc("day", local)
-    elif size == "month":
-        truncated = func.date_trunc("month", local)
-    else:
-        day = func.date_trunc("day", local)
-        offset = func.cast(func.extract("dow", local), Integer)
-        truncated = day - func.make_interval(0, 0, 0, offset)
-    # Back to an absolute instant, so the caller never sees a naive local time.
-    return func.timezone(timezone, truncated)
+    return bucket_expression(size, timezone, PLANNED_AXIS)
 
 
-def _bucket_series(range_: TimeRange, size: str) -> list[datetime]:
-    """Every bucket start in the range, including the empty ones.
-
-    Generated in Python against the application zone so a quiet period is a
-    visible zero rather than a gap the chart interpolates through.
-    """
-    zone = ZoneInfo(range_.timezone)
-    start_local = range_.start_utc.astimezone(zone)
-    end_local = range_.end_utc.astimezone(zone)
-
-    def start_of_day(moment: datetime) -> datetime:
-        return moment.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    cursor = start_of_day(start_local)
-    if size == "week":
-        # Sunday-aligned: Python's weekday() calls Monday 0, so Sunday is 6.
-        cursor -= timedelta(days=(cursor.weekday() + 1) % 7)
-    elif size == "month":
-        cursor = cursor.replace(day=1)
-
-    buckets: list[datetime] = []
-    while cursor < end_local:
-        buckets.append(cursor)
-        if size == "day":
-            cursor = start_of_day(cursor + timedelta(days=1, hours=12))
-        elif size == "week":
-            cursor = start_of_day(cursor + timedelta(days=7, hours=12))
-        else:
-            year, month = divmod(cursor.month, 12)
-            cursor = cursor.replace(year=cursor.year + year, month=month + 1, day=1)
-    return buckets
+_bucket_series = bucket_series
 
 
 def type_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
@@ -548,10 +399,10 @@ def longest_delayed(
         .limit(bounded)
     ).all()
 
-    resolution = _team_resolution(session)
+    resolution = team_resolution(session)
     activities: list[dict[str, Any]] = []
     for row in rows:
-        mapping = _resolve_team(row.assignment_group, resolution)
+        mapping = resolve_team(row.assignment_group, resolution)
         activities.append(
             {
                 "sys_id": row.sys_id,

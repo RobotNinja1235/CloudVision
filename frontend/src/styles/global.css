@@ -893,3 +893,29 @@ body {
 .dashboard__cards-error {
   margin-bottom: 1.5rem;
 }
+
+/* --- Phase 14: incident dashboard ---------------------------------------- */
+
+/* The two sections are headed, so the range/snapshot split is navigable and
+   cannot be mistaken for one continuous list of panels. */
+.dashboard__section-title {
+  margin: 2rem 0 0.25rem;
+  font-size: 1.15rem;
+  color: var(--color-text);
+}
+
+/* The snapshot disclaimer. Stated in words because no amount of layout makes
+   "this ignores your date filter" obvious on its own. */
+.dashboard__section-note {
+  margin: 0 0 1rem;
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+}
+
+/* A card-level qualifier, for the resolution average's population. */
+.metric-card__note {
+  margin: 0.4rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
