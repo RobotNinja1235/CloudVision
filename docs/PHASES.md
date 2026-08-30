@@ -47,7 +47,7 @@ the final controlled re-embed.
 
 As of the current repository state:
 
-- **Phases 01–13 are completed and FINAL.**
+- **Phases 01–14 are completed and FINAL.**
 - Phase 01 AI Gateway Amendment is completed and FINAL.
 - The Incremental RAG Architecture Amendment is completed and FINAL.
 - Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
@@ -72,10 +72,9 @@ As of the current repository state:
   - Phase 13 implementation commit: `96fccd5`
     (`Complete Phase 13 change activity dashboard`).
   - Phase 13 closure commit: `Mark Phase 13 final`.
-- **Phase 14 — Incident / Ticket Dashboard — is FINAL**, so Phases 01–14 are
-  all completed and FINAL. Its final independent acceptance returned
-  **PHASE 14 READY**, with `CV-14-001` through `CV-14-007` resolved and no
-  blocking correctness findings remaining.
+- **Phase 14 — Incident / Ticket Dashboard — is FINAL.** Its final
+  independent acceptance returned **PHASE 14 READY**, with `CV-14-001` through
+  `CV-14-007` resolved and no blocking correctness findings remaining.
   - Specified by `phases/14/PHASE_14_PROMPT.md` and
     `phases/14/PHASE_14_IMPLEMENTATION.md`.
   - The shape of the phase followed from the real schema rather than from what

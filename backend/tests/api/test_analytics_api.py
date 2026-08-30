@@ -716,6 +716,22 @@ def _sentences(text: str) -> list[str]:
     return sentences
 
 
+def _declares(block: str, phase: int, status: str) -> bool:
+    """Whether one sentence ties this phase number to this status.
+
+    Anchored on the phase number and bounded to a single sentence, so a claim
+    about one phase can never be satisfied by wording that belongs to another.
+
+    That is not hypothetical. The guard this replaced asserted Phase 14 had not
+    started by looking for the bare words "not started" anywhere in the block.
+    When Phase 14 closed, the assertion became false and the test kept passing
+    anyway - the new Phase 15 entry supplied the words. A phase claim has to be
+    matched to its phase, or it is not evidence about that phase at all.
+    """
+    pattern = re.compile(rf"phase {phase}\b[^.]{{0,120}}?\b{status}\b", re.IGNORECASE)
+    return any(pattern.search(sentence) for sentence in _sentences(block))
+
+
 def _phase_13_claims(block: str) -> list[str]:
     """Every sentence in a live block that makes a claim about Phase 13.
 
@@ -751,20 +767,45 @@ class TestLifecycleDocumentationIsTruthful:
     def test_the_live_status_block_states_phase_13_is_final(self) -> None:
         block = DocumentationFiles.live_status_block().lower()
         assert "phase 13" in block
-        assert "phases 01–13 are completed and final" in block, (
+        assert "phases 01–14 are completed and final" in block, (
             "the live status block does not declare Phase 13 FINAL"
         )
         assert "not final" not in block, "the live status block still hedges on Phase 13"
 
-    def test_the_live_status_block_states_phase_14_has_not_started(self) -> None:
-        """Closure ends Phase 13. It does not begin Phase 14."""
-        block = DocumentationFiles.live_status_block().lower()
-        assert "phase 14" in block
-        assert "not started" in block
+    def test_the_live_status_block_states_phase_14_is_final(self) -> None:
+        """Phase 14 closed, and the live block must say so about Phase 14.
+
+        This replaces a guard that asserted Phase 14 had *not* started. That
+        claim outlived its phase, and then kept passing for the wrong reason:
+        it searched the whole block for the bare words "not started", which the
+        Phase 15 entry supplies. It would have gone on passing however Phase 14
+        was described.
+        """
+        block = DocumentationFiles.live_status_block()
+        assert _declares(block, 14, "final"), (
+            "the live status block does not declare Phase 14 FINAL"
+        )
+        for marker in NOT_STARTED_MARKERS:
+            assert not _declares(block, 14, re.escape(marker)), (
+                f"the live status block still calls Phase 14 {marker!r}"
+            )
+
+    def test_the_live_status_block_states_phase_15_has_not_started(self) -> None:
+        """The next phase's boundary, asserted on its own terms.
+
+        Deliberately a separate test from the one above. Phase 14 being FINAL
+        and Phase 15 being unstarted are two independent facts, and proving one
+        with the other's wording is what went wrong before.
+        """
+        block = DocumentationFiles.live_status_block()
+        assert _declares(block, 15, "not started"), (
+            "the live status block does not declare Phase 15 unstarted"
+        )
+        assert not _declares(block, 15, "final"), "the live status block claims Phase 15 is FINAL"
 
     def test_the_earlier_phases_are_still_declared_final(self) -> None:
-        """Closing Phase 13 must not disturb the phases behind it."""
-        assert "Phases 01–13 are completed and FINAL" in DocumentationFiles.live_status_block()
+        """Closing Phase 14 must not disturb the phases behind it."""
+        assert "Phases 01–14 are completed and FINAL" in DocumentationFiles.live_status_block()
 
     def test_the_contract_header_is_not_a_planning_header(self) -> None:
         header = DocumentationFiles.contract_header().lower()
