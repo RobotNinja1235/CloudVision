@@ -732,6 +732,34 @@ def _declares(block: str, phase: int, status: str) -> bool:
     return any(pattern.search(sentence) for sentence in _sentences(block))
 
 
+def _phase_entry(block: str, phase: int) -> str:
+    """One phase's whole entry in the live status block.
+
+    From the top-level bullet naming the phase up to the next top-level bullet,
+    so the nested detail lines are included. Sentence-level matching is not
+    enough here: a sub-bullet reading "The planning package has not yet been
+    independently reviewed" never repeats the phase number, so a guard that
+    only collected sentences containing "Phase 15" would not see the very claim
+    it exists to catch.
+
+    Bounded at the next top-level bullet, so it can never read a neighbouring
+    phase's text - which is what keeps a Phase 15 assertion from being
+    satisfied by Phase 14's or Phase 16's wording.
+    """
+    lines = block.splitlines()
+    marker = re.compile(rf"^- \*\*Phase {phase}\b", re.IGNORECASE)
+    collected: list[str] = []
+    for line in lines:
+        if collected:
+            # A new top-level bullet ends this entry; indented lines continue it.
+            if line.startswith("- "):
+                break
+            collected.append(line)
+        elif marker.match(line):
+            collected.append(line)
+    return " ".join(part.strip() for part in collected)
+
+
 def _phase_13_claims(block: str) -> list[str]:
     """Every sentence in a live block that makes a claim about Phase 13.
 
@@ -770,7 +798,12 @@ class TestLifecycleDocumentationIsTruthful:
         assert "phases 01–14 are completed and final" in block, (
             "the live status block does not declare Phase 13 FINAL"
         )
-        assert "not final" not in block, "the live status block still hedges on Phase 13"
+        # Scoped to Phase 13's own entry. Read over the whole block this
+        # asserted that *no* phase may be described as non-final, which is a
+        # claim about Phase 13 only by accident - and it blocked Phase 15 from
+        # declaring the truth about itself.
+        thirteen = _phase_entry(DocumentationFiles.live_status_block(), 13).lower()
+        assert "not final" not in thirteen, "the Phase 13 entry still hedges on Phase 13"
 
     def test_the_live_status_block_states_phase_14_is_final(self) -> None:
         """Phase 14 closed, and the live block must say so about Phase 14.
@@ -790,18 +823,82 @@ class TestLifecycleDocumentationIsTruthful:
                 f"the live status block still calls Phase 14 {marker!r}"
             )
 
-    def test_the_live_status_block_states_phase_15_has_not_started(self) -> None:
-        """The next phase's boundary, asserted on its own terms.
+    def test_the_live_status_block_states_phase_15_planning_was_accepted(self) -> None:
+        """Phase 15's plan was independently reviewed and accepted.
 
-        Deliberately a separate test from the one above. Phase 14 being FINAL
-        and Phase 15 being unstarted are two independent facts, and proving one
-        with the other's wording is what went wrong before.
+        Asserted on the Phase 15 sentences only. A previous version of this
+        guard checked merely that Phase 15 was not called FINAL, which every
+        unstarted and every abandoned phase also satisfies - it could not tell
+        the actual state apart from three others.
+        """
+        entry = _phase_entry(DocumentationFiles.live_status_block(), 15).lower()
+        assert entry, "the live status block has no Phase 15 entry"
+        assert "accepted" in entry, (
+            "the Phase 15 entry does not say its plan was independently accepted"
+        )
+        # The positive claim is not enough on its own: a contradicting sentence
+        # can sit beside it and the entry would still contain "accepted".
+        for stale in ("not yet been independently reviewed", "not yet ready to implement"):
+            assert stale not in entry, f"the Phase 15 entry still says {stale!r}"
+
+    def test_the_live_status_block_states_phase_15_implementation_is_in_progress(self) -> None:
+        """Implementation exists and is under review - not "not started".
+
+        The wording that matters is the negative one: a block still saying
+        Phase 15's implementation has not started would be describing a
+        repository that no longer exists.
         """
         block = DocumentationFiles.live_status_block()
-        assert _declares(block, 15, "not started"), (
-            "the live status block does not declare Phase 15 unstarted"
+        entry = _phase_entry(block, 15).lower()
+        assert "in progress" in entry or "under independent review" in entry, (
+            "the Phase 15 entry does not say its implementation is under way"
         )
-        assert not _declares(block, 15, "final"), "the live status block claims Phase 15 is FINAL"
+        for stale in ("has not started", "not yet started"):
+            assert stale not in entry, f"the Phase 15 entry still says {stale!r}"
+        assert not _declares(block, 15, "not started"), (
+            "the live status block still says Phase 15 has not started"
+        )
+
+    def test_the_live_status_block_states_phase_15_is_not_final(self) -> None:
+        """The Phase 15 entry says the phase is NOT FINAL, in those words.
+
+        Separate from the two above because it is a separate fact: a plan can
+        be accepted and an implementation under way while the phase is still
+        open, and each of those three needs its own assertion.
+
+        **Positive, not merely negative.** An earlier version asserted only that
+        "final" was absent from the entry, which an entry saying nothing at all
+        about final status also satisfies - including one where the declaration
+        had been deleted. It could not tell "the phase is open" apart from
+        "nobody wrote it down", and silence is how a phase gets treated as
+        closed without anyone deciding to close it.
+
+        The contradiction check stays, because both halves matter: the entry
+        must say NOT FINAL, and must not also say FINAL beside it.
+        """
+        entry = _phase_entry(DocumentationFiles.live_status_block(), 15).lower()
+        assert entry, "the live status block has no Phase 15 entry"
+        assert "not final" in entry, (
+            "the Phase 15 entry does not explicitly declare the phase NOT FINAL"
+        )
+        # `is final` rather than `final`, so the required "is NOT FINAL" does
+        # not trip the check it is the subject of.
+        assert not re.search(r"\bis final\b", entry), (
+            "the Phase 15 entry also declares the phase FINAL"
+        )
+
+    def test_the_live_status_block_states_phase_16_has_not_started(self) -> None:
+        """The next phase's boundary, asserted on its own terms.
+
+        Separate from every Phase 15 claim on purpose: Phase 15 being in flight
+        and Phase 16 being unstarted are independent facts, and proving one with
+        the other's wording is what went wrong before.
+        """
+        block = DocumentationFiles.live_status_block()
+        assert _declares(block, 16, "not started"), (
+            "the live status block does not declare Phase 16 unstarted"
+        )
+        assert not _declares(block, 16, "final"), "the live status block claims Phase 16 is FINAL"
 
     def test_the_earlier_phases_are_still_declared_final(self) -> None:
         """Closing Phase 14 must not disturb the phases behind it."""

@@ -73,7 +73,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
         path: "/statistics/requests",
         label: "בקשות",
         name: "Request Dashboard",
-        implemented: false,
+        implemented: true,
         phase: 15,
         usesTimeFilter: true,
       },

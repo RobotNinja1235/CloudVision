@@ -9,17 +9,20 @@
 
 ## 1. Status
 
-**Planning only. No Phase 15 code exists.** This document is written so the
-implementation session does not have to invent business semantics: every metric
-below has a stated source column, population, time axis, null rule and unit, and
-every one was checked against the schema and the data actually in this
-repository rather than against what ServiceNow usually has.
+**This plan has been independently reviewed and accepted.** `CV-15-PLAN-001`
+through `CV-15-PLAN-008` are resolved and no BLOCKER, P1 or P2 finding remains.
+It was committed as `eeb938c` (`Plan Phase 15 request dashboard`), and it is the
+binding contract for the implementation now in progress. **Phase 15 is not
+FINAL**, and Phase 16 has not started.
 
-This plan has **not yet been independently reviewed.** It is not authorised for
-implementation until an independent Codex review accepts it.
+The document is written so the implementation session does not have to invent
+business semantics: every metric below has a stated source column, population,
+time axis, null rule and unit, and every one was checked against the schema and
+the data actually in this repository rather than against what ServiceNow usually
+has.
 
-Baseline: `main` at `e36cedc` (`Align lifecycle tests after Phase 14 closure`),
-working tree clean, Alembic head `0012_ai_conversations`.
+Planning baseline: `main` at `e36cedc` (`Align lifecycle tests after Phase 14
+closure`), working tree clean, Alembic head `0012_ai_conversations`.
 
 ---
 
@@ -99,7 +102,7 @@ not write to ServiceNow at all, and both are displayed as the numbers they are.
 | Alembic head / current | `0012_ai_conversations` |
 | `alembic check` | no new upgrade operations |
 | Phases 01–14 | FINAL |
-| Phase 15 | planning; implementation not started |
+| Phase 15 | plan accepted; implementation in progress, under review; not FINAL |
 
 ---
 
@@ -983,15 +986,24 @@ because the ranked branch can use the index.
 
 #### Benchmark process — binding
 
-**Evaluate each candidate independently.** Never create A, B and C together and
-attribute an improvement to one of them. For each candidate, in its own run:
+**Each candidate is its own complete experiment.** Never create A, B and C
+together and attribute an improvement to one of them - and never reuse one
+global baseline across all three, which compares each against a different cache
+state and calls the difference an index effect. For each candidate, in order:
 
-1. measure the baseline with no candidate index present;
+1. measure a **fresh baseline**, immediately before this candidate, with no
+   candidate index present - **repeated**, not once;
 2. create only that candidate;
 3. `ANALYZE`;
-4. repeat the measurement, several runs;
-5. capture `EXPLAIN (ANALYZE, BUFFERS)` for both states;
+4. repeat the measurement the same number of times;
+5. capture `EXPLAIN (ANALYZE, BUFFERS)` for both states, and record whether the
+   candidate index actually appears in the target plan;
 6. drop the candidate before moving to the next.
+
+**Report distributions, not single numbers.** Every comparison prints the
+individual runs and their median for both the target endpoint and the whole
+page, because at these scales one timing cannot separate noise from an effect.
+`--repeats` defaults to **5**.
 
 At corpora of **5k / 100k / 500k**, using the actual (or exactly equivalent)
 final Phase 15 service SQL, via `scripts/benchmark_request_analytics.py`.

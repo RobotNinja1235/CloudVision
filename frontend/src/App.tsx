@@ -5,6 +5,7 @@ import { AppShell } from "@/layout/AppShell";
 import { routableRoutes } from "@/navigation/routes";
 import { AiHomePage } from "@/pages/AiHomePage";
 import { IncidentsPage } from "@/pages/IncidentsPage";
+import { RequestsPage } from "@/pages/RequestsPage";
 import { ChangeActivityPage } from "@/pages/ChangeActivityPage";
 import { ComingSoonPage } from "@/pages/ComingSoonPage";
 import { HomePage } from "@/pages/HomePage";
@@ -22,6 +23,7 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/ai": <AiHomePage />,
   "/statistics/changes": <ChangeActivityPage />,
   "/statistics/incidents": <IncidentsPage />,
+  "/statistics/requests": <RequestsPage />,
 };
 
 export function App() {

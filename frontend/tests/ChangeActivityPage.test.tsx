@@ -505,9 +505,11 @@ describe("Change Activity dashboard", () => {
     });
 
     it("leaves the other statistics destinations as placeholders", async () => {
-      renderWithProviders(<App />, { route: "/statistics/requests" });
+      // Moved from /statistics/requests to /statistics/problems when Phase 15
+      // shipped: the assertion is about whatever is still unbuilt.
+      renderWithProviders(<App />, { route: "/statistics/problems" });
 
-      expect(await screen.findByText(/שלב 15/)).toBeInTheDocument();
+      expect(await screen.findByText(/שלב 16/)).toBeInTheDocument();
     });
   });
 
