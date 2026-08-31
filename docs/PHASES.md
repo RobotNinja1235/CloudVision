@@ -4,12 +4,32 @@
 
 CloudVision should be implemented in strict phases.
 
-Each phase gets two dedicated files:
+Each phase gets two dedicated files. **The naming convention changed at Phase
+15**, and both forms are live in the repository:
+
+**Phases 01–14 — historical, unchanged:**
 
 ```text
 PHASE_XX_PROMPT.md
 PHASE_XX_IMPLEMENTATION.md
 ```
+
+These files are **not renamed**. Every existing cross-reference to them stays
+valid.
+
+**Phase 15 onward — binding for every new phase:**
+
+```text
+PHASE_<NUMBER>_PROMPT.implementation.md
+PHASE_<NUMBER>_PROMPT.prompt.md
+```
+
+For example `PHASE_15_PROMPT.implementation.md` and
+`PHASE_15_PROMPT.prompt.md`; the next phase uses
+`PHASE_16_PROMPT.implementation.md` and `PHASE_16_PROMPT.prompt.md`.
+
+**Do not create `PHASE_16_IMPLEMENTATION.md` or `PHASE_16_PROMPT.md`**, or any
+other pre-Phase-15 form, for a phase from 15 onward.
 
 The prompt file tells Claude Code exactly what to build in that phase.
 
@@ -93,7 +113,45 @@ As of the current repository state:
   - Phase 14 implementation commit: `514a97c`
     (`Complete Phase 14 incident dashboard`).
   - Phase 14 closure commit: `Mark Phase 14 final`.
-- **Phase 15 — Request Dashboard — has not started.**
+- **Phase 15 — Request Dashboard — is in PLANNING; its implementation has not
+  started.**
+  - Specified by `phases/15/PHASE_15_PROMPT.prompt.md` and
+    `phases/15/PHASE_15_PROMPT.implementation.md`. **Phase 15 introduces a new
+    filename convention** — `PHASE_<N>_PROMPT.implementation.md` and
+    `PHASE_<N>_PROMPT.prompt.md` — binding from this phase onward. Historical
+    Phase 14 and earlier filenames are unchanged.
+  - **The planning package has not yet been independently reviewed, so Phase 15
+    is not yet ready to implement.**
+  - Planning was done against the real `sc_req_item` mirror, and the shape of
+    the phase follows from it: there is no completion timestamp of any kind, so
+    fulfilment duration and closure throughput are not knowable; there is no
+    request state history, so no completion *event* exists; and request state
+    choices were captured from samples rather than choice metadata, so states
+    are shown as numbers and never as invented labels.
+  - **The stated goal of urgent-priority misuse detection is DEFERRED**, and the
+    plan says so first rather than quietly dropping it. Deciding that a request
+    should not have been urgent is a classification judgement; there is no
+    outcome signal, `impact` is not mirrored, and Phase 15 analytics are
+    AI-independent. Customer-level rates are deferred because `company` and
+    `requested_for` are raw sys_ids with no local catalogue. Phase 15 delivers
+    the deterministic foundation instead: how much of the intake is marked
+    urgent, by which team, and how that moves over time.
+  - **Seven required metrics served by exactly seven read-only endpoints** under
+    `/api/analytics/requests`: **five range metrics** (opened count, by team, by
+    urgency, by priority, and a one-series trend) on the single `opened_at`
+    axis, plus **two current-state snapshots** (open by state, oldest open)
+    whose endpoints take no time parameters at all.
+  - **Raw integers are the identity; labels are neutral and fixed.** `state`,
+    `urgency` and `priority` render as `מצב <n>`, `דחיפות <n>` and
+    `עדיפות <n>`, or `ללא מצב` / `ללא דחיפות` / `ללא עדיפות` when NULL. The
+    sampled values are never promoted to labels, in English or translation, and
+    no value maps to a severity name.
+  - No migration expected. **Three** index candidates are recorded as benchmark
+    questions rather than decisions: `(assignment_group)`;
+    `(state) WHERE active IS TRUE`; and
+    `(opened_at, sys_id) WHERE active IS TRUE AND opened_at IS NOT NULL`. Each
+    must be measured independently before any migration is proposed.
+- **Phase 16 — Problem Dashboard — has not started.**
 
 ### Phase 01–10 audit corrections
 
@@ -1085,7 +1143,7 @@ All charts respond to the shared time filter and are calculated server-side from
 
 # Phase 14 — Incident / Ticket Dashboard
 
-**Status:** FINAL. Phase 15 has NOT started.
+**Status:** FINAL. Phase 15 is in planning; its implementation has NOT started.
 
 Implementation commit `514a97c` (`Complete Phase 14 incident dashboard`).
 
@@ -1209,20 +1267,85 @@ The binding Phase 14 scope is the R1–R6 and S1–S2 set above, and nothing els
 
 # Phase 15 — Request Dashboard
 
-## Goal
+**Status:** PLANNING — awaiting independent review. Implementation has NOT
+started. Phase 16 has NOT started.
 
-Analyze customer resource requests and urgent-priority misuse.
+Planning package:
 
-## Required metrics
+- [`phases/15/PHASE_15_PROMPT.implementation.md`](phases/15/PHASE_15_PROMPT.implementation.md)
+- [`phases/15/PHASE_15_PROMPT.prompt.md`](phases/15/PHASE_15_PROMPT.prompt.md)
+
+## Original goal
+
+Analyze customer resource requests and urgent-priority misuse:
 
 - Suspected urgent requests that should be normal/non-urgent.
 - Customers with highest misuse count/rate.
 - Time trends.
 - Additional useful statistics.
 
+## What the mirror supports
+
+Planning inspected the `sc_req_item` model, the Phase 02 discovery record and
+the live table before choosing any metric. Four findings shaped the phase:
+
+1. **No completion timestamp exists.** `Incident` carries `resolved_at`;
+   `RequestItem` carries no `closed_at`, `resolved_at` or `completed_at`.
+   Fulfilment duration and closure throughput are therefore deferred, and
+   nothing may derive them from `sys_updated_on` or from `active = false`.
+2. **No request state history.** `change_state_history` is the only history
+   table and is keyed by `change_sys_id`. Only the current row exists, so no
+   completion *event* and no past backlog are knowable.
+3. **Request state choices came from samples, not choice metadata.** Discovery
+   records three sampled values with `source: "sample"` and unknown `inactive`
+   flags, against six and eight `choice_metadata` values for incidents and
+   changes. The set contains no terminal state, which is itself evidence that
+   unsampled states exist. Phase 15 therefore ships **no** label map and renders
+   raw integers, exactly as Phase 14 renders an unknown incident state.
+4. **Reference fields have no local catalogue.** `cat_item`, `company`,
+   `requested_for`, `opened_by` and `assigned_to` are raw sys_ids. `teams` maps
+   assignment groups only, so team grouping is supported and the rest are
+   deferred rather than rendered as hex strings.
+
+## The misuse goal, answered directly
+
+**Deferred, with reasons that are properties of the mirror.** Judging that a
+request should not have been urgent requires knowing what it needed: there is no
+outcome signal because no completion timestamp exists, `impact` is not mirrored
+so ServiceNow's own derivation cannot be re-checked, and the only remaining
+route is a classifier — while Phase 15 analytics are required to stay
+independent of AI, RAG and classification. `PROJECT_SPEC.md` §11 recorded the
+identical judgement when the same requirement was raised against Phase 14.
+
+Customer-level misuse rates are deferred for the separate reason that no
+displayable customer identity exists.
+
+Phase 15 delivers the deterministic foundation the question rests on — the
+urgency distribution of the intake, its team dimension and its movement over
+time — while asserting nothing about whether any individual request was
+misclassified.
+
+## Binding scope
+
+**Seven required metrics, served by exactly seven endpoints.**
+
+**Five range metrics** on the single `opened_at` axis — R1 opened count, R2 by
+team, R3 by urgency, R4 by priority, R5 a one-series trend. R2, R3 and R4 are
+exhaustive partitions of R1: NULL is an explicit bucket, so each one's bucket
+counts sum to exactly its reported total.
+
+**Two current-state snapshots** — S1 open by state (`active IS TRUE`) and S2 the
+oldest currently open, each answered from one coherent statement with one
+capture clock, and neither affected by the dashboard time filter.
+
+Range metrics select on `opened_at` alone. A request's current `active` flag or
+`state` never filters them: having since closed does not erase the fact that it
+opened in the range.
+
 ## Acceptance criteria
 
-No original ServiceNow priority is modified.
+No original ServiceNow priority or urgency is modified. CloudVision does not
+write to ServiceNow at all, and both are displayed as the numbers they are.
 
 ---
 

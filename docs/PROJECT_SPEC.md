@@ -1544,15 +1544,65 @@ all, and the stored `priority` is displayed as the number it is.
 
 ## 12. Request Dashboard
 
-Primary source: request items.
+Primary source: request items (`sc_req_item`).
 
-Required goals:
+Original goals:
 
 - Detect requests opened as urgent that should have been normal/non-urgent.
 - Identify customers that do this most often.
 - Add useful trend and distribution graphs.
 
-Again, AI-derived classification must be stored separately from original ServiceNow values.
+Any AI-derived classification must be stored separately from original ServiceNow values.
+
+### 12a. Request data authority — planned contract
+
+Phase 15 is in planning. The binding contract is
+`docs/phases/15/PHASE_15_PROMPT.implementation.md`; this section records only
+the data-authority decisions that constrain it, because they are properties of
+the mirrored schema rather than of one dashboard.
+
+**One business time axis.** `opened_at` is the only business event timestamp on
+`sc_req_item`. `sys_updated_on` is the synchronisation watermark and is never a
+business event timestamp. `sys_created_on` is the mirrored **ServiceNow
+source-record creation timestamp** — not the local database row-creation time —
+and it is retained as source provenance and context; Phase 15 does not use it as
+the Request-opening business-event axis, because when ServiceNow created the
+record is a different claim from when the request was opened. `opened_at` is
+authoritative for that question.
+
+**No completion timestamp.** Unlike `incident`, the request mirror carries no
+`resolved_at`, `closed_at` or `completed_at`. Fulfilment duration and closure
+throughput are not computable, and must not be derived from `sys_updated_on` or
+from `active = false`, which says a row is closed *now* rather than when it
+closed.
+
+**No request state history.** CloudVision stores no observed request state
+transitions, so no completion event and no past backlog state are knowable.
+
+**Request state labels are not established.** Discovery captured request state
+choices from sample records (`source: "sample"`), not from the instance's choice
+dictionary, and the captured set contains no terminal state. The raw nullable
+integer is the grouping identity; the display label is a deterministic neutral
+function of it — `מצב <n>`, or `ללא מצב` when NULL — and the sampled values
+`Pending` / `Open` / `Work in Progress` are never promoted to labels, in English
+or in translation. Urgency and priority follow the same rule as
+`דחיפות <n>` / `ללא דחיפות` and `עדיפות <n>` / `ללא עדיפות`. A source-authorised
+label map may be added later without changing any identity. Unknown values
+survive as numbers.
+
+**Priority and urgency carry no severity semantics**, and the original
+ServiceNow values are never modified.
+
+**Reference fields have no local catalogue.** `cat_item`, `company`,
+`requested_for`, `opened_by` and `assigned_to` are raw sys_ids. `teams` maps
+assignment groups only, so team grouping reuses the accepted four-state
+resolver and the other dimensions are deferred rather than displayed as
+identifiers.
+
+**The urgent-misuse goal is deferred**, for the reasons recorded in §11 and in
+the Phase 15 contract: it is a classification judgement, there is no outcome
+signal, `impact` is not mirrored, and the dashboard is deterministic and
+AI-independent.
 
 ---
 
