@@ -162,6 +162,11 @@ As of the current repository state:
     `(opened_at, sys_id) WHERE active IS TRUE AND opened_at IS NOT NULL`. Each
     must be measured independently before any migration is proposed.
 - **Phase 16 — Problem Dashboard — has not started.**
+- **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
+  ACCEPTED; its implementation has NOT started.** Planning passed independent
+  review with `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved. It supersedes
+  specific Change contracts inside Phases 03, 04, 05, 06, 07, 10, 11 and 13,
+  which remain historically FINAL. See the amendment section below.
 
 ### Phase 01–10 audit corrections
 
@@ -1390,6 +1395,52 @@ No original ServiceNow priority or urgency is modified. CloudVision does not
 write to ServiceNow at all, and both are displayed as the numbers they are.
 
 ---
+
+---
+
+# ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment
+
+**Status: ACCEPTED / IMPLEMENTATION NOT STARTED.**
+
+Planning passed independent review with `CV-CF-PLAN-001` through
+`CV-CF-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining. **No
+runtime code, no migration and no cutover exists yet.** Phase 16 has not
+started.
+
+Binding contract:
+
+- [`phases/fixservicenow/fixservicenow.implementation.md`](phases/fixservicenow/fixservicenow.implementation.md)
+- [`phases/fixservicenow/fixservicenow.prompt.md`](phases/fixservicenow/fixservicenow.prompt.md)
+
+**Phases 01–15 remain historically FINAL.** This amendment does not rewrite
+them. It supersedes specific *Change* contracts inside some of them, and
+nothing else: Incident, Problem and Request Item behaviour is preserved except
+where a shared structure had to be refactored to leave them intact.
+
+The amendment exists because Phase 02 discovery was re-run and resolved a field
+that had been unresolved since the beginning: `planned_duration -> u_duration`,
+verified as a custom `glide_duration` column on `change_request`. That single
+verified fact is what makes a real planned-duration authority possible, and much
+of what follows is the consequence.
+
+## What each phase's contract loses and gains
+
+| Phase | Superseded for Change | Preserved |
+|---|---|---|
+| **03** | Final Change schema: 13 retained source fields, six removals (`active`, `close_notes`, `assigned_to`, `implementation_plan`, `company`, `calendar_duration`), seven derived renames plus `db_duration`, and a shared ORM model split so `active`/`assigned_to` leave Change without leaving the other three mirrors. | Same-named columns on `incident`, `problem`, `sc_req_item`. |
+| **04** | Change historical baseline becomes a fixed one-year `sys_created_on` cutover; local out-of-baseline Changes are removed; all retained baseline `db_*` start `NULL`. | Import mechanics, provenance, other datasets' history. |
+| **05** | Global ServiceNow cadence 30 → 20 minutes for all four datasets; a Change OLD-vs-NEW derived hook is added. | One scheduler, one `run_cycle()`, per-table watermarks, fixed run upper bounds, the source-publication barrier, `SYNC_ORDER`. |
+| **06** | `change_state_history` is no longer the authority for actual timing; the ChangeForge state machine is. | The history table itself, for audit. |
+| **07** | Hebrew taxonomy replaces the English one; default and eligibility semantics; bootstrap classification reset and ineligibility; post-commit inference; atomic stale-result acceptance. | One-classifier architecture, gateway abstraction, failure-status vocabulary. |
+| **10** | Change document schema changes, semantic version bump and rebuild, controlled generation activation. | Generation/reconciliation architecture, atomic activation, other sources' documents. |
+| **11** | Renamed Change field mappings; `db_duration` planned authority; **Change customer unsupported**; **Problem customer unsupported**. | Incident and Request Item customer behaviour; clarification philosophy. |
+| **13** | Canonical field names; `db_duration` planned-duration authority; `state = 4` exclusion; metric-specific NULL eligibility. | Existing accepted time axes and range semantics. |
+
+Two entries are worth reading twice. **Phase 05's cadence change is global**,
+not Change-only — the repository has a single scheduler and a single interval
+setting, so there is no per-dataset cadence to change. And **Phase 11's Problem
+row is a correction, not a removal**: Problem never had a `company` column, so
+customer support there was never real.
 
 # Phase 16 — Problem Dashboard
 

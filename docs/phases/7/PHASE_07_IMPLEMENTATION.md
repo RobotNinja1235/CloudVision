@@ -580,3 +580,18 @@ local DB rebuild available
 ServiceNow write capability remains absent
 Phase 08 not started
 ```
+
+---
+
+## Superseded in part by the ChangeForge amendment
+
+This phase remains **historically FINAL**. Specific Change-related contracts in
+it are superseded by the accepted ChangeForge amendment:
+
+[`docs/phases/fixservicenow/fixservicenow.implementation.md`](../fixservicenow/fixservicenow.implementation.md)
+
+ChangeForge is **accepted; its implementation has not started**. What it changes
+for this phase is listed in the amendment matrix in `docs/PHASES.md`. Everything
+here that ChangeForge does not name remains in force, and Incident, Problem and
+Request Item behaviour is unaffected except where a shared structure was
+refactored to leave them intact.

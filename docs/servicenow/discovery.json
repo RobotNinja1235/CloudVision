@@ -1,7 +1,7 @@
 {
   "discovery_schema_version": 1,
   "source_mapping_version": 1,
-  "generated_at": "2026-08-19T13:23:15.879557Z",
+  "generated_at": "2026-09-01T06:05:39.234203Z",
   "instance_host": "dev436519.service-now.com",
   "connection_ok": true,
   "tables": {
@@ -696,21 +696,24 @@
         },
         "planned_duration": {
           "logical_name": "planned_duration",
-          "internal_name": null,
-          "label": null,
-          "internal_type": null,
-          "internal_type_label": null,
+          "internal_name": "u_duration",
+          "label": "duration",
+          "internal_type": "glide_duration",
+          "internal_type_label": "Duration",
           "reference": null,
           "reference_label": null,
-          "max_length": null,
+          "max_length": 40,
           "required": false,
-          "status": "unresolved",
+          "status": "verified",
           "candidates": [
             "duration",
             "work_duration",
             "u_duration"
           ],
-          "evidence": [],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
           "notes": [
             "A distinct planned-duration column, if the instance defines one. Otherwise the planned window is planned_end - planned_start."
           ],

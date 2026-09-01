@@ -437,7 +437,12 @@ The project description requests the following local-only fields for the change 
 
 Because the document alternates between `request_change` and `change_request`, apply these fields to the validated activity table selected during schema discovery.
 
-Canonical CloudVision names:
+> **Superseded in part by ChangeForge (§10b), which is accepted but not yet
+> implemented.** The seven names below are the pre-amendment ones and remain
+> the names in the shipped schema through Phase 15. ChangeForge renames all
+> seven to the `db_*` form and adds `db_duration`; §10b holds the rename table.
+
+Canonical CloudVision names (pre-amendment):
 
 ```text
 date_start_actual_db
@@ -1323,6 +1328,12 @@ person name. They are deferred until a catalogue exists.
 
 ## 10. Change Activity Dashboard
 
+> **Superseded in part by ChangeForge (§10b), which is accepted but not yet
+> implemented.** The derived field names below are the pre-amendment ones; their
+> canonical replacements, the Canceled/NULL eligibility rules and the
+> `db_duration` planned-duration authority are in §10b. This section describes
+> the contract as built through Phase 13.
+
 Required analytics include:
 
 - Average `unused_percent_actual_db` by team.
@@ -1395,8 +1406,11 @@ used. It is never presented as utilisation, in any field name, label or
 tooltip: 20 % unused describes a change that used 80 % of its window, and the
 inverted wording is a correct number attached to the opposite claim.
 
-`calendar_duration` is never the planned-duration authority. Planned duration
-is `end_date - start_date`, per Section 6.2.
+`calendar_duration` is never the planned-duration authority. Through Phase 13
+planned duration is `end_date - start_date`, per Section 6.2. **ChangeForge
+(§10b, accepted but not yet implemented) supersedes that**: the authority
+becomes `db_duration`, decoded from the verified `u_duration` source field.
+`calendar_duration` is not that field and is not renamed into it.
 
 ### 10.3 Grouping identity
 
@@ -1498,6 +1512,197 @@ Zero-count buckets are emitted explicitly, so a quiet period is a visible zero
 rather than a gap a chart interpolates through.
 
 ---
+
+---
+
+## 10b. ChangeForge — accepted Change amendment
+
+**Status: planning ACCEPTED. Runtime implementation has NOT started.**
+
+The binding contract is
+[`docs/phases/fixservicenow/fixservicenow.implementation.md`](phases/fixservicenow/fixservicenow.implementation.md).
+This section records the architecture it establishes; it is not a copy of that
+document. Where §10 above describes the pre-amendment Change contract, the rules
+here supersede it once implementation lands.
+
+### Change source contract
+
+Thirteen retained ServiceNow `change_request` fields:
+
+```text
+sys_id · number · sys_created_on · sys_updated_on · state
+short_description · description · type
+start_date · end_date
+assignment_group · business_service · u_duration
+```
+
+Six fields are removed from the CloudVision `change_request` model — **and from
+Change only**; `incident`, `problem` and `sc_req_item` keep their same-named
+columns:
+
+```text
+active · close_notes · assigned_to · implementation_plan · company · calendar_duration
+```
+
+**`u_duration` is the verified planned-duration authority.** Phase 02 discovery
+resolved `planned_duration -> u_duration`, `status: verified`, `internal_type:
+glide_duration`, defined directly on `change_request`.
+
+**`calendar_duration` is a distinct ServiceNow field and is not that authority.**
+It is inherited from the parent `task` table, discovery keeps it separately as
+`source_duration`, and CloudVision stops mirroring it. It is not renamed into
+`u_duration`; the two were never one field.
+
+### Derived Change fields
+
+Every `db_` prefixed column is CloudVision-owned:
+
+```text
+db_duration · db_actual_start_date · db_actual_end_date · db_actual_duration
+db_actual_unused_percents · db_actual_percents_exceeded · db_delay_duration
+db_change_type
+```
+
+Seven derived columns are renamed (source columns are not):
+
+| Old | New |
+|---|---|
+| `date_start_actual_db` | `db_actual_start_date` |
+| `date_end_actual_db` | `db_actual_end_date` |
+| `duration_actual_db` | `db_actual_duration` |
+| `unused_percent_actual_db` | `db_actual_unused_percents` |
+| `exceeded_percent_actual_db` | `db_actual_percents_exceeded` |
+| `duration_delay_db` | `db_delay_duration` |
+| `change_type_db` | `db_change_type` |
+
+`active` and `assigned_to` move off the shared mirror base into a mixin used by
+Incident, Problem and Request Item, so dropping them from Change cannot strip
+the other three.
+
+### Duration authority
+
+```text
+u_duration  ->  decode relative to 1970-01-01 00:00:00  ->  db_duration (INTERVAL)
+```
+
+The base is a fixed epoch marker, never timezone-shifted. **Planned-duration
+analytics use `db_duration`**; `end_date - start_date` is not the Change
+planned-duration authority. `end_date` remains authoritative for delay only.
+
+### Historical population
+
+At cutover, `baseline_cutoff_at = cutover_at - 1 year`, and the initial Change
+population is selected by **`sys_created_on`**, never `sys_updated_on`. Existing
+local Changes outside that window are removed **locally** — a CloudVision
+population cleanup, never a ServiceNow delete — with dependent Change artifacts
+handled by the real foreign-key graph. Canonical WhatsApp messages are never
+deleted because a correlated Change left the population.
+
+All retained baseline `db_*` fields start `NULL`. CloudVision does not
+reconstruct lifecycle events it never observed. **The cutoff is fixed and does
+not slide.**
+
+### Incremental synchronization
+
+ServiceNow synchronization becomes **globally every 20 minutes** for
+`change_request`, `problem`, `incident` and `sc_req_item`. There is one
+scheduler, one `run_cycle()` and one interval setting, so this is a global
+change by construction rather than a Change-only cadence. Per-table watermarks,
+fixed run upper bounds, the source-publication barrier and `SYNC_ORDER` are
+preserved unchanged; only ingestion frequency moves.
+
+### Change lifecycle
+
+Raw integer states: `Implement = -1`, `Closed = 3`, `Canceled = 4`. Derived
+effects come from comparing the persisted OLD row to the incoming NEW row —
+`sys_updated_on` says which row to inspect, never what changed.
+
+- **Implement** sets `db_actual_start_date` from `sys_updated_on` and clears the
+  previous cycle's outcomes.
+- **Closed** sets `db_actual_end_date` from `sys_updated_on`, falling back to
+  `start_date` for a missing actual start, then computes the metrics once.
+- **Leaving Closed** clears the completion outcomes but not the actual start.
+- **A `start_date` change always overwrites `db_actual_start_date`**, with final
+  precedence over the Implement timestamp in the same update.
+- An end before the start yields `NULL` actual duration, never a negative.
+- Delay is zero when completion is on time, positive when late, `NULL` when
+  either input is missing.
+- Recalculation is dependency-driven, not "recompute everything every sync".
+
+`change_state_history` is **no longer the authority** for these actual-timing
+calculations. It may remain for audit.
+
+### AI classification
+
+`db_change_type` holds exactly one of:
+
+```text
+תחזוקה · שדרוג · גיבוי ושחזור · מיגרציה · גריטה · חידוש תעודות · טיפול בתקלה
+```
+
+**One classifier**, not an agent chain. Input is strictly `short_description +
+description` — never `assignment_group` or `business_service`, which would tie a
+team or service to an activity type. New/live rows default to `תחזוקה`;
+historical baseline rows are `NULL` and are not eligible until a live text event
+activates them.
+
+Inference runs **after** the source commit and never blocks or fails
+synchronization. Acceptance happens in one short transaction that re-verifies
+eligibility, source-text hash, classifier fingerprint and metadata generation
+under row locking, so a stale result cannot overwrite newer text.
+
+### Change analytics
+
+Every Change endpoint excludes `state = 4` in its own SQL. A row contributes to
+a metric only when the field **that metric needs** is valid and non-NULL — an
+unrelated missing `db_*` must not remove a row from a volume or trend count.
+Planned duration requires a positive `db_duration`.
+
+Percentages keep their wide internal numeric magnitude — an exceeded percentage
+is uncapped — and are rounded to exactly two decimals once, in canonical
+backend/API serialization, so the API and the UI cannot disagree.
+
+### Assistant capability
+
+Customer/company support is per dataset:
+
+```text
+change_request  unsupported   company dropped by this amendment
+problem         unsupported   company was never mirrored
+incident        supported
+sc_req_item     supported
+```
+
+Customer identity is never synthesized or borrowed from another table or field.
+An unsupported request routes to the existing truthful clarification behaviour
+rather than silently dropping the constraint.
+
+### Search and RAG
+
+Removing `implementation_plan` and `close_notes` changes Change document
+semantics, so affected Change documents are rebuilt and re-embedded through the
+existing generation architecture, into a non-active generation, with atomic
+activation. Removed Changes and removed fields must not survive into the
+activated generation.
+
+### Controlled cutover
+
+The cutover is destructive, so it is a maintenance operation with a persisted
+state: `NOT_STARTED -> IN_PROGRESS -> COMPLETED`. **No normal ServiceNow
+synchronization and no Change classification mutation may occur while
+`IN_PROGRESS`.**
+
+It pauses the scheduler, fences manual sync entry, acquires the **existing**
+global ServiceNow advisory lock (stopping rather than breaking a running cycle
+if it cannot), drains and fences legacy classifier work, and freezes
+`cutover_at` / `baseline_cutoff_at` before touching data.
+
+Progress is persisted in restart-safe stages: an interrupted cutover stays
+`IN_PROGRESS`, nothing resumes automatically, and a resume never repeats the
+one-time `db_*` reset nor moves the fixed cutoff. Transactions are bounded per
+stage — the coordination lock is held at session scope, but no single
+transaction spans migration, synchronization, inference and embedding. Normal
+writers resume only after `COMPLETED`.
 
 ## 11. Ticket / Incident Dashboard
 
