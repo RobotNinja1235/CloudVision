@@ -12,8 +12,10 @@
 **This plan has been independently reviewed and accepted.** `CV-15-PLAN-001`
 through `CV-15-PLAN-008` are resolved and no BLOCKER, P1 or P2 finding remains.
 It was committed as `eeb938c` (`Plan Phase 15 request dashboard`), and it is the
-binding contract for the implementation now in progress. **Phase 15 is not
-FINAL**, and Phase 16 has not started.
+binding contract for the implementation built against it, which passed its own
+independent review (`CV-15-001` through `CV-15-004` resolved) and is committed
+as `5b40bed`. Closure verification is in progress, so **Phase 15 is not FINAL**,
+and Phase 16 has not started.
 
 The document is written so the implementation session does not have to invent
 business semantics: every metric below has a stated source column, population,
@@ -102,7 +104,7 @@ not write to ServiceNow at all, and both are displayed as the numbers they are.
 | Alembic head / current | `0012_ai_conversations` |
 | `alembic check` | no new upgrade operations |
 | Phases 01–14 | FINAL |
-| Phase 15 | plan accepted; implementation in progress, under review; not FINAL |
+| Phase 15 | plan and implementation both accepted; committed `5b40bed`; closure verification in progress; not FINAL |
 
 ---
 

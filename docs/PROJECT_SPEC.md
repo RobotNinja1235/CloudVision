@@ -1556,9 +1556,9 @@ Any AI-derived classification must be stored separately from original ServiceNow
 
 ### 12a. Request data authority — accepted contract
 
-Phase 15's plan was independently reviewed and accepted, and its implementation
-is in progress and under independent review; Phase 15 is not FINAL. The binding
-contract is
+Phase 15's plan and its implementation were each independently reviewed and
+accepted, and the implementation is committed and pushed; closure verification
+is in progress, so Phase 15 is not FINAL. The binding contract is
 `docs/phases/15/PHASE_15_PROMPT.implementation.md`; this section records only
 the data-authority decisions that constrain it, because they are properties of
 the mirrored schema rather than of one dashboard.

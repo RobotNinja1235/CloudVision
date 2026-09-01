@@ -113,8 +113,8 @@ As of the current repository state:
   - Phase 14 implementation commit: `514a97c`
     (`Complete Phase 14 incident dashboard`).
   - Phase 14 closure commit: `Mark Phase 14 final`.
-- **Phase 15 — Request Dashboard — has an ACCEPTED PLAN and its implementation
-  is IN PROGRESS.**
+- **Phase 15 — Request Dashboard — is IMPLEMENTED, independently REVIEWED,
+  COMMITTED and PUSHED. Closure verification is in progress.**
   - Planning commit: `eeb938c` (`Plan Phase 15 request dashboard`), accepted
     independently with `CV-15-PLAN-001` through `CV-15-PLAN-008` resolved.
   - Specified by `phases/15/PHASE_15_PROMPT.prompt.md` and
@@ -124,8 +124,11 @@ As of the current repository state:
     Phase 14 and earlier filenames are unchanged.
   - **The planning package was independently reviewed and accepted**, with
     `CV-15-PLAN-001` through `CV-15-PLAN-008` resolved. The implementation
-    built against it is **in progress and under independent review**.
-    **Phase 15 is NOT FINAL** - see its section below for the full status.
+    built against it **passed independent review**, with `CV-15-001` through
+    `CV-15-004` resolved and no BLOCKER, P1 or P2 finding remaining, and is
+    **committed and pushed** as `5b40bed`
+    (`Complete Phase 15 request dashboard`). **Closure verification is in
+    progress**, so **Phase 15 is NOT FINAL** - see its section below.
   - Planning was done against the real `sc_req_item` mirror, and the shape of
     the phase follows from it: there is no completion timestamp of any kind, so
     fulfilment duration and closure throughput are not knowable; there is no
@@ -1271,13 +1274,19 @@ The binding Phase 14 scope is the R1–R6 and S1–S2 set above, and nothing els
 
 # Phase 15 — Request Dashboard
 
-**Status:** PLANNING ACCEPTED — implementation IN PROGRESS. Phase 15 is NOT
-FINAL. Phase 16 has NOT started.
+**Status:** IMPLEMENTATION COMPLETE and independently REVIEWED, COMMITTED and
+PUSHED. Closure verification is IN PROGRESS. Phase 15 is NOT FINAL. Phase 16 has
+NOT started.
 
 The planning package passed independent review with `CV-15-PLAN-001` through
-`CV-15-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining, and was
-committed as `eeb938c` (`Plan Phase 15 request dashboard`). Implementation is
-under way against that accepted contract and has not yet been reviewed.
+`CV-15-PLAN-008` resolved, and was committed as `eeb938c` (`Plan Phase 15
+request dashboard`).
+
+The implementation built against that accepted contract then passed its own
+independent review, with `CV-15-001` through `CV-15-004` resolved and no
+BLOCKER, P1 or P2 finding remaining, and was committed as `5b40bed` (`Complete
+Phase 15 request dashboard`). What remains is closure verification; the phase is
+not FINAL until that passes.
 
 Planning package:
 

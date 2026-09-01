@@ -841,22 +841,63 @@ class TestLifecycleDocumentationIsTruthful:
         for stale in ("not yet been independently reviewed", "not yet ready to implement"):
             assert stale not in entry, f"the Phase 15 entry still says {stale!r}"
 
-    def test_the_live_status_block_states_phase_15_implementation_is_in_progress(self) -> None:
-        """Implementation exists and is under review - not "not started".
+    def test_the_live_status_block_states_phase_15_implementation_is_complete(self) -> None:
+        """The implementation exists and is finished, not merely under way.
 
-        The wording that matters is the negative one: a block still saying
-        Phase 15's implementation has not started would be describing a
-        repository that no longer exists.
+        This replaces a guard that asserted the implementation was "in
+        progress". That was true when written and stopped being true when the
+        implementation was completed and committed - and worse, it would now
+        pass on the *closure* verification being in progress, which is a
+        different fact about a different activity. A guard satisfied by wording
+        it was not written to check is exactly the false positive this suite
+        keeps having to remove.
+
+        The negative half stays: an entry still saying the implementation has
+        not started would be describing a repository that no longer exists.
         """
         block = DocumentationFiles.live_status_block()
         entry = _phase_entry(block, 15).lower()
-        assert "in progress" in entry or "under independent review" in entry, (
-            "the Phase 15 entry does not say its implementation is under way"
+        assert "implemented" in entry or "implementation complete" in entry, (
+            "the Phase 15 entry does not say its implementation is complete"
         )
-        for stale in ("has not started", "not yet started"):
+        for stale in ("has not started", "not yet started", "implementation is in progress"):
             assert stale not in entry, f"the Phase 15 entry still says {stale!r}"
         assert not _declares(block, 15, "not started"), (
             "the live status block still says Phase 15 has not started"
+        )
+
+    def test_the_live_status_block_states_phase_15_implementation_review_passed(self) -> None:
+        """The implementation's own review passed - a separate fact from the
+        plan's review, and from the phase being closed.
+
+        Asserted independently because the three can come apart: a plan can be
+        accepted while its implementation is still unreviewed, and an
+        implementation can pass review while the phase stays open. Merging them
+        into one substring check would let any of the three stand in for the
+        others.
+        """
+        entry = _phase_entry(DocumentationFiles.live_status_block(), 15).lower()
+        assert "reviewed" in entry, (
+            "the Phase 15 entry does not say its implementation was reviewed"
+        )
+        for stale in (
+            "has not yet been reviewed",
+            "not yet been independently reviewed",
+            "awaiting independent",
+        ):
+            assert stale not in entry, f"the Phase 15 entry still says {stale!r}"
+
+    def test_the_live_status_block_records_the_phase_15_implementation_commit(self) -> None:
+        """The implementation is committed and pushed, and the entry says which.
+
+        The commit hash is the part worth pinning: "committed" without a
+        reference is a claim nobody can check, and the lifecycle block is the
+        one place a reader looks to find out what shipped.
+        """
+        entry = _phase_entry(DocumentationFiles.live_status_block(), 15).lower()
+        assert "committed" in entry, "the Phase 15 entry does not say it is committed"
+        assert "5b40bed" in entry, (
+            "the Phase 15 entry does not record the implementation commit hash"
         )
 
     def test_the_live_status_block_states_phase_15_is_not_final(self) -> None:
