@@ -795,7 +795,7 @@ class TestLifecycleDocumentationIsTruthful:
     def test_the_live_status_block_states_phase_13_is_final(self) -> None:
         block = DocumentationFiles.live_status_block().lower()
         assert "phase 13" in block
-        assert "phases 01–14 are completed and final" in block, (
+        assert "phases 01–15 are completed and final" in block, (
             "the live status block does not declare Phase 13 FINAL"
         )
         # Scoped to Phase 13's own entry. Read over the whole block this
@@ -900,33 +900,45 @@ class TestLifecycleDocumentationIsTruthful:
             "the Phase 15 entry does not record the implementation commit hash"
         )
 
-    def test_the_live_status_block_states_phase_15_is_not_final(self) -> None:
-        """The Phase 15 entry says the phase is NOT FINAL, in those words.
+    def test_the_live_status_block_states_phase_15_closure_verification_passed(self) -> None:
+        """Closure verification passed - the fact that authorises FINAL.
 
-        Separate from the two above because it is a separate fact: a plan can
-        be accepted and an implementation under way while the phase is still
-        open, and each of those three needs its own assertion.
+        Its own assertion because it is its own fact, and the last one to
+        become true. An entry could carry an accepted plan, a complete
+        implementation and a recorded commit while closure was still running;
+        that state existed in this repository and was correct at the time.
+        """
+        entry = _phase_entry(DocumentationFiles.live_status_block(), 15).lower()
+        assert "closure verification passed" in entry, (
+            "the Phase 15 entry does not say closure verification passed"
+        )
+        for stale in (
+            "closure verification is in progress",
+            "closure verification is pending",
+            "what remains is closure verification",
+        ):
+            assert stale not in entry, f"the Phase 15 entry still says {stale!r}"
 
-        **Positive, not merely negative.** An earlier version asserted only that
-        "final" was absent from the entry, which an entry saying nothing at all
-        about final status also satisfies - including one where the declaration
-        had been deleted. It could not tell "the phase is open" apart from
-        "nobody wrote it down", and silence is how a phase gets treated as
-        closed without anyone deciding to close it.
+    def test_the_live_status_block_states_phase_15_is_final(self) -> None:
+        """The Phase 15 entry declares the phase FINAL, in those words.
 
-        The contradiction check stays, because both halves matter: the entry
-        must say NOT FINAL, and must not also say FINAL beside it.
+        This replaces the pre-closure guard that required NOT FINAL. That claim
+        was true and worth protecting right up to the closure commit, and moving
+        it is the point rather than an inconvenience: a lifecycle guard asserts
+        what is true of the phase it names, and moves when the phase moves.
+
+        **Positive, not merely the absence of a denial.** Asserting only that
+        "not final" is gone would also be satisfied by an entry that said
+        nothing about final status at all - which is how a phase ends up
+        treated as closed without anyone recording that it was closed.
         """
         entry = _phase_entry(DocumentationFiles.live_status_block(), 15).lower()
         assert entry, "the live status block has no Phase 15 entry"
-        assert "not final" in entry, (
-            "the Phase 15 entry does not explicitly declare the phase NOT FINAL"
+        assert re.search(r"\bis final\b", entry), (
+            "the Phase 15 entry does not declare the phase FINAL"
         )
-        # `is final` rather than `final`, so the required "is NOT FINAL" does
-        # not trip the check it is the subject of.
-        assert not re.search(r"\bis final\b", entry), (
-            "the Phase 15 entry also declares the phase FINAL"
-        )
+        # The contradiction check, in the direction that now matters.
+        assert "not final" not in entry, "the Phase 15 entry still says the phase is NOT FINAL"
 
     def test_the_live_status_block_states_phase_16_has_not_started(self) -> None:
         """The next phase's boundary, asserted on its own terms.
@@ -943,7 +955,7 @@ class TestLifecycleDocumentationIsTruthful:
 
     def test_the_earlier_phases_are_still_declared_final(self) -> None:
         """Closing Phase 14 must not disturb the phases behind it."""
-        assert "Phases 01–14 are completed and FINAL" in DocumentationFiles.live_status_block()
+        assert "Phases 01–15 are completed and FINAL" in DocumentationFiles.live_status_block()
 
     def test_the_contract_header_is_not_a_planning_header(self) -> None:
         header = DocumentationFiles.contract_header().lower()

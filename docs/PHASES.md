@@ -67,7 +67,7 @@ the final controlled re-embed.
 
 As of the current repository state:
 
-- **Phases 01–14 are completed and FINAL.**
+- **Phases 01–15 are completed and FINAL.**
 - Phase 01 AI Gateway Amendment is completed and FINAL.
 - The Incremental RAG Architecture Amendment is completed and FINAL.
 - Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
@@ -113,8 +113,7 @@ As of the current repository state:
   - Phase 14 implementation commit: `514a97c`
     (`Complete Phase 14 incident dashboard`).
   - Phase 14 closure commit: `Mark Phase 14 final`.
-- **Phase 15 — Request Dashboard — is IMPLEMENTED, independently REVIEWED,
-  COMMITTED and PUSHED. Closure verification is in progress.**
+- **Phase 15 — Request Dashboard — is FINAL.**
   - Planning commit: `eeb938c` (`Plan Phase 15 request dashboard`), accepted
     independently with `CV-15-PLAN-001` through `CV-15-PLAN-008` resolved.
   - Specified by `phases/15/PHASE_15_PROMPT.prompt.md` and
@@ -122,13 +121,17 @@ As of the current repository state:
     filename convention** — `PHASE_<N>_PROMPT.implementation.md` and
     `PHASE_<N>_PROMPT.prompt.md` — binding from this phase onward. Historical
     Phase 14 and earlier filenames are unchanged.
-  - **The planning package was independently reviewed and accepted**, with
-    `CV-15-PLAN-001` through `CV-15-PLAN-008` resolved. The implementation
-    built against it **passed independent review**, with `CV-15-001` through
-    `CV-15-004` resolved and no BLOCKER, P1 or P2 finding remaining, and is
-    **committed and pushed** as `5b40bed`
-    (`Complete Phase 15 request dashboard`). **Closure verification is in
-    progress**, so **Phase 15 is NOT FINAL** - see its section below.
+  - **Implementation complete**, and independently reviewed at every stage: the
+    planning package was **accepted** with `CV-15-PLAN-001` through
+    `CV-15-PLAN-008` resolved, the implementation **passed independent review**
+    with `CV-15-001` through `CV-15-004` resolved, and **closure verification
+    passed** with `CV-15-CLOSE-001` and `CV-15-CLOSE-002` resolved. No BLOCKER,
+    P1 or P2 finding remains.
+  - Phase 15 implementation **committed** as `5b40bed`
+    (`Complete Phase 15 request dashboard`).
+  - Phase 15 closure-preparation commit: `6cdb1e6`
+    (`Align Phase 15 pre-closure lifecycle`).
+  - Phase 15 closure commit: `Mark Phase 15 final`.
   - Planning was done against the real `sc_req_item` mirror, and the shape of
     the phase follows from it: there is no completion timestamp of any kind, so
     fulfilment duration and closure throughput are not knowable; there is no
@@ -1274,19 +1277,40 @@ The binding Phase 14 scope is the R1–R6 and S1–S2 set above, and nothing els
 
 # Phase 15 — Request Dashboard
 
-**Status:** IMPLEMENTATION COMPLETE and independently REVIEWED, COMMITTED and
-PUSHED. Closure verification is IN PROGRESS. Phase 15 is NOT FINAL. Phase 16 has
-NOT started.
+**Status:** FINAL. Phase 16 has NOT started.
 
-The planning package passed independent review with `CV-15-PLAN-001` through
-`CV-15-PLAN-008` resolved, and was committed as `eeb938c` (`Plan Phase 15
-request dashboard`).
+Accepted after three independent reviews, and the trail is kept because each
+found something real:
 
-The implementation built against that accepted contract then passed its own
-independent review, with `CV-15-001` through `CV-15-004` resolved and no
-BLOCKER, P1 or P2 finding remaining, and was committed as `5b40bed` (`Complete
-Phase 15 request dashboard`). What remains is closure verification; the phase is
-not FINAL until that passes.
+1. The **planning** review raised `CV-15-PLAN-001` through `CV-15-PLAN-008` -
+   contradictory metric and route counts, a filename rule that had gone false,
+   an underspecified display contract, grouped totals stated as an inequality
+   where the partition is exhaustive, two missing semantic mutations,
+   underspecified index candidates, PostgreSQL `INTEGER` described as
+   unbounded, and a misreading of `sys_created_on`. All resolved; committed as
+   `eeb938c` (`Plan Phase 15 request dashboard`).
+2. The **implementation** review raised `CV-15-001` through `CV-15-004` - the
+   frontend accepted any label string rather than the deterministic function of
+   the raw value, lifecycle documentation had gone stale, the benchmark reused
+   one baseline across all three candidates and defaulted to a single run, and
+   the S2 future-timestamp validator had no regression test. All resolved;
+   committed as `5b40bed` (`Complete Phase 15 request dashboard`).
+3. **Closure** verification raised `CV-15-CLOSE-001` and `CV-15-CLOSE-002` -
+   the PostgreSQL suites skipped because `TEST_DATABASE_URL` was blank in the
+   verifying shell, and the lifecycle documentation had not caught up with the
+   implementation commit. Both resolved; committed as `6cdb1e6` (`Align Phase
+   15 pre-closure lifecycle`). Re-verification then executed the database
+   suites with **zero** missing-database skips.
+
+Closure verification passed and no BLOCKER, P1 or P2 finding remains.
+
+**No Phase 15 migration was required.** Three index candidates were measured as
+independent experiments - a fresh repeated baseline before each, five runs per
+side, medians and plans recorded - and at 500,000 rows none showed material
+reproducible benefit on its intended workload. `alembic/` is untouched by this
+phase.
+
+Phase 15 closure commit: `Mark Phase 15 final`.
 
 Planning package:
 
