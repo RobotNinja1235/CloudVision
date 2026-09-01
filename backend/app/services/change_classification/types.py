@@ -15,7 +15,7 @@ from app.services.change_classification.taxonomy import ChangeType
 # --- attempt status -------------------------------------------------------
 #
 # Every attempt lands in exactly one of these, and only `accepted` may change
-# `change_type_db`. The rest are recorded so an operator can tell "the model
+# `db_change_type`. The rest are recorded so an operator can tell "the model
 # said something unusable" apart from "the model was unreachable" - two very
 # different problems that a single `failed` would merge.
 
@@ -52,31 +52,28 @@ class ClassificationInput:
 
     Deliberately narrow, and deliberately missing every timing field. What a
     change is *about* has nothing to do with how long it ran, and including
-    ``duration_actual_db`` would make a change silently recategorise itself
-    when Phase 06 recomputed a metric. A field absent from this type cannot
-    reach the prompt or the fingerprint by accident.
+    ``db_actual_duration`` would make a change silently recategorise itself
+    when the lifecycle engine recomputed a metric. A field absent from this
+    type cannot reach the prompt or the fingerprint by accident.
     """
 
     change_sys_id: str
     short_description: str | None = None
     description: str | None = None
-    implementation_plan: str | None = None
-    #: ServiceNow's own `type`. Secondary evidence only - never a mapping.
-    native_type: str | None = None
-    #: Human-readable reference names, never raw ``sys_id`` values.
-    #:
-    #: The mirror stores references as the raw 32-character referenced
-    #: ``sys_id`` - ``287ebd7da9fe198100f92cc8d1d2154e`` - deliberately, because
-    #: display labels change and identities do not. That makes them useless
-    #: here twice over: the model cannot read any meaning from a hex string,
-    #: and including one would put reassignment into the fingerprint, so
-    #: handing a change to a different group would trigger a full
-    #: reclassification of a change whose *purpose* had not moved at all.
-    #:
-    #: These fields therefore carry a resolved name or nothing. See
-    #: ``repository.load_inputs`` for where a name can come from locally.
-    business_service_name: str | None = None
-    assignment_group_name: str | None = None
+
+    # There is deliberately nothing else here.
+    #
+    # ChangeForge fixes the classifier input at title plus description.
+    # `assignment_group` and `business_service` are excluded on principle
+    # rather than for economy: including them - even as resolved display names
+    # - would tie a team or a service to an activity type, and a dashboard
+    # would present that spurious association as a finding. "The network team
+    # does migrations" would be a statement about who was on shift, rendered
+    # as a statement about what the work was.
+    #
+    # It also means reassignment cannot move the fingerprint, so handing a
+    # change to another group never triggers reclassification of a change
+    # whose purpose has not moved.
 
 
 @dataclass(frozen=True)
@@ -109,7 +106,7 @@ class RawClassificationResponse:
 class ClassificationAttempt:
     """One attempt at classifying one change.
 
-    ``accepted`` is the single gate on writing ``change_type_db``. A rejected
+    ``accepted`` is the single gate on writing ``db_change_type``. A rejected
     attempt is still recorded: "the model was unreachable three times" is
     exactly the kind of thing that must not be invisible.
     """
@@ -166,6 +163,12 @@ class ClassificationOutcome:
     failed_transport: int = 0
     unchanged_label: int = 0
     changed_label: int = 0
+    #: Results the ChangeForge acceptance guard refused because the world moved
+    #: while the model was thinking: the text was rewritten, the classifier
+    #: fingerprint changed, or a newer result landed first. Counted separately
+    #: from a rejection, because the model answered perfectly well - the answer
+    #: was simply about a version of the record that no longer exists.
+    superseded: int = 0
     #: (change_sys_id, status) for anything not accepted. Codes, never text.
     rejections: list[tuple[str, str]] = field(default_factory=list)
 
@@ -183,6 +186,7 @@ class ClassificationOutcome:
             failed_transport=self.failed_transport + other.failed_transport,
             unchanged_label=self.unchanged_label + other.unchanged_label,
             changed_label=self.changed_label + other.changed_label,
+            superseded=self.superseded + other.superseded,
             rejections=self.rejections + other.rejections,
         )
 

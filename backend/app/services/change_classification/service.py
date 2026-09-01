@@ -40,6 +40,7 @@ from app.services.change_classification.prompt import (
     CLASSIFIER_VERSION,
     PROMPT_VERSION,
     build_prompt,
+    classifier_fingerprint,
     version_key,
 )
 from app.services.change_classification.types import (
@@ -293,12 +294,22 @@ class ChangeClassificationService:
                 continue
 
             if attempt.accepted:
-                previous = stored.change_type_db if stored else None
-                if attempt.change_type is not None and previous == attempt.change_type.key:
-                    outcome.unchanged_label += 1
+                written = repository.accept_classification(
+                    session, attempt, current_fingerprint=classifier_fingerprint()
+                )
+                if written is None:
+                    # The locked guard refused: the text moved, the fingerprint
+                    # moved, or a newer result already landed while this one
+                    # was in flight. Recording the attempt keeps the trail
+                    # without letting a stale answer become current.
+                    outcome.superseded += 1
+                    repository.record_attempt(session, attempt)
                 else:
-                    outcome.changed_label += 1
-                repository.accept_classification(session, attempt)
+                    previous = stored.db_change_type if stored else None
+                    if attempt.change_type is not None and previous == attempt.change_type.key:
+                        outcome.unchanged_label += 1
+                    else:
+                        outcome.changed_label += 1
             else:
                 repository.record_attempt(session, attempt)
 

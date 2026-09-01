@@ -47,7 +47,12 @@ class DatasetSpec:
 # Present on every ServiceNow table CloudVision mirrors. `sys_id` is the stable
 # logical identity and `sys_updated_on` drives incremental synchronisation, so
 # both are required everywhere.
-COMMON_FIELDS: tuple[FieldSpec, ...] = (
+#
+# Split into a core and an operational-assignment group to mirror the ORM,
+# which the ChangeForge amendment split for the same reason: `active` and
+# `assigned_to` are no longer mirrored for Change, and a single shared tuple
+# would have gone on requesting them.
+CORE_FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("sys_id", ("sys_id",), required=True, description="Stable source identity"),
     FieldSpec(
         "sys_updated_on",
@@ -60,7 +65,6 @@ COMMON_FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("sys_created_on", ("sys_created_on",), description="Source creation timestamp"),
     FieldSpec("number", ("number",), description="Human-facing record number"),
     FieldSpec("state", ("state",), required=True, description="Lifecycle state"),
-    FieldSpec("active", ("active",), description="Whether the record is open"),
     FieldSpec("short_description", ("short_description",), description="Title"),
     FieldSpec("description", ("description",), description="Full description"),
     FieldSpec(
@@ -68,11 +72,27 @@ COMMON_FIELDS: tuple[FieldSpec, ...] = (
         ("assignment_group", "u_team", "support_group"),
         description="Responsible team",
     ),
+)
+
+#: Requested for Incident, Problem and Request Item only. ChangeForge removed
+#: both from the Change model, so Change stops requesting them too - a field
+#: that is not mirrored has no business being fetched.
+OPERATIONAL_ASSIGNMENT_FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("active", ("active",), description="Whether the record is open"),
     FieldSpec("assigned_to", ("assigned_to",), description="Responsible person"),
 )
 
+#: What the three non-Change mirrors ask for. Unchanged by this amendment.
+COMMON_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + OPERATIONAL_ASSIGNMENT_FIELDS
 
-CHANGE_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
+
+#: The ChangeForge Change source contract: thirteen retained fields.
+#:
+#: `active`, `assigned_to`, `implementation_plan`, `close_notes`, `company` and
+#: `source_duration` (`calendar_duration`) are deliberately absent. They were
+#: removed from the Change model by the amendment, and a discovery spec that
+#: still probed for them would keep resolving columns nothing mirrors.
+CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
     FieldSpec(
         "planned_start",
         ("start_date", "planned_start_date", "work_start", "date_start", "u_planned_start"),
@@ -87,19 +107,15 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     ),
     FieldSpec(
         "planned_duration",
-        ("duration", "work_duration", "u_duration"),
+        ("u_duration", "duration", "work_duration"),
+        required=True,
         description=(
-            "A distinct planned-duration column, if the instance defines one. "
-            "Otherwise the planned window is planned_end - planned_start."
-        ),
-    ),
-    FieldSpec(
-        "source_duration",
-        ("calendar_duration", "business_duration"),
-        description=(
-            "ServiceNow source duration field, mirrored as a raw source fact. "
-            "CloudVision does not use this field as its planned-duration or "
-            "actual-duration authority."
+            "The planned-duration authority. Verified as `u_duration`: a custom "
+            "glide_duration column defined directly on change_request, encoded "
+            "as an offset from 1970-01-01. Required, because ChangeForge derives "
+            "db_duration from it and every planned-duration statistic reads that "
+            "- an instance without it must fail loudly rather than silently "
+            "reporting no planned durations at all."
         ),
     ),
     FieldSpec(
@@ -107,7 +123,7 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         ("work_start",),
         description=(
             "ServiceNow actual start. CloudVision still derives its own "
-            "date_start_actual_db from state transitions."
+            "db_actual_start_date from the ChangeForge state machine."
         ),
     ),
     FieldSpec(
@@ -116,17 +132,10 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         description="ServiceNow actual end. See work_start.",
     ),
     FieldSpec(
-        "implementation_plan",
-        ("implementation_plan", "u_implementation", "work_notes"),
-        description="Implementation steps; a priority input for AI classification",
-    ),
-    FieldSpec("close_notes", ("close_notes",), description="Closure summary"),
-    FieldSpec(
         "service",
         ("business_service", "service_offering", "cmdb_ci", "u_service"),
         description="Affected service",
     ),
-    FieldSpec("company", ("company",), description="Customer, when modelled"),
     FieldSpec("change_type", ("type", "category"), description="Native ServiceNow change type"),
 )
 

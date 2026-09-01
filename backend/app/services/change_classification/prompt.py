@@ -20,17 +20,34 @@ Three defences, in order of how much they actually matter:
 
 from __future__ import annotations
 
+import hashlib
+
 from app.services.change_classification.taxonomy import TAXONOMY_DEFINITIONS, ChangeType
 from app.services.change_classification.types import NormalizedInput
 
 #: Semantic version of the prompt's meaning. Bumped deliberately when the
 #: instructions or definitions change in a way that could change an answer,
 #: which makes existing classifications eligible for reconsideration.
-PROMPT_VERSION = "change-type-prompt-v1"
+#:
+#: ``v2`` under ChangeForge: the category definitions were replaced with the
+#: amendment's own semantics, and the input was cut to title and description.
+PROMPT_VERSION = "change-type-prompt-v2"
 
 #: Semantic version of the classification pipeline as a whole: normalisation,
 #: prompt, parsing and acceptance policy together.
-CLASSIFIER_VERSION = "change-type-v1"
+#:
+#: ``v2`` under ChangeForge: the taxonomy is the seven Hebrew values, the
+#: acceptance policy gained a locked guard, and the input field set changed.
+CLASSIFIER_VERSION = "change-type-v2"
+
+#: Semantic version of the vocabulary itself. Separate from the prompt because
+#: the two can move independently - a reworded definition is not a new category
+#: list - and both belong in the fingerprint, because either can change an
+#: answer.
+TAXONOMY_VERSION = "change-type-taxonomy-he-v1"
+
+#: Semantic version of the structured-output contract the parser enforces.
+OUTPUT_SCHEMA_VERSION = "change-type-output-v1"
 
 #: Fence tags. Chosen to be implausible in a real change description, so text
 #: cannot end the fence early and escape into the instruction region.
@@ -42,10 +59,6 @@ CONTENT_CLOSE = "<<<END_UNTRUSTED_CHANGE_RECORD>>>"
 FIELD_LABELS: dict[str, str] = {
     "short_description": "Title",
     "description": "Description",
-    "implementation_plan": "Implementation plan",
-    "native_type": "Source system change type (secondary evidence only)",
-    "business_service_name": "Service",
-    "assignment_group_name": "Owning team",
 }
 
 SYSTEM_INSTRUCTIONS = f"""\
@@ -134,18 +147,58 @@ def allowed_labels() -> tuple[str, ...]:
 def version_key() -> str:
     """The versions a stored classification is compared against.
 
-    Classifier and prompt only. The normalisation version is deliberately
-    absent: it is already hashed into the fingerprint itself, so a change to
-    canonicalisation invalidates stored results through that route. Including
-    it here as well would mean comparing a three-part key against the
-    two columns actually stored - which matches nothing, and would send every
-    record back to the model on every run.
+    Classifier and prompt only, because those are the two columns actually
+    stored. The normalisation version is deliberately absent: it is already
+    hashed into the input fingerprint, so a change to canonicalisation
+    invalidates stored results through that route. Including it here as well
+    would mean comparing a three-part key against two stored columns - which
+    matches nothing, and would send every record back to the model on every
+    run.
     """
     return f"{CLASSIFIER_VERSION}|{PROMPT_VERSION}"
 
 
+def classifier_fingerprint() -> str:
+    """The full ChangeForge classification authority.
+
+    Everything that can change an answer without the change record moving:
+    the pipeline, the prompt, the vocabulary and the output contract. When it
+    changes, results produced under the old one are stale by definition, and
+    rows already participating in live classification become eligible for
+    controlled reconsideration.
+
+    Deliberately *one* fingerprint. The synchronisation path, the eligibility
+    marker and the acceptance guard all read this function, so there is no
+    second definition for them to disagree over.
+
+    Untouched bootstrap-only rows are never selected by a fingerprint change:
+    eligibility is the existence of a current classification row, and they have
+    none. A newer model is not a reason to start classifying history CloudVision
+    never observed.
+
+    A digest rather than the four names joined together, because this is stored
+    in ``change_classifications.classifier_version``, which is 64 characters -
+    and four semantic version strings do not fit. Truncating them would make
+    two different authorities hash to the same stored value, which is the one
+    thing a fingerprint may never do. The prefix keeps it recognisable in a log
+    line; :func:`classifier_fingerprint_parts` gives the readable form.
+    """
+    material = "".join(classifier_fingerprint_parts())
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
+    return f"cf-{digest}"
+
+
+def classifier_fingerprint_parts() -> tuple[str, str, str, str]:
+    """The four versions the fingerprint is built from, in order."""
+    return (CLASSIFIER_VERSION, PROMPT_VERSION, TAXONOMY_VERSION, OUTPUT_SCHEMA_VERSION)
+
+
 __all__ = [
     "CLASSIFIER_VERSION",
+    "OUTPUT_SCHEMA_VERSION",
+    "TAXONOMY_VERSION",
+    "classifier_fingerprint",
+    "classifier_fingerprint_parts",
     "CONTENT_CLOSE",
     "CONTENT_OPEN",
     "PROMPT_VERSION",

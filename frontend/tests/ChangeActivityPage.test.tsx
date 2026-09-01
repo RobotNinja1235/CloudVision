@@ -72,7 +72,7 @@ const CONTESTED_TEAM = {
 const BY_TEAM = {
   applied_range: APPLIED,
   time_axis: "execution_end",
-  axis_field: "date_end_actual_db",
+  axis_field: "db_actual_end_date",
   teams: [
     {
       team_id: "a".repeat(32),
@@ -106,8 +106,11 @@ const BY_TYPE = {
   time_axis: "planned_start",
   axis_field: "start_date",
   types: [
-    { type_key: "maintenance", label: "תחזוקה", sort_order: 10, count: 6 },
-    { type_key: null, label: "לא סווג", sort_order: 10000, count: 2 },
+    // ChangeForge removed the "unclassified" category: a change with no
+    // classification does not contribute to a type metric at all, so
+    // `type_key` is never null and the total is the classified total.
+    { type_key: "תחזוקה", label: "תחזוקה", sort_order: 10, count: 6 },
+    { type_key: "שדרוג", label: "שדרוג", sort_order: 20, count: 2 },
   ],
   total: 8,
 };
@@ -126,16 +129,16 @@ const TREND = {
   axis_field: "start_date",
   bucket: "day",
   points: [
-    { bucket_start: "2026-08-01T00:00:00+03:00", counts: { maintenance: 2 }, total: 2 },
-    { bucket_start: "2026-08-02T00:00:00+03:00", counts: { maintenance: 0 }, total: 0 },
+    { bucket_start: "2026-08-01T00:00:00+03:00", counts: { תחזוקה: 2 }, total: 2 },
+    { bucket_start: "2026-08-02T00:00:00+03:00", counts: { תחזוקה: 0 }, total: 0 },
   ],
-  types: [{ type_key: "maintenance", label: "תחזוקה", sort_order: 10, count: 2 }],
+  types: [{ type_key: "תחזוקה", label: "תחזוקה", sort_order: 10, count: 2 }],
 };
 
 const DELAYED = {
   applied_range: APPLIED,
   time_axis: "execution_end",
-  axis_field: "date_end_actual_db",
+  axis_field: "db_actual_end_date",
   activities: [
     {
       sys_id: "c".repeat(32),

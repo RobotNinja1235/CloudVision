@@ -163,10 +163,13 @@ As of the current repository state:
     must be measured independently before any migration is proposed.
 - **Phase 16 — Problem Dashboard — has not started.**
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
-  ACCEPTED; its implementation has NOT started.** Planning passed independent
-  review with `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved. It supersedes
-  specific Change contracts inside Phases 03, 04, 05, 06, 07, 10, 11 and 13,
-  which remain historically FINAL. See the amendment section below.
+  ACCEPTED and IMPLEMENTED.** Planning passed independent review with
+  `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved, and the runtime landed in
+  migration `0013_changeforge_change_contract` and the `app.services.changeforge`
+  package. It supersedes specific Change contracts inside Phases 03, 04, 05, 06,
+  07, 10, 11 and 13, which remain historically FINAL. **The controlled cutover
+  has not been run against any environment** - the mechanism exists and is
+  tested; running it is an operator decision. See the amendment section below.
 
 ### Phase 01–10 audit corrections
 
@@ -1400,12 +1403,26 @@ write to ServiceNow at all, and both are displayed as the numbers they are.
 
 # ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment
 
-**Status: ACCEPTED / IMPLEMENTATION NOT STARTED.**
+**Status: ACCEPTED / IMPLEMENTED. Cutover NOT RUN.**
 
 Planning passed independent review with `CV-CF-PLAN-001` through
-`CV-CF-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining. **No
-runtime code, no migration and no cutover exists yet.** Phase 16 has not
-started.
+`CV-CF-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining. The
+runtime followed:
+
+- `0013_changeforge_change_contract` - the schema half: seven derived renames,
+  `u_duration` and `db_duration`, the six Change-only drops, the Hebrew
+  taxonomy with the legacy keys retired, and the cutover control row.
+- `app/services/changeforge/` - duration decoding, the calculation engine, the
+  OLD-versus-NEW lifecycle state machine, classification eligibility and the
+  atomic acceptance guard, the population cleanup, and cutover coordination.
+- `app/jobs/changeforge_cutover.py` - the controlled maintenance operation.
+
+**The cutover has not been run against development or production.** It is
+destructive by design - it removes out-of-baseline Change rows and resets
+derived values - so the code existing is not a reason to have executed it. It
+has been exercised against the dedicated test database only.
+
+Phase 16 has not started.
 
 Binding contract:
 

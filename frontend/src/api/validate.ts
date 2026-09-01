@@ -96,7 +96,7 @@ function isTeamBucket(value: unknown): value is TeamBucket {
 function isTypeBucket(value: unknown): value is TypeBucket {
   return (
     isRecord(value) &&
-    isStringOrNull(value.type_key) &&
+    typeof value.type_key === "string" &&
     typeof value.label === "string" &&
     isNumber(value.sort_order) &&
     isNumber(value.count)

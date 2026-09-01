@@ -798,8 +798,9 @@ it are superseded by the accepted ChangeForge amendment:
 
 [`docs/phases/fixservicenow/fixservicenow.implementation.md`](../fixservicenow/fixservicenow.implementation.md)
 
-ChangeForge is **accepted; its implementation has not started**. What it changes
-for this phase is listed in the amendment matrix in `docs/PHASES.md`. Everything
+ChangeForge is **accepted and implemented**; its controlled cutover has not
+been run against any environment. What it changes for this phase is listed in
+the amendment matrix in `docs/PHASES.md`. Everything
 here that ChangeForge does not name remains in force, and Incident, Problem and
 Request Item behaviour is unaffected except where a shared structure was
 refactored to leave them intact.

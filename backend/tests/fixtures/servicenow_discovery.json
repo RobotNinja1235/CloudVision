@@ -696,21 +696,24 @@
         },
         "planned_duration": {
           "logical_name": "planned_duration",
-          "internal_name": null,
+          "internal_name": "u_duration",
           "label": null,
-          "internal_type": null,
+          "internal_type": "glide_duration",
           "internal_type_label": null,
           "reference": null,
           "reference_label": null,
-          "max_length": null,
+          "max_length": 40,
           "required": false,
-          "status": "unresolved",
+          "status": "verified",
           "candidates": [
             "duration",
             "work_duration",
             "u_duration"
           ],
-          "evidence": [],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
           "notes": [
             "A distinct planned-duration column, if the instance defines one. Otherwise the planned window is planned_end - planned_start."
           ],

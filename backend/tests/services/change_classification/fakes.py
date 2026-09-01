@@ -87,7 +87,7 @@ class SequenceModel(CountingModel):
 
 
 class LowConfidenceModel(FixedLabelModel):
-    def __init__(self, label: str = "Migration", confidence: float = 0.20) -> None:
+    def __init__(self, label: str = "מיגרציה", confidence: float = 0.20) -> None:
         super().__init__(label, confidence=confidence, reason="weak evidence")
 
 
@@ -106,7 +106,7 @@ class InvalidLabelModel(FixedResponseModel):
 class InvalidConfidenceModel(FixedResponseModel):
     def __init__(self, confidence: Any = 95) -> None:
         super().__init__(
-            json.dumps({"label": "Upgrade", "confidence": confidence, "reason": "percent"})
+            json.dumps({"label": "שדרוג", "confidence": confidence, "reason": "percent"})
         )
 
 
@@ -125,7 +125,7 @@ class TimeoutModel(CountingModel):
 class FlakyModel(CountingModel):
     """Fails a set number of times, then answers. Exercises bounded retry."""
 
-    def __init__(self, failures: int, label: str = "Upgrade") -> None:
+    def __init__(self, failures: int, label: str = "שדרוג") -> None:
         super().__init__()
         self._remaining_failures = failures
         self._body = json.dumps({"label": label, "confidence": 0.9, "reason": "ok"})

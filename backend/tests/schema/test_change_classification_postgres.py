@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.jobs.classify_changes import classify_all
+from app.models.change_analysis import DEFAULT_CHANGE_TYPE
 from app.services.change_classification import repository
 from app.services.change_classification.service import ChangeClassificationService
 from app.services.change_classification.taxonomy import ChangeType
@@ -58,12 +59,15 @@ def change_record(
     state: str = "-2",
     short_description: str = "Upgrade PostgreSQL from 15 to 16",
     description: str = "",
-    implementation_plan: str = "",
     native_type: str = "normal",
     assignment_group: str = "",
     business_service: str = "",
     start_date: str = "2026-06-05 08:00:00",
     end_date: str = "2026-06-05 18:00:00",
+    # A ten-hour planned duration, in the glide_duration encoding: an offset
+    # from 1970-01-01, not a date. `db_duration` is decoded from this, and
+    # every planned-duration statistic reads that rather than the window.
+    u_duration: str = "1970-01-01 10:00:00",
 ) -> dict[str, Any]:
     return {
         "sys_id": sys_id(seed),
@@ -78,11 +82,9 @@ def change_record(
         "assigned_to": "",
         "start_date": start_date,
         "end_date": end_date,
-        "calendar_duration": "",
+        "u_duration": u_duration,
         "work_start": "",
         "work_end": "",
-        "implementation_plan": implementation_plan,
-        "close_notes": "",
         "business_service": business_service,
         "company": "",
         "type": native_type,
@@ -190,7 +192,7 @@ def make_service(model: Any, **kwargs: Any) -> ChangeClassificationService:
 
 def label_of(db: Session, seed: str = "1") -> str | None:
     return db.execute(
-        text("SELECT change_type_db FROM change_request WHERE sys_id = :sys_id"),
+        text("SELECT db_change_type FROM change_request WHERE sys_id = :sys_id"),
         {"sys_id": sys_id(seed)},
     ).scalar_one()
 
@@ -205,6 +207,21 @@ def attempts(db: Session, seed: str = "1") -> list[Any]:
         ),
         {"sys_id": sys_id(seed)},
     ).all()
+
+
+def model_attempts(db: Session, seed: str = "1") -> list[Any]:
+    """Only the rows a model actually produced.
+
+    ChangeForge writes a `pending_default` row the moment a change becomes
+    eligible - before any inference, and regardless of whether inference later
+    fails. It is the persisted statement "this change participates", which a
+    NULL column cannot express, and it is what keeps a bootstrap-only change
+    out of the fingerprint sweep after a restart.
+
+    It is not an attempt, so tests about model behaviour exclude it. Its own
+    behaviour is asserted in :class:`TestEligibilityMarker`.
+    """
+    return [row for row in attempts(db, seed) if row.status != "pending_default"]
 
 
 def count(db: Session, table: str) -> int:
@@ -226,28 +243,33 @@ class TestAcceptedClassification:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+            session_factory, classification_schema, make_service(FixedLabelModel("שדרוג"))
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
 
         assert label_of(db) == ChangeType.UPGRADE.key
-        rows = attempts(db)
+        rows = model_attempts(db)
         assert len(rows) == 1
         assert rows[0].status == "accepted"
         assert rows[0].is_current is True
         assert rows[0].confidence == Decimal("0.9500")
 
-    def test_the_stored_value_is_the_lookup_key_not_the_display_label(
+    def test_the_stored_value_is_the_hebrew_taxonomy_value(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        # The column is a foreign key into change_type_values.
+        """Under ChangeForge the key and the label are the same string.
+
+        The column is still a foreign key into `change_type_values`, and still
+        constrained to the seven values - but there is no longer an English key
+        to translate into a Hebrew label.
+        """
         sync = SyncHarness(
             session_factory,
             classification_schema,
-            make_service(FixedLabelModel("Backup and Restore")),
+            make_service(FixedLabelModel("גיבוי ושחזור")),
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
-        assert label_of(db) == "backup_restore"
+        assert label_of(db) == "גיבוי ושחזור"
 
     def test_provenance_is_recorded_in_full(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
@@ -255,11 +277,11 @@ class TestAcceptedClassification:
         sync = SyncHarness(
             session_factory,
             classification_schema,
-            make_service(FixedLabelModel("Migration", model_id="fake-local-7b")),
+            make_service(FixedLabelModel("מיגרציה", model_id="fake-local-7b")),
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
 
-        row = attempts(db)[0]
+        row = model_attempts(db)[0]
         assert row.model_name == "fake-local-7b"
         assert row.classifier_version
         assert row.prompt_version
@@ -270,14 +292,14 @@ class TestAcceptedClassification:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         """A confirming re-classification is still a real classification."""
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(change_record(updated="2026-06-05 09:00:00"))
         # A description edit makes it eligible again.
         sync.push(change_record(updated="2026-06-05 10:00:00", description="Now with details"))
 
         assert label_of(db) == ChangeType.UPGRADE.key
-        rows = attempts(db)
+        rows = model_attempts(db)
         assert len(rows) == 2
         assert [row.is_current for row in rows] == [False, True]
         assert rows[0].input_fingerprint != rows[1].input_fingerprint
@@ -286,25 +308,25 @@ class TestAcceptedClassification:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         model = SequenceModel(
-            json.dumps({"label": "Upgrade", "confidence": 0.9, "reason": "a"}),
-            json.dumps({"label": "Migration", "confidence": 0.9, "reason": "b"}),
+            json.dumps({"label": "שדרוג", "confidence": 0.9, "reason": "a"}),
+            json.dumps({"label": "מיגרציה", "confidence": 0.9, "reason": "b"}),
         )
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(change_record(updated="2026-06-05 09:00:00"))
         sync.push(change_record(updated="2026-06-05 10:00:00", description="moved to a new DC"))
 
         assert label_of(db) == ChangeType.MIGRATION.key
-        rows = attempts(db)
-        assert [row.classification_value for row in rows] == ["upgrade", "migration"]
+        rows = model_attempts(db)
+        assert [row.classification_value for row in rows] == ["שדרוג", "מיגרציה"]
         assert [row.is_current for row in rows] == [False, True]
 
     def test_only_one_row_is_ever_current(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         model = SequenceModel(
-            json.dumps({"label": "Upgrade", "confidence": 0.9}),
-            json.dumps({"label": "Migration", "confidence": 0.9}),
-            json.dumps({"label": "Maintenance", "confidence": 0.9}),
+            json.dumps({"label": "שדרוג", "confidence": 0.9}),
+            json.dumps({"label": "מיגרציה", "confidence": 0.9}),
+            json.dumps({"label": "תחזוקה", "confidence": 0.9}),
         )
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         for index, note in enumerate(("one", "two", "three")):
@@ -312,7 +334,7 @@ class TestAcceptedClassification:
 
         current = [row for row in attempts(db) if row.is_current]
         assert len(current) == 1
-        assert len(attempts(db)) == 3
+        assert len(model_attempts(db)) == 3
 
 
 class TestRejectedClassification:
@@ -324,25 +346,28 @@ class TestRejectedClassification:
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
 
-        assert label_of(db) is None
-        row = attempts(db)[0]
+        # The live default, not NULL: ChangeForge writes it at activation, so
+        # a rejected result leaves the change carrying תחזוקה rather than
+        # nothing. NULL now means something stronger - never activated at all.
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
+        row = model_attempts(db)[0]
         assert row.status == "low_confidence"
         assert row.is_current is False
         # The label the model proposed is still visible for diagnosis.
-        assert row.classification_value == "migration"
+        assert row.classification_value == "מיגרציה"
 
     def test_low_confidence_never_overwrites_an_accepted_label(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        accepted = FixedLabelModel("Upgrade")
+        accepted = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(accepted))
         sync.push(change_record(updated="2026-06-05 09:00:00"))
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
         sync._classifier = make_service(LowConfidenceModel())  # noqa: SLF001
         sync.push(change_record(updated="2026-06-05 10:00:00", description="rewritten"))
 
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
     def test_an_invalid_label_cannot_reach_the_column(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
@@ -352,8 +377,8 @@ class TestRejectedClassification:
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
 
-        assert label_of(db) is None
-        row = attempts(db)[0]
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
+        row = model_attempts(db)[0]
         assert row.status == "invalid_label"
         assert row.classification_value is None
 
@@ -362,30 +387,39 @@ class TestRejectedClassification:
     ) -> None:
         """The invariant behind "AI outage must not destroy data"."""
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+            session_factory, classification_schema, make_service(FixedLabelModel("שדרוג"))
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
 
         sync._classifier = make_service(UnavailableModel())  # noqa: SLF001
         sync.push(change_record(updated="2026-06-05 10:00:00", description="rewritten"))
 
-        assert label_of(db) == "upgrade"
-        assert attempts(db)[-1].status == "model_unavailable"
+        assert label_of(db) == "שדרוג"
+        assert model_attempts(db)[-1].status == "model_unavailable"
 
-    def test_a_transport_failure_with_no_prior_label_stays_null_and_retryable(
+    def test_a_transport_failure_with_no_prior_result_keeps_the_default(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         sync = SyncHarness(session_factory, classification_schema, make_service(UnavailableModel()))
         sync.push(change_record(updated="2026-06-05 09:00:00"))
-        assert label_of(db) is None
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
 
-        # Still eligible: no accepted fingerprint was ever stored.
-        recovered = FixedLabelModel("Upgrade")
-        sync._classifier = make_service(recovered)  # noqa: SLF001
+        # The next *sync* does not retry: ChangeForge dispatches inference only
+        # for a new live row or a genuine text edit, and an outage is neither.
+        # Retrying on every subsequent update would make a dead model into a
+        # per-cycle inference storm across the whole corpus.
+        sync._classifier = make_service(FixedLabelModel("שדרוג"))  # noqa: SLF001
         sync.push(change_record(updated="2026-06-05 10:00:00"))
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
+
+        # The backfill is what picks it up, because no accepted fingerprint was
+        # ever stored - so the row is still genuinely unclassified.
+        recovered = FixedLabelModel("שדרוג")
+        outcome = classify_all(session_factory, make_service(recovered), dry_run=False)
 
         assert recovered.calls == 1
-        assert label_of(db) == "upgrade"
+        assert outcome.accepted == 1
+        assert label_of(db) == "שדרוג"
 
 
 # --------------------------------------------------------------------------
@@ -405,19 +439,19 @@ class TestReclassificationTriggers:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         """Moving a planned date must not recategorise anything."""
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
         assert model.calls == 1
 
         sync.push(change_record(updated="2026-06-05 10:00:00", end_date="2026-06-05 20:00:00"))
 
         assert model.calls == 1
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
     def test_a_state_only_update_calls_no_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
         sync.push(change_record(updated="2026-06-05 10:00:00", state="-1"))
@@ -428,7 +462,7 @@ class TestReclassificationTriggers:
     def test_a_repeated_identical_record_calls_no_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
         for _ in range(3):
@@ -439,67 +473,70 @@ class TestReclassificationTriggers:
     def test_a_description_edit_triggers_a_new_attempt(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
         sync.push(change_record(updated="2026-06-05 10:00:00", description="entirely new text"))
 
         assert model.calls == 2
-        assert len(attempts(db)) == 2
+        assert len(model_attempts(db)) == 2
 
-    def test_an_implementation_plan_edit_triggers_a_new_attempt(
+    def test_a_title_edit_triggers_a_new_attempt(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        """The other half of the two-field input."""
+        model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
-        sync.push(
-            change_record(updated="2026-06-05 10:00:00", implementation_plan="1. take backup")
-        )
+        sync.push(change_record(updated="2026-06-05 10:00:00", short_description="Rewritten title"))
 
         assert model.calls == 2
 
-    def test_a_native_type_change_triggers_a_new_attempt(
+    def test_a_state_change_alone_calls_no_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
-        # It is prompt evidence, so a change to it is a change to the input.
-        model = FixedLabelModel("Upgrade")
+        """ChangeForge fixes the classifier input at title plus description.
+
+        A lifecycle transition is not a change to what the activity is *for*,
+        and calling a model for one would turn a 20-minute sync into a
+        20-minute inference bill for records whose purpose never moved.
+        """
+        model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
-        sync.push(change_record(updated="2026-06-05 10:00:00", native_type="emergency"))
+        sync.push(change_record(updated="2026-06-05 10:00:00", state="3"))
 
-        assert model.calls == 2
+        assert model.calls == 1
 
-    def test_the_native_type_does_not_decide_the_label(
+    def test_the_source_type_does_not_decide_the_label(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        # ServiceNow says "emergency"; the model says Maintenance. The model,
-        # constrained by the taxonomy, wins.
+        # ServiceNow has its own `type` column. It is not classifier input at
+        # all under ChangeForge, so it cannot influence the answer - and the
+        # model, constrained by the taxonomy, decides.
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Maintenance"))
+            session_factory, classification_schema, make_service(FixedLabelModel("תחזוקה"))
         )
         sync.push(change_record(updated="2026-06-05 09:00:00", native_type="emergency"))
 
-        assert label_of(db) == "maintenance"
+        assert label_of(db) == "תחזוקה"
 
     def test_an_empty_record_is_never_sent_to_the_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(
             change_record(
                 updated="2026-06-05 09:00:00",
                 short_description="",
                 description="",
-                implementation_plan="",
-                native_type="",
             )
         )
 
         assert model.calls == 0
-        assert label_of(db) is None
-        assert attempts(db)[0].status == "empty_input"
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
+        assert model_attempts(db)[0].status == "empty_input"
 
 
 # --------------------------------------------------------------------------
@@ -529,7 +566,7 @@ class TestSyncIsolation:
         sync.push(change_record(updated="2026-06-05 09:00:00"))
 
         assert count(db, "change_request") == 1
-        assert label_of(db) is None
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
 
     def test_a_crashing_classifier_does_not_fail_the_cycle(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
@@ -545,7 +582,7 @@ class TestSyncIsolation:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+            session_factory, classification_schema, make_service(FixedLabelModel("שדרוג"))
         )
         sync.push(change_record(updated="2026-06-05 07:00:00", state="-2"))
         sync.push(change_record(updated="2026-06-05 08:00:00", state="-1"))
@@ -553,23 +590,23 @@ class TestSyncIsolation:
 
         row = db.execute(
             text(
-                "SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
-                "unused_percent_actual_db, change_type_db FROM change_request "
+                "SELECT db_actual_start_date, db_actual_end_date, db_actual_duration, "
+                "db_actual_unused_percents, db_change_type FROM change_request "
                 "WHERE sys_id = :sys_id"
             ),
             {"sys_id": sys_id("1")},
         ).one()
-        assert row.date_start_actual_db == datetime(2026, 6, 5, 8, tzinfo=UTC)
-        assert row.date_end_actual_db == datetime(2026, 6, 5, 16, tzinfo=UTC)
-        assert row.duration_actual_db == timedelta(hours=8)
-        assert row.unused_percent_actual_db == Decimal("20.000")
-        assert row.change_type_db == "upgrade"
+        assert row.db_actual_start_date == datetime(2026, 6, 5, 8, tzinfo=UTC)
+        assert row.db_actual_end_date == datetime(2026, 6, 5, 16, tzinfo=UTC)
+        assert row.db_actual_duration == timedelta(hours=8)
+        assert row.db_actual_unused_percents == Decimal("20.000")
+        assert row.db_change_type == "שדרוג"
 
     def test_the_source_type_column_is_never_written(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Migration"))
+            session_factory, classification_schema, make_service(FixedLabelModel("מיגרציה"))
         )
         sync.push(change_record(updated="2026-06-05 09:00:00", native_type="normal"))
 
@@ -578,13 +615,13 @@ class TestSyncIsolation:
             {"sys_id": sys_id("1")},
         ).scalar_one()
         assert stored == "normal"
-        assert label_of(db) == "migration"
+        assert label_of(db) == "מיגרציה"
 
     def test_the_source_is_only_ever_read(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+            session_factory, classification_schema, make_service(FixedLabelModel("שדרוג"))
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
         assert sync.instance.methods == {"GET"}
@@ -597,8 +634,13 @@ class TestSyncIsolation:
         result = sync.push(change_record(updated="2026-06-05 09:00:00"))
 
         assert result.status == "succeeded"
-        assert label_of(db) is None
-        assert count(db, "change_classifications") == 0
+        # The live default is written by the sync itself, not by the model.
+        # Eligibility is a property of the record - "this change participates"
+        # - and a deployment with local AI switched off still has live changes.
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
+        rows = attempts(db)
+        assert [row.status for row in rows] == ["pending_default"]
+        assert model_attempts(db) == []
 
 
 # --------------------------------------------------------------------------
@@ -618,7 +660,7 @@ class TestBackfill:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         self._mirror_only(session_factory, classification_schema)
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
 
         outcome = classify_all(session_factory, make_service(model), dry_run=False)
 
@@ -627,15 +669,15 @@ class TestBackfill:
         assert outcome.model_called == 1
         assert outcome.accepted == 1
         assert outcome.changed_label == 1
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
     def test_a_second_run_skips_current_rows_without_calling_the_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
         self._mirror_only(session_factory, classification_schema)
-        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False)
+        classify_all(session_factory, make_service(FixedLabelModel("שדרוג")), dry_run=False)
 
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         second = classify_all(session_factory, make_service(model), dry_run=False)
 
         assert second.skipped_current == 1
@@ -647,26 +689,29 @@ class TestBackfill:
     ) -> None:
         # The escape hatch after swapping the underlying model.
         self._mirror_only(session_factory, classification_schema)
-        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False)
+        classify_all(session_factory, make_service(FixedLabelModel("שדרוג")), dry_run=False)
 
-        model = FixedLabelModel("Migration")
+        model = FixedLabelModel("מיגרציה")
         forced = classify_all(session_factory, make_service(model), dry_run=False, force=True)
 
         assert model.calls == 1
         assert forced.skipped_current == 0
-        assert label_of(db) == "migration"
+        assert label_of(db) == "מיגרציה"
 
     def test_a_dry_run_writes_nothing(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         self._mirror_only(session_factory, classification_schema)
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
 
+        before = count(db, "change_classifications")
         outcome = classify_all(session_factory, make_service(model), dry_run=True)
 
         assert outcome.accepted == 1
-        assert label_of(db) is None
-        assert count(db, "change_classifications") == 0
+        assert label_of(db) == DEFAULT_CHANGE_TYPE
+        # Nothing beyond the eligibility row the sync already wrote.
+        assert count(db, "change_classifications") == before
+        assert model_attempts(db) == []
 
     def test_a_dry_run_touches_no_synchronisation_state(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
@@ -677,7 +722,7 @@ class TestBackfill:
             text("SELECT last_successful_watermark FROM sync_state")
         ).scalar_one()
 
-        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=True)
+        classify_all(session_factory, make_service(FixedLabelModel("שדרוג")), dry_run=True)
 
         assert count(db, "sync_runs") == runs_before
         assert (
@@ -692,7 +737,7 @@ class TestBackfill:
         self._mirror_only(session_factory, classification_schema)
         runs_before = count(db, "sync_runs")
 
-        classify_all(session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False)
+        classify_all(session_factory, make_service(FixedLabelModel("שדרוג")), dry_run=False)
 
         assert count(db, "sync_runs") == runs_before
 
@@ -700,7 +745,7 @@ class TestBackfill:
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
         self._mirror_only(session_factory, classification_schema, "1", "2", "3", "4", "5")
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
 
         outcome = classify_all(session_factory, make_service(model), dry_run=False, batch_size=2)
 
@@ -715,11 +760,11 @@ class TestBackfill:
         assert failed.failed_transport == 1
 
         recovered = classify_all(
-            session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False
+            session_factory, make_service(FixedLabelModel("שדרוג")), dry_run=False
         )
 
         assert recovered.eligible == 1
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
     def test_it_makes_no_servicenow_request(
         self, session_factory: sessionmaker[Session], classification_schema: Any, monkeypatch: Any
@@ -732,7 +777,7 @@ class TestBackfill:
         monkeypatch.setattr(httpx.HTTPTransport, "handle_request", explode)
 
         outcome = classify_all(
-            session_factory, make_service(FixedLabelModel("Upgrade")), dry_run=False
+            session_factory, make_service(FixedLabelModel("שדרוג")), dry_run=False
         )
         assert outcome.accepted == 1
 
@@ -755,7 +800,7 @@ class TestConcurrency:
         SyncHarness(session_factory, classification_schema, None).push(
             change_record(updated="2026-06-05 09:00:00")
         )
-        service = make_service(FixedLabelModel("Upgrade"))
+        service = make_service(FixedLabelModel("שדרוג"))
 
         with session_factory() as session:
             attempt = service.classify_one(
@@ -778,7 +823,7 @@ class TestConcurrency:
         SyncHarness(session_factory, classification_schema, None).push(
             change_record(updated="2026-06-05 09:00:00")
         )
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
 
         holder = session_factory()
         try:
@@ -810,7 +855,7 @@ class TestReferenceFieldsThroughTheSync:
     def test_changing_the_assignment_group_id_calls_no_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(change_record(updated="2026-06-05 09:00:00", assignment_group="a" * 32))
         assert model.calls == 1
@@ -819,12 +864,12 @@ class TestReferenceFieldsThroughTheSync:
         sync.push(change_record(updated="2026-06-05 10:00:00", assignment_group="b" * 32))
 
         assert model.calls == 1
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
     def test_changing_the_business_service_id_calls_no_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(change_record(updated="2026-06-05 09:00:00", business_service="c" * 32))
         sync.push(change_record(updated="2026-06-05 10:00:00", business_service="d" * 32))
@@ -836,7 +881,7 @@ class TestReferenceFieldsThroughTheSync:
     ) -> None:
         group = "287ebd7da9fe198100f92cc8d1d2154e"
         service_id = "b85d44954a3623120004689b2d5dd60a"
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
 
         sync.push(
@@ -851,14 +896,18 @@ class TestReferenceFieldsThroughTheSync:
         assert group not in model.last_prompt
         assert service_id not in model.last_prompt
 
-    def test_a_locally_known_team_name_is_used_and_is_semantic(
+    def test_a_locally_known_team_name_is_still_not_classifier_input(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        """The one case where a reference does carry meaning.
+        """ChangeForge supersedes the resolved-name exception.
 
-        `teams` is CloudVision's own table and already maps a ServiceNow group
-        sys_id to a display name. That name is real language, so it belongs in
-        the prompt - and changing it is a genuine change of input.
+        The earlier contract admitted a locally resolved team name as real
+        language and therefore as evidence. The amendment removes it: a team
+        name would tie a team to an activity type, and a dashboard would
+        present that as a finding about the work rather than about the roster.
+
+        So renaming a team is no longer a change of classifier input, and no
+        longer triggers a fresh inference for every change that team owns.
         """
         group = "e" * 32
         with session_factory() as session:
@@ -872,14 +921,13 @@ class TestReferenceFieldsThroughTheSync:
             )
             session.commit()
 
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(change_record(updated="2026-06-05 09:00:00", assignment_group=group))
 
-        assert "Owning team: Database Platform" in model.last_prompt
+        assert "Database Platform" not in model.last_prompt
         assert group not in model.last_prompt
 
-        # Renaming the team changes what the model is told, so it is eligible.
         with session_factory() as session:
             session.execute(
                 text("UPDATE teams SET display_name = 'Data Platform' WHERE team_key = :k"),
@@ -887,17 +935,15 @@ class TestReferenceFieldsThroughTheSync:
             )
             session.commit()
 
-        # Same record, same group - only the local team name moved.
+        # Same record, same group - only the local team name moved, and that
+        # is not part of what the model was asked about.
         sync.push(change_record(updated="2026-06-05 11:00:00", assignment_group=group))
-        assert model.calls == 2
-        assert "Owning team: Data Platform" in model.last_prompt
+        assert model.calls == 1
 
     def test_an_unknown_group_contributes_nothing(
         self, session_factory: sessionmaker[Session], classification_schema: Any
     ) -> None:
-        # No local name exists, so the field is simply absent - never the
-        # raw identifier as a fallback.
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         sync = SyncHarness(session_factory, classification_schema, make_service(model))
         sync.push(change_record(updated="2026-06-05 09:00:00", assignment_group="f" * 32))
 
@@ -906,14 +952,20 @@ class TestReferenceFieldsThroughTheSync:
     def test_resolving_names_makes_no_servicenow_request(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        # The name comes from a local join, not from a reference lookup.
+        """No reference is read at all, locally or remotely.
+
+        ChangeForge loads exactly the two contracted fields, so there is no
+        join to make and nothing that could become a ServiceNow lookup later.
+        """
         SyncHarness(session_factory, classification_schema, None).push(
             change_record(updated="2026-06-05 09:00:00", assignment_group="g" * 32)
         )
         with session_factory() as session:
             inputs = repository.load_inputs(session, [sys_id("1")])
-        assert inputs[0].assignment_group_name is None
-        assert inputs[0].business_service_name is None
+
+        assert inputs[0].short_description
+        for absent in ("assignment_group_name", "business_service_name"):
+            assert not hasattr(inputs[0], absent)
 
 
 class TestUnexpectedClassifierError:
@@ -954,15 +1006,15 @@ class TestUnexpectedClassifierError:
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
         sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("Upgrade"))
+            session_factory, classification_schema, make_service(FixedLabelModel("שדרוג"))
         )
         sync.push(change_record(updated="2026-06-05 09:00:00"))
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
         sync._classifier = make_service(ExplodingModel())  # noqa: SLF001
         sync.push(change_record(updated="2026-06-05 10:00:00", description="rewritten"))
 
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
 
     def test_the_failure_is_persisted_with_a_non_sensitive_reason(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
@@ -1006,9 +1058,12 @@ class TestUnexpectedClassifierError:
 
         with session_factory() as session:
             current = repository.load_current(session, [sys_id("1")])[sys_id("1")]
-        # No accepted classification exists, so nothing can be current.
-        assert current.change_type_db is None
-        assert current.input_fingerprint is None
+        # No accepted classification exists. The change still carries the
+        # live default and an eligibility row - that is what makes it
+        # retryable - but no accepted fingerprint, so it is not "current" in
+        # the sense that would skip the model on the next pass.
+        assert current.db_change_type == DEFAULT_CHANGE_TYPE
+        assert not current.is_current_for("any-hash", "any-version")
 
     def test_a_later_retry_classifies_the_same_input(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
@@ -1018,12 +1073,12 @@ class TestUnexpectedClassifierError:
         sync.push(change_record(updated="2026-06-05 09:00:00"))
         failed_fingerprint = attempts(db)[-1].input_fingerprint
 
-        recovered = FixedLabelModel("Upgrade")
+        recovered = FixedLabelModel("שדרוג")
         outcome = classify_all(session_factory, make_service(recovered), dry_run=False)
 
         assert outcome.eligible == 1
         assert recovered.calls == 1
-        assert label_of(db) == "upgrade"
+        assert label_of(db) == "שדרוג"
         # The retry covered exactly the input that failed.
         assert attempts(db)[-1].input_fingerprint == failed_fingerprint
         assert attempts(db)[-1].is_current is True
@@ -1049,12 +1104,13 @@ class TestUnexpectedClassifierError:
             )
         )
 
-        outcome = classify_all(
-            session_factory, make_service(BrokenForOne("Upgrade")), dry_run=False
-        )
+        outcome = classify_all(session_factory, make_service(BrokenForOne("שדרוג")), dry_run=False)
 
         assert outcome.scanned == 2
         assert outcome.accepted == 1
         assert outcome.invalid_response == 1
-        assert label_of(db, "1") == "upgrade"
-        assert label_of(db, "2") is None
+        assert label_of(db, "1") == "שדרוג"
+        # The broken one keeps the live default rather than an answer it never
+        # got. It is not stranded: no accepted fingerprint was stored, so the
+        # next backfill picks it up again.
+        assert label_of(db, "2") == DEFAULT_CHANGE_TYPE

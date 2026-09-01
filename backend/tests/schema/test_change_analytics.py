@@ -80,6 +80,7 @@ def add_change(
     unused: str | None = None,
     exceeded: str | None = None,
     delay: timedelta | None = None,
+    planned_duration: timedelta | None = None,
     change_type: str | None = None,
     number: str | None = None,
     title: str = "work",
@@ -93,12 +94,13 @@ def add_change(
         assignment_group=team,
         start_date=planned_start,
         end_date=planned_end,
-        date_end_actual_db=actual_end,
-        duration_actual_db=actual_duration,
-        unused_percent_actual_db=Decimal(unused) if unused is not None else None,
-        exceeded_percent_actual_db=Decimal(exceeded) if exceeded is not None else None,
-        duration_delay_db=delay,
-        change_type_db=change_type,
+        db_actual_end_date=actual_end,
+        db_actual_duration=actual_duration,
+        db_actual_unused_percents=Decimal(unused) if unused is not None else None,
+        db_actual_percents_exceeded=Decimal(exceeded) if exceeded is not None else None,
+        db_delay_duration=delay,
+        db_duration=planned_duration,
+        db_change_type=change_type,
         state=state,
     )
     db.add(row)
@@ -312,22 +314,22 @@ class TestDurations:
         teams = change_activity.team_metrics(db, august)
         assert teams[0].delay.average == pytest.approx(3 * 3600)
 
-    def test_planned_duration_comes_from_the_planned_dates(self, db: Session) -> None:
-        """Never `calendar_duration`.
+    def test_planned_duration_comes_from_db_duration(self, db: Session) -> None:
+        """The ChangeForge planned-duration authority.
 
-        The stored source duration is set to something obviously different, so
-        a implementation reading it instead of the dates fails here.
+        The planned *window* is set to something obviously different, so an
+        implementation still computing `end_date - start_date` fails here. That
+        was the pre-amendment definition; `end_date` now serves delay alone.
         """
         end = datetime(2026, 8, 10, tzinfo=UTC)
-        row = add_change(
+        add_change(
             db,
             "1" * 32,
             planned_start=datetime(2026, 8, 10, 8, 0, tzinfo=UTC),
-            planned_end=datetime(2026, 8, 10, 12, 0, tzinfo=UTC),
+            planned_end=datetime(2026, 8, 11, 20, 0, tzinfo=UTC),
+            planned_duration=timedelta(hours=4),
             actual_end=end,
         )
-        row.calendar_duration = timedelta(hours=99)
-        db.flush()
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         teams = change_activity.team_metrics(db, august)
@@ -552,50 +554,73 @@ class TestTeamGrouping:
 class TestChangeTypes:
     def test_counts_are_exact_and_labelled_in_hebrew(self, db: Session) -> None:
         planned = datetime(2026, 8, 10, tzinfo=UTC)
-        add_change(db, "1" * 32, planned_start=planned, change_type="migration")
-        add_change(db, "2" * 32, planned_start=planned, change_type="migration")
-        add_change(db, "3" * 32, planned_start=planned, change_type="upgrade")
+        add_change(db, "1" * 32, planned_start=planned, change_type="מיגרציה")
+        add_change(db, "2" * 32, planned_start=planned, change_type="מיגרציה")
+        add_change(db, "3" * 32, planned_start=planned, change_type="שדרוג")
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         buckets, total = change_activity.type_counts(db, august)
         by_key = {bucket["type_key"]: bucket for bucket in buckets}
-        assert by_key["migration"]["count"] == 2
-        assert by_key["upgrade"]["count"] == 1
-        assert by_key["migration"]["label"] == "מיגרציה"
+        assert by_key["מיגרציה"]["count"] == 2
+        assert by_key["שדרוג"]["count"] == 1
+        assert by_key["מיגרציה"]["label"] == "מיגרציה"
         assert total == 3
 
-    def test_an_unclassified_change_is_its_own_bucket(self, db: Session) -> None:
-        """Never merged into a real type, never hidden."""
+    def test_an_unclassified_change_contributes_to_no_type_bucket(self, db: Session) -> None:
+        """ChangeForge supersedes the explicit "unclassified" category.
+
+        A row contributes to a metric only when the field that metric needs is
+        present, and a change with no classification does not have a type. It
+        is not merged into a real type and it is not given one of its own: it
+        simply is not part of the answer to "how many of each type".
+
+        This matters most right after cutover, when the entire retained
+        baseline is deliberately unclassified. An unclassified bucket would
+        then dominate the chart with rows CloudVision has explicitly decided
+        not to classify.
+        """
         planned = datetime(2026, 8, 10, tzinfo=UTC)
         add_change(db, "1" * 32, planned_start=planned, change_type=None)
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         buckets, total = change_activity.type_counts(db, august)
-        assert len(buckets) == 1
-        assert buckets[0]["type_key"] is None
-        assert buckets[0]["label"] == change_activity.UNCLASSIFIED_LABEL
-        assert total == 1
+        assert buckets == []
+        assert total == 0
+
+    def test_an_unclassified_change_still_counts_as_volume(self, db: Session) -> None:
+        """Metric eligibility is per metric, never a blanket exclusion.
+
+        A volume count must not vanish because a row has no classification -
+        the row is real, it was scheduled, and volume does not need a type.
+        """
+        planned = datetime(2026, 8, 10, tzinfo=UTC)
+        add_change(db, "1" * 32, planned_start=planned, change_type=None)
+        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
+
+        _, volume_total = change_activity.volume_by_team(db, august)
+        assert volume_total == 1
 
     def test_categories_keep_a_stable_order(self, db: Session) -> None:
         """Ordered by the Phase 07 seed, so a bar does not move when a count does."""
         planned = datetime(2026, 8, 10, tzinfo=UTC)
-        add_change(db, "1" * 32, planned_start=planned, change_type="upgrade")
-        add_change(db, "2" * 32, planned_start=planned, change_type="upgrade")
-        add_change(db, "3" * 32, planned_start=planned, change_type="maintenance")
+        add_change(db, "1" * 32, planned_start=planned, change_type="שדרוג")
+        add_change(db, "2" * 32, planned_start=planned, change_type="שדרוג")
+        add_change(db, "3" * 32, planned_start=planned, change_type="תחזוקה")
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         buckets, _ = change_activity.type_counts(db, august)
         # maintenance sorts before upgrade despite having fewer records.
-        assert [bucket["type_key"] for bucket in buckets] == ["maintenance", "upgrade"]
+        assert [bucket["type_key"] for bucket in buckets] == ["תחזוקה", "שדרוג"]
 
-    def test_unclassified_sorts_after_every_real_type(self, db: Session) -> None:
+    def test_only_classified_changes_reach_the_type_buckets(self, db: Session) -> None:
         planned = datetime(2026, 8, 10, tzinfo=UTC)
         add_change(db, "1" * 32, planned_start=planned, change_type=None)
-        add_change(db, "2" * 32, planned_start=planned, change_type="maintenance")
+        add_change(db, "2" * 32, planned_start=planned, change_type="תחזוקה")
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
-        buckets, _ = change_activity.type_counts(db, august)
-        assert buckets[-1]["type_key"] is None
+        buckets, total = change_activity.type_counts(db, august)
+        assert [bucket["type_key"] for bucket in buckets] == ["תחזוקה"]
+        assert total == 1
 
 
 class TestTrendBucketing:
@@ -617,7 +642,7 @@ class TestTrendBucketing:
             db,
             "1" * 32,
             planned_start=datetime(2026, 8, 12, 9, 0, tzinfo=UTC),
-            change_type="migration",
+            change_type="מיגרציה",
         )
         span = window(datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
@@ -639,7 +664,7 @@ class TestTrendBucketing:
             db,
             "1" * 32,
             planned_start=datetime(2026, 8, 11, 22, 0, tzinfo=UTC),
-            change_type="migration",
+            change_type="מיגרציה",
         )
         span = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 8, 20, tzinfo=UTC))
 
@@ -658,7 +683,7 @@ class TestTrendBucketing:
             db,
             "1" * 32,
             planned_start=datetime(2026, 8, 2, 9, 0, tzinfo=UTC),
-            change_type="migration",
+            change_type="מיגרציה",
         )
         span = window(
             datetime(2026, 7, 31, 21, 0, tzinfo=UTC),
@@ -748,7 +773,7 @@ class TestLongestDelayed:
         assert len(rows) == change_activity.MAX_ACTIVITY_LIMIT
 
 
-class TestCancelledActivitiesAreIncluded:
+class TestCancelledActivitiesAreExcluded:
     """Scheduled volume counts what was scheduled, cancellations included.
 
     This is a deliberate decision, not an oversight. "How much work did we plan
@@ -761,32 +786,67 @@ class TestCancelledActivitiesAreIncluded:
     population actually be what is claimed.
     """
 
-    def test_a_cancelled_change_appears_in_scheduled_volume_and_mix(self, db: Session) -> None:
+    def test_a_cancelled_change_contributes_to_no_graph_at_all(self, db: Session) -> None:
+        """ChangeForge supersedes the earlier "cancelled still counts" contract.
+
+        The previous reading was that a cancelled change was still *planned*,
+        so it belonged in scheduled volume. The amendment is stronger and
+        simpler: a cancelled activity contributes to zero Change graphs and
+        statistics, because it did not happen. Counting it as scheduled work
+        overstates what a team took on.
+        """
         add_change(
             db,
             "1" * 32,
             team=TEAM_A,
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             planned_end=datetime(2026, 8, 10, 4, tzinfo=UTC),
-            change_type="maintenance",
-            state=int(CHANGE_STATE_CANCELED),
+            change_type="תחזוקה",
+            state=CHANGE_STATE_CANCELED,
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
-        types, type_total = change_activity.type_counts(db, august)
-        assert type_total == 1, "a cancelled change was filtered out of the type mix"
-        assert types[0]["count"] == 1
+        _, type_total = change_activity.type_counts(db, august)
+        assert type_total == 0
 
-        volume, volume_total = change_activity.volume_by_team(db, august)
-        assert volume_total == 1, "a cancelled change was filtered out of team volume"
+        _, volume_total = change_activity.volume_by_team(db, august)
+        assert volume_total == 0
 
         trend = change_activity.type_trend(db, august)
-        assert sum(point["total"] for point in trend["points"]) == 1
+        assert sum(point["total"] for point in trend["points"]) == 0
+
+    def test_a_cancelled_row_is_excluded_even_with_valid_metrics(self, db: Session) -> None:
+        """The exclusion is by state, not by whether the numbers look usable.
+
+        A change cancelled after it ran can carry a perfectly valid delay. It
+        still contributes nothing: the exclusion is a statement about what the
+        activity was, not about what happened to be measured.
+        """
+        add_change(
+            db,
+            "2" * 32,
+            team=TEAM_A,
+            planned_start=datetime(2026, 8, 10, tzinfo=UTC),
+            planned_end=datetime(2026, 8, 10, 4, tzinfo=UTC),
+            actual_end=datetime(2026, 8, 10, 5, tzinfo=UTC),
+            delay=timedelta(hours=1),
+            unused="0.000",
+            change_type="תחזוקה",
+            state=CHANGE_STATE_CANCELED,
+        )
+        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
+
+        assert change_activity.team_metrics(db, august) == []
+        assert change_activity.longest_delayed(db, august) == []
+        assert change_activity.summary(db, august)["delay"].average is None
 
     def test_a_cancelled_change_contributes_nothing_to_execution_quality(self, db: Session) -> None:
-        """It was planned, so it counts as planned. It never ran, so it has no
-        execution facts - and Phase 06 leaves those NULL rather than inventing
-        a zero-delay success."""
+        """It never ran, so it has no execution facts - and none are invented.
+
+        Under ChangeForge the scheduled count excludes it too, which is the
+        part that changed: it is not planned work that was carried, it is
+        planned work that was abandoned.
+        """
         add_change(
             db,
             "1" * 32,
@@ -794,7 +854,7 @@ class TestCancelledActivitiesAreIncluded:
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             planned_end=datetime(2026, 8, 10, 4, tzinfo=UTC),
             actual_end=None,
-            state=int(CHANGE_STATE_CANCELED),
+            state=CHANGE_STATE_CANCELED,
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
@@ -803,8 +863,28 @@ class TestCancelledActivitiesAreIncluded:
 
         summary = change_activity.summary(db, august)
         assert summary["completed_count"] == 0
-        assert summary["scheduled_count"] == 1
+        assert summary["scheduled_count"] == 0
         assert summary["delay"].average is None
+
+    def test_a_non_cancelled_change_with_an_unknown_state_still_counts(self, db: Session) -> None:
+        """A NULL state is not a cancellation.
+
+        `state != 4` is NULL for a NULL state, so a naive exclusion silently
+        drops these from every chart. A change that has not told us its state
+        is still a change that exists.
+        """
+        add_change(
+            db,
+            "3" * 32,
+            team=TEAM_A,
+            planned_start=datetime(2026, 8, 10, tzinfo=UTC),
+            change_type="תחזוקה",
+            state=None,
+        )
+        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
+
+        _, volume_total = change_activity.volume_by_team(db, august)
+        assert volume_total == 1
 
 
 class TestTrendEmptiness:
@@ -831,13 +911,13 @@ class TestTrendEmptiness:
             db,
             "1" * 32,
             planned_start=datetime(2026, 8, 3, 9, tzinfo=UTC),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         add_change(
             db,
             "2" * 32,
             planned_start=datetime(2026, 8, 6, 9, tzinfo=UTC),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         span = window(datetime(2026, 8, 2, 21, tzinfo=UTC), datetime(2026, 8, 9, 21, tzinfo=UTC))
 
@@ -880,7 +960,7 @@ class TestBucketGranularityBoundaries:
             db,
             "1" * 32,
             planned_start=datetime(2026, 3, 27, 6, 0, tzinfo=UTC),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         span = window(
             datetime(2026, 3, 26, 22, 0, tzinfo=UTC),
@@ -897,7 +977,7 @@ class TestBucketGranularityBoundaries:
 class TestClassificationAuthorityIsBehavioural:
     """The accepted column decides the type, proved by changing everything else.
 
-    Source inspection shows the query reads `change_type_db`. This shows that
+    Source inspection shows the query reads `db_change_type`. This shows that
     nothing *else* can move the number: the classification history is rewritten
     underneath a change while its accepted column stays put, and the dashboard
     does not budge.
@@ -931,12 +1011,17 @@ class TestClassificationAuthorityIsBehavioural:
             db,
             change,
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         # A rejected low-confidence attempt naming a different type, and a
         # superseded accepted one naming a third. Neither is the authority.
-        # `low_confidence` is Phase 07's real below-threshold status: recorded
-        # as evidence, never promoted to the accepted column.
+        # `low_confidence` is the real below-threshold status: recorded as
+        # evidence, never promoted to the accepted column.
+        #
+        # These name *retired* legacy keys on purpose. ChangeForge keeps those
+        # lookup rows precisely so historical classifications stay structurally
+        # valid, and a retired value reaching the dashboard would be the exact
+        # failure the demotion exists to prevent.
         self._classify(db, change, "upgrade", confidence="0.2000", status="low_confidence")
         self._classify(
             db, change, "migration", confidence="0.9900", status="accepted", is_current=False
@@ -945,7 +1030,7 @@ class TestClassificationAuthorityIsBehavioural:
 
         types, total = change_activity.type_counts(db, august)
         assert total == 1
-        assert [(bucket["type_key"], bucket["count"]) for bucket in types] == [("maintenance", 1)]
+        assert [(bucket["type_key"], bucket["count"]) for bucket in types] == [("תחזוקה", 1)]
 
     def test_rewriting_the_history_does_not_move_the_dashboard(self, db: Session) -> None:
         """The same query, before and after the history changes."""
@@ -954,7 +1039,7 @@ class TestClassificationAuthorityIsBehavioural:
             db,
             change,
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
         before, _ = change_activity.type_counts(db, august)
@@ -974,7 +1059,7 @@ class TestClassificationAuthorityIsBehavioural:
 
         after, _ = change_activity.type_counts(db, august)
         assert before == after
-        assert [bucket["type_key"] for bucket in after] == ["maintenance"]
+        assert [bucket["type_key"] for bucket in after] == ["תחזוקה"]
 
     def test_the_trend_reads_the_accepted_column_too(self, db: Session) -> None:
         change = "3" * 32
@@ -982,13 +1067,13 @@ class TestClassificationAuthorityIsBehavioural:
             db,
             change,
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         self._classify(db, change, "upgrade", confidence="0.9900", status="accepted")
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         trend = change_activity.type_trend(db, august)
-        assert [series["type_key"] for series in trend["types"]] == ["maintenance"]
+        assert [series["type_key"] for series in trend["types"]] == ["תחזוקה"]
 
 
 class TestTheDashboardNeverWrites:
@@ -1045,7 +1130,7 @@ class TestTheDashboardNeverWrites:
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             actual_end=datetime(2026, 8, 11, tzinfo=UTC),
             delay=timedelta(hours=1),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         calls = {
             "summary": lambda: change_activity.summary(db, august),
@@ -1078,11 +1163,11 @@ class TestTheDashboardNeverWrites:
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             actual_end=datetime(2026, 8, 11, tzinfo=UTC),
             delay=timedelta(hours=2),
-            change_type="maintenance",
+            change_type="תחזוקה",
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
         snapshot = db.execute(
-            text("SELECT sys_id, change_type_db, date_end_actual_db FROM change_request ORDER BY 1")
+            text("SELECT sys_id, db_change_type, db_actual_end_date FROM change_request ORDER BY 1")
         ).all()
 
         change_activity.summary(db, august)
@@ -1093,6 +1178,6 @@ class TestTheDashboardNeverWrites:
         change_activity.longest_delayed(db, august)
 
         after = db.execute(
-            text("SELECT sys_id, change_type_db, date_end_actual_db FROM change_request ORDER BY 1")
+            text("SELECT sys_id, db_change_type, db_actual_end_date FROM change_request ORDER BY 1")
         ).all()
         assert after == snapshot

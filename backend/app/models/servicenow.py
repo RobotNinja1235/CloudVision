@@ -10,9 +10,11 @@ Two rules govern this module:
   translations, no corrected spellings. The planning material's
   ``on_updated_sys`` does not exist here; the instance uses
   ``sys_updated_on``.
-* **CloudVision-derived columns end in ``_db``.** They live on the change
-  mirror because the project requires them there, but the suffix makes it
-  impossible to mistake one for a source fact.
+* **CloudVision-derived columns on ``change_request`` begin with ``db_``.**
+  They live on the change mirror because the project requires them there, but
+  the prefix makes it impossible to mistake one for a source fact. The
+  ChangeForge amendment renamed them from the older ``*_db`` suffix form; the
+  rename is derived columns only, and no ServiceNow source column was renamed.
 
 Reference columns hold the referenced ``sys_id``, never a display label.
 No foreign keys are declared to referenced ServiceNow tables (``sys_user``,
@@ -60,16 +62,22 @@ SERVICENOW_MIRROR_TABLES = (
 #: Raw change-state values as enumerated from sys_choice on the instance.
 #: These are source codes, not CloudVision concepts; later phases map meaning
 #: onto them rather than guessing numbers.
-CHANGE_STATE_NEW = "-5"
-CHANGE_STATE_ASSESS = "-4"
-CHANGE_STATE_AUTHORIZE = "-3"
-CHANGE_STATE_SCHEDULED = "-2"
-CHANGE_STATE_IMPLEMENT = "-1"
-CHANGE_STATE_REVIEW = "0"
-CHANGE_STATE_CLOSED = "3"
-CHANGE_STATE_CANCELED = "4"
+#:
+#: **Integers, not strings.** ``change_request.state`` is an ``Integer`` column,
+#: so a string constant compared against it never matches - the comparison is
+#: not a type error, it is silently always false. The ChangeForge amendment
+#: made these integers for that reason, and there is deliberately no string
+#: form left anywhere in active runtime for a comparison to pick up by mistake.
+CHANGE_STATE_NEW = -5
+CHANGE_STATE_ASSESS = -4
+CHANGE_STATE_AUTHORIZE = -3
+CHANGE_STATE_SCHEDULED = -2
+CHANGE_STATE_IMPLEMENT = -1
+CHANGE_STATE_REVIEW = 0
+CHANGE_STATE_CLOSED = 3
+CHANGE_STATE_CANCELED = 4
 
-CHANGE_STATE_LABELS: dict[str, str] = {
+CHANGE_STATE_LABELS: dict[int, str] = {
     CHANGE_STATE_NEW: "New",
     CHANGE_STATE_ASSESS: "Assess",
     CHANGE_STATE_AUTHORIZE: "Authorize",
@@ -111,11 +119,14 @@ def _reference() -> Mapped[str | None]:
     return mapped_column(String(SYS_ID_LENGTH), nullable=True)
 
 
-class ServiceNowMirror:
+class ServiceNowMirrorCore:
     """Columns every mirrored ServiceNow table shares.
 
     All are source facts. ``sys_updated_on`` is indexed because incremental
-    synchronisation queries on it every 30 minutes.
+    synchronisation queries on it every 20 minutes.
+
+    ``assignment_group`` is here rather than in the assignment mixin below:
+    Change keeps it, and it is the team identity every dashboard groups on.
     """
 
     sys_id: Mapped[str] = _sys_id()
@@ -125,55 +136,93 @@ class ServiceNowMirror:
     )
     number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     state: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
-    active: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     short_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     assignment_group: Mapped[str | None] = _reference()
+
+
+class ServiceNowOperationalAssignmentMixin:
+    """``active`` and ``assigned_to`` - for the three mirrors that keep them.
+
+    These were on the shared base until the ChangeForge amendment removed both
+    from ``change_request``. Removing them from the base would have silently
+    stripped Incident, Problem and Request Item as well, so the base was split
+    by composition instead: the core above is what all four share, and this
+    mixin is what the other three add.
+
+    The split is structural, not cosmetic. A schema test asserts that
+    ``change_request`` has neither column and that the other three tables have
+    both, because "we removed it from one table" is exactly the kind of change
+    that quietly becomes "we removed it from four".
+    """
+
+    active: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     assigned_to: Mapped[str | None] = _reference()
 
 
-class ChangeRequest(ServiceNowMirror, Base):
+#: Backwards-compatible alias. The old name meant "the shared mirror base",
+#: which is now the core; nothing may add ``active``/``assigned_to`` through it.
+ServiceNowMirror = ServiceNowMirrorCore
+
+
+class ChangeRequest(ServiceNowMirrorCore, Base):
     """Mirror of ``change_request`` - the operational change activity table.
 
     This resolves the planning document's ``request_change`` /
     ``change_request`` inconsistency: the instance has ``change_request``.
 
-    CloudVision duration semantics are fixed and do not depend on any source
-    duration column::
+    Under the ChangeForge amendment the duration semantics are::
 
-        planned duration = end_date - start_date
-        actual duration  = date_end_actual_db - date_start_actual_db
+        planned duration = db_duration        decoded from u_duration
+        actual duration  = db_actual_end_date - db_actual_start_date
 
-    where the actual timestamps are derived, in a later phase, from observed
-    Implement/Closed state transitions.
+    ``db_duration`` is the planned-duration authority. It is **not**
+    ``end_date - start_date``: that was the pre-amendment definition, and
+    ``end_date`` now serves delay only. It is also not ``calendar_duration``,
+    which is a different ServiceNow field entirely - inherited from ``task``,
+    never the planned-duration authority, and no longer mirrored here.
 
-    ``calendar_duration`` is mirrored as a raw source fact. Discovery verified
-    only that it exists and is of type ``glide_duration``; its business
-    semantics were not established and CloudVision does not rely on them.
+    ``u_duration`` is the verified ServiceNow source fact: a custom
+    ``glide_duration`` column defined directly on ``change_request``, decoded
+    from its 1970-01-01 offset encoding by the shared conversion layer. It is
+    mirrored, never written back, and never conflated with ``db_duration``,
+    which is CloudVision-owned and carries the amendment's validity rules.
 
-    ``work_start`` / ``work_end`` are ServiceNow timestamp fields, likewise
-    mirrored as source facts. They are not CloudVision's actual-timing
-    authority, so the two never get conflated.
+    This mirror deliberately does **not** inherit
+    :class:`ServiceNowOperationalAssignmentMixin`: ChangeForge removed
+    ``active`` and ``assigned_to`` from Change only.
+
+    ``work_start`` / ``work_end`` are ServiceNow timestamp fields, mirrored as
+    source facts. They are not CloudVision's actual-timing authority, so the
+    two never get conflated. ChangeForge did not remove them: its removal list
+    is exactly six columns, and dropping a seventh because it is unused would
+    be the blind drop the amendment prohibits.
     """
 
     __tablename__ = CHANGE_TABLE
     __table_args__ = (
         CheckConstraint(
-            "unused_percent_actual_db IS NULL OR unused_percent_actual_db >= 0",
+            "db_actual_unused_percents IS NULL OR db_actual_unused_percents >= 0",
             name="unused_percent_non_negative",
         ),
         # No upper bound: exceeding the plan by more than 100% is possible.
         CheckConstraint(
-            "exceeded_percent_actual_db IS NULL OR exceeded_percent_actual_db >= 0",
+            "db_actual_percents_exceeded IS NULL OR db_actual_percents_exceeded >= 0",
             name="exceeded_percent_non_negative",
         ),
         CheckConstraint(
-            "duration_actual_db IS NULL OR duration_actual_db >= INTERVAL '0'",
+            "db_actual_duration IS NULL OR db_actual_duration >= INTERVAL '0'",
             name="duration_actual_non_negative",
         ),
         CheckConstraint(
-            "duration_delay_db IS NULL OR duration_delay_db >= INTERVAL '0'",
+            "db_delay_duration IS NULL OR db_delay_duration >= INTERVAL '0'",
             name="duration_delay_non_negative",
+        ),
+        # The planned-duration authority is a duration, so a negative one is
+        # not a small error - it would invert every percentage derived from it.
+        CheckConstraint(
+            "db_duration IS NULL OR db_duration > INTERVAL '0'",
+            name="db_duration_positive",
         ),
         Index("ix_change_request_planned_window", "start_date", "end_date"),
         Index("ix_change_request_assignment_group", "assignment_group"),
@@ -182,39 +231,44 @@ class ChangeRequest(ServiceNowMirror, Base):
     # --- ServiceNow source fields ----------------------------------------
     start_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    #: ServiceNow source duration field, mirrored as a source fact. The wire
-    #: form is an offset from 1970-01-01, decoded on import and stored as a
-    #: real INTERVAL so it aggregates correctly. CloudVision does not use it
-    #: as its planned-duration or actual-duration authority.
-    calendar_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    #: The verified planned-duration source field: a custom ``glide_duration``
+    #: on ``change_request``, resolved by Phase 02 discovery as
+    #: ``planned_duration -> u_duration``. The wire form is an offset from
+    #: 1970-01-01, decoded by the shared conversion layer and stored as a real
+    #: INTERVAL so it aggregates correctly. Mirrored as a source fact;
+    #: ``db_duration`` is what CloudVision reasons with.
+    u_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
     #: ServiceNow actual times - source facts, not CloudVision-derived.
     work_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     work_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    implementation_plan: Mapped[str | None] = mapped_column(Text, nullable=True)
-    close_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     business_service: Mapped[str | None] = _reference()
-    company: Mapped[str | None] = _reference()
-    #: ServiceNow's own change type. Distinct from CloudVision's change_type_db.
+    #: ServiceNow's own change type. Distinct from CloudVision's db_change_type.
     type: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # --- CloudVision-derived fields (never written by an import) ----------
-    date_start_actual_db: Mapped[datetime | None] = mapped_column(
+    #: Planned duration, decoded from ``u_duration`` and subject to
+    #: ChangeForge validity: a non-positive source duration yields NULL rather
+    #: than a divisor that would fabricate a percentage.
+    db_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    db_actual_start_date: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    date_end_actual_db: Mapped[datetime | None] = mapped_column(
+    db_actual_end_date: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    duration_actual_db: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    db_actual_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
     #: NUMERIC(12, 3), not (7, 3). The exceeded percentage is deliberately
     #: uncapped, and a 15-minute window that actually ran two days is
     #: 19 100 % - a real measurement that the narrower type rejected outright.
-    #: See migration 0007.
-    unused_percent_actual_db: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
-    exceeded_percent_actual_db: Mapped[Decimal | None] = mapped_column(
+    #: See migration 0007. ChangeForge preserves this magnitude deliberately:
+    #: two decimals is an output rule applied once at the serialization
+    #: boundary, never a reason to narrow storage.
+    db_actual_unused_percents: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    db_actual_percents_exceeded: Mapped[Decimal | None] = mapped_column(
         Numeric(12, 3), nullable=True
     )
-    duration_delay_db: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
-    change_type_db: Mapped[str | None] = mapped_column(
+    db_delay_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    db_change_type: Mapped[str | None] = mapped_column(
         String(64),
         ForeignKey("change_type_values.key", ondelete="RESTRICT"),
         nullable=True,
@@ -222,7 +276,7 @@ class ChangeRequest(ServiceNowMirror, Base):
     )
 
 
-class Incident(ServiceNowMirror, Base):
+class Incident(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
     """Mirror of ``incident`` - customer tickets.
 
     ``comments`` and ``work_notes`` are ``journal_input`` columns. The Table
@@ -251,7 +305,7 @@ class Incident(ServiceNowMirror, Base):
     work_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-class Problem(ServiceNowMirror, Base):
+class Problem(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
     """Mirror of ``problem`` - reported operational problems and outages."""
 
     __tablename__ = PROBLEM_TABLE
@@ -266,7 +320,7 @@ class Problem(ServiceNowMirror, Base):
     business_service: Mapped[str | None] = _reference()
 
 
-class RequestItem(ServiceNowMirror, Base):
+class RequestItem(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
     """Mirror of ``sc_req_item`` - customer requested items.
 
     This resolves the planning document's ``item_req_sc``, which does not
@@ -316,4 +370,6 @@ __all__ = [
     "Problem",
     "RequestItem",
     "ServiceNowMirror",
+    "ServiceNowMirrorCore",
+    "ServiceNowOperationalAssignmentMixin",
 ]

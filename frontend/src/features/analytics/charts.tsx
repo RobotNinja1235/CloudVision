@@ -220,9 +220,9 @@ export function TypeTrendChart({
           <Legend />
           {types.map((type, index) => (
             <Line
-              key={type.type_key ?? "unclassified"}
+              key={type.type_key}
               type="monotone"
-              dataKey={type.type_key ?? ""}
+              dataKey={type.type_key}
               name={type.label}
               stroke={SERIES_COLOURS[index % SERIES_COLOURS.length]}
               strokeWidth={2}
@@ -236,7 +236,7 @@ export function TypeTrendChart({
         columns={["תקופה", ...types.map((type) => type.label), "סך הכול"]}
         rows={points.map((point) => [
           formatBucket(point.bucket_start, timezone),
-          ...types.map((type) => point.counts[type.type_key ?? ""] ?? 0),
+          ...types.map((type) => point.counts[type.type_key] ?? 0),
           point.total,
         ])}
       />

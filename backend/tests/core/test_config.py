@@ -122,10 +122,16 @@ def test_source_system_credentials_are_optional_in_phase_01() -> None:
 
 
 class TestSynchronisationSettings:
-    """Phase 05 cadence and freshness configuration."""
+    """Sync cadence and freshness configuration."""
 
-    def test_the_production_cadence_is_thirty_minutes(self) -> None:
-        assert Settings().servicenow_sync_interval_minutes == 30
+    def test_the_production_cadence_is_twenty_minutes(self) -> None:
+        """ChangeForge moved this from 30, globally.
+
+        Globally by construction, not by choice: there is one scheduler, one
+        `run_cycle()` and one interval setting, so all four datasets move
+        together. A Change-only cadence would have meant a second scheduler.
+        """
+        assert Settings().servicenow_sync_interval_minutes == 20
 
     def test_the_overlap_is_five_minutes(self) -> None:
         assert Settings().servicenow_sync_overlap_seconds == 300

@@ -38,7 +38,7 @@ def change_row(**overrides: object) -> SimpleNamespace:
         "description": "Move the primary to the new cluster.",
         "implementation_plan": "Drain traffic, promote replica, verify.",
         "close_notes": "Completed with no incidents.",
-        "change_type_db": "migration",
+        "db_change_type": "migration",
         "state": 3,
         "start_date": datetime(2026, 8, 1, 22, 0, tzinfo=UTC),
         "end_date": datetime(2026, 8, 2, 2, 0, tzinfo=UTC),
@@ -112,9 +112,21 @@ class TestFieldSelection:
         assert "CHG0031234" in text
         assert "Migrate the payments database" in text
         assert "Move the primary to the new cluster." in text
-        assert "Drain traffic" in text
-        assert "Completed with no incidents." in text
         assert "migration" in text
+
+    def test_the_removed_change_fields_are_not_in_the_document(self) -> None:
+        """ChangeForge stopped mirroring them, so they cannot be indexed.
+
+        This changes every Change document's deterministic hash, which is the
+        accepted cost of the removal: the corpus is rebuilt into a non-active
+        generation and activated atomically, rather than the fields being kept
+        to avoid the embedding work.
+        """
+        text = build_change_document(change_row()).text
+        assert "Implementation plan" not in text
+        assert "Close notes" not in text
+        assert "Drain traffic" not in text
+        assert "Completed with no incidents." not in text
 
     def test_the_change_state_is_metadata_rather_than_text(self) -> None:
         """A change walks through eight states and re-embeds for none of them.

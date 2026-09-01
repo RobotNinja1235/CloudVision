@@ -23,10 +23,9 @@ SYS_ID_LENGTH = 32
 #: so it is decoded at the boundary and stored as a real INTERVAL. Storing the
 #: raw string, or a TIMESTAMP, would make every duration aggregate wrong.
 #:
-#: This is independent of CloudVision's own duration semantics, which derive
-#: from columns rather than from any source duration field:
-#:     planned duration = end_date - start_date
-#:     actual duration  = date_end_actual_db - date_start_actual_db
+#: Under ChangeForge the decoded interval is exactly what CloudVision needs:
+#:     planned duration = db_duration, decoded from the u_duration source fact
+#:     actual duration  = db_actual_end_date - db_actual_start_date
 
 
 class UnknownServiceNowType(ValueError):

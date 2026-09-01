@@ -1,8 +1,14 @@
-"""`calendar_duration` as a real INTERVAL, and the analytics it enables.
+"""`u_duration` as a real INTERVAL, and the analytics it enables.
 
-The point of storing a duration as `INTERVAL` rather than text is that
+The point of storing a glide_duration as `INTERVAL` rather than text is that
 `SUM`, `AVG`, comparison and timestamp arithmetic become correct. These tests
 exercise exactly those, against real PostgreSQL.
+
+They were written against `u_duration`, which ChangeForge stopped
+mirroring. The property they prove did not go away with it - it moved to
+`u_duration`, the verified planned-duration source, where it now matters more:
+`db_duration` is decoded from this column, and every planned-duration statistic
+reads that.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ def insert_change(
     db.execute(
         text(
             f"INSERT INTO {CHANGE_TABLE} "  # noqa: S608 - fixed identifier
-            "(sys_id, sys_updated_on, number, start_date, calendar_duration) "
+            "(sys_id, sys_updated_on, number, start_date, u_duration) "
             "VALUES (:sid, :updated, :number, :start, :duration)"
         ),
         {
@@ -44,13 +50,13 @@ def insert_change(
 
 
 class TestColumnType:
-    def test_calendar_duration_is_an_interval(self, schema_engine: Engine) -> None:
+    def test_u_duration_is_an_interval(self, schema_engine: Engine) -> None:
         """Text would give lexical ordering and break every aggregate."""
         columns = {
             c["name"]: str(c["type"]) for c in inspect(schema_engine).get_columns(CHANGE_TABLE)
         }
 
-        assert "INTERVAL" in columns["calendar_duration"].upper()
+        assert "INTERVAL" in columns["u_duration"].upper()
 
     def test_glide_date_time_columns_are_timestamptz(self, db: Session) -> None:
         """Read the catalogue: a reflected type repr hides the timezone flag."""
@@ -66,7 +72,7 @@ class TestColumnType:
 
         for column in ("start_date", "end_date", "sys_updated_on", "work_start"):
             assert types[column] == "timestamp with time zone", column
-        assert types["calendar_duration"] == "interval"
+        assert types["u_duration"] == "interval"
 
     def test_the_type_map_agrees_with_the_column(self) -> None:
         from sqlalchemy import Date, Interval
@@ -90,7 +96,7 @@ class TestRoundTrip:
         db.flush()
 
         stored = db.execute(
-            text(f"SELECT calendar_duration FROM {CHANGE_TABLE} WHERE sys_id = :sid"),  # noqa: S608
+            text(f"SELECT u_duration FROM {CHANGE_TABLE} WHERE sys_id = :sid"),  # noqa: S608
             {"sid": "d" * 32},
         ).scalar_one()
 
@@ -108,7 +114,7 @@ class TestRoundTrip:
 
         seconds = db.execute(
             text(
-                f"SELECT EXTRACT(EPOCH FROM calendar_duration) FROM {CHANGE_TABLE} "  # noqa: S608
+                f"SELECT EXTRACT(EPOCH FROM u_duration) FROM {CHANGE_TABLE} "  # noqa: S608
                 "WHERE sys_id = :sid"
             ),
             {"sid": "e" * 32},
@@ -122,7 +128,7 @@ class TestRoundTrip:
         db.flush()
 
         stored = db.execute(
-            text(f"SELECT calendar_duration FROM {CHANGE_TABLE} WHERE sys_id = :sid"),  # noqa: S608
+            text(f"SELECT u_duration FROM {CHANGE_TABLE} WHERE sys_id = :sid"),  # noqa: S608
             {"sid": "f" * 32},
         ).scalar_one()
 
@@ -150,14 +156,14 @@ class TestAggregation:
 
     def test_avg_returns_an_interval(self, db: Session) -> None:
         average = db.execute(
-            text(f"SELECT AVG(calendar_duration) FROM {CHANGE_TABLE}")  # noqa: S608
+            text(f"SELECT AVG(u_duration) FROM {CHANGE_TABLE}")  # noqa: S608
         ).scalar_one()
 
         assert average == timedelta(hours=4)
 
     def test_sum_returns_an_interval(self, db: Session) -> None:
         total = db.execute(
-            text(f"SELECT SUM(calendar_duration) FROM {CHANGE_TABLE}")  # noqa: S608
+            text(f"SELECT SUM(u_duration) FROM {CHANGE_TABLE}")  # noqa: S608
         ).scalar_one()
 
         assert total == timedelta(hours=12)
@@ -165,7 +171,7 @@ class TestAggregation:
     def test_a_null_duration_does_not_drag_the_average_to_zero(self, db: Session) -> None:
         """Text storage plus a coalesce-to-zero habit is how this goes wrong."""
         average = db.execute(
-            text(f"SELECT AVG(calendar_duration) FROM {CHANGE_TABLE}")  # noqa: S608
+            text(f"SELECT AVG(u_duration) FROM {CHANGE_TABLE}")  # noqa: S608
         ).scalar_one()
 
         assert average == timedelta(hours=4), "3 rows averaging 4h, the NULL excluded"
@@ -173,7 +179,7 @@ class TestAggregation:
     def test_extract_epoch_gives_chart_friendly_seconds(self, db: Session) -> None:
         seconds = db.execute(
             text(
-                f"SELECT EXTRACT(EPOCH FROM AVG(calendar_duration)) FROM {CHANGE_TABLE}"  # noqa: S608
+                f"SELECT EXTRACT(EPOCH FROM AVG(u_duration)) FROM {CHANGE_TABLE}"  # noqa: S608
             )
         ).scalar_one()
 
@@ -183,10 +189,10 @@ class TestAggregation:
         rows = db.execute(
             text(
                 "SELECT date_trunc('month', start_date) AS month, "
-                "AVG(calendar_duration) AS avg_duration "
+                "AVG(u_duration) AS avg_duration "
                 f"FROM {CHANGE_TABLE} "  # noqa: S608
                 "WHERE start_date >= :from_ts AND start_date < :to_ts "
-                "AND calendar_duration IS NOT NULL "
+                "AND u_duration IS NOT NULL "
                 "GROUP BY 1 ORDER BY 1"
             ),
             {
@@ -204,9 +210,9 @@ class TestAggregation:
         rows = db.execute(
             text(
                 "SELECT date_trunc('month', start_date) AS month, "
-                "EXTRACT(EPOCH FROM AVG(calendar_duration)) / 3600.0 AS avg_hours "
+                "EXTRACT(EPOCH FROM AVG(u_duration)) / 3600.0 AS avg_hours "
                 f"FROM {CHANGE_TABLE} "  # noqa: S608
-                "WHERE calendar_duration IS NOT NULL GROUP BY 1 ORDER BY 1"
+                "WHERE u_duration IS NOT NULL GROUP BY 1 ORDER BY 1"
             )
         ).all()
 
@@ -216,9 +222,9 @@ class TestAggregation:
         rows = db.execute(
             text(
                 "SELECT date_trunc('week', start_date) AS week, "
-                "AVG(calendar_duration) "
+                "AVG(u_duration) "
                 f"FROM {CHANGE_TABLE} "  # noqa: S608
-                "WHERE calendar_duration IS NOT NULL GROUP BY 1 ORDER BY 1"
+                "WHERE u_duration IS NOT NULL GROUP BY 1 ORDER BY 1"
             )
         ).all()
 
@@ -228,9 +234,9 @@ class TestAggregation:
         """Text storage would order '10:00:00' before '2:00:00'."""
         longest = db.execute(
             text(
-                f"SELECT calendar_duration FROM {CHANGE_TABLE} "  # noqa: S608
-                "WHERE calendar_duration IS NOT NULL "
-                "ORDER BY calendar_duration DESC LIMIT 1"
+                f"SELECT u_duration FROM {CHANGE_TABLE} "  # noqa: S608
+                "WHERE u_duration IS NOT NULL "
+                "ORDER BY u_duration DESC LIMIT 1"
             )
         ).scalar_one()
 
@@ -239,7 +245,7 @@ class TestAggregation:
     def test_a_duration_can_be_added_to_a_timestamp(self, db: Session) -> None:
         finish = db.execute(
             text(
-                f"SELECT start_date + calendar_duration FROM {CHANGE_TABLE} "  # noqa: S608
+                f"SELECT start_date + u_duration FROM {CHANGE_TABLE} "  # noqa: S608
                 "WHERE sys_id = :sid"
             ),
             {"sid": "1" * 32},

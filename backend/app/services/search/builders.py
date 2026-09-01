@@ -43,7 +43,13 @@ AUTHORED_KIND = "authored"
 #: Per-source document semantics. Bumped when the field list or the labels
 #: change meaning, which forces a rebuild rather than mixing two conventions
 #: inside one generation.
-CHANGE_DOCUMENT_VERSION = "search-change-v1"
+#: ``v2`` under ChangeForge. The Change document lost `implementation_plan`
+#: and `close_notes` and gained the renamed classification field, so every
+#: Change document's text - and therefore its deterministic hash - moved. The
+#: bump is what makes incremental refresh re-embed the Change corpus and
+#: nothing else, inside the active generation, rather than leaving half the
+#: index describing documents that no longer exist in that form.
+CHANGE_DOCUMENT_VERSION = "search-change-v2"
 INCIDENT_DOCUMENT_VERSION = "search-incident-v1"
 PROBLEM_DOCUMENT_VERSION = "search-problem-v1"
 REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v1"
@@ -73,11 +79,18 @@ def build_change_document(
 ) -> SearchableDocument:
     """`change_request` - the priority source for operational search.
 
-    `change_type_db` is included even though CloudVision derived it: a reader
+    `db_change_type` is included even though CloudVision derived it: a reader
     searching "migrations last month" is searching for that conclusion, and it
     is genuine language rather than an opaque code. It also means a
     reclassification changes the hash and earns a re-embed, which is correct -
     the searchable meaning really did change.
+
+    `implementation_plan` and `close_notes` are gone: the ChangeForge amendment
+    stopped mirroring them, so they cannot be in a document. That changes every
+    Change document's text and therefore its hash, which is the accepted cost
+    of the removal - the corpus is rebuilt into a non-active generation and
+    activated atomically, rather than the fields being retained to avoid the
+    embedding work.
 
     The *state* is deliberately not here, even as a readable label. A change
     walks through eight of them, and every step moves `sys_updated_on`; putting
@@ -91,9 +104,7 @@ def build_change_document(
             ("Change", row.number),
             ("Title", row.short_description),
             ("Description", row.description),
-            ("Implementation plan", row.implementation_plan),
-            ("Close notes", row.close_notes),
-            ("Change type", row.change_type_db),
+            ("Change type", row.db_change_type),
         ]
     )
     return SearchableDocument(
@@ -106,7 +117,7 @@ def build_change_document(
         text=text,
         metadata={
             "state": row.state,
-            "change_type": row.change_type_db,
+            "change_type": row.db_change_type,
             # The revision this representation was built from. Phase 07 can
             # accept a new classification without ServiceNow's
             # ``sys_updated_on`` moving at all, so this is the only durable

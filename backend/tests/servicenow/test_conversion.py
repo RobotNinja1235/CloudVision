@@ -184,9 +184,9 @@ class TestDuration:
 
     def test_an_invalid_value_raises_a_typed_conversion_error(self) -> None:
         with pytest.raises(ServiceNowRecordConversionError) as excinfo:
-            convert_value("change_request", "calendar_duration", "glide_duration", "nonsense")
+            convert_value("change_request", "u_duration", "glide_duration", "nonsense")
 
-        assert "change_request.calendar_duration" in str(excinfo.value)
+        assert "change_request.u_duration" in str(excinfo.value)
 
     def test_it_is_never_mistaken_for_a_timestamp(self) -> None:
         """The 1970 prefix is a wire encoding, not a business date."""
@@ -226,7 +226,7 @@ class TestConvertRecord:
         "state": "integer",
         "active": "boolean",
         "assignment_group": "reference",
-        "calendar_duration": "glide_duration",
+        "u_duration": "glide_duration",
     }
 
     def test_a_realistic_raw_record_converts(self) -> None:
@@ -237,7 +237,7 @@ class TestConvertRecord:
             "state": "3",
             "active": "false",
             "assignment_group": {"link": "https://x.invalid/g/1", "value": "b" * 32},
-            "calendar_duration": "",
+            "u_duration": "",
         }
 
         row = convert_record("change_request", raw, self.COLUMN_TYPES)
@@ -249,7 +249,7 @@ class TestConvertRecord:
             "state": 3,
             "active": False,
             "assignment_group": "b" * 32,
-            "calendar_duration": None,
+            "u_duration": None,
         }
 
     def test_a_record_carrying_a_duration_decodes_it(self) -> None:
@@ -258,12 +258,12 @@ class TestConvertRecord:
             {
                 "sys_id": "a" * 32,
                 "sys_updated_on": "2026-01-01 00:00:00",
-                "calendar_duration": "1970-01-08 06:55:44",
+                "u_duration": "1970-01-08 06:55:44",
             },
             self.COLUMN_TYPES,
         )
 
-        assert row["calendar_duration"] == timedelta(days=7, hours=6, minutes=55, seconds=44)
+        assert row["u_duration"] == timedelta(days=7, hours=6, minutes=55, seconds=44)
 
     def test_fields_absent_from_the_response_are_omitted(self) -> None:
         row = convert_record(

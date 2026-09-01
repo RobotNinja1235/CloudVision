@@ -1,6 +1,6 @@
 """AI classification of change activities into the seven project types.
 
-``change_request.change_type_db`` is CloudVision's own conclusion about what a
+``change_request.db_change_type`` is CloudVision's own conclusion about what a
 change is *about*. ServiceNow's own ``type`` column is untouched and remains a
 source fact.
 

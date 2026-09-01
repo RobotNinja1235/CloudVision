@@ -136,7 +136,7 @@ class TestAverages:
     def test_utilisation_is_not_answered_with_the_unused_percentage(self, db: Session) -> None:
         """The complement of a metric is not that metric.
 
-        ``unused_percent_actual_db`` is the share of the planned window that
+        ``db_actual_unused_percents`` is the share of the planned window that
         was *not* used. A question about utilisation asks for the other 80%,
         and CloudVision computes no such column - so this clarifies rather than
         returning the inverse with a confident label on it.
@@ -170,7 +170,10 @@ class TestGrouping:
             # Priority is an incident column; change_request has none.
             ("כמה תקלות לפי עדיפות?", GroupDimension.PRIORITY),
             ("כמה שינויים לפי שירות?", GroupDimension.SERVICE),
-            ("כמה שינויים לפי לקוח?", GroupDimension.CUSTOMER),
+            # Customer is a real dimension - on incidents and request items.
+            # ChangeForge dropped `company` from change_request, so a Change
+            # customer question is now a clarification, not a grouping.
+            ("כמה תקלות לפי לקוח?", GroupDimension.CUSTOMER),
             ("how many changes by team?", GroupDimension.TEAM),
             ("how many changes by state?", GroupDimension.STATE),
         ],
@@ -194,6 +197,16 @@ class TestGrouping:
         result = _plan(db, "כמה שינויים לפי אזור?")
         assert result.route is Route.CLARIFICATION
         assert "אזור" in result.clarification_question, "the refused term was not named back"
+
+    def test_a_change_customer_grouping_is_a_clarification(self, db: Session) -> None:
+        """ChangeForge dropped `company` from change_request.
+
+        The dimension is not degraded globally to cope: an incident customer
+        question still works. The assistant distinguishes table capabilities
+        rather than removing one because two tables lack it.
+        """
+        result = _plan(db, "כמה שינויים לפי לקוח?")
+        assert result.route is Route.CLARIFICATION
 
     def test_a_dimension_the_table_lacks_is_a_clarification(self, db: Session) -> None:
         """Priority is a real dimension - on incidents, not on changes.
@@ -233,11 +246,11 @@ class TestChangeTypeFilter:
     @pytest.mark.parametrize(
         ("question", "expected"),
         [
-            ("כמה מיגרציות היו?", "migration"),
-            ("כמה שדרוגים היו?", "upgrade"),
-            ("כמה שינויי תחזוקה היו?", "maintenance"),
-            ("how many Decommissioning changes?", "decommissioning"),
-            ("how many Certificate Renewal changes?", "certificate_renewal"),
+            ("כמה מיגרציות היו?", "מיגרציה"),
+            ("כמה שדרוגים היו?", "שדרוג"),
+            ("כמה שינויי תחזוקה היו?", "תחזוקה"),
+            ("how many Decommissioning changes?", "גריטה"),
+            ("how many Certificate Renewal changes?", "חידוש תעודות"),
         ],
     )
     def test_the_seven_canonical_types_are_recognised(
@@ -369,7 +382,7 @@ class TestInheritance:
         )
         result = _plan(db, "וכמה מהם היו מיגרציות?", inherited=earlier)
         assert result.filters.teams == (PLATFORM,), "the team constraint was dropped"
-        assert result.filters.change_types == ("migration",), "the new filter was not applied"
+        assert result.filters.change_types == ("מיגרציה",), "the new filter was not applied"
         assert result.time_range is not None
         assert result.time_range.start == earlier.time_range.start  # type: ignore[union-attr]
         assert result.time_range.axis is TimeAxis.CREATED

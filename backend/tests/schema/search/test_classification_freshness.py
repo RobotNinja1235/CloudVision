@@ -136,7 +136,7 @@ class TestAReclassificationBecomesOwedWork:
         assert source_version(db, sys_id) == before_version, (
             "the correction must not move ServiceNow's own freshness column"
         )
-        assert db.get(ChangeRequest, sys_id).change_type_db == "migration"
+        assert db.get(ChangeRequest, sys_id).db_change_type == "מיגרציה"
 
         # -- no hook runs; only the schedule -------------------------------
         service = SearchIndexService(session_factory, backend, engine=schema_engine)

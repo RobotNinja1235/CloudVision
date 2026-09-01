@@ -58,11 +58,9 @@ def change_record(seed: str, *, updated: str, number: str, state: str = "-1") ->
         "assigned_to": "",
         "start_date": "2026-01-05 09:00:00",
         "end_date": "2026-01-05 17:00:00",
-        "calendar_duration": "",
+        "u_duration": "",
         "work_start": "",
         "work_end": "",
-        "implementation_plan": "fake plan",
-        "close_notes": "",
         "business_service": "",
         "company": "",
         "type": "normal",
@@ -305,8 +303,8 @@ class TestUpsertSemantics:
         with session_factory() as setup:
             setup.execute(
                 text(
-                    f"UPDATE {CHANGE_TABLE} SET date_start_actual_db = :started, "
-                    "change_type_db = 'migration', unused_percent_actual_db = 12.5 "
+                    f"UPDATE {CHANGE_TABLE} SET db_actual_start_date = :started, "
+                    "db_change_type = 'מיגרציה', db_actual_unused_percents = 12.5 "
                     "WHERE sys_id = :sid"
                 ),
                 {"started": datetime(2026, 1, 5, 9, 30, tzinfo=UTC), "sid": sys_id("1")},
@@ -321,14 +319,14 @@ class TestUpsertSemantics:
 
         row = db.execute(
             text(
-                f"SELECT number, date_start_actual_db, change_type_db, "
-                f"unused_percent_actual_db FROM {CHANGE_TABLE} WHERE sys_id = :sid"
+                f"SELECT number, db_actual_start_date, db_change_type, "
+                f"db_actual_unused_percents FROM {CHANGE_TABLE} WHERE sys_id = :sid"
             ),
             {"sid": sys_id("1")},
         ).one()
         assert row[0] == "CHG1-updated", "the source field must be refreshed"
         assert row[1] == datetime(2026, 1, 5, 9, 30, tzinfo=UTC), "derived value was clobbered"
-        assert row[2] == "migration"
+        assert row[2] == "מיגרציה"
         assert float(row[3]) == 12.5
 
     def test_a_new_row_starts_with_empty_derived_fields(
@@ -345,8 +343,8 @@ class TestUpsertSemantics:
 
         row = db.execute(
             text(
-                f"SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
-                f"change_type_db FROM {CHANGE_TABLE} WHERE sys_id = :sid"
+                f"SELECT db_actual_start_date, db_actual_end_date, db_actual_duration, "
+                f"db_change_type FROM {CHANGE_TABLE} WHERE sys_id = :sid"
             ),
             {"sid": sys_id("1")},
         ).one()
@@ -704,8 +702,11 @@ class TestDryRun:
 
         table = result.tables[0]
         assert table.counts.seen == 1
-        assert table.query.startswith("sys_updated_on>=")
-        assert table.date_field == "sys_updated_on"
+        # ChangeForge selects the Change baseline by creation time: a year of
+        # Change *history*, not a year of Change *edits*. The other three
+        # datasets are untouched and still use sys_updated_on.
+        assert table.query.startswith("sys_created_on>=")
+        assert table.date_field == "sys_created_on"
 
     def test_it_surfaces_a_conversion_problem(
         self, session_factory: sessionmaker[Session], import_schema: Any

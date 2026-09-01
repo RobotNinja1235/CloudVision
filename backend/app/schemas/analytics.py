@@ -23,9 +23,17 @@ which would be impossible to reconcile with the one beside it.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from app.services.changeforge.calculations import (
+    PERCENT_OUTPUT_QUANTUM as _PERCENT_OUTPUT_QUANTUM,
+)
+from app.services.changeforge.calculations import (
+    PERCENT_ROUNDING as _PERCENT_ROUNDING,
+)
 
 #: Which timestamp decided membership in the selected range.
 TimeAxis = Literal["execution_end", "planned_start"]
@@ -33,6 +41,11 @@ TimeAxis = Literal["execution_end", "planned_start"]
 #: What an average is measured in. Durations are always seconds - a chart needs
 #: a numeric axis, and "2 days 4 hours" cannot be plotted or compared.
 MetricUnit = Literal["percent", "seconds", "records", "ratio"]
+
+#: The canonical percentage precision, shared with the calculation engine so
+#: the storage rule and the output rule are written against one constant.
+PERCENT_OUTPUT_QUANTUM = _PERCENT_OUTPUT_QUANTUM
+PERCENT_ROUNDING = _PERCENT_ROUNDING
 
 #: Trend bucket size, decided from the range span rather than chosen per call.
 BucketSize = Literal["day", "week", "month"]
@@ -63,7 +76,19 @@ class AppliedRange(BaseModel):
 
 
 class MetricAverage(BaseModel):
-    """One average, with enough context to judge how much it is worth."""
+    """One average, with enough context to judge how much it is worth.
+
+    This is the **canonical output boundary** for a percentage, and the only
+    place a percentage is rounded. Storage keeps the wide
+    ``NUMERIC(12, 3)`` magnitude on purpose - an exceeded percentage is
+    uncapped, and a fifteen-minute window that ran two days is 19 100 % - so
+    two decimals is a presentation contract, never a storage width.
+
+    Rounding here rather than in the browser is what stops the API and the UI
+    disagreeing about the same number. Two independent rounding sites is how
+    that disagreement happens, and it is invisible until someone compares a
+    tooltip against an export.
+    """
 
     average: float | None = Field(
         default=None,
@@ -74,6 +99,21 @@ class MetricAverage(BaseModel):
     contributing_count: int = Field(
         description="Records that carried a non-NULL value for this metric"
     )
+
+    @model_validator(mode="after")
+    def _quantize_percent(self) -> MetricAverage:
+        """Round a percentage to exactly two decimals, once.
+
+        Only percentages. A duration in seconds keeps its precision, because
+        rounding an elapsed time to two decimal places says nothing useful and
+        would quietly change a sum.
+        """
+        if self.unit == "percent" and self.average is not None:
+            quantized = Decimal(str(self.average)).quantize(
+                PERCENT_OUTPUT_QUANTUM, rounding=PERCENT_ROUNDING
+            )
+            object.__setattr__(self, "average", float(quantized))
+        return self
 
 
 class TeamBucket(BaseModel):
@@ -102,11 +142,15 @@ class TeamBucket(BaseModel):
 class TypeBucket(BaseModel):
     """One change type's count.
 
-    ``type_key`` is the canonical Phase 07 key, or null for records with no
-    accepted classification - an explicit bucket, never merged into a type.
+    ``type_key`` is one of the seven Hebrew values, and is never null. A change
+    with no accepted classification does not contribute to a type metric at
+    all: a row belongs in a type bucket only when it has that type. How many
+    changes are unclassified is a real question, but a different one, and
+    answering it on this axis made the chart assert something the data does not
+    support.
     """
 
-    type_key: str | None
+    type_key: str
     label: str = Field(description="Hebrew display label")
     sort_order: int = Field(description="Stable category order, independent of counts")
     count: int
@@ -151,7 +195,7 @@ class TeamMetricsResponse(BaseModel):
 
     applied_range: AppliedRange
     time_axis: TimeAxis = "execution_end"
-    axis_field: str = "date_end_actual_db"
+    axis_field: str = "db_actual_end_date"
     teams: list[TeamBucket] = Field(default_factory=list)
 
 
@@ -210,7 +254,7 @@ class LongestDelayedResponse(BaseModel):
 
     applied_range: AppliedRange
     time_axis: TimeAxis = "execution_end"
-    axis_field: str = "date_end_actual_db"
+    axis_field: str = "db_actual_end_date"
     activities: list[DelayedActivity] = Field(default_factory=list)
 
 

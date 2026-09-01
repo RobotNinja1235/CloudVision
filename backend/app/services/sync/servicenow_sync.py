@@ -1,9 +1,14 @@
 """Incremental ServiceNow synchronisation.
 
-The cadence is every 30 minutes, but the *query* is never
-``sys_updated_on >= now - 30 minutes``. A missed run, an outage or a restart
+The cadence is every 20 minutes, but the *query* is never
+``sys_updated_on >= now - 20 minutes``. A missed run, an outage or a restart
 would then leave a permanent hole in the mirror. The window comes from the
 persisted watermark instead, so a late run simply covers more ground.
+
+One cycle covers all four datasets. There is one scheduler, one interval
+setting and one `SYNC_ORDER`, so the ChangeForge cadence change is global by
+construction - and deliberately so: inventing a Change-only interval would mean
+a second scheduler, which is a far larger change than the one being asked for.
 
 One cycle:
 
@@ -25,9 +30,15 @@ The watermark advances per *table*, never per page. If page 5 of 10 fails the
 next run re-reads pages 1-4, which is cheap and idempotent - whereas a
 half-advanced watermark would skip real records permanently.
 
-Phase 05 records state transitions but computes no timing metric; that is
-Phase 06's work. This phase only has to make the history it will rely on
-trustworthy.
+Change derived values come from the ChangeForge lifecycle engine, which
+compares the persisted OLD source row against the incoming NEW one. That
+comparison happens inside the page transaction, before the upsert overwrites
+the old row - the only moment it exists.
+
+``change_state_history`` is still recorded, for audit. It is no longer the
+authority for derived timing: a table of observed transitions cannot express
+"the planner moved ``start_date`` yesterday", which under this contract
+overrides an observed Implement timestamp.
 """
 
 from __future__ import annotations
@@ -47,12 +58,17 @@ from app.models.change_analysis import ChangeStateHistory
 from app.models.common import SOURCE_SERVICENOW
 from app.models.servicenow import CHANGE_TABLE
 from app.models.sync import SourceRecord, SyncRun
-from app.services.change_classification.service import ChangeClassificationService
-from app.services.change_timing.exceptions import ChangeTimingError
-from app.services.change_timing.semantics import (
-    resolve_change_state_semantics,
+from app.services.change_classification.prompt import (
+    classifier_fingerprint as classifier_fingerprint_of,
 )
-from app.services.change_timing.service import ChangeTimingService
+from app.services.change_classification.service import ChangeClassificationService
+from app.services.changeforge import cutover as changeforge_cutover
+from app.services.changeforge.sync import (
+    ChangeForgeOutcome,
+    apply_derivations,
+    load_change_state,
+    partition_baseline,
+)
 from app.services.search.service import SearchIndexService
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
@@ -160,6 +176,7 @@ class ServiceNowSyncService:
         clock: Clock = utc_now,
         classification_service: ChangeClassificationService | None = None,
         search_service: SearchIndexService | None = None,
+        classifier_fingerprint: str | None = None,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
@@ -168,7 +185,12 @@ class ServiceNowSyncService:
         self._page_size = page_size
         self._overlap_seconds = overlap_seconds
         self._clock = clock
-        self._timing_service: ChangeTimingService | None = None
+        #: Identifies the classification authority - pipeline, prompt,
+        #: taxonomy and output schema. A result carrying a different one is
+        #: stale by definition, and the acceptance guard rejects it. Injectable
+        #: so a test can move the fingerprint without editing a module
+        #: constant, but there is only one real value.
+        self._classifier_fingerprint = classifier_fingerprint or classifier_fingerprint_of()
         #: None disables Phase 07 entirely - the default, and what a
         #: deployment with no approved local model runs with.
         self._classification_service = classification_service
@@ -179,17 +201,19 @@ class ServiceNowSyncService:
         #: next reconciliation pass.
         self._search_service = search_service
 
-    def timing_service(self) -> ChangeTimingService:
-        """The Phase 06 timing projection, resolved once per process.
+    def _baseline_cutoff(self) -> datetime | None:
+        """The fixed ChangeForge baseline cutoff, or None before cutover.
 
-        Built lazily so a deployment whose discovery artifact cannot name the
-        Implement/Closed codes still syncs every other table; only the change
-        table fails, with a message saying what to re-run.
+        Read per cycle rather than cached: an operator completing the cutover
+        while the scheduler runs should not need a restart for the boundary to
+        take effect.
         """
-        if self._timing_service is None:
-            semantics = resolve_change_state_semantics(self._schema.table(LogicalDataset.CHANGES))
-            self._timing_service = ChangeTimingService(semantics)
-        return self._timing_service
+        with self._session_factory() as session:
+            row = session.get(
+                changeforge_cutover.ChangeForgeCutover,
+                changeforge_cutover.CUTOVER_SINGLETON_ID,
+            )
+            return row.baseline_cutoff_at if row is not None else None
 
     # -- entry point -------------------------------------------------------
 
@@ -208,9 +232,23 @@ class ServiceNowSyncService:
         if dry_run or self._engine is None:
             return self.sync_all(datasets=datasets, dry_run=dry_run)
 
+        # The ChangeForge maintenance fence, checked before the lock rather
+        # than instead of it. The cutover holds this same lock, so contention
+        # alone would usually be enough - but a cutover that crashed released
+        # the lock and left the state behind, and resuming normal writes into a
+        # half-cut-over population is exactly what the persisted state exists
+        # to prevent.
+        with self._session_factory() as session:
+            if not changeforge_cutover.writes_permitted(session):
+                logger.warning(
+                    "servicenow_sync_fenced_by_cutover",
+                    extra={"component": "servicenow_sync"},
+                )
+                return SyncResult.already_running(self._clock())
+
         with servicenow_sync_lock(self._engine) as acquired:
             if not acquired:
-                # Not a failure. On a 30-minute schedule an overrunning cycle
+                # Not a failure. On a 20-minute schedule an overrunning cycle
                 # is already covering this window.
                 return SyncResult.already_running(self._clock())
             return self.sync_all(datasets=datasets)
@@ -438,11 +476,15 @@ class ServiceNowSyncService:
             message = sanitize_message(exc)
             self._close_table_run(outcome, STATUS_FAILED, message)
             raise SyncAborted(message) from exc
-        except (ServiceNowError, ServiceNowRecordConversionError, ChangeTimingError) as exc:
+        except (ServiceNowError, ServiceNowRecordConversionError) as exc:
             # Table-specific: a missing table, a malformed payload, schema
-            # drift, a value this table alone cannot convert, or unresolvable
-            # state semantics. The remaining tables still get their chance,
-            # and this table keeps its watermark so the window is re-read.
+            # drift, or a value this table alone cannot convert. The remaining
+            # tables still get their chance, and this table keeps its watermark
+            # so the window is re-read.
+            #
+            # Unresolvable state semantics no longer appear here. ChangeForge
+            # compares raw integer state codes, so there is nothing left to
+            # resolve at runtime and nothing left to fail.
             message = sanitize_message(exc)
             outcome.status = STATUS_FAILED
             outcome.error_summary = message
@@ -601,9 +643,36 @@ class ServiceNowSyncService:
 
         mirror: Table = Base.metadata.tables[resolved.internal_name]
         tracks_state = resolved.internal_name == CHANGE_TABLE
+        changeforge = ChangeForgeOutcome()
+        previous: dict[str, Any] = {}
 
         with self._session_factory() as session:
             existing = self._load_existing(session, mirror, [row["sys_id"] for row in rows])
+
+            if tracks_state:
+                # Baseline eligibility first: a Change created before the fixed
+                # cutoff must not re-enter the population merely because its
+                # sys_updated_on moved. Only unknown records are filtered -
+                # one already admitted stays admitted.
+                rows, out_of_baseline = partition_baseline(
+                    rows, set(existing), self._baseline_cutoff()
+                )
+                changeforge.out_of_baseline = out_of_baseline
+                if out_of_baseline:
+                    logger.info(
+                        "changeforge_out_of_baseline_skipped",
+                        extra={
+                            "component": "servicenow_sync",
+                            "sn_table": resolved.internal_name,
+                            "records_affected": len(out_of_baseline),
+                        },
+                    )
+                if not rows:
+                    return RecordCounts(), 0
+                # The OLD source and derived values, read before the upsert
+                # overwrites them.
+                previous = load_change_state(session, [row["sys_id"] for row in rows])
+
             counts, writable, transitions = self._classify(rows, existing, tracks_state)
 
             # Enrol in the source-publication barrier before the first
@@ -636,16 +705,22 @@ class ServiceNowSyncService:
             recorded = self._record_transitions(session, transitions, run_id) if transitions else 0
 
             if tracks_state and writable:
-                # Phase 06, inside the same transaction. Every accepted row is
-                # projected, not only those with a new transition: an update
-                # that moves `end_date` changes the planned duration and so
-                # the percentages and the delay, with no state change at all.
+                # ChangeForge derivation, inside the same transaction as the
+                # source write. Every accepted row is derived, not only those
+                # with a state change: an update that moves `u_duration`
+                # changes the planned duration and therefore the percentages,
+                # with no state change at all.
                 #
-                # Stale and unchanged rows are excluded. A stale payload must
-                # not move derived timing backwards, and an unchanged row has
-                # identical inputs, so projecting it could only produce the
-                # value already stored.
-                self.timing_service().project(session, [row["sys_id"] for row in writable])
+                # Stale and unchanged rows never reach here. A stale payload
+                # must not move derived values backwards, and an unchanged row
+                # has identical inputs, so deriving it could only produce what
+                # is already stored.
+                changeforge = apply_derivations(
+                    session,
+                    writable,
+                    previous,
+                    fingerprint=self._classifier_fingerprint,
+                )
 
             session.commit()
 
@@ -656,8 +731,11 @@ class ServiceNowSyncService:
         # roll back a perfectly good page, fail the table and hold its
         # watermark back - making ServiceNow freshness depend on LLM
         # availability, which is precisely backwards.
-        if tracks_state and writable:
-            self._classify_changes(resolved, [row["sys_id"] for row in writable])
+        # Only Changes whose classifier input actually moved. A state or
+        # assignment-group edit is not a reason to call a model, and treating
+        # it as one turns a 20-minute sync into a 20-minute inference bill.
+        if tracks_state and changeforge.classification_targets:
+            self._classify_changes(resolved, changeforge.classification_targets)
 
         # Phase 10, also outside the page transaction, and for a stronger
         # version of the same reason. Embedding is a call to a model that may

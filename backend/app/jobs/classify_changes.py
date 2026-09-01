@@ -101,7 +101,7 @@ CLASSIFICATION_LOCK_KEY = advisory_lock_key(CLASSIFICATION_LOCK_NAME)
 
 NOT_CONFIRMED_MESSAGE = """\
 Classifying changes calls the configured LLM gateway and writes
-change_request.change_type_db.
+change_request.db_change_type.
 
 It reads local PostgreSQL and calls the gateway only - ServiceNow is never
 contacted, and no watermark or sync run is touched.

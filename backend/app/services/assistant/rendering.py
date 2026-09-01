@@ -45,7 +45,7 @@ TABLE_NOUNS: dict[str, str] = {
 #: What each metric is called, in the words that match what it measures.
 #:
 #: ``UNUSED_PERCENT`` is the one worth spelling out.
-#: ``unused_percent_actual_db`` is ``(planned - actual) / planned * 100`` - the
+#: ``db_actual_unused_percents`` is ``(planned - actual) / planned * 100`` - the
 #: share of the planned window that was **not** used. Calling that "אחוז
 #: הניצול" (the utilisation percentage) inverts it: 20% unused is a change that
 #: used 80% of its window, and a reader told "utilisation: 20%" would conclude
@@ -56,11 +56,18 @@ AVERAGE_NOUNS: dict[str, str] = {
     AverageField.DURATION_DELAY: "העיכוב",
     AverageField.EXCEEDED_PERCENT: "אחוז החריגה",
     AverageField.UNUSED_PERCENT: "אחוז הזמן שלא נוצל",
+    AverageField.PLANNED_DURATION: "משך הזמן המתוכנן",
 }
 
 #: Which averages are intervals. The executor hands intervals over as seconds,
 #: and seconds are not how anyone reads a duration.
-_DURATION_FIELDS = frozenset({AverageField.DURATION_ACTUAL, AverageField.DURATION_DELAY})
+_DURATION_FIELDS = frozenset(
+    {
+        AverageField.DURATION_ACTUAL,
+        AverageField.DURATION_DELAY,
+        AverageField.PLANNED_DURATION,
+    }
+)
 
 DIMENSION_NOUNS: dict[str, str] = {
     GroupDimension.TEAM: "צוות",
@@ -71,6 +78,10 @@ DIMENSION_NOUNS: dict[str, str] = {
     GroupDimension.PRIORITY: "עדיפות",
 }
 
+#: Change-type key to the Hebrew label. Under ChangeForge the key *is* the
+#: Hebrew value, so this is an identity map - kept rather than deleted because
+#: it is still the one place a stored value becomes display text, and a value
+#: the seed does not know is shown as itself rather than dropped.
 _CHANGE_TYPE_HEBREW: dict[str, str] = {key: hebrew for key, _, hebrew, _ in CHANGE_TYPE_SEED}
 
 #: How many groups a rendered breakdown shows before it stops. A grouping over
@@ -114,7 +125,14 @@ def _group_key(dimension: GroupDimension | None, key: str) -> str:
     if not key:
         return "(ללא ערך)"
     if dimension is GroupDimension.STATE:
-        return CHANGE_STATE_LABELS.get(key, key)
+        # The grouping key arrives as text; the state codes are integers,
+        # because `change_request.state` is an Integer column. A non-numeric
+        # value is shown as itself rather than dropped - a state the instance
+        # added later is still a real answer.
+        try:
+            return CHANGE_STATE_LABELS.get(int(key), key)
+        except ValueError:
+            return key
     if dimension is GroupDimension.CHANGE_TYPE:
         return _CHANGE_TYPE_HEBREW.get(key, key)
     return key

@@ -33,18 +33,47 @@ from app.db.base import Base
 from app.models.common import TimestampTZ, metadata_column, utc_now_column
 from app.models.servicenow import CHANGE_TABLE
 
-#: Project-defined change types, with the Hebrew labels the UI will show.
-#: These are CloudVision concepts, not ServiceNow values - the mirror keeps
+#: The ChangeForge change types. The **key is the Hebrew value itself**,
+#: because `change_request.db_change_type` stores one of exactly these seven
+#: strings and nothing else. The lookup table still exists - the foreign key is
+#: what stops an eighth category reaching the column - but it no longer
+#: translates an English key into a Hebrew label, since there is no longer an
+#: English key to translate.
+#:
+#: These are CloudVision concepts, not ServiceNow values; the mirror keeps
 #: ServiceNow's own `type` column untouched alongside them.
 CHANGE_TYPE_SEED: tuple[tuple[str, str, str, int], ...] = (
-    ("maintenance", "Maintenance", "תחזוקה", 10),
-    ("upgrade", "Upgrade", "שדרוג", 20),
-    ("backup_restore", "Backup and Restore", "גיבוי ושחזור", 30),
-    ("migration", "Migration", "מיגרציה", 40),
-    ("decommissioning", "Decommissioning", "גריטה", 50),
-    ("certificate_renewal", "Certificate Renewal", "חידוש תעודות", 60),
-    ("incident_remediation", "Incident Remediation", "טיפול בתקלה", 70),
+    ("תחזוקה", "Maintenance", "תחזוקה", 10),
+    ("שדרוג", "Upgrade", "שדרוג", 20),
+    ("גיבוי ושחזור", "Backup and Restore", "גיבוי ושחזור", 30),
+    ("מיגרציה", "Migration", "מיגרציה", 40),
+    ("גריטה", "Decommissioning", "גריטה", 50),
+    ("חידוש תעודות", "Certificate Renewal", "חידוש תעודות", 60),
+    ("טיפול בתקלה", "Incident Remediation", "טיפול בתקלה", 70),
 )
+
+#: The pre-ChangeForge lookup keys. They remain as retired (`active = false`)
+#: rows so that historical `change_classifications` still satisfy their foreign
+#: key, and they are listed here so a migration and a test can name them
+#: without re-deriving the old taxonomy from memory.
+#:
+#: **They are never translated into the Hebrew values.** Baseline `db_*` state
+#: is deliberately NULL after cutover; converting an old English classification
+#: into a Hebrew one would assert a ChangeForge classification that never
+#: happened.
+LEGACY_CHANGE_TYPE_KEYS: tuple[str, ...] = (
+    "maintenance",
+    "upgrade",
+    "backup_restore",
+    "migration",
+    "decommissioning",
+    "certificate_renewal",
+    "incident_remediation",
+)
+
+#: The default `db_change_type` for a new or newly activated live Change,
+#: carried before and during inference and kept if inference fails.
+DEFAULT_CHANGE_TYPE = "תחזוקה"
 
 CLASSIFICATION_TYPE_CHANGE_TYPE = "change_type"
 
@@ -54,10 +83,19 @@ CLASSIFICATION_TYPE_CHANGE_TYPE = "change_type"
 CLASSIFICATION_STATUS_ACCEPTED = "accepted"
 
 #: Outcome of one classification attempt. Only `accepted` may set
-#: `change_request.change_type_db`; the rest exist so "the model said
+#: `change_request.db_change_type`; the rest exist so "the model said
 #: something unusable" stays distinguishable from "the model was unreachable".
+#: `pending_default` is the ChangeForge eligibility marker: a current row
+#: written the moment a Change becomes eligible, before any model has been
+#: called and regardless of whether inference later fails. It is what makes the
+#: three eligibility states distinguishable after a restart - a bootstrap-only
+#: Change has no current row at all, so it can never be swept into
+#: reclassification, while a live default row can.
+CLASSIFICATION_STATUS_PENDING_DEFAULT = "pending_default"
+
 CLASSIFICATION_STATUSES: tuple[str, ...] = (
     "accepted",
+    "pending_default",
     "low_confidence",
     "invalid_json",
     "invalid_label",
@@ -70,12 +108,18 @@ CLASSIFICATION_STATUSES: tuple[str, ...] = (
 
 
 class ChangeTypeValue(Base):
-    """Lookup of allowed ``change_type_db`` values.
+    """Lookup of allowed ``db_change_type`` values.
 
     A lookup table rather than a PostgreSQL ENUM: the category list is a
     project decision that may evolve, and altering an ENUM is far more
-    disruptive than inserting a row. It also gives the Hebrew UI its labels
-    without a translation table in application code.
+    disruptive than inserting a row.
+
+    Under ChangeForge the key *is* the Hebrew value, so this table no longer
+    translates - it constrains. `display_name_he` therefore equals `key`, and
+    `display_name_en` is retained as documentation of what each category means
+    to an English reader, not as anything the database or the UI resolves
+    through. The pre-amendment English-keyed rows survive with `active = false`
+    so historical classifications keep a valid foreign key.
     """
 
     __tablename__ = "change_type_values"
@@ -93,7 +137,10 @@ class ChangeStateHistory(Base):
     A mirror holds only the latest ServiceNow row, which is not enough to
     reconstruct *when* a change entered Implement or Closed. This table is
     the local record of every transition the sync observed, and it is what
-    makes ``date_start_actual_db`` reliable later.
+    makes the audit trail readable later. It is no longer the authority for
+    ``db_actual_start_date``: ChangeForge derives that by comparing the
+    persisted source row against the incoming one, which is the only way to
+    honour a ``start_date`` edit that overrides an observed transition.
 
     The uniqueness constraint uses ``NULLS NOT DISTINCT`` (PostgreSQL 15+):
     the first observed transition has no previous state, and under default
@@ -138,7 +185,7 @@ class ChangeClassification(Base):
 
     Kept out of the mirror table so classifications can be re-run and
     compared across model versions without losing history. The mirror still
-    carries ``change_type_db`` as the cheap current value to query; later
+    carries ``db_change_type`` as the cheap current value to query; later
     phases keep it in step with the row flagged ``is_current``.
     """
 
@@ -186,7 +233,7 @@ class ChangeClassification(Base):
     #: pipeline changed.
     prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     #: SHA-256 of the exact normalised text the model was shown. This is what
-    #: lets a 30-minute sync tell "nothing classification-relevant changed"
+    #: lets a 20-minute sync tell "nothing classification-relevant changed"
     #: from "the description was rewritten", instead of calling the model on
     #: every record whose `sys_updated_on` moved.
     input_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -196,9 +243,12 @@ class ChangeClassification(Base):
     #: from the change record.
     failure_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     classified_at: Mapped[datetime] = utc_now_column()
-    #: True only for the accepted classification currently reflected in
-    #: `change_request.change_type_db`. Rejected attempts are kept with False,
-    #: so a model outage leaves an auditable trail rather than silence.
+    #: True only for the classification currently reflected in
+    #: `change_request.db_change_type`. Under ChangeForge a `pending_default`
+    #: row is also current: it is the persisted statement that this Change is
+    #: eligible, which a NULL column cannot express. Rejected attempts are kept
+    #: with False, so a model outage leaves an auditable trail rather than
+    #: silence.
     is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     extra: Mapped[dict[str, Any]] = metadata_column()
 
@@ -207,6 +257,9 @@ __all__ = [
     "CHANGE_TYPE_SEED",
     "CLASSIFICATION_STATUSES",
     "CLASSIFICATION_STATUS_ACCEPTED",
+    "CLASSIFICATION_STATUS_PENDING_DEFAULT",
+    "DEFAULT_CHANGE_TYPE",
+    "LEGACY_CHANGE_TYPE_KEYS",
     "CLASSIFICATION_TYPE_CHANGE_TYPE",
     "ChangeClassification",
     "ChangeStateHistory",

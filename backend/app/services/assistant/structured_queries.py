@@ -76,7 +76,7 @@ _TIME_COLUMNS: dict[str, dict[TimeAxis, str]] = {
         TimeAxis.CREATED: "sys_created_on",
         TimeAxis.UPDATED: "sys_updated_on",
         TimeAxis.PLANNED_START: "start_date",
-        TimeAxis.ACTUAL_START: "date_start_actual_db",
+        TimeAxis.ACTUAL_START: "db_actual_start_date",
     },
     INCIDENT_TABLE: {
         TimeAxis.CREATED: "sys_created_on",
@@ -96,9 +96,27 @@ _TIME_COLUMNS: dict[str, dict[TimeAxis, str]] = {
 #: ``CUSTOMER`` are ServiceNow reference sys_ids - the values are identities,
 #: not display names, which is exactly why resolving a user's words to one is a
 #: separate deterministic step.
+#:
+#: Capability is per dataset, and a dimension listed here is not thereby
+#: available everywhere. ``_column`` raises :class:`UnsupportedQueryError` for a
+#: table that lacks the column, which routes the question to the established
+#: clarification behaviour instead of a wrong answer:
+#:
+#: ===============  ================================================
+#: customer/company
+#: ===============  ================================================
+#: change_request   unsupported - ChangeForge dropped ``company``
+#: problem          unsupported - ``company`` was never mirrored
+#: incident         supported
+#: sc_req_item      supported
+#: ===============  ================================================
+#:
+#: Two tables lacking a dimension is not a reason to degrade it globally: a
+#: question about incident customers is still answerable, and answering it is
+#: not made less correct by a Change question that is not.
 _DIMENSION_COLUMNS: dict[GroupDimension, str] = {
     GroupDimension.STATE: "state",
-    GroupDimension.CHANGE_TYPE: "change_type_db",
+    GroupDimension.CHANGE_TYPE: "db_change_type",
     GroupDimension.TEAM: "assignment_group",
     GroupDimension.SERVICE: "business_service",
     GroupDimension.CUSTOMER: "company",
@@ -168,7 +186,7 @@ def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | Non
     if filters.change_types:
         if table != CHANGE_TABLE:
             raise UnsupportedQueryError("only changes carry a classification")
-        clauses.append(ChangeRequest.change_type_db.in_(list(filters.change_types)))
+        clauses.append(ChangeRequest.db_change_type.in_(list(filters.change_types)))
     if time_range is not None:
         column = _time_column(table, time_range.axis)
         clauses.append(column >= time_range.start)

@@ -2,8 +2,8 @@
 
 Every number this module returns is produced by the database. Nothing here
 sends rows to a caller to be added up, and nothing here recomputes a Phase 06
-derived value - `unused_percent_actual_db`, `exceeded_percent_actual_db` and
-`duration_delay_db` arrive already correct and are only aggregated.
+derived value - `db_actual_unused_percents`, `db_actual_percents_exceeded` and
+`db_delay_duration` arrive already correct and are only aggregated.
 
 Two decisions govern the whole module.
 
@@ -12,7 +12,7 @@ Two decisions govern the whole module.
 *Execution quality* - how much of a planned window went unused, how far a
 change overran, how late it finished - is a property of a *finished* execution.
 Phase 06 leaves those columns NULL until a change closes. So those metrics are
-filtered on ``date_end_actual_db``: "activities completed in this period, and
+filtered on ``db_actual_end_date``: "activities completed in this period, and
 how they went". Filtering them by planned start would place a change that ran
 in January and closed in March into January, reporting a delay that was not
 knowable there.
@@ -43,7 +43,7 @@ from sqlalchemy import Integer, Select, func, select
 from sqlalchemy.orm import Session
 
 from app.models.change_analysis import ChangeTypeValue
-from app.models.servicenow import ChangeRequest
+from app.models.servicenow import CHANGE_STATE_CANCELED, ChangeRequest
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import (
     MAPPING_AMBIGUOUS,
@@ -62,18 +62,30 @@ from app.services.analytics.common import (
 
 #: The column each metric group is filtered on. Named rather than implied,
 #: because the difference between them is the difference between two answers.
-EXECUTION_AXIS = ChangeRequest.date_end_actual_db
+EXECUTION_AXIS = ChangeRequest.db_actual_end_date
 PLANNED_AXIS = ChangeRequest.start_date
+
+#: Canceled activities contribute to no Change chart or statistic.
+#:
+#: Written into each endpoint's own population rather than applied afterwards.
+#: A post-filter would still let a canceled row into a COUNT, an AVG or a
+#: denominator - and a denominator is exactly where an excluded row does the
+#: most damage while being hardest to see.
+CANCELED_STATE = CHANGE_STATE_CANCELED
 
 #: Upper bound on the longest-delayed list, whatever a caller asks for.
 MAX_ACTIVITY_LIMIT = 50
 DEFAULT_ACTIVITY_LIMIT = 10
 
-#: The key used for records with no accepted classification.
-UNCLASSIFIED_KEY = ""
-UNCLASSIFIED_LABEL = "לא סווג"
-#: Sorted after every real type, which all use the Phase 07 seed order.
-UNCLASSIFIED_SORT = 10_000
+#: Sort position for a stored change type the lookup table does not name.
+#:
+#: Not an "unclassified" bucket - under ChangeForge a change with no
+#: classification does not contribute to a type metric at all. This is the
+#: narrower case of a value that is in the column but not in the lookup, which
+#: the foreign key makes almost impossible and which is therefore shown as
+#: itself, last, rather than dropped: a silently under-reporting chart has no
+#: visible symptom.
+UNKNOWN_TYPE_SORT = 10_000
 
 
 @dataclass
@@ -102,15 +114,35 @@ def _seconds(column: Any) -> Any:
 
 
 def _planned_duration_seconds() -> Any:
-    """Planned duration, in seconds, per the Phase 06 definition.
+    """Planned duration, in seconds, from ``db_duration``.
 
-    ``end_date - start_date``, and deliberately **not** ``calendar_duration``:
-    that is a mirrored ServiceNow source fact whose business semantics
-    discovery never established. A non-positive window yields NULL rather than
-    zero, matching Phase 06's refusal to fabricate a divisor.
+    The ChangeForge planned-duration authority. Deliberately **not**
+    ``end_date - start_date``, which was the pre-amendment definition and is
+    now superseded: ``end_date`` is ServiceNow's recalculated planned end, and
+    it serves delay alone.
+
+    A non-positive duration yields NULL rather than zero. It would be a
+    divide-by-zero or a negative divisor, and substituting a second to keep the
+    arithmetic alive would fabricate a percentage.
     """
-    delta = ChangeRequest.end_date - ChangeRequest.start_date
-    return func.nullif(func.greatest(func.extract("epoch", delta), 0), 0)
+    return func.nullif(func.greatest(func.extract("epoch", ChangeRequest.db_duration), 0), 0)
+
+
+def _active(*predicates: Any) -> list[Any]:
+    """A metric population: the given predicates, plus "not canceled".
+
+    Every Change query goes through here, so the exclusion cannot be forgotten
+    on the one endpoint where it matters most. A canceled activity is not a
+    zero-delay success and not a fast completion; it is an activity that did
+    not happen, and averaging it in either direction states something false.
+
+    ``IS DISTINCT FROM``, not ``!=``. Plain inequality evaluates to NULL for a
+    row whose state is NULL, so such a row would be filtered out of every
+    chart on this page - and a change with an unknown state is not a canceled
+    change. That is the silent under-reporting this codebase keeps refusing:
+    the record is real, it simply has not told us what state it is in.
+    """
+    return [*predicates, ChangeRequest.state.is_distinct_from(CANCELED_STATE)]
 
 
 #: The shared builder, under this module's historical name.
@@ -147,25 +179,25 @@ def _in_range(range_: TimeRange, axis: Any) -> list[Any]:
 
 def team_metrics(session: Session, range_: TimeRange) -> list[TeamMetrics]:
     """Execution-quality averages per team, over executions completed in range."""
-    on_time_flag = func.sum(func.cast(ChangeRequest.duration_delay_db == timedelta(0), Integer))
+    on_time_flag = func.sum(func.cast(ChangeRequest.db_delay_duration == timedelta(0), Integer))
 
     statement: Select[Any] = (
         select(
             ChangeRequest.assignment_group,
             func.count().label("records"),
-            func.avg(ChangeRequest.unused_percent_actual_db).label("unused_avg"),
-            func.count(ChangeRequest.unused_percent_actual_db).label("unused_n"),
-            func.avg(ChangeRequest.exceeded_percent_actual_db).label("exceeded_avg"),
-            func.count(ChangeRequest.exceeded_percent_actual_db).label("exceeded_n"),
-            func.avg(_seconds(ChangeRequest.duration_delay_db)).label("delay_avg"),
-            func.count(ChangeRequest.duration_delay_db).label("delay_n"),
+            func.avg(ChangeRequest.db_actual_unused_percents).label("unused_avg"),
+            func.count(ChangeRequest.db_actual_unused_percents).label("unused_n"),
+            func.avg(ChangeRequest.db_actual_percents_exceeded).label("exceeded_avg"),
+            func.count(ChangeRequest.db_actual_percents_exceeded).label("exceeded_n"),
+            func.avg(_seconds(ChangeRequest.db_delay_duration)).label("delay_avg"),
+            func.count(ChangeRequest.db_delay_duration).label("delay_n"),
             func.avg(_planned_duration_seconds()).label("planned_avg"),
             func.count(_planned_duration_seconds()).label("planned_n"),
-            func.avg(_seconds(ChangeRequest.duration_actual_db)).label("actual_avg"),
-            func.count(ChangeRequest.duration_actual_db).label("actual_n"),
+            func.avg(_seconds(ChangeRequest.db_actual_duration)).label("actual_avg"),
+            func.count(ChangeRequest.db_actual_duration).label("actual_n"),
             on_time_flag.label("on_time_n"),
         )
-        .where(*_in_range(range_, EXECUTION_AXIS))
+        .where(*_active(*_in_range(range_, EXECUTION_AXIS)))
         .group_by(ChangeRequest.assignment_group)
         .order_by(func.count().desc(), ChangeRequest.assignment_group)
     )
@@ -205,26 +237,26 @@ def team_metrics(session: Session, range_: TimeRange) -> list[TeamMetrics]:
 
 def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
     """Headline numbers across every team, on both axes."""
-    delay_n_col = func.count(ChangeRequest.duration_delay_db)
-    on_time_col = func.sum(func.cast(ChangeRequest.duration_delay_db == timedelta(0), Integer))
+    delay_n_col = func.count(ChangeRequest.db_delay_duration)
+    on_time_col = func.sum(func.cast(ChangeRequest.db_delay_duration == timedelta(0), Integer))
     completed = session.execute(
         select(
             func.count().label("records"),
-            func.avg(ChangeRequest.unused_percent_actual_db).label("unused_avg"),
-            func.count(ChangeRequest.unused_percent_actual_db).label("unused_n"),
-            func.avg(ChangeRequest.exceeded_percent_actual_db).label("exceeded_avg"),
-            func.count(ChangeRequest.exceeded_percent_actual_db).label("exceeded_n"),
-            func.avg(_seconds(ChangeRequest.duration_delay_db)).label("delay_avg"),
+            func.avg(ChangeRequest.db_actual_unused_percents).label("unused_avg"),
+            func.count(ChangeRequest.db_actual_unused_percents).label("unused_n"),
+            func.avg(ChangeRequest.db_actual_percents_exceeded).label("exceeded_avg"),
+            func.count(ChangeRequest.db_actual_percents_exceeded).label("exceeded_n"),
+            func.avg(_seconds(ChangeRequest.db_delay_duration)).label("delay_avg"),
             delay_n_col.label("delay_n"),
             on_time_col.label("on_time_n"),
-        ).where(*_in_range(range_, EXECUTION_AXIS))
+        ).where(*_active(*_in_range(range_, EXECUTION_AXIS)))
     ).one()
 
     scheduled = int(
         session.execute(
             select(func.count())
             .select_from(ChangeRequest.__table__)
-            .where(*_in_range(range_, PLANNED_AXIS))
+            .where(*_active(*_in_range(range_, PLANNED_AXIS)))
         ).scalar_one()
     )
 
@@ -252,28 +284,38 @@ def _type_labels(session: Session) -> dict[str, tuple[str, int]]:
 def type_counts(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
     """Scheduled-activity counts by change type.
 
-    Reads ``change_request.change_type_db`` directly. Only an accepted Phase 07
+    Reads ``change_request.db_change_type`` directly. Only an accepted
     classification writes that column - a below-threshold attempt is recorded
     but never promoted - so it already is the accepted-classification
-    authority, and no confidence filter or join is needed. A NULL value is an
-    explicit unclassified bucket, never merged into a real type.
+    authority, and no confidence filter or join is needed.
+
+    A NULL classification is **excluded**, per the ChangeForge metric
+    eligibility rule: a row contributes to a metric only when the field that
+    metric needs is present. Putting unclassified activity in a bucket of its
+    own would make "how many of each type" answer a question it was not asked,
+    and after cutover it would dominate the chart with the entire retained
+    baseline - which is deliberately unclassified, because CloudVision never
+    observed those classifications under this contract.
     """
     rows = session.execute(
-        select(ChangeRequest.change_type_db, func.count().label("count"))
-        .where(*_in_range(range_, PLANNED_AXIS))
-        .group_by(ChangeRequest.change_type_db)
+        select(ChangeRequest.db_change_type, func.count().label("count"))
+        .where(
+            *_active(*_in_range(range_, PLANNED_AXIS)),
+            ChangeRequest.db_change_type.isnot(None),
+        )
+        .group_by(ChangeRequest.db_change_type)
     ).all()
 
     labels = _type_labels(session)
     buckets: list[dict[str, Any]] = []
     total = 0
     for key, count in rows:
-        label, order = labels.get(key or "", (UNCLASSIFIED_LABEL, UNCLASSIFIED_SORT))
+        label, order = labels.get(key, (key, UNKNOWN_TYPE_SORT))
         buckets.append(
             {
                 "type_key": key,
-                "label": label if key else UNCLASSIFIED_LABEL,
-                "sort_order": order if key else UNCLASSIFIED_SORT,
+                "label": label,
+                "sort_order": order,
                 "count": int(count),
             }
         )
@@ -287,7 +329,7 @@ def volume_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     """Scheduled-activity volume per team."""
     rows = session.execute(
         select(ChangeRequest.assignment_group, func.count().label("count"))
-        .where(*_in_range(range_, PLANNED_AXIS))
+        .where(*_active(*_in_range(range_, PLANNED_AXIS)))
         .group_by(ChangeRequest.assignment_group)
         .order_by(func.count().desc(), ChangeRequest.assignment_group)
     ).all()
@@ -325,16 +367,19 @@ def type_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
     bucket = _bucket_expression(size, range_.timezone)
 
     rows = session.execute(
-        select(bucket.label("bucket"), ChangeRequest.change_type_db, func.count().label("count"))
-        .where(*_in_range(range_, PLANNED_AXIS))
-        .group_by(bucket, ChangeRequest.change_type_db)
+        select(bucket.label("bucket"), ChangeRequest.db_change_type, func.count().label("count"))
+        .where(
+            *_active(*_in_range(range_, PLANNED_AXIS)),
+            ChangeRequest.db_change_type.isnot(None),
+        )
+        .group_by(bucket, ChangeRequest.db_change_type)
     ).all()
 
     labels = _type_labels(session)
     counted: dict[datetime, dict[str, int]] = {}
     seen_keys: set[str] = set()
     for row in rows:
-        key = row.change_type_db or UNCLASSIFIED_KEY
+        key = row.db_change_type
         seen_keys.add(key)
         counted.setdefault(row.bucket, {})[key] = int(row.count)
 
@@ -352,13 +397,9 @@ def type_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
 
     series = [
         {
-            "type_key": key or None,
-            "label": labels.get(key, (UNCLASSIFIED_LABEL, UNCLASSIFIED_SORT))[0]
-            if key
-            else UNCLASSIFIED_LABEL,
-            "sort_order": labels.get(key, (UNCLASSIFIED_LABEL, UNCLASSIFIED_SORT))[1]
-            if key
-            else UNCLASSIFIED_SORT,
+            "type_key": key,
+            "label": labels.get(key, (key, UNKNOWN_TYPE_SORT))[0],
+            "sort_order": labels.get(key, (key, UNKNOWN_TYPE_SORT))[1],
             "count": sum(point["counts"].get(key, 0) for point in points),
         }
         for key in sorted(seen_keys)
@@ -389,13 +430,13 @@ def longest_delayed(
             ChangeRequest.number,
             ChangeRequest.short_description,
             ChangeRequest.assignment_group,
-            _seconds(ChangeRequest.duration_delay_db).label("delay_seconds"),
+            _seconds(ChangeRequest.db_delay_duration).label("delay_seconds"),
         )
         .where(
-            *_in_range(range_, EXECUTION_AXIS),
-            ChangeRequest.duration_delay_db.isnot(None),
+            *_active(*_in_range(range_, EXECUTION_AXIS)),
+            ChangeRequest.db_delay_duration.isnot(None),
         )
-        .order_by(ChangeRequest.duration_delay_db.desc(), ChangeRequest.sys_id)
+        .order_by(ChangeRequest.db_delay_duration.desc(), ChangeRequest.sys_id)
         .limit(bounded)
     ).all()
 
@@ -426,7 +467,6 @@ __all__ = [
     "EXECUTION_AXIS",
     "MAX_ACTIVITY_LIMIT",
     "PLANNED_AXIS",
-    "UNCLASSIFIED_LABEL",
     "Average",
     "TeamMapping",
     "TeamMetrics",

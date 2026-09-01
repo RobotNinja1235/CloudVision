@@ -115,15 +115,21 @@ class GroupDimension(StrEnum):
 class AverageField(StrEnum):
     """Numeric and interval columns worth averaging.
 
-    All of them are Phase 06 derived fields on ``change_request``. Averaging a
-    raw source column would usually be meaningless; these were computed to be
-    compared.
+    All of them are CloudVision-derived ``db_*`` fields on ``change_request``.
+    Averaging a raw source column would usually be meaningless; these were
+    computed to be compared.
+
+    ``PLANNED_DURATION`` reads ``db_duration``, the ChangeForge
+    planned-duration authority. It is deliberately not ``end_date -
+    start_date``: that was the pre-amendment definition, and ``end_date`` now
+    serves delay alone.
     """
 
-    DURATION_ACTUAL = "duration_actual_db"
-    UNUSED_PERCENT = "unused_percent_actual_db"
-    EXCEEDED_PERCENT = "exceeded_percent_actual_db"
-    DURATION_DELAY = "duration_delay_db"
+    DURATION_ACTUAL = "db_actual_duration"
+    UNUSED_PERCENT = "db_actual_unused_percents"
+    EXCEEDED_PERCENT = "db_actual_percents_exceeded"
+    DURATION_DELAY = "db_delay_duration"
+    PLANNED_DURATION = "db_duration"
 
 
 class TimeAxis(StrEnum):

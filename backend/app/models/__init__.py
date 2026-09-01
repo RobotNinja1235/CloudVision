@@ -35,6 +35,7 @@ from app.models.change_analysis import (
     ChangeStateHistory,
     ChangeTypeValue,
 )
+from app.models.changeforge import ChangeForgeCutover
 from app.models.correlation import MessageRecordLink
 from app.models.dci import DciLink, DciObservation, DciSite
 from app.models.organization import (
@@ -68,13 +69,14 @@ from app.models.whatsapp import (
 #: distinction between source facts and local facts is testable, not just
 #: documented.
 CHANGE_DERIVED_COLUMNS = (
-    "date_start_actual_db",
-    "date_end_actual_db",
-    "duration_actual_db",
-    "unused_percent_actual_db",
-    "exceeded_percent_actual_db",
-    "duration_delay_db",
-    "change_type_db",
+    "db_duration",
+    "db_actual_start_date",
+    "db_actual_end_date",
+    "db_actual_duration",
+    "db_actual_unused_percents",
+    "db_actual_percents_exceeded",
+    "db_delay_duration",
+    "db_change_type",
 )
 
 __all__ = [
@@ -89,6 +91,7 @@ __all__ = [
     "REQUEST_ITEM_TABLE",
     "SERVICENOW_MIRROR_TABLES",
     "ChangeClassification",
+    "ChangeForgeCutover",
     "ChangeRequest",
     "ChangeStateHistory",
     "ChangeTypeValue",

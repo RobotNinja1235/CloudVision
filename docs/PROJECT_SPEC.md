@@ -67,8 +67,8 @@ No real company ServiceNow, WhatsApp, incident, request, service, customer, or o
 ### 2.6 The knowledge base is continuously mutable
 
 CloudVision's operational database is never a snapshot. Every ServiceNow
-record can change, and synchronisation runs roughly every 30 minutes, so a
-change written in ServiceNow at 12:05 is in PostgreSQL by 12:30 and every
+record can change, and synchronisation runs roughly every 20 minutes, so a
+change written in ServiceNow at 12:05 is in PostgreSQL by 12:25 and every
 derived view has to account for that.
 
 The consequence for the AI architecture is specific, and it is the one that is
@@ -289,9 +289,14 @@ python -m cloudvision.jobs.initial_servicenow_import --confirm
 
 ### Incremental synchronization
 
-Every 30 minutes, CloudVision must check each configured ServiceNow table for records created or updated since the previous successful synchronization watermark.
+Every 20 minutes, CloudVision must check each configured ServiceNow table for records created or updated since the previous successful synchronization watermark.
 
-Do not rely only on "current time minus 30 minutes".
+> **Amended by ChangeForge (§10b).** The cadence was 30 minutes through Phase
+> 15. It is now 20, and globally rather than for Change alone: there is one
+> scheduler, one `run_cycle()` and one interval setting, so a Change-only
+> cadence would have required a second scheduler.
+
+Do not rely only on "current time minus 20 minutes".
 
 Instead, persist a per-source/per-table synchronization watermark.
 
@@ -437,8 +442,8 @@ The project description requests the following local-only fields for the change 
 
 Because the document alternates between `request_change` and `change_request`, apply these fields to the validated activity table selected during schema discovery.
 
-> **Superseded in part by ChangeForge (§10b), which is accepted but not yet
-> implemented.** The seven names below are the pre-amendment ones and remain
+> **Superseded in part by ChangeForge (§10b), which is implemented.** The
+> seven names below are the pre-amendment ones and remain
 > the names in the shipped schema through Phase 15. ChangeForge renames all
 > seven to the `db_*` form and adds `db_duration`; §10b holds the rename table.
 
@@ -1328,8 +1333,8 @@ person name. They are deferred until a catalogue exists.
 
 ## 10. Change Activity Dashboard
 
-> **Superseded in part by ChangeForge (§10b), which is accepted but not yet
-> implemented.** The derived field names below are the pre-amendment ones; their
+> **Superseded in part by ChangeForge (§10b), which is implemented.** The
+> derived field names below are the pre-amendment ones; their
 > canonical replacements, the Canceled/NULL eligibility rules and the
 > `db_duration` planned-duration authority are in §10b. This section describes
 > the contract as built through Phase 13.
@@ -1408,7 +1413,7 @@ inverted wording is a correct number attached to the opposite claim.
 
 `calendar_duration` is never the planned-duration authority. Through Phase 13
 planned duration is `end_date - start_date`, per Section 6.2. **ChangeForge
-(§10b, accepted but not yet implemented) supersedes that**: the authority
+(§10b) supersedes that**: the authority
 becomes `db_duration`, decoded from the verified `u_duration` source field.
 `calendar_duration` is not that field and is not renamed into it.
 
@@ -1517,7 +1522,8 @@ rather than a gap a chart interpolates through.
 
 ## 10b. ChangeForge — accepted Change amendment
 
-**Status: planning ACCEPTED. Runtime implementation has NOT started.**
+**Status: ACCEPTED and IMPLEMENTED. The controlled cutover has not been
+run against any environment.**
 
 The binding contract is
 [`docs/phases/fixservicenow/fixservicenow.implementation.md`](phases/fixservicenow/fixservicenow.implementation.md).
@@ -2173,7 +2179,7 @@ At minimum test:
 
 - Initial one-year import.
 - Re-running initial import does not duplicate data.
-- 30-minute incremental sync.
+- 20-minute incremental sync (30 through Phase 15; see §10b).
 - Watermark recovery after failed run.
 - Existing record update.
 - New record insert.
@@ -2299,7 +2305,7 @@ CloudVision is considered functionally complete when:
 
 1. ServiceNow source data is mirrored read-only and synchronized reliably.
 2. Initial historical import is manual and idempotent.
-3. Incremental synchronization runs every 30 minutes without gaps.
+3. Incremental synchronization runs every 20 minutes without gaps.
 4. Derived change metrics are accurate and tested.
 5. WhatsApp exports are deduplicated and correlated to ServiceNow.
 6. DCI status is sourced from Grafana and visualized.

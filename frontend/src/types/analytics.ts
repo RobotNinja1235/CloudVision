@@ -61,7 +61,18 @@ export interface TeamBucket {
 }
 
 export interface TypeBucket {
-  type_key: string | null;
+  /**
+   * The change type itself - one of the seven Hebrew values.
+   *
+   * Never null. Under the ChangeForge amendment a change with no
+   * classification does not contribute to a type metric at all, rather than
+   * forming an "unclassified" category: a row belongs in a type bucket only
+   * when it has that type. The count of changes without a classification is a
+   * real and useful number, but it answers a different question from "how many
+   * of each type", and putting it on this axis made the chart assert something
+   * the data does not support.
+   */
+  type_key: string;
   label: string;
   sort_order: number;
   count: number;

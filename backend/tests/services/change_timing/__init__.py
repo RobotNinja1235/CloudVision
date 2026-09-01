@@ -1,1 +1,0 @@
-"""Change timing derivation tests."""

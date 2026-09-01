@@ -39,7 +39,7 @@ def change_row(sys_id: str, **overrides: Any) -> dict[str, Any]:
         "sys_id": sys_id,
         "sys_updated_on": datetime(2026, 8, 1, 10, 0, tzinfo=UTC),
         "number": "CHG0000001",
-        "state": int(CHANGE_STATE_IMPLEMENT),
+        "state": CHANGE_STATE_IMPLEMENT,
     }
     row.update(overrides)
     return row
@@ -119,12 +119,26 @@ class TestColumnNamesMatchDiscovery:
         assert "end_date" in columns
 
     def test_reference_columns_store_a_sys_id_not_a_label(self) -> None:
-        columns = Base.metadata.tables[CHANGE_TABLE].columns
+        """Every reference column, on every mirror that still has one.
 
-        for reference in ("assignment_group", "assigned_to", "business_service", "company"):
-            assert columns[reference].type.length == 32, (
-                f"{reference} must hold a 32-character sys_id, not a display name"
-            )
+        Change lost `assigned_to` and `company` to ChangeForge, so the check
+        follows the columns rather than a fixed list - otherwise it would be
+        asserting against a schema that no longer exists, and would have to be
+        weakened rather than corrected the next time a column moved.
+        """
+        references = {
+            CHANGE_TABLE: ("assignment_group", "business_service"),
+            INCIDENT_TABLE: ("assignment_group", "assigned_to", "business_service", "company"),
+            PROBLEM_TABLE: ("assignment_group", "assigned_to", "business_service"),
+            REQUEST_ITEM_TABLE: ("assignment_group", "assigned_to", "company"),
+        }
+
+        for table, names in references.items():
+            columns = Base.metadata.tables[table].columns
+            for reference in names:
+                assert columns[reference].type.length == 32, (
+                    f"{table}.{reference} must hold a 32-character sys_id, not a display name"
+                )
 
 
 class TestSourceVersusDerived:
@@ -141,19 +155,40 @@ class TestSourceVersusDerived:
             columns = set(Base.metadata.tables[model_table].columns.keys())
             assert not columns & set(CHANGE_DERIVED_COLUMNS)
 
-    def test_every_derived_column_is_suffixed_so_it_cannot_be_mistaken_for_source(
+    def test_every_derived_column_is_prefixed_so_it_cannot_be_mistaken_for_source(
         self,
     ) -> None:
-        assert all(name.endswith("_db") for name in CHANGE_DERIVED_COLUMNS)
+        """ChangeForge renamed the derived columns to a ``db_`` prefix."""
+        assert all(name.startswith("db_") for name in CHANGE_DERIVED_COLUMNS)
 
-    def test_no_source_column_uses_the_derived_suffix(self, discovery: dict[str, Any]) -> None:
+    def test_no_source_column_uses_the_derived_prefix(self, discovery: dict[str, Any]) -> None:
         verified = {
             field["internal_name"]
             for field in discovery["tables"]["changes"]["fields"].values()
             if field["internal_name"]
         }
 
-        assert not any(name.endswith("_db") for name in verified)
+        assert not any(name.startswith("db_") for name in verified)
+
+    def test_no_old_derived_name_survives_on_the_mirror(self) -> None:
+        """The rename replaced the old names; it did not add alongside them."""
+        columns = set(Base.metadata.tables[CHANGE_TABLE].columns.keys())
+        superseded = {
+            "date_start_actual_db",
+            "date_end_actual_db",
+            "duration_actual_db",
+            "unused_percent_actual_db",
+            "exceeded_percent_actual_db",
+            "duration_delay_db",
+            "change_type_db",
+        }
+        assert not columns & superseded
+
+    def test_the_binding_spelling_is_used(self) -> None:
+        """`db_actual_unused_percents`, not the `precents` typo."""
+        columns = Base.metadata.tables[CHANGE_TABLE].columns
+        assert "db_actual_unused_percents" in columns
+        assert "db_actual_unused_precents" not in columns
 
     def test_derived_columns_use_native_temporal_and_numeric_types(
         self, schema_engine: Engine
@@ -161,38 +196,127 @@ class TestSourceVersusDerived:
         """Durations must never be formatted strings, percentages never text."""
         columns = {c["name"]: c["type"] for c in inspect(schema_engine).get_columns(CHANGE_TABLE)}
 
-        assert "INTERVAL" in str(columns["duration_actual_db"]).upper()
-        assert "INTERVAL" in str(columns["duration_delay_db"]).upper()
-        assert "NUMERIC" in str(columns["unused_percent_actual_db"]).upper()
-        assert "NUMERIC" in str(columns["exceeded_percent_actual_db"]).upper()
-        assert "TIMESTAMP" in str(columns["date_start_actual_db"]).upper()
-        assert "TIMESTAMP" in str(columns["date_end_actual_db"]).upper()
+        assert "INTERVAL" in str(columns["db_duration"]).upper()
+        assert "INTERVAL" in str(columns["db_actual_duration"]).upper()
+        assert "INTERVAL" in str(columns["db_delay_duration"]).upper()
+        assert "NUMERIC" in str(columns["db_actual_unused_percents"]).upper()
+        assert "NUMERIC" in str(columns["db_actual_percents_exceeded"]).upper()
+        assert "TIMESTAMP" in str(columns["db_actual_start_date"]).upper()
+        assert "TIMESTAMP" in str(columns["db_actual_end_date"]).upper()
+
+    def test_the_percentage_columns_keep_their_wide_magnitude(self, schema_engine: Engine) -> None:
+        """Two decimals is an output rule, never a reason to narrow storage.
+
+        A fifteen-minute window that ran two days is 19 100 %. Narrowing to
+        obtain display precision would make PostgreSQL reject a real
+        measurement mid-sync - which is exactly what migration 0007 fixed.
+        """
+        columns = {c["name"]: c["type"] for c in inspect(schema_engine).get_columns(CHANGE_TABLE)}
+
+        for name in ("db_actual_unused_percents", "db_actual_percents_exceeded"):
+            assert columns[name].precision == 12, f"{name} must stay NUMERIC(12, 3)"
+            assert columns[name].scale == 3
 
     def test_servicenow_actual_times_are_kept_separate_from_derived_ones(self) -> None:
         """work_start/work_end are source facts; CloudVision derives its own."""
         columns = Base.metadata.tables[CHANGE_TABLE].columns
 
         assert "work_start" in columns and "work_end" in columns
-        assert "date_start_actual_db" in columns and "date_end_actual_db" in columns
+        assert "db_actual_start_date" in columns and "db_actual_end_date" in columns
 
-    def test_no_source_duration_column_is_treated_as_planned_duration(
+    def test_u_duration_is_the_verified_planned_duration_source(
         self, discovery: dict[str, Any]
     ) -> None:
-        """Discovery found no planned-duration column; none may be invented.
+        """Re-running Phase 02 discovery resolved what had been unresolved.
 
-        CloudVision derives planned duration from end_date - start_date, so no
-        source duration field is its planned-duration authority.
+        This is the single verified fact the whole amendment rests on, so it is
+        asserted against the artifact rather than trusted: `planned_duration`
+        maps to `u_duration`, a glide_duration defined on change_request.
         """
         fields = discovery["tables"]["changes"]["fields"]
 
-        assert fields["planned_duration"]["internal_name"] is None
-        assert fields["planned_duration"]["status"] == "unresolved"
-        # calendar_duration is mirrored, but only under its own source name.
+        assert fields["planned_duration"]["internal_name"] == "u_duration"
+        assert fields["planned_duration"]["status"] == "verified"
+        assert fields["planned_duration"]["internal_type"] == "glide_duration"
+        assert "u_duration" in Base.metadata.tables[CHANGE_TABLE].columns
+
+    def test_calendar_duration_is_a_different_field_and_is_no_longer_mirrored(
+        self, discovery: dict[str, Any]
+    ) -> None:
+        """The two were never one field, so the rename never happened.
+
+        `calendar_duration` is inherited from the parent `task` table and
+        discovery keeps it separately as `source_duration`. It still exists on
+        the instance - which is why it is still in the evidence - but
+        CloudVision stops mirroring it, and it is never an input to
+        `db_duration`.
+        """
+        fields = discovery["tables"]["changes"]["fields"]
+
         assert fields["source_duration"]["internal_name"] == "calendar_duration"
-        assert "calendar_duration" in Base.metadata.tables[CHANGE_TABLE].columns
-        # The planned window it is derived from is present.
-        assert "start_date" in Base.metadata.tables[CHANGE_TABLE].columns
-        assert "end_date" in Base.metadata.tables[CHANGE_TABLE].columns
+        assert (
+            fields["source_duration"]["internal_name"]
+            != (fields["planned_duration"]["internal_name"])
+        )
+        assert "calendar_duration" not in Base.metadata.tables[CHANGE_TABLE].columns
+
+    def test_the_planned_window_columns_remain(self) -> None:
+        """`end_date` stays: it is still the delay authority."""
+        columns = Base.metadata.tables[CHANGE_TABLE].columns
+        assert "start_date" in columns
+        assert "end_date" in columns
+
+
+class TestChangeForgeModelSplit:
+    """`active` and `assigned_to` left Change without leaving the others.
+
+    The shared mirror base carried both, so removing them naively would have
+    stripped all four tables. These are the assertions that make the
+    composition split structural rather than a claim in a docstring.
+    """
+
+    #: Removed from `change_request` only.
+    CHANGE_ONLY_REMOVALS = (
+        "active",
+        "close_notes",
+        "assigned_to",
+        "implementation_plan",
+        "company",
+        "calendar_duration",
+    )
+
+    def test_change_has_none_of_the_six_removed_columns(self) -> None:
+        columns = set(Base.metadata.tables[CHANGE_TABLE].columns.keys())
+        assert not columns & set(self.CHANGE_ONLY_REMOVALS)
+
+    def test_the_other_three_mirrors_keep_active_and_assigned_to(self) -> None:
+        for table in (INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE):
+            columns = set(Base.metadata.tables[table].columns.keys())
+            assert "active" in columns, f"{table} lost active"
+            assert "assigned_to" in columns, f"{table} lost assigned_to"
+
+    def test_incident_and_request_keep_company(self) -> None:
+        """Customer support is per dataset, and two of them still have it."""
+        for table in (INCIDENT_TABLE, REQUEST_ITEM_TABLE):
+            assert "company" in Base.metadata.tables[table].columns
+
+    def test_problem_never_had_company(self) -> None:
+        """A correction, not a removal: Problem never mirrored the column."""
+        assert "company" not in Base.metadata.tables[PROBLEM_TABLE].columns
+
+    def test_the_database_agrees_with_the_models(self, schema_engine: Engine) -> None:
+        inspector = inspect(schema_engine)
+        change_columns = {c["name"] for c in inspector.get_columns(CHANGE_TABLE)}
+        assert not change_columns & set(self.CHANGE_ONLY_REMOVALS)
+
+        for table in (INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE):
+            columns = {c["name"] for c in inspector.get_columns(table)}
+            assert {"active", "assigned_to"} <= columns, f"{table} lost a shared column"
+
+    def test_assignment_group_stayed_in_the_core(self) -> None:
+        """Change keeps it; it is the identity every dashboard groups on."""
+        for table in (CHANGE_TABLE, INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE):
+            assert "assignment_group" in Base.metadata.tables[table].columns
 
 
 class TestSourceIdentity:
@@ -232,14 +356,14 @@ class TestSourceIdentity:
 
 class TestChangeConstraints:
     def test_negative_percentages_are_rejected(self, db: Session) -> None:
-        db.add(ChangeRequest(**change_row("c" * 32, unused_percent_actual_db=-1)))
+        db.add(ChangeRequest(**change_row("c" * 32, db_actual_unused_percents=-1)))
 
         with pytest.raises(IntegrityError):
             db.flush()
 
     def test_a_percentage_above_one_hundred_is_allowed(self, db: Session) -> None:
         """Taking more than twice the planned time is a real outcome."""
-        db.add(ChangeRequest(**change_row("d" * 32, exceeded_percent_actual_db=250)))
+        db.add(ChangeRequest(**change_row("d" * 32, db_actual_percents_exceeded=250)))
 
         db.flush()
 
@@ -248,26 +372,72 @@ class TestChangeConstraints:
         with pytest.raises(IntegrityError):
             db.execute(
                 text(
-                    f"INSERT INTO {CHANGE_TABLE} (sys_id, sys_updated_on, duration_delay_db) "
+                    f"INSERT INTO {CHANGE_TABLE} (sys_id, sys_updated_on, db_delay_duration) "
                     "VALUES (:sys_id, now(), INTERVAL '-1 hour')"
                 ),
                 {"sys_id": "e" * 32},
             )
 
+    def test_a_non_positive_planned_duration_is_rejected(self, db: Session) -> None:
+        """`db_duration` is a divisor. Zero would fabricate a percentage."""
+        with pytest.raises(IntegrityError):
+            db.execute(
+                text(
+                    f"INSERT INTO {CHANGE_TABLE} (sys_id, sys_updated_on, db_duration) "
+                    "VALUES (:sys_id, now(), INTERVAL '0')"
+                ),
+                {"sys_id": "e2" + "0" * 30},
+            )
+
     def test_change_type_must_be_a_known_lookup_value(self, db: Session) -> None:
-        db.add(ChangeRequest(**change_row("f" * 32, change_type_db="not_a_real_type")))
+        db.add(ChangeRequest(**change_row("f" * 32, db_change_type="not_a_real_type")))
+
+        with pytest.raises(IntegrityError):
+            db.flush()
+
+    def test_a_retired_english_change_type_is_rejected(self, db: Session) -> None:
+        """The lookup keeps the legacy rows for the sake of history.
+
+        They stay so old classifications keep a valid foreign key - which
+        means the foreign key alone no longer constrains the column. The
+        seven-value CHECK is what closes that gap, and this is the assertion
+        that proves it does.
+        """
+        db.add(ChangeRequest(**change_row("f2" + "0" * 30, db_change_type="migration")))
 
         with pytest.raises(IntegrityError):
             db.flush()
 
     def test_a_seeded_change_type_is_accepted(self, db: Session) -> None:
-        db.add(ChangeRequest(**change_row("1" * 32, change_type_db="migration")))
+        db.add(ChangeRequest(**change_row("1" * 32, db_change_type="מיגרציה")))
 
         db.flush()
 
-    def test_the_seeded_change_types_match_the_project_definition(self, db: Session) -> None:
+    def test_the_active_change_types_are_the_seven_hebrew_values(self, db: Session) -> None:
         rows = db.execute(
-            text("SELECT key, display_name_he FROM change_type_values ORDER BY sort_order")
+            text(
+                "SELECT key, display_name_he FROM change_type_values "
+                "WHERE active ORDER BY sort_order"
+            )
+        ).all()
+
+        # Under ChangeForge the key *is* the Hebrew value, so the lookup
+        # constrains rather than translates - and the two columns agree.
+        assert all(key == label for key, label in rows)
+        assert [r[0] for r in rows] == [
+            "תחזוקה",
+            "שדרוג",
+            "גיבוי ושחזור",
+            "מיגרציה",
+            "גריטה",
+            "חידוש תעודות",
+            "טיפול בתקלה",
+        ]
+
+    def test_the_legacy_english_types_are_retired_not_deleted(self, db: Session) -> None:
+        """Deleting a lookup row to tidy up would break a working foreign key."""
+        rows = db.execute(
+            text("SELECT key FROM change_type_values WHERE NOT active ORDER BY sort_order")
         ).all()
 
         assert [r[0] for r in rows] == [
@@ -279,16 +449,18 @@ class TestChangeConstraints:
             "certificate_renewal",
             "incident_remediation",
         ]
-        # Hebrew labels are present for the RTL UI built in Phase 12.
-        assert all(r[1] for r in rows)
 
 
 class TestDiscoveredStateValues:
     def test_the_state_codes_used_by_later_phases_come_from_the_instance(
         self, discovery: dict[str, Any]
     ) -> None:
+        # The artifact stores raw values as strings, because that is what the
+        # Table API returns. The runtime constants are integers, because
+        # `change_request.state` is an Integer column - so the comparison is
+        # made explicitly rather than by hoping the two types meet.
         choices = {
-            c["raw_value"]: c["display_value"]
+            int(c["raw_value"]): c["display_value"]
             for c in discovery["tables"]["changes"]["state_choices"]
         }
 
@@ -299,7 +471,7 @@ class TestDiscoveredStateValues:
 
     def test_state_is_stored_as_the_raw_source_code(self, db: Session) -> None:
         """Never the display label: labels are mutable, codes are stable."""
-        db.add(ChangeRequest(**change_row("2" * 32, state=int(CHANGE_STATE_CLOSED))))
+        db.add(ChangeRequest(**change_row("2" * 32, state=CHANGE_STATE_CLOSED)))
         db.flush()
 
         stored = db.execute(

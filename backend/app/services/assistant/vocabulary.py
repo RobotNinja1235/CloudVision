@@ -141,15 +141,20 @@ TIME_AXIS_PHRASES: tuple[tuple[str, TimeAxis], ...] = (
 #: Hebrew for each change state, beside the English label already defined for
 #: it. The codes come from ``CHANGE_STATE_LABELS`` so this cannot drift from
 #: the enumeration discovered on the instance.
-_STATE_HEBREW: dict[str, tuple[str, ...]] = {
-    "-5": ("חדש", "חדשים", "חדשות"),
-    "-4": ("בהערכה", "הערכה"),
-    "-3": ("באישור", "ממתין לאישור", "אישור"),
-    "-2": ("מתוזמן", "מתוזמנים", "מתוזמנות"),
-    "-1": ("בביצוע", "מתבצע", "מתבצעים"),
-    "0": ("בבדיקה", "בסקירה"),
-    "3": ("סגור", "סגורים", "סגורות", "שנסגרו"),
-    "4": ("מבוטל", "מבוטלים", "מבוטלות", "בוטלו"),
+#: Keyed by the raw **integer**, matching ``CHANGE_STATE_LABELS`` and the
+#: ``Integer`` state column. It was keyed by strings until ChangeForge made the
+#: constants integers - and a string key here against an integer lookup does
+#: not fail, it silently returns nothing, which would drop every Hebrew state
+#: word from the vocabulary while leaving the English ones working.
+_STATE_HEBREW: dict[int, tuple[str, ...]] = {
+    -5: ("חדש", "חדשים", "חדשות"),
+    -4: ("בהערכה", "הערכה"),
+    -3: ("באישור", "ממתין לאישור", "אישור"),
+    -2: ("מתוזמן", "מתוזמנים", "מתוזמנות"),
+    -1: ("בביצוע", "מתבצע", "מתבצעים"),
+    0: ("בבדיקה", "בסקירה"),
+    3: ("סגור", "סגורים", "סגורות", "שנסגרו"),
+    4: ("מבוטל", "מבוטלים", "מבוטלות", "בוטלו"),
 }
 
 #: Phrase to raw state code, for ``change_request`` only. Other mirrors use
@@ -159,7 +164,7 @@ _STATE_HEBREW: dict[str, tuple[str, ...]] = {
 STATE_PHRASES: tuple[tuple[str, int], ...] = tuple(
     sorted(
         (
-            (phrase.lower(), int(code))
+            (phrase.lower(), code)
             for code, label in CHANGE_STATE_LABELS.items()
             for phrase in (label, *_STATE_HEBREW.get(code, ()))
         ),
@@ -168,14 +173,18 @@ STATE_PHRASES: tuple[tuple[str, int], ...] = tuple(
     )
 )
 
-#: Phrase to canonical ``change_type_db`` key. Built from the Phase 07 seed, so
+#: Phrase to canonical ``db_change_type`` value. Built from the seed, so
 #: the seven project-defined types are the only ones that exist here.
 CHANGE_TYPE_PHRASES: tuple[tuple[str, str], ...] = tuple(
     sorted(
         (
             (phrase.lower(), key)
             for key, english, hebrew, _ in CHANGE_TYPE_SEED
-            for phrase in (english, hebrew, key.replace("_", " "))
+            # The English display name is still accepted as a *question* word -
+            # someone may well type "migration" - even though it is no longer
+            # the stored value. The key and the Hebrew label are now the same
+            # string, so the set deduplicates naturally.
+            for phrase in (english, hebrew, key)
         ),
         key=lambda item: len(item[0]),
         reverse=True,
@@ -183,16 +192,20 @@ CHANGE_TYPE_PHRASES: tuple[tuple[str, str], ...] = tuple(
 )
 
 #: Plural and inflected Hebrew forms the seed labels do not carry.
+#:
+#: The values are the canonical ``db_change_type`` strings, which under
+#: ChangeForge are themselves Hebrew. A user writing "מיגרציות" still needs
+#: mapping - the plural is not the stored value - which is why this table did
+#: not become redundant when the key and the label merged.
 _CHANGE_TYPE_EXTRA: tuple[tuple[str, str], ...] = (
-    ("מיגרציות", "migration"),
-    ("מיגרציה", "migration"),
-    ("שדרוגים", "upgrade"),
-    ("תחזוקות", "maintenance"),
-    ("גיבויים", "backup_restore"),
-    ("גיבוי", "backup_restore"),
-    ("שחזור", "backup_restore"),
-    ("תעודות", "certificate_renewal"),
-    ("גריטות", "decommissioning"),
+    ("מיגרציות", "מיגרציה"),
+    ("שדרוגים", "שדרוג"),
+    ("תחזוקות", "תחזוקה"),
+    ("גיבויים", "גיבוי ושחזור"),
+    ("גיבוי", "גיבוי ושחזור"),
+    ("שחזור", "גיבוי ושחזור"),
+    ("תעודות", "חידוש תעודות"),
+    ("גריטות", "גריטה"),
 )
 
 ALL_CHANGE_TYPE_PHRASES: tuple[tuple[str, str], ...] = tuple(

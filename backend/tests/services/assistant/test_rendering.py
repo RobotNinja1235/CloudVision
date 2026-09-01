@@ -153,28 +153,28 @@ class TestEveryAverageFieldMeansWhatItSays:
             9000.0,
             ["משך הביצוע", "2 שעות", "30 דקות"],
             ["העיכוב", "חריגה", "נוצל"],
-            id="duration_actual_db",
+            id="db_actual_duration",
         ),
         pytest.param(
             AverageField.DURATION_DELAY,
             7200.0,
             ["העיכוב", "2 שעות"],
             ["משך הביצוע", "חריגה", "נוצל"],
-            id="duration_delay_db",
+            id="db_delay_duration",
         ),
         pytest.param(
             AverageField.EXCEEDED_PERCENT,
             20.0,
             ["אחוז החריגה", "20.00%"],
             ["נוצל", "העיכוב", "משך הביצוע"],
-            id="exceeded_percent_actual_db",
+            id="db_actual_percents_exceeded",
         ),
         pytest.param(
             AverageField.UNUSED_PERCENT,
             20.0,
             ["שלא נוצל", "20.00%"],
             ["אחוז הניצול", "אחוז החריגה", "העיכוב"],
-            id="unused_percent_actual_db",
+            id="db_actual_unused_percents",
         ),
     ]
 
@@ -278,17 +278,34 @@ class TestGrouping:
         assert "4" in rendered
         assert "2" in rendered
 
-    def test_change_type_keys_become_their_hebrew_labels(self) -> None:
-        """The stored key is ``migration``; the user's word is מיגרציה."""
+    def test_change_type_keys_are_already_the_users_word(self) -> None:
+        """ChangeForge collapsed the key and the label into one string.
+
+        The stored value *is* מיגרציה, so rendering is an identity rather than
+        a translation - and the value a reader sees is provably the value the
+        database holds.
+        """
         rendered = render_fact(
             _fact(
                 StructuredOperation.GROUP_COUNT,
-                {"migration": 4},
+                {"מיגרציה": 4},
                 unit=str(GroupDimension.CHANGE_TYPE),
                 contributing=4,
             )
         )
         assert "מיגרציה" in rendered
+
+    def test_an_unknown_change_type_is_shown_as_itself(self) -> None:
+        """Never dropped: a silently shorter list has no visible symptom."""
+        rendered = render_fact(
+            _fact(
+                StructuredOperation.GROUP_COUNT,
+                {"משהו אחר": 2},
+                unit=str(GroupDimension.CHANGE_TYPE),
+                contributing=2,
+            )
+        )
+        assert "משהו אחר" in rendered
 
     def test_state_codes_become_their_labels(self) -> None:
         rendered = render_fact(
@@ -322,7 +339,7 @@ class TestGrouping:
         rendered = render_fact(
             _fact(
                 StructuredOperation.GROUP_COUNT,
-                {"upgrade": 1, "migration": 9},
+                {"שדרוג": 1, "מיגרציה": 9},
                 unit=str(GroupDimension.CHANGE_TYPE),
                 contributing=10,
             )

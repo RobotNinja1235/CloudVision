@@ -27,20 +27,21 @@ from app.services.change_classification.types import (
 
 #: Field order, highest signal first. Also the truncation priority: if the
 #: budget runs out, it runs out on the least informative field.
+#:
+#: **Two fields, and deliberately no more.** ChangeForge fixes the classifier
+#: input at ``short_description + description``. ``assignment_group`` and
+#: ``business_service`` are excluded on principle rather than for economy: they
+#: would tie a team or a service to an activity type, and a dashboard would
+#: then present that spurious association as a finding. ``implementation_plan``
+#: is gone because the amendment stopped mirroring it at all.
 FIELD_ORDER: tuple[str, ...] = (
     "short_description",
     "description",
-    "implementation_plan",
-    "native_type",
-    # Resolved human-readable names only. The raw reference sys_ids the mirror
-    # stores are never canonical input: see ClassificationInput.
-    "business_service_name",
-    "assignment_group_name",
 )
 
 #: Total budget for the semantic payload, in characters. Bounded so one
-#: pathological 200 kB implementation plan cannot exhaust a local model's
-#: context or stall a sync cycle.
+#: pathological 200 kB description cannot exhaust a local model's context or
+#: stall a sync cycle.
 MAX_INPUT_CHARS = 6_000
 
 #: Per-field ceiling, applied before the total budget.
@@ -52,14 +53,18 @@ TRUNCATION_MARKER = " […truncated]"
 
 #: Version of this canonicalisation. Bump it when the normalisation rules
 #: change meaningfully, so existing fingerprints are correctly invalidated.
-NORMALIZATION_VERSION = "norm-v1"
+#:
+#: ``norm-v2`` under ChangeForge: the field set changed, so every pre-amendment
+#: fingerprint is correctly invalidated rather than silently reused against a
+#: different payload.
+NORMALIZATION_VERSION = "norm-v2"
 
 
 def normalize_text(value: str | None) -> str | None:
     """Collapse whitespace without destroying structure.
 
-    Paragraph boundaries survive because a blank line between two steps of an
-    implementation plan carries meaning. Hebrew and mixed Hebrew/English text
+    Paragraph boundaries survive because a blank line between two steps of a
+    described procedure carries meaning. Hebrew and mixed Hebrew/English text
     passes through unchanged apart from NFC composition, which makes two
     visually identical strings hash identically.
     """

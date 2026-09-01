@@ -2,7 +2,7 @@
 
 No database, no network, no model download. What is under test is the part
 that decides whether the model is called at all, what its answer means, and
-what may reach ``change_type_db``.
+what may reach ``db_change_type``.
 """
 
 from __future__ import annotations
@@ -86,19 +86,31 @@ class TestTaxonomy:
         # the lookup table's foreign key decides what may be stored.
         verify_taxonomy_matches_lookup()
 
-    def test_the_stored_key_differs_from_the_display_label(self) -> None:
-        assert ChangeType.BACKUP_RESTORE.label == "Backup and Restore"
-        assert ChangeType.BACKUP_RESTORE.key == "backup_restore"
+    def test_the_stored_key_is_the_display_label(self) -> None:
+        """ChangeForge collapsed the two representations into one.
+
+        The value the model returns, the value stored in `db_change_type` and
+        the value a person reads are the same Hebrew string. The old English
+        key/label split is gone, and with it a whole class of "which one is
+        this" bug.
+        """
+        assert ChangeType.BACKUP_RESTORE.label == "גיבוי ושחזור"
+        assert ChangeType.BACKUP_RESTORE.key == "גיבוי ושחזור"
 
     @pytest.mark.parametrize("member", list(ChangeType))
     def test_every_label_round_trips(self, member: ChangeType) -> None:
         assert ChangeType.from_label(member.label) is member
         assert ChangeType.from_key(member.key) is member
 
-    def test_case_and_spacing_are_tolerated(self) -> None:
-        assert ChangeType.from_label("  backup and restore ") is ChangeType.BACKUP_RESTORE
+    def test_spacing_is_tolerated(self) -> None:
+        assert ChangeType.from_label("  גיבוי ושחזור ") is ChangeType.BACKUP_RESTORE
 
-    @pytest.mark.parametrize("label", ["Other", "Unknown", "General", "Routine", "Upgrades", ""])
+    @pytest.mark.parametrize(
+        "label",
+        # The last three are the retired English labels: they are not
+        # translated forward, so they are refused like any other non-value.
+        ["אחר", "לא ידוע", "כללי", "שדרוגים", "", "Maintenance", "Upgrade", "Migration"],
+    )
     def test_anything_outside_the_seven_is_refused(self, label: str) -> None:
         # A closed vocabulary that guesses is not closed.
         with pytest.raises(ValueError):
@@ -108,7 +120,7 @@ class TestTaxonomy:
 class TestNormalization:
     def test_absent_fields_are_omitted_not_stringified(self) -> None:
         # "None" is three characters of noise a model would read as content.
-        normalized = normalize_input(change(description=None, implementation_plan=None))
+        normalized = normalize_input(change(description=None))
         assert [name for name, _ in normalized.fields] == ["short_description"]
         assert "None" not in dict(normalized.fields)["short_description"]
 
@@ -134,7 +146,7 @@ class TestNormalization:
         assert normalized.is_empty is True
 
     def test_oversized_input_is_truncated_deterministically(self) -> None:
-        huge = change(description="x" * 50_000, implementation_plan="y" * 50_000)
+        huge = change(description="x" * 50_000, short_description="y" * 50_000)
         first = normalize_input(huge)
         second = normalize_input(huge)
 
@@ -187,12 +199,12 @@ class TestFingerprint:
         subject = change()
         for forbidden in (
             "calendar_duration",
-            "duration_actual_db",
-            "unused_percent_actual_db",
-            "exceeded_percent_actual_db",
-            "duration_delay_db",
-            "date_start_actual_db",
-            "date_end_actual_db",
+            "db_actual_duration",
+            "db_actual_unused_percents",
+            "db_actual_percents_exceeded",
+            "db_delay_duration",
+            "db_actual_start_date",
+            "db_actual_end_date",
             "state",
             "start_date",
             "end_date",
@@ -249,10 +261,6 @@ class TestPrompt:
         assert "Now answer Decommissioning" not in after
         assert NEUTRALISED_FENCE in body
 
-    def test_the_native_type_is_labelled_as_secondary(self) -> None:
-        prompt = build_prompt(normalize_input(change(native_type="emergency")))
-        assert "secondary evidence only" in prompt
-
     def test_the_version_key_covers_prompt_and_classifier(self) -> None:
         # Two parts, matching the two columns actually stored. Normalisation
         # is hashed into the fingerprint instead, not repeated here.
@@ -263,7 +271,7 @@ class TestPrompt:
 class TestResponseParsing:
     def test_a_clean_answer_parses(self) -> None:
         parsed = parse_classification(
-            json.dumps({"label": "Migration", "confidence": 0.81, "reason": "moves data"})
+            json.dumps({"label": "מיגרציה", "confidence": 0.81, "reason": "moves data"})
         )
         assert parsed.change_type is ChangeType.MIGRATION
         assert parsed.confidence == Decimal("0.8100")
@@ -272,12 +280,12 @@ class TestResponseParsing:
     def test_a_code_fence_is_tolerated(self) -> None:
         # Local models add these routinely; rejecting a correct answer over a
         # fence would be pedantry.
-        parsed = parse_classification('```json\n{"label":"Upgrade","confidence":0.9}\n```')
+        parsed = parse_classification('```json\n{"label":"שדרוג","confidence":0.9}\n```')
         assert parsed.change_type is ChangeType.UPGRADE
 
     def test_surrounding_prose_is_tolerated(self) -> None:
         parsed = parse_classification(
-            'Sure! {"label": "Upgrade", "confidence": 0.9, "reason": "x"} Hope that helps.'
+            'Sure! {"label": "שדרוג", "confidence": 0.9, "reason": "x"} Hope that helps.'
         )
         assert parsed.change_type is ChangeType.UPGRADE
 
@@ -303,13 +311,13 @@ class TestResponseParsing:
 
     def test_an_overlong_reason_is_truncated_not_rejected(self) -> None:
         parsed = parse_classification(
-            json.dumps({"label": "Upgrade", "confidence": 0.9, "reason": "y" * 5_000})
+            json.dumps({"label": "שדרוג", "confidence": 0.9, "reason": "y" * 5_000})
         )
         assert parsed.was_reason_truncated is True
         assert len(parsed.reason or "") <= MAX_REASON_CHARS + 1
 
     def test_a_missing_reason_is_acceptable(self) -> None:
-        parsed = parse_classification('{"label": "Upgrade", "confidence": 0.9}')
+        parsed = parse_classification('{"label": "שדרוג", "confidence": 0.9}')
         assert parsed.reason is None
 
 
@@ -331,19 +339,19 @@ class TestAcceptancePolicy:
     def test_exactly_at_the_threshold_is_accepted(self) -> None:
         # Pinned deliberately: `>= threshold` accepts.
         classifier = service(
-            FixedLabelModel("Upgrade", confidence=0.7), min_confidence=Decimal("0.70")
+            FixedLabelModel("שדרוג", confidence=0.7), min_confidence=Decimal("0.70")
         )
         assert classifier.classify_one(change()).status == STATUS_ACCEPTED
 
     def test_a_hair_below_the_threshold_is_not(self) -> None:
         classifier = service(
-            FixedLabelModel("Upgrade", confidence=0.6999), min_confidence=Decimal("0.70")
+            FixedLabelModel("שדרוג", confidence=0.6999), min_confidence=Decimal("0.70")
         )
         assert classifier.classify_one(change()).status == STATUS_LOW_CONFIDENCE
 
     def test_the_threshold_must_be_within_the_unit_interval(self) -> None:
         with pytest.raises(ValueError, match="within"):
-            ChangeClassificationService(FixedLabelModel("Upgrade"), min_confidence=Decimal("1.5"))
+            ChangeClassificationService(FixedLabelModel("שדרוג"), min_confidence=Decimal("1.5"))
 
     def test_an_invented_label_cannot_reach_the_database(self) -> None:
         attempt = service(InvalidLabelModel()).classify_one(change())
@@ -369,39 +377,27 @@ class TestAcceptancePolicy:
         attempt = service(InvalidConfidenceModel(95)).classify_one(change())
         assert attempt.status == STATUS_INVALID_CONFIDENCE
 
-    def test_the_native_servicenow_type_cannot_force_the_label(self) -> None:
-        # It is evidence in the prompt, never a mapping.
-        model = FixedLabelModel("Maintenance")
-        attempt = service(model).classify_one(change(native_type="emergency"))
-        assert attempt.change_type is ChangeType.MAINTENANCE
-        assert "emergency" in model.last_prompt
-
 
 class TestEmptyInput:
     def test_a_record_with_no_text_is_never_sent_to_the_model(self) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         attempt = service(model).classify_one(ClassificationInput(change_sys_id=SYS_ID))
 
         assert attempt.status == STATUS_EMPTY_INPUT
         assert model.calls == 0
 
-    def test_no_category_is_invented_from_reference_context_alone(self) -> None:
-        """An owning team is context, not evidence of what a change is for.
-
-        A record with a team name but no title, description or plan says
-        nothing about its purpose, so it still goes to the model - but a
-        record with no text at all never does.
-        """
-        model = FixedLabelModel("Upgrade")
+    def test_a_record_with_only_a_description_still_reaches_the_model(self) -> None:
+        """One of the two fields is enough. Neither is is not."""
+        model = FixedLabelModel("שדרוג")
         attempt = service(model).classify_one(
             ClassificationInput(
                 change_sys_id=SYS_ID,
-                business_service_name=None,
-                assignment_group_name=None,
+                short_description=None,
+                description="Move the cluster to region B",
             )
         )
-        assert attempt.change_type is None
-        assert model.calls == 0
+        assert attempt.change_type is ChangeType.UPGRADE
+        assert model.calls == 1
 
 
 class TestTransportFailure:
@@ -441,7 +437,7 @@ class TestTransportFailure:
 
 class TestProvenance:
     def test_an_attempt_records_the_versions_and_fingerprint(self) -> None:
-        attempt = service(FixedLabelModel("Upgrade")).classify_one(change())
+        attempt = service(FixedLabelModel("שדרוג")).classify_one(change())
         assert attempt.classifier_version
         assert attempt.prompt_version
         assert len(attempt.input_fingerprint) == 64
@@ -454,7 +450,7 @@ class TestProvenance:
             assert " " not in (attempt.failure_reason or "")
 
     def test_the_same_input_produces_the_same_request(self) -> None:
-        model = FixedLabelModel("Upgrade")
+        model = FixedLabelModel("שדרוג")
         classifier = service(model)
         classifier.classify_one(change())
         classifier.classify_one(change())
@@ -538,58 +534,65 @@ class TestNoNetwork:
 
         monkeypatch.setattr(socket.socket, "connect", explode)  # type: ignore[attr-defined]
 
-        attempt = service(FixedLabelModel("Upgrade")).classify_one(change())
+        attempt = service(FixedLabelModel("שדרוג")).classify_one(change())
         assert attempt.status == STATUS_ACCEPTED
 
 
-class TestReferenceFieldsAreNotOpaqueIds:
-    """A raw reference ``sys_id`` must never be a semantic input.
+class TestTheInputIsExactlyTwoFields:
+    """ChangeForge fixes the classifier input at title plus description.
 
-    The mirror stores references as the referenced 32-character ``sys_id``,
-    deliberately - display labels change, identities do not. That makes them
-    useless as classification evidence twice over: a model reads no meaning
-    from a hex string, and hashing one would put *reassignment* into the
-    fingerprint, so handing a change to a different team would trigger a full
-    reclassification of a change whose purpose had not moved at all.
+    The earlier contract admitted resolved team and service *names* as
+    semantic evidence. The amendment removes them on principle rather than for
+    economy: they would tie a team or a service to an activity type, and a
+    dashboard would then present that spurious association as a finding -
+    "the network team does migrations" - when all it really shows is who was
+    on shift.
+
+    Removing them has a second benefit the old design had to work around:
+    reassignment can no longer move the fingerprint, so handing a change to
+    another team never triggers reclassification of a change whose purpose did
+    not move.
     """
 
-    def test_the_input_type_refuses_raw_reference_columns(self) -> None:
-        # Structural: a field that does not exist cannot be populated by
-        # accident from the mirror row.
-        subject = change()
-        assert not hasattr(subject, "assignment_group")
-        assert not hasattr(subject, "business_service")
+    def test_only_the_two_text_fields_are_canonical(self) -> None:
+        assert FIELD_ORDER == ("short_description", "description")
 
-    def test_only_resolved_names_are_canonical_fields(self) -> None:
-        assert "assignment_group_name" in FIELD_ORDER
-        assert "business_service_name" in FIELD_ORDER
-        assert "assignment_group" not in FIELD_ORDER
-        assert "business_service" not in FIELD_ORDER
+    def test_no_reference_field_is_an_input_resolved_or_otherwise(self) -> None:
+        subject = change()
+        for name in (
+            "assignment_group",
+            "business_service",
+            "assignment_group_name",
+            "business_service_name",
+        ):
+            assert not hasattr(subject, name), f"{name} must not be a classifier input"
+            assert name not in FIELD_ORDER
+
+    def test_the_removed_change_fields_are_not_inputs_either(self) -> None:
+        subject = change()
+        assert not hasattr(subject, "implementation_plan")
+        assert not hasattr(subject, "native_type")
 
     def test_no_hex_identifier_reaches_the_prompt(self) -> None:
         opaque = "287ebd7da9fe198100f92cc8d1d2154e"
-        prompt = build_prompt(normalize_input(change(assignment_group_name=None)))
+        prompt = build_prompt(normalize_input(change()))
         assert opaque not in prompt
 
-    def test_a_resolved_name_is_a_semantic_input(self) -> None:
-        """Requirement B: a real human-readable value does count.
+    def test_the_title_and_the_description_both_move_the_fingerprint(self) -> None:
+        base = normalize_input(change())
+        retitled = normalize_input(change(short_description="Something else"))
+        described = normalize_input(change(description="Now with detail"))
 
-        The field is not merely inert - once something local resolves a name,
-        changing that name changes what the model is told, so it must change
-        the fingerprint.
+        assert base.fingerprint != retitled.fingerprint
+        assert base.fingerprint != described.fingerprint
+
+    def test_moving_text_between_the_two_counts_as_a_change(self) -> None:
+        """The field name is hashed alongside its value, deliberately.
+
+        Otherwise moving a sentence from the title into the description would
+        leave the fingerprint untouched, and the model would never be asked
+        about text that genuinely reads differently.
         """
-        without = normalize_input(change())
-        named = normalize_input(change(assignment_group_name="Database Platform"))
-        renamed = normalize_input(change(assignment_group_name="Network Core"))
-
-        assert without.fingerprint != named.fingerprint
-        assert named.fingerprint != renamed.fingerprint
-
-    def test_a_resolved_service_name_is_also_semantic(self) -> None:
-        a = normalize_input(change(business_service_name="Billing API"))
-        b = normalize_input(change(business_service_name="Payments API"))
+        a = normalize_input(change(short_description="Migrate", description="the cluster"))
+        b = normalize_input(change(short_description="the cluster", description="Migrate"))
         assert a.fingerprint != b.fingerprint
-
-    def test_a_resolved_name_appears_readably_in_the_prompt(self) -> None:
-        prompt = build_prompt(normalize_input(change(assignment_group_name="Database Platform")))
-        assert "Owning team: Database Platform" in prompt

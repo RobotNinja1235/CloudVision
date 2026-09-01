@@ -884,9 +884,9 @@ class TestPopulationInheritance:
         mine = _seed_changes(db, team=TEAM_PLATFORM, count=3, title="platform work", prefix="61")
         others = _seed_changes(db, team=TEAM_STORAGE, count=5, title="storage work", prefix="62")
         for identity in mine[:2]:
-            db.get(ChangeRequest, identity).change_type_db = "migration"
+            db.get(ChangeRequest, identity).db_change_type = "מיגרציה"
         for identity in others:
-            db.get(ChangeRequest, identity).change_type_db = "migration"
+            db.get(ChangeRequest, identity).db_change_type = "מיגרציה"
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -900,7 +900,7 @@ class TestPopulationInheritance:
             "the follow-up counted outside the population the conversation established"
         )
         assert TEAM_PLATFORM in facts[0]["filters"]["teams"]
-        assert facts[0]["filters"]["change_types"] == ["migration"]
+        assert facts[0]["filters"]["change_types"] == ["מיגרציה"]
 
     def test_a_follow_up_reads_current_data_rather_than_the_previous_number(
         self,

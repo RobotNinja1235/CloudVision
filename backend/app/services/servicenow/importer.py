@@ -361,7 +361,7 @@ class InitialServiceNowImporter:
 
     def _dry_run_table(self, dataset: LogicalDataset, window: ImportWindow) -> TableImportResult:
         resolved = self._schema.table(dataset)
-        date_field = resolved.import_date_field
+        date_field = resolved.baseline_date_field
         query = build_initial_import_query(date_field, window)
         outcome = TableImportResult(
             dataset=dataset,
@@ -396,7 +396,7 @@ class InitialServiceNowImporter:
         parent_run_id: int | None,
     ) -> TableImportResult:
         resolved = self._schema.table(dataset)
-        date_field = resolved.import_date_field
+        date_field = resolved.baseline_date_field
         query = build_initial_import_query(date_field, window)
         outcome = TableImportResult(
             dataset=dataset,

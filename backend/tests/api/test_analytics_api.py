@@ -331,7 +331,7 @@ class TestSemanticsAreDeclared:
         A response that did not say which would be impossible to reconcile
         with the one beside it.
         """
-        assert TeamMetricsResponse.model_fields["axis_field"].default == "date_end_actual_db"
+        assert TeamMetricsResponse.model_fields["axis_field"].default == "db_actual_end_date"
         assert TypeCountsResponse.model_fields["axis_field"].default == "start_date"
         assert VolumeResponse.model_fields["axis_field"].default == "start_date"
         assert TrendResponse.model_fields["axis_field"].default == "start_date"
@@ -340,7 +340,7 @@ class TestSemanticsAreDeclared:
         assert change_activity.EXECUTION_AXIS is not change_activity.PLANNED_AXIS
 
     def test_no_field_calls_unused_percent_utilisation(self) -> None:
-        """`unused_percent_actual_db` is the share NOT used.
+        """`db_actual_unused_percents` is the share NOT used.
 
         Phase 11 shipped that inversion as CV-11-010. 20 % unused describes a
         change that used 80 % of its window.
@@ -463,7 +463,7 @@ class TestNoAiOnThisPage:
         assert "change_request" in used, "the dashboard must read the mirror table"
 
     def test_the_dashboard_reads_the_accepted_column_directly(self) -> None:
-        """Type grouping is `change_request.change_type_db`, in the real SQL.
+        """Type grouping is `change_request.db_change_type`, in the real SQL.
 
         The reviewer's objection to the reconstructed version was exact: it
         proved the token appeared *somewhere* in the file, which a query
@@ -471,7 +471,7 @@ class TestNoAiOnThisPage:
         compiles the statements the service actually builds and reads their
         GROUP BY clause.
 
-        Only an accepted Phase 07 classification writes `change_type_db` - a
+        Only an accepted Phase 07 classification writes `db_change_type` - a
         below-threshold attempt is recorded but never promoted - so joining the
         attempt table or re-applying a confidence threshold here would either
         duplicate that rule or contradict it.
@@ -484,8 +484,8 @@ class TestNoAiOnThisPage:
                 if match
             ]
             assert grouped, f"{endpoint} issues no grouped statement"
-            assert any("change_request.change_type_db" in clause for clause in grouped), (
-                f"{endpoint} does not group by change_request.change_type_db: {grouped}"
+            assert any("change_request.db_change_type" in clause for clause in grouped), (
+                f"{endpoint} does not group by change_request.db_change_type: {grouped}"
             )
 
     @pytest.mark.parametrize("endpoint", sorted(SERVICE_CALLS))

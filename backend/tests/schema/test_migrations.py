@@ -215,7 +215,10 @@ class TestSeedData:
                 text("SELECT count(*) FROM change_type_values")
             ).scalar_one()
 
-        assert change_types == 7, "the seven project change types must be seeded"
+        # Seven active ChangeForge types, plus the seven retired English keys
+        # the pre-amendment classifications still point at. Deleting those to
+        # make the count tidy would break a foreign key that is doing its job.
+        assert change_types == 14, "seven active types plus seven retired legacy keys"
         assert all(value == 0 for value in counts.values()), (
             f"operational tables must ship empty, got {counts}"
         )

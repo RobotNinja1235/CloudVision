@@ -32,9 +32,20 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_DISCOVERY_PATH = REPO_ROOT / "docs" / "servicenow" / "discovery.json"
 DEFAULT_OVERRIDES_PATH = REPO_ROOT / "config" / "servicenow_source_overrides.toml"
 
-#: Timestamp column the historical import and the incremental sync both
-#: filter on. Overridable per dataset in the approved overrides file.
+#: Timestamp column the incremental sync filters on. Overridable per dataset
+#: in the approved overrides file.
 DEFAULT_IMPORT_DATE_FIELD = "sys_updated_on"
+
+#: Timestamp column the *historical baseline* is selected by, per dataset.
+#:
+#: Change is `sys_created_on` under ChangeForge: the baseline is one year of
+#: Change *history*, and a Change created three years ago does not belong in it
+#: merely because someone touched it last week. The other three datasets keep
+#: `sys_updated_on`, because this amendment changes Change and nothing else.
+DEFAULT_BASELINE_DATE_FIELD = "sys_updated_on"
+BASELINE_DATE_FIELD_BY_DATASET: dict[str, str] = {
+    LogicalDataset.CHANGES.value: "sys_created_on",
+}
 
 
 @dataclass(frozen=True)
@@ -57,6 +68,12 @@ class ResolvedTable:
     #: handoff between the two is expressed in one consistent dimension.
     #: This is an ingestion boundary, not a business date filter.
     import_date_field: str = DEFAULT_IMPORT_DATE_FIELD
+    #: Timestamp column the one-time historical baseline is selected by. Equal
+    #: to `import_date_field` for every dataset except Change, where
+    #: ChangeForge defines the population by creation time. Kept separate
+    #: because the incremental sync must keep using `sys_updated_on`: it asks
+    #: "what may have changed", which creation time cannot answer.
+    baseline_date_field: str = DEFAULT_BASELINE_DATE_FIELD
 
     def column(self, logical_name: str) -> str:
         """Return the internal column for a logical field, or raise."""
@@ -178,12 +195,22 @@ def resolve_schema(
         field_types.update({str(k): str(v) for k, v in (override.get("field_types") or {}).items()})
 
         import_date_field = str(override.get("import_date_field") or DEFAULT_IMPORT_DATE_FIELD)
+        baseline_date_field = str(
+            override.get("baseline_date_field")
+            or BASELINE_DATE_FIELD_BY_DATASET.get(dataset.value, DEFAULT_BASELINE_DATE_FIELD)
+        )
         # The import boundary must be a column the mapping actually resolves,
         # otherwise the historical query would filter on a field that is not
         # mirrored. Its *type* is validated separately, by the importer.
         if table is not None and import_date_field not in set(field_map.values()):
             problems.append(
                 f"{dataset.value}: import_date_field {import_date_field!r} is not a "
+                "resolved column on this table"
+            )
+            continue
+        if table is not None and baseline_date_field not in set(field_map.values()):
+            problems.append(
+                f"{dataset.value}: baseline_date_field {baseline_date_field!r} is not a "
                 "resolved column on this table"
             )
             continue
@@ -196,6 +223,7 @@ def resolve_schema(
             state_field=override.get("state_field") or (table.state_field if table else None),
             state_values=state_values,
             import_date_field=import_date_field,
+            baseline_date_field=baseline_date_field,
         )
 
     if problems:

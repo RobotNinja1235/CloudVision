@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.models.change_analysis import DEFAULT_CHANGE_TYPE
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.models import LogicalDataset, ServiceNowDiscoveryResult
@@ -55,7 +56,7 @@ def change_record(
     updated: str,
     number: str,
     state: str = "-1",
-    calendar_duration: str = "",
+    u_duration: str = "",
     start_date: str = "2026-01-05 09:00:00",
 ) -> dict[str, Any]:
     """A raw ServiceNow payload in the exact shape the instance returns."""
@@ -72,11 +73,9 @@ def change_record(
         "assigned_to": "",
         "start_date": start_date,
         "end_date": "2026-01-05 17:00:00",
-        "calendar_duration": calendar_duration,
+        "u_duration": u_duration,
         "work_start": "",
         "work_end": "",
-        "implementation_plan": "fake plan",
-        "close_notes": "",
         "business_service": "",
         "company": "",
         "type": "normal",
@@ -544,7 +543,7 @@ class TestRecordClassification:
     def test_the_classification_column_survives_a_resync(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """`change_type_db` belongs to Phase 07 and is never a source column.
+        """`db_change_type` belongs to Phase 07 and is never a source column.
 
         The timing `*_db` columns are different: Phase 06 owns them and
         rewrites them from observed history on every accepted update. This
@@ -561,10 +560,7 @@ class TestRecordClassification:
 
         with session_factory() as session:
             session.execute(
-                text(
-                    "UPDATE change_request SET change_type_db = 'maintenance' "
-                    "WHERE sys_id = :sys_id"
-                ),
+                text("UPDATE change_request SET db_change_type = 'תחזוקה' WHERE sys_id = :sys_id"),
                 {"sys_id": sys_id("1")},
             )
             session.commit()
@@ -578,10 +574,10 @@ class TestRecordClassification:
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         stored = db.execute(
-            text("SELECT change_type_db FROM change_request WHERE sys_id = :sys_id"),
+            text("SELECT db_change_type FROM change_request WHERE sys_id = :sys_id"),
             {"sys_id": sys_id("1")},
         ).scalar_one()
-        assert stored == "maintenance"
+        assert stored == "תחזוקה"
 
 
 class TestStateTransitions:
@@ -713,13 +709,16 @@ class TestStateTransitions:
 
         assert count(db, "change_state_history") == 0
 
-    def test_the_classification_column_is_left_alone(
+    def test_a_state_transition_does_not_move_the_classification(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """A state transition drives timing, never classification.
+        """A state transition drives timing, never a reclassification.
 
-        `change_type_db` is Phase 07 work; nothing in the sync or the timing
-        projection may set it.
+        Under ChangeForge the sync does write `db_change_type` once - the live
+        default, at activation - because eligibility is a property of the
+        record rather than of whether a model answered. What it must never do
+        is *move* that value for a lifecycle event: a change entering Implement
+        is not a change of what it is for.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
         for updated, state in (("2026-08-19 12:01:00", "-1"), ("2026-08-19 12:20:00", "3")):
@@ -737,10 +736,10 @@ class TestStateTransitions:
 
         assert (
             db.execute(
-                text("SELECT change_type_db FROM change_request WHERE sys_id = :sys_id"),
+                text("SELECT db_change_type FROM change_request WHERE sys_id = :sys_id"),
                 {"sys_id": sys_id("1")},
             ).scalar_one()
-            is None
+            == DEFAULT_CHANGE_TYPE
         )
 
 
@@ -1035,7 +1034,7 @@ class TestTemporalConversionReuse:
                                 "1",
                                 updated="2026-08-19 12:01:00",
                                 number="CHG1",
-                                calendar_duration="1970-01-08 06:55:44",
+                                u_duration="1970-01-08 06:55:44",
                             )
                         ]
                     ]
@@ -1046,7 +1045,7 @@ class TestTemporalConversionReuse:
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         stored = db.execute(
-            text("SELECT calendar_duration FROM change_request WHERE sys_id = :sys_id"),
+            text("SELECT u_duration FROM change_request WHERE sys_id = :sys_id"),
             {"sys_id": sys_id("1")},
         ).scalar_one()
         assert stored == timedelta(days=7, hours=6, minutes=55, seconds=44)
@@ -1058,7 +1057,7 @@ class TestTemporalConversionReuse:
         data_type = db.execute(
             text(
                 "SELECT data_type FROM information_schema.columns "
-                "WHERE table_name = 'change_request' AND column_name = 'calendar_duration'"
+                "WHERE table_name = 'change_request' AND column_name = 'u_duration'"
             )
         ).scalar_one()
         assert data_type == "interval"
@@ -1204,15 +1203,20 @@ class TestAcceptedStateTransition:
     def test_the_transition_drives_timing_but_not_classification(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Phase 05 records that it happened, Phase 06 says what it means.
+        """The sync records that it happened; ChangeForge says what it means.
 
-        Note which Phase 06 rule applies here. The first cycle *inserts* the
-        change at Implement, and Phase 05 deliberately records no transition
-        for a first sighting - so the only observed transition is the Closed
-        one. Actual start therefore comes from the planned-start fallback,
-        not from a transition CloudVision never saw.
+        The rule that applies here changed with the amendment. Phase 06 derived
+        timing from observed transitions and deliberately recorded none for a
+        first sighting, so a change inserted at Implement fell back to its
+        planned start.
 
-        Phase 07's `change_type_db` stays out of it entirely.
+        ChangeForge compares the persisted row against the incoming one
+        instead, and a live change first observed in Implement gets the
+        Implement-entry behaviour: its actual start is when ServiceNow recorded
+        that state, not a planned time nobody observed it start at.
+
+        `db_change_type` carries the live default and is moved by neither
+        transition.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
         self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
@@ -1220,14 +1224,14 @@ class TestAcceptedStateTransition:
 
         row = db.execute(
             text(
-                "SELECT date_start_actual_db, date_end_actual_db, duration_actual_db, "
-                "change_type_db FROM change_request WHERE sys_id = :sys_id"
+                "SELECT db_actual_start_date, db_actual_end_date, db_actual_duration, "
+                "db_change_type FROM change_request WHERE sys_id = :sys_id"
             ),
             {"sys_id": sys_id("1")},
         ).one()
-        planned_start = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+        implemented_at = datetime(2026, 8, 19, 12, 1, tzinfo=UTC)
         closed_at = datetime(2026, 8, 19, 12, 20, tzinfo=UTC)
-        assert row.date_start_actual_db == planned_start
-        assert row.date_end_actual_db == closed_at
-        assert row.duration_actual_db == closed_at - planned_start
-        assert row.change_type_db is None
+        assert row.db_actual_start_date == implemented_at
+        assert row.db_actual_end_date == closed_at
+        assert row.db_actual_duration == closed_at - implemented_at
+        assert row.db_change_type == DEFAULT_CHANGE_TYPE

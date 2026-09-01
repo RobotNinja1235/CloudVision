@@ -5,7 +5,7 @@ Two rules shape everything here:
 * **Batched.** One query per batch for the source text, one for the current
   accepted classifications. A 500-record sync page must not become 1000 round
   trips.
-* **Current value is derived, never guessed.** ``change_type_db`` changes only
+* **Current value is derived, never guessed.** ``db_change_type`` changes only
   through :func:`accept_classification`, which moves the ``is_current`` flag
   and the mirror column in the same transaction. The partial unique index on
   ``(change_sys_id, classification_type) WHERE is_current`` is what makes two
@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.logging import get_logger
 from app.models.change_analysis import (
     CLASSIFICATION_TYPE_CHANGE_TYPE,
     ChangeClassification,
@@ -33,12 +34,14 @@ from app.services.change_classification.types import (
     ClassificationInput,
 )
 
+logger = get_logger(__name__)
+
 
 @dataclass(frozen=True)
 class CurrentClassification:
     """The accepted classification a change currently carries, if any."""
 
-    change_type_db: str | None
+    db_change_type: str | None
     input_fingerprint: str | None
     classifier_version: str | None
     prompt_version: str | None
@@ -51,7 +54,7 @@ class CurrentClassification:
         """
         stored_version = f"{self.classifier_version}|{self.prompt_version}"
         return (
-            self.change_type_db is not None
+            self.db_change_type is not None
             and self.input_fingerprint == fingerprint
             and stored_version == version_key
         )
@@ -104,17 +107,10 @@ def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[Classif
                 change.c.sys_id,
                 change.c.short_description,
                 change.c.description,
-                change.c.implementation_plan,
-                change.c.type,
-                change.c.assignment_group,
             ).where(change.c.sys_id.in_(list(change_sys_ids)))
         )
         .mappings()
         .all()
-    )
-
-    group_names = resolve_group_names(
-        session, [row["assignment_group"] for row in rows if row["assignment_group"]]
     )
 
     return [
@@ -122,12 +118,6 @@ def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[Classif
             change_sys_id=row["sys_id"],
             short_description=row["short_description"],
             description=row["description"],
-            implementation_plan=row["implementation_plan"],
-            native_type=row["type"],
-            assignment_group_name=group_names.get(row["assignment_group"] or ""),
-            # No local table maps a business service sys_id to a name, and
-            # this correction may not mirror one just to fill the field.
-            business_service_name=None,
         )
         for row in rows
     ]
@@ -155,7 +145,7 @@ def load_current(
         session.execute(
             select(
                 change.c.sys_id,
-                change.c.change_type_db,
+                change.c.db_change_type,
                 classification.c.input_fingerprint,
                 classification.c.classifier_version,
                 classification.c.prompt_version,
@@ -175,7 +165,7 @@ def load_current(
     )
     return {
         row["sys_id"]: CurrentClassification(
-            change_type_db=row["change_type_db"],
+            db_change_type=row["db_change_type"],
             input_fingerprint=row["input_fingerprint"],
             classifier_version=row["classifier_version"],
             prompt_version=row["prompt_version"],
@@ -223,16 +213,60 @@ def accept_classification(
     attempt: ClassificationAttempt,
     *,
     classification_type: str = CLASSIFICATION_TYPE_CHANGE_TYPE,
-) -> ChangeClassification:
-    """Make this attempt the current classification.
+    current_fingerprint: str | None = None,
+) -> ChangeClassification | None:
+    """Make this attempt the current classification, if it is still valid.
 
     Three writes in one transaction: demote the previous current row, insert
     this one as current, and set the mirror column. Splitting them would allow
-    a crash to leave ``change_type_db`` disagreeing with the history that is
+    a crash to leave ``db_change_type`` disagreeing with the history that is
     supposed to explain it.
+
+    Under ChangeForge those three writes are preceded, in the same
+    transaction, by the locked guard in
+    :func:`app.services.changeforge.classification.verify_acceptable`. The
+    ordering is the point: the guard locks the Change row and re-checks
+    eligibility, text hash, fingerprint and generation immediately before the
+    write, so no window exists in which the text could move underneath a result
+    that was validated earlier.
+
+    Returns ``None`` when the guard rejected the result. That is not an error -
+    a result arriving after its text was rewritten is *supposed* to be
+    discarded - so the caller records it as superseded and moves on.
     """
     if attempt.change_type is None:
         raise ValueError("an accepted classification must carry a change type")
+
+    if current_fingerprint is not None:
+        # Imported here rather than at module scope, and deliberately.
+        # `changeforge.classification` reuses this package's canonicalisation so
+        # there is exactly one input hash in the system; importing it back at
+        # module scope would close that loop through
+        # `change_classification/__init__`. One import at acceptance time is the
+        # cheaper price than two hash functions that can disagree.
+        from app.services.changeforge.classification import (
+            ClassificationJob,
+            verify_acceptable,
+        )
+
+        job = ClassificationJob(
+            change_sys_id=attempt.change_sys_id,
+            expected_text_hash=attempt.input_fingerprint or "",
+            expected_fingerprint=current_fingerprint,
+        )
+        verdict = verify_acceptable(
+            session, job, attempt.change_type.key, current_fingerprint=current_fingerprint
+        )
+        if verdict.rejected:
+            logger.info(
+                "change_classification_result_superseded",
+                extra={
+                    "component": "change_classification",
+                    "change_sys_id": attempt.change_sys_id,
+                    "reason": verdict.reason,
+                },
+            )
+            return None
 
     classification = ChangeClassification.__table__
     session.execute(
@@ -252,7 +286,7 @@ def accept_classification(
     session.execute(
         update(change)
         .where(change.c.sys_id == attempt.change_sys_id)
-        .values(change_type_db=attempt.change_type.key)
+        .values(db_change_type=attempt.change_type.key)
     )
     session.flush()
     return row
@@ -298,7 +332,7 @@ def iter_change_batches(
 def current_label(session: Session, change_sys_id: str) -> ChangeType | None:
     """The change's current accepted label, for tests and diagnostics."""
     stored = session.execute(
-        select(ChangeRequest.__table__.c.change_type_db).where(
+        select(ChangeRequest.__table__.c.db_change_type).where(
             ChangeRequest.__table__.c.sys_id == change_sys_id
         )
     ).scalar_one_or_none()

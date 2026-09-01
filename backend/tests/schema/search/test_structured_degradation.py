@@ -211,7 +211,7 @@ class TestPureStructuredAverage:
     ) -> None:
         identities = _seed(db, count=2, prefix="20")
         for identity in identities:
-            db.get(ChangeRequest, identity).duration_delay_db = timedelta(hours=2)
+            db.get(ChangeRequest, identity).db_delay_duration = timedelta(hours=2)
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -244,7 +244,7 @@ class TestUnusedPercentSurvivesAndMeansWhatItSays:
         identities = _seed(db, count=2, prefix="21")
         for identity in identities:
             # 20% of the planned window went unused.
-            db.get(ChangeRequest, identity).unused_percent_actual_db = Decimal("20.000")
+            db.get(ChangeRequest, identity).db_actual_unused_percents = Decimal("20.000")
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -273,7 +273,7 @@ class TestUnusedPercentSurvivesAndMeansWhatItSays:
         else derived from it.
         """
         identities = _seed(db, count=1, prefix="22")
-        db.get(ChangeRequest, identities[0]).unused_percent_actual_db = Decimal("20.000")
+        db.get(ChangeRequest, identities[0]).db_actual_unused_percents = Decimal("20.000")
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -290,7 +290,7 @@ class TestUnusedPercentSurvivesAndMeansWhatItSays:
     ) -> None:
         """The third way the model can fail, on the same metric."""
         identities = _seed(db, count=1, prefix="23")
-        db.get(ChangeRequest, identities[0]).unused_percent_actual_db = Decimal("20.000")
+        db.get(ChangeRequest, identities[0]).db_actual_unused_percents = Decimal("20.000")
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -318,7 +318,7 @@ class TestUnusedPercentSurvivesAndMeansWhatItSays:
         identical error, arriving through the planner instead of the renderer.
         """
         identities = _seed(db, count=1, prefix="24")
-        db.get(ChangeRequest, identities[0]).unused_percent_actual_db = Decimal("20.000")
+        db.get(ChangeRequest, identities[0]).db_actual_unused_percents = Decimal("20.000")
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -340,9 +340,9 @@ class TestPureStructuredGrouping:
     ) -> None:
         identities = _seed(db, count=5, prefix="30")
         for identity in identities[:3]:
-            db.get(ChangeRequest, identity).change_type_db = "migration"
+            db.get(ChangeRequest, identity).db_change_type = "מיגרציה"
         for identity in identities[3:]:
-            db.get(ChangeRequest, identity).change_type_db = "upgrade"
+            db.get(ChangeRequest, identity).db_change_type = "שדרוג"
         db.commit()
         assert builder(session_factory, backend).build().activated
 

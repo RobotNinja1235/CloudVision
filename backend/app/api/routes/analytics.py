@@ -92,7 +92,7 @@ def read_summary(session: SessionDep, window: TimeRangeDep) -> SummaryResponse:
     summary="Execution-quality averages grouped by team",
 )
 def read_by_team(session: SessionDep, window: TimeRangeDep) -> TeamMetricsResponse:
-    """Filtered on ``date_end_actual_db`` - executions completed in the range."""
+    """Filtered on ``db_actual_end_date`` - executions completed in the range."""
     teams = change_activity.team_metrics(session, window)
     return TeamMetricsResponse(
         applied_range=_applied(window),

@@ -1454,8 +1454,8 @@ class TestIsolation:
         def snapshot() -> list[Any]:
             return db.execute(
                 text(
-                    "SELECT sys_id, sys_updated_on, number, state, change_type_db, "
-                    "date_start_actual_db FROM change_request ORDER BY sys_id"
+                    "SELECT sys_id, sys_updated_on, number, state, db_change_type, "
+                    "db_actual_start_date FROM change_request ORDER BY sys_id"
                 )
             ).all()
 

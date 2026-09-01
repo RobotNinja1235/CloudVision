@@ -45,6 +45,9 @@ def change_table(**overrides: Any) -> DiscoveredTable:
         "fields": {
             "sys_id": field("sys_id", "sys_id", required=True),
             "sys_updated_on": field("sys_updated_on", "sys_updated_on", required=True),
+            # ChangeForge selects the Change baseline by creation time, so a
+            # resolved mapping that cannot name that column is not usable.
+            "sys_created_on": field("sys_created_on", "sys_created_on"),
             "state": field("state", "state", required=True),
             "planned_start": field("planned_start", "start_date", required=True),
             "planned_end": field("planned_end", "end_date", required=True),
