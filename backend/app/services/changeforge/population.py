@@ -17,13 +17,29 @@ removed Change loses its *link*, not its existence. The message is a primary
 record of something a person actually wrote; the correlation is an inference
 about it, and deleting the evidence because an inference expired would be the
 worst trade in the system.
+
+**The bootstrap window is bounded on both sides.** The authoritative import
+fetches ``baseline_cutoff_at <= sys_created_on <= cutover_at``, and the cleanup
+below removes anything local that falls outside the same window. An earlier
+version enforced only the lower bound, so Changes created *after* the frozen
+``cutover_at`` - already local before the cutover began - survived cleanup and
+reached the search generation built from that population. The bootstrap is
+supposed to be exactly the authoritative window, and "exactly" has two ends.
+
+This upper bound belongs to the bootstrap and to nothing else. After the
+cutover completes, a genuinely new Change created after ``cutover_at`` is
+ordinary and is admitted normally; see
+:func:`app.services.changeforge.sync.partition_baseline`, which has no upper
+bound and must not grow one.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
+import sqlalchemy as sa
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
@@ -38,6 +54,7 @@ from app.models.common import SOURCE_SERVICENOW
 from app.models.correlation import MessageRecordLink
 from app.models.servicenow import CHANGE_TABLE, ChangeRequest
 from app.models.sync import SourceRecord
+from app.services.changeforge.cutover import CutoverWindow
 from app.services.changeforge.sync import DERIVED_COLUMNS
 
 logger = get_logger(__name__)
@@ -59,26 +76,49 @@ class CleanupCounts:
     message_links: int = 0
 
 
+def outside_bootstrap_window(window: CutoverWindow) -> Any:
+    """The one predicate for "this Change does not belong to the bootstrap".
+
+    Written once and used by both the cleanup that removes these rows and the
+    invariant that refuses to complete while any remain. Two expressions of the
+    same rule is how the upper bound came to exist in the import and not in the
+    cleanup, and a test asserting a rule the production path does not use would
+    not have caught it.
+
+    Both boundaries are inclusive, matching the authoritative import exactly:
+    a Change created at ``baseline_cutoff_at`` or at ``cutover_at`` is inside.
+
+    A NULL ``sys_created_on`` is outside. The bootstrap population is defined by
+    a position on the creation axis, and a row that cannot be placed on that
+    axis has not been shown to belong to it. This is the same reasoning
+    :func:`app.services.changeforge.sync.partition_baseline` applies when
+    refusing to admit one, and the two now agree - they did not before, and the
+    asymmetry was documented as deliberate on the grounds that deleting for a
+    missing field destroys data. That argument loses its force here: the
+    authoritative import has just refetched the window from ServiceNow, so a
+    local row with no creation time is one the source did not return.
+    """
+    created = ChangeRequest.sys_created_on
+    return sa.or_(
+        created.is_(None),
+        created < window.baseline_cutoff_at,
+        created > window.cutover_at,
+    )
+
+
 def out_of_baseline_ids(
-    session: Session, baseline_cutoff_at: datetime, *, limit: int = DELETE_BATCH
+    session: Session, window: CutoverWindow, *, limit: int = DELETE_BATCH
 ) -> list[str]:
-    """Changes created before the fixed cutoff, in batches.
+    """Changes outside the frozen bootstrap window, in batches.
 
     Selected by ``sys_created_on``, never ``sys_updated_on``. The baseline is a
     year of Change *history*; a Change created three years ago does not belong
     in it because someone touched it last week.
-
-    A NULL ``sys_created_on`` is **kept**. It is not evidence that the Change is
-    old, and deleting on the strength of a missing value would remove records
-    for want of a fact rather than because of one.
     """
     return list(
         session.execute(
             select(ChangeRequest.sys_id)
-            .where(
-                ChangeRequest.sys_created_on.isnot(None),
-                ChangeRequest.sys_created_on < baseline_cutoff_at,
-            )
+            .where(outside_bootstrap_window(window))
             .order_by(ChangeRequest.sys_id)
             .limit(limit)
         ).scalars()
@@ -86,9 +126,9 @@ def out_of_baseline_ids(
 
 
 def remove_out_of_baseline(
-    session: Session, baseline_cutoff_at: datetime, *, limit: int = DELETE_BATCH
+    session: Session, window: CutoverWindow, *, limit: int = DELETE_BATCH
 ) -> CleanupCounts:
-    """Remove one batch of out-of-baseline Changes and their dependents.
+    """Remove one batch of out-of-window Changes and their dependents.
 
     Dependents are removed by the real foreign-key graph, named one at a time
     rather than by a blanket delete. Two of them have ``ON DELETE CASCADE`` and
@@ -102,7 +142,7 @@ def remove_out_of_baseline(
     of its Change is the single invariant most likely to be lost to a
     convenient cascade.
     """
-    ids = out_of_baseline_ids(session, baseline_cutoff_at, limit=limit)
+    ids = out_of_baseline_ids(session, window, limit=limit)
     if not ids:
         return CleanupCounts()
 
@@ -164,7 +204,7 @@ def remove_out_of_baseline(
 
 
 def remove_all_out_of_baseline(
-    session: Session, baseline_cutoff_at: datetime, *, batch: int = DELETE_BATCH
+    session: Session, window: CutoverWindow, *, batch: int = DELETE_BATCH
 ) -> CleanupCounts:
     """Run the batched cleanup to completion, committing each batch.
 
@@ -176,7 +216,7 @@ def remove_all_out_of_baseline(
     """
     total = CleanupCounts()
     while True:
-        counts = remove_out_of_baseline(session, baseline_cutoff_at, limit=batch)
+        counts = remove_out_of_baseline(session, window, limit=batch)
         session.commit()
         if not counts.changes:
             break
@@ -233,6 +273,47 @@ def retire_legacy_classifications(session: Session) -> int:
         .values(is_current=False)
     )
     return int(result.rowcount or 0)
+
+
+def bootstrap_window_invariants(session: Session, window: CutoverWindow) -> dict[str, int]:
+    """What must be zero before the bootstrap cutover may claim ``COMPLETED``.
+
+    Deliberately separate from :func:`baseline_invariants`, and deliberately
+    **not** part of it. This one asks whether the population equals the frozen
+    authoritative window, which is a question with a correct answer only while
+    the cutover owns the database. :func:`baseline_invariants` is the check
+    that stays true forever, so it must never learn the upper bound - a Change
+    created after ``cutover_at`` is wrong during bootstrap and completely
+    ordinary a day later, and an invariant that cannot tell those apart is one
+    operators are taught to ignore.
+    """
+    counted = session.execute(
+        select(func.count())
+        .select_from(ChangeRequest.__table__)
+        .where(outside_bootstrap_window(window))
+    ).scalar_one()
+
+    created = ChangeRequest.__table__.c.sys_created_on
+    before = session.execute(
+        select(func.count())
+        .select_from(ChangeRequest.__table__)
+        .where(created.isnot(None), created < window.baseline_cutoff_at)
+    ).scalar_one()
+    after = session.execute(
+        select(func.count())
+        .select_from(ChangeRequest.__table__)
+        .where(created.isnot(None), created > window.cutover_at)
+    ).scalar_one()
+    undated = session.execute(
+        select(func.count()).select_from(ChangeRequest.__table__).where(created.is_(None))
+    ).scalar_one()
+
+    return {
+        "changes_outside_the_bootstrap_window": int(counted),
+        "changes_created_before_baseline_cutoff": int(before),
+        "changes_created_after_cutover_at": int(after),
+        "changes_without_a_creation_time": int(undated),
+    }
 
 
 def baseline_invariants(session: Session, baseline_cutoff_at: datetime) -> dict[str, int]:
@@ -303,7 +384,9 @@ __all__ = [
     "DELETE_BATCH",
     "CleanupCounts",
     "baseline_invariants",
+    "bootstrap_window_invariants",
     "out_of_baseline_ids",
+    "outside_bootstrap_window",
     "remove_all_out_of_baseline",
     "remove_out_of_baseline",
     "reset_baseline_derived",

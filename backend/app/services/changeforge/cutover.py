@@ -39,17 +39,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, inspect, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
+from app.models import CHANGE_DERIVED_COLUMNS
+from app.models.change_analysis import CHANGE_TYPE_SEED, ChangeTypeValue
 from app.models.changeforge import (
     CUTOVER_COMPLETED,
     CUTOVER_IN_PROGRESS,
     CUTOVER_NOT_STARTED,
     CUTOVER_SINGLETON_ID,
+    CUTOVER_STAGES,
     ChangeForgeCutover,
 )
+from app.models.servicenow import CHANGE_TABLE
+from app.services.servicenow.datasets import CHANGE_SOURCE_CONTRACT
 from app.services.sync.locking import SERVICENOW_SYNC_LOCK_KEY, servicenow_sync_lock
 
 logger = get_logger(__name__)
@@ -157,6 +162,94 @@ def window_of(row: ChangeForgeCutover) -> CutoverWindow:
     return CutoverWindow(cutover_at=row.cutover_at, baseline_cutoff_at=row.baseline_cutoff_at)
 
 
+#: Physical columns the amendment removed from Change. Their continued
+#: presence means ``0013``/``0014`` have not been applied, whatever anything
+#: else claims.
+RETIRED_CHANGE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "work_start",
+        "work_end",
+        "active",
+        "assigned_to",
+        "company",
+        "calendar_duration",
+        "close_notes",
+        "implementation_plan",
+    }
+)
+
+#: The derived columns the amended Change carries. Taken from the model layer's
+#: existing declaration rather than restated, so the schema check and the
+#: mirror cannot disagree about what "derived" means.
+CANONICAL_DERIVED_COLUMNS: frozenset[str] = frozenset(CHANGE_DERIVED_COLUMNS)
+
+
+def schema_problems(session: Session) -> list[str]:
+    """Why this database is not ChangeForge-ready, or an empty list.
+
+    Read from the **live database**, through the inspector, rather than from
+    the ORM. The mapper is generated from this repository's own code, so
+    asking it whether the columns exist only proves the code is self-consistent
+    - it would answer yes against a database that had never been migrated. The
+    question worth asking is about the thing the destructive stages are about
+    to write to.
+
+    Alembic is not run here. Migration is an external prerequisite, and this
+    stage says the cutover *checked* that it happened, which is a claim the
+    cutover is entitled to make and one every later stage depends on.
+    """
+    problems: list[str] = []
+    inspector = inspect(session.get_bind())
+
+    if not inspector.has_table(CHANGE_TABLE):
+        return [f"table {CHANGE_TABLE} does not exist; apply the migrations first"]
+
+    columns = {column["name"] for column in inspector.get_columns(CHANGE_TABLE)}
+
+    source = {name for name in columns if not name.startswith("db_")}
+    if source != set(CHANGE_SOURCE_CONTRACT):
+        unexpected = sorted(source - set(CHANGE_SOURCE_CONTRACT))
+        missing = sorted(set(CHANGE_SOURCE_CONTRACT) - source)
+        problems.append(
+            f"{CHANGE_TABLE} source columns are not the accepted thirteen "
+            f"(unexpected={unexpected}, missing={missing})"
+        )
+
+    derived_missing = sorted(CANONICAL_DERIVED_COLUMNS - columns)
+    if derived_missing:
+        problems.append(f"{CHANGE_TABLE} is missing derived columns {derived_missing}")
+
+    still_there = sorted(RETIRED_CHANGE_COLUMNS & columns)
+    if still_there:
+        problems.append(f"{CHANGE_TABLE} still carries retired columns {still_there}")
+
+    expected_types = {key for key, _en, _he, _order in CHANGE_TYPE_SEED}
+    active_types = set(
+        session.execute(
+            select(ChangeTypeValue.key).where(ChangeTypeValue.active.is_(True))
+        ).scalars()
+    )
+    if active_types != expected_types:
+        problems.append(
+            "the active change_type taxonomy is not the seven ChangeForge values "
+            f"(unexpected={sorted(active_types - expected_types)}, "
+            f"missing={sorted(expected_types - active_types)})"
+        )
+
+    return problems
+
+
+def missing_required_stages(row: ChangeForgeCutover) -> list[str]:
+    """Declared stages this cutover has not durably recorded.
+
+    Reads :data:`CUTOVER_STAGES` directly. A second copy of the list here is
+    how a required stage becomes an optional one without anybody deciding to
+    make it optional.
+    """
+    done = completed_stages(row)
+    return [stage for stage in CUTOVER_STAGES if stage not in done]
+
+
 def begin(session: Session, *, now: datetime | None = None) -> CutoverWindow:
     """Enter maintenance, freezing the window on the first entry only.
 
@@ -199,11 +292,27 @@ def begin(session: Session, *, now: datetime | None = None) -> CutoverWindow:
 
 
 def complete(session: Session, *, now: datetime | None = None) -> None:
-    """Mark the cutover complete. Only after every invariant has passed."""
+    """Mark the cutover complete. Only after every declared stage has landed.
+
+    The stage check lives here rather than in the CLI because ``COMPLETED`` is
+    the claim the rest of the system reads: :func:`writes_permitted` unfences
+    the scheduler on it and the classifier stops rejecting on it. Enforcing the
+    requirement in the caller would make the guarantee true only for callers
+    that remembered, and a second entry point that forgot would write a
+    ``COMPLETED`` row asserting work that never ran - indistinguishable
+    afterwards from one that did.
+    """
     row = load_state(session)
     if row.state != CUTOVER_IN_PROGRESS:
         raise CutoverStateError(
             f"Cannot complete a cutover in state {row.state!r}; expected {CUTOVER_IN_PROGRESS}."
+        )
+    missing = missing_required_stages(row)
+    if missing:
+        raise CutoverStateError(
+            "Cannot complete the ChangeForge cutover: required stage(s) never "
+            f"recorded: {', '.join(missing)}. COMPLETED means every declared stage "
+            "succeeded, so the cutover stays IN_PROGRESS and can be resumed."
         )
     moment = now or utc_now()
     row.state = CUTOVER_COMPLETED
@@ -237,6 +346,8 @@ def maintenance_lock(engine: Engine) -> Iterator[None]:
 
 __all__ = [
     "BASELINE_WINDOW",
+    "CANONICAL_DERIVED_COLUMNS",
+    "RETIRED_CHANGE_COLUMNS",
     "CutoverContentionError",
     "CutoverError",
     "CutoverStateError",
@@ -247,7 +358,9 @@ __all__ = [
     "current_state",
     "load_state",
     "maintenance_lock",
+    "missing_required_stages",
     "record_stage",
+    "schema_problems",
     "stage_done",
     "utc_now",
     "window_of",

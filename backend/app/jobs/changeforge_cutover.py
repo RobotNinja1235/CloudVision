@@ -15,19 +15,25 @@ The shape of a run::
 
     acquire the global SERVICENOW_SYNC_LOCK_KEY   (or stop, and retry later)
       persist state IN_PROGRESS, freeze the window
+        stage: verify the ChangeForge schema is present
         stage: synchronize the authoritative one-year population
-        stage: remove out-of-baseline Changes     (batched)
+        stage: remove Changes outside the frozen window   (batched)
         stage: reset baseline db_* to NULL        (once, ever)
         stage: retire legacy classifications
+        verify the population is exactly the frozen window
         stage: rebuild and activate the Change search generation
         verify invariants
-      persist state COMPLETED
+      persist state COMPLETED   (refused unless every declared stage landed)
     release the lock
 
 Every stage commits on its own and records itself. An interrupted run leaves
 ``IN_PROGRESS`` behind, which fences the scheduler until someone resumes it -
 and a resume skips whatever is already durably recorded, so the one-time reset
 cannot run twice.
+
+**COMPLETED is enforced, not merely intended.** ``cutover.complete`` reads the
+declared stage list and refuses to leave ``IN_PROGRESS`` while any member is
+unrecorded, so the guarantee holds for every caller rather than for this one.
 
 **COMPLETED depends on every stage.** Two of them were originally left out, on
 the reasoning that each already had a job of its own that an operator could run
@@ -60,6 +66,7 @@ from app.models.changeforge import (
     STAGE_MAINTENANCE_ENTERED,
     STAGE_OUT_OF_BASELINE_REMOVED,
     STAGE_POPULATION_SYNCHRONIZED,
+    STAGE_SCHEMA_PREPARED,
     STAGE_SEARCH_RECONCILED,
 )
 from app.services.changeforge import cutover, population
@@ -130,8 +137,18 @@ def _dry_run(session: Session) -> int:
         cutoff = row.baseline_cutoff_at
 
     invariants = population.baseline_invariants(session, cutoff)
+    if row.cutover_at is not None and row.baseline_cutoff_at is not None:
+        invariants.update(population.bootstrap_window_invariants(session, cutover.window_of(row)))
     for name, value in invariants.items():
         print(f"{name}: {value}")
+
+    problems = cutover.schema_problems(session)
+    print(f"schema prepared: {'yes' if not problems else 'NO'}")
+    for problem in problems:
+        print(f"  - {problem}")
+
+    missing = cutover.missing_required_stages(row)
+    print(f"stages still required: {', '.join(missing) if missing else '(none)'}")
     return EXIT_OK
 
 
@@ -157,6 +174,39 @@ def run(
                 cutover.record_stage(session, STAGE_MAINTENANCE_ENTERED)
                 session.commit()
                 row = cutover.load_state(session)
+
+            # The schema is a precondition, not something this job performs:
+            # 0013 and 0014 are applied by an operator beforehand. What the
+            # cutover owes is a check, because every destructive stage after
+            # this one writes to columns the amendment introduced, and finding
+            # out otherwise halfway through means failing with the maintenance
+            # lock held and the population half-cut.
+            #
+            # Re-verified on a resume rather than skipped when already
+            # recorded. It is a read, so repeating it costs nothing, and a
+            # resume is exactly the moment the database might have changed
+            # underneath the run.
+            with session_factory() as session:
+                problems = cutover.schema_problems(session)
+                if problems:
+                    logger.error(
+                        "changeforge_schema_not_prepared",
+                        extra={"component": "changeforge_cutover", "problems": problems},
+                    )
+                    print(
+                        "The ChangeForge schema is not prepared; apply the migrations "
+                        "before running the cutover:",
+                        file=sys.stderr,
+                    )
+                    for problem in problems:
+                        print(f"  - {problem}", file=sys.stderr)
+                    return EXIT_REFUSED
+                cutover.record_stage(session, STAGE_SCHEMA_PREPARED)
+                session.commit()
+                logger.info(
+                    "changeforge_schema_prepared",
+                    extra={"component": "changeforge_cutover"},
+                )
 
             # The authoritative population comes first. Everything after this
             # reasons about "the Changes that belong to the baseline", and
@@ -197,9 +247,7 @@ def run(
 
             if not cutover.stage_done(row, STAGE_OUT_OF_BASELINE_REMOVED):
                 with session_factory() as session:
-                    counts = population.remove_all_out_of_baseline(
-                        session, window.baseline_cutoff_at, batch=batch
-                    )
+                    counts = population.remove_all_out_of_baseline(session, window, batch=batch)
                     cutover.record_stage(session, STAGE_OUT_OF_BASELINE_REMOVED, **counts.__dict__)
                     session.commit()
                     logger.info(
@@ -235,6 +283,30 @@ def run(
                         "changeforge_legacy_classifications_retired",
                         extra={"component": "changeforge_cutover", "demoted": demoted},
                     )
+
+            # Checked here, before the generation is built, and again before
+            # COMPLETED. The generation is the artifact the finding was really
+            # about: an out-of-window Change that survives cleanup does not
+            # merely sit in a table, it becomes a document in the corpus the
+            # cutover activates. Proving the population is exactly the
+            # authoritative window before the build is what makes the corpus
+            # correct by construction rather than by inspection afterwards.
+            with session_factory() as session:
+                outside = population.bootstrap_window_invariants(session, window)
+                if outside["changes_outside_the_bootstrap_window"]:
+                    logger.error(
+                        "changeforge_bootstrap_window_violated",
+                        extra={"component": "changeforge_cutover", **outside},
+                    )
+                    for name, value in outside.items():
+                        if value:
+                            print(f"FAILED bootstrap window {name}: {value}", file=sys.stderr)
+                    print(
+                        "The retained population is not the frozen authoritative window; "
+                        "the cutover stays IN_PROGRESS.",
+                        file=sys.stderr,
+                    )
+                    return EXIT_FAILED
 
             # Search last, because it is the only stage that reads the finished
             # population. The builder fills a non-active generation, proves it
@@ -276,6 +348,7 @@ def run(
 
             with session_factory() as session:
                 invariants = population.baseline_invariants(session, window.baseline_cutoff_at)
+                invariants.update(population.bootstrap_window_invariants(session, window))
                 failed = {name: value for name, value in invariants.items() if value}
                 if failed:
                     # COMPLETED is a claim that the population is coherent. A

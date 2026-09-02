@@ -51,6 +51,15 @@ CUTOVER_STATES: tuple[str, ...] = (
 #: repair rerun must never repeat it, because doing so would wipe every derived
 #: value produced after cutover. That is a defect, not a reset - which is
 #: precisely why the stage is persisted rather than inferred from the data.
+#:
+#: ``SCHEMA_PREPARED`` records that the ChangeForge schema was *verified*
+#: present, not that this job ran Alembic. Migration stays an external
+#: prerequisite - ``0013``/``0014`` are applied by an operator before the
+#: cutover starts - and the stage is the cutover's assertion that it checked,
+#: because every destructive stage after it assumes the amended columns exist.
+#: A stage that is declared and never written is worse than no stage at all:
+#: it makes the recorded list look complete while one of its members is
+#: unreachable, which is exactly how this contract went wrong.
 STAGE_MAINTENANCE_ENTERED = "maintenance_entered"
 STAGE_SCHEMA_PREPARED = "schema_prepared"
 STAGE_POPULATION_SYNCHRONIZED = "population_synchronized"
@@ -59,6 +68,11 @@ STAGE_BASELINE_RESET = "baseline_reset"
 STAGE_LEGACY_CLASSIFICATIONS_RETIRED = "legacy_classifications_retired"
 STAGE_SEARCH_RECONCILED = "search_reconciled"
 
+#: The canonical required-stage set. Declared once, and the only authority:
+#: :func:`app.services.changeforge.cutover.complete` refuses to leave
+#: ``IN_PROGRESS`` until every one of these is durably recorded. There is no
+#: second list to drift away from it, and no optional member - a stage that
+#: may be skipped is not a requirement, it is a comment.
 CUTOVER_STAGES: tuple[str, ...] = (
     STAGE_MAINTENANCE_ENTERED,
     STAGE_SCHEMA_PREPARED,

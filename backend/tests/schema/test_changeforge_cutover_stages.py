@@ -37,7 +37,9 @@ from app.models.change_analysis import ChangeClassification
 from app.models.changeforge import (
     CUTOVER_COMPLETED,
     CUTOVER_IN_PROGRESS,
+    CUTOVER_STAGES,
     STAGE_POPULATION_SYNCHRONIZED,
+    STAGE_SCHEMA_PREPARED,
     STAGE_SEARCH_RECONCILED,
     ChangeForgeCutover,
 )
@@ -327,7 +329,31 @@ class TestEveryStageIsRecorded:
         self, session_factory: sessionmaker[Session], clean: None
     ) -> None:
         """A stage constant that nothing ever writes is the shape both of
-        these findings took."""
+        these findings took.
+
+        This assertion used to carry ``- {"schema_prepared"}``. The exemption
+        was the finding: a test written to prove no stage is declared without
+        being recorded, with the one stage that was declared without being
+        recorded subtracted from its own check. It is gone, and the cutover now
+        records the stage after verifying the schema.
+        """
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=FakeImporter(),
+                generation_builder=FakeGenerationBuilder(),
+            )
+            == job.EXIT_OK
+        )
+
+        recorded = stages_of(session_factory)
+        missing = set(CUTOVER_STAGES) - recorded
+        assert missing == set(), f"declared but never recorded: {sorted(missing)}"
+
+    def test_the_schema_stage_is_recorded_by_the_normal_run(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
         job.run(
             session_factory,
             batch=100,
@@ -335,8 +361,146 @@ class TestEveryStageIsRecorded:
             generation_builder=FakeGenerationBuilder(),
         )
 
-        from app.models.changeforge import CUTOVER_STAGES
+        assert STAGE_SCHEMA_PREPARED in stages_of(session_factory)
+
+    def test_an_unprepared_schema_refuses_and_records_nothing(
+        self,
+        session_factory: sessionmaker[Session],
+        clean: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verification failing must not record the stage that asserts it passed.
+
+        Checked through the job rather than the helper: the question is whether
+        the *caller* records unconditionally, which is the mistake the original
+        contract made in a different form.
+        """
+        monkeypatch.setattr(
+            cutover, "schema_problems", lambda session: ["change_request still carries work_start"]
+        )
+        importer = FakeImporter()
+        builder = FakeGenerationBuilder()
+
+        assert (
+            job.run(session_factory, batch=100, importer=importer, generation_builder=builder)
+            == job.EXIT_REFUSED
+        )
 
         recorded = stages_of(session_factory)
-        missing = set(CUTOVER_STAGES) - recorded - {"schema_prepared"}
-        assert missing == set(), f"declared but never recorded: {sorted(missing)}"
+        assert STAGE_SCHEMA_PREPARED not in recorded
+        assert state_of(session_factory) == CUTOVER_IN_PROGRESS
+        assert importer.calls == [], "no destructive stage may run on an unprepared schema"
+        assert builder.calls == 0
+
+    def test_completion_is_impossible_while_a_stage_is_missing(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        """Through the service, so a second caller cannot bypass it."""
+        with session_factory() as session:
+            cutover.begin(session)
+            for stage in CUTOVER_STAGES[:-1]:
+                cutover.record_stage(session, stage)
+            session.commit()
+
+            with pytest.raises(cutover.CutoverStateError, match=CUTOVER_STAGES[-1]):
+                cutover.complete(session)
+
+        assert state_of(session_factory) == CUTOVER_IN_PROGRESS
+
+
+class TestTheCutoverGenerationSeesOnlyTheWindow:
+    """CV-CF-CLOSE-001 at the level the finding actually bit.
+
+    An out-of-window Change that survives cleanup does not merely sit in a
+    table - it becomes a document in the corpus the cutover activates. The job
+    proves the population equals the frozen window before it builds anything.
+    """
+
+    def test_an_out_of_window_change_is_removed_before_the_build(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        after = "cf" + "0" * 30
+        before = "cb" + "0" * 30
+        with session_factory() as session:
+            window = cutover.begin(session)
+            session.commit()
+            session.add(
+                ChangeRequest(
+                    sys_id=after,
+                    number="CHGAFTER",
+                    sys_created_on=window.cutover_at + timedelta(days=2),
+                    sys_updated_on=window.cutover_at + timedelta(days=2),
+                    state=3,
+                )
+            )
+            session.add(
+                ChangeRequest(
+                    sys_id=before,
+                    number="CHGBEFORE",
+                    sys_created_on=window.baseline_cutoff_at - timedelta(days=2),
+                    sys_updated_on=window.cutover_at,
+                    state=3,
+                )
+            )
+            session.commit()
+
+        builder = FakeGenerationBuilder()
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=FakeImporter(),
+                generation_builder=builder,
+            )
+            == job.EXIT_OK
+        )
+
+        with session_factory() as session:
+            assert session.get(ChangeRequest, after) is None, "the upper bound was not enforced"
+            assert session.get(ChangeRequest, before) is None
+        assert builder.calls == 1, "the generation is built once, after the population is right"
+
+    def test_the_run_refuses_to_complete_on_a_violated_window(
+        self,
+        session_factory: sessionmaker[Session],
+        clean: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """With cleanup neutered, the invariant is the thing under test.
+
+        It must stop the run before the generation is built, and leave
+        ``IN_PROGRESS`` so the scheduler stays fenced.
+        """
+        monkeypatch.setattr(
+            job.population,
+            "remove_all_out_of_baseline",
+            lambda session, window, batch=0: job.population.CleanupCounts(),
+        )
+        with session_factory() as session:
+            window = cutover.begin(session)
+            session.commit()
+            session.add(
+                ChangeRequest(
+                    sys_id="cx" + "0" * 30,
+                    number="CHGX",
+                    sys_created_on=window.cutover_at + timedelta(days=1),
+                    sys_updated_on=window.cutover_at + timedelta(days=1),
+                    state=3,
+                )
+            )
+            session.commit()
+
+        builder = FakeGenerationBuilder()
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=FakeImporter(),
+                generation_builder=builder,
+            )
+            == job.EXIT_FAILED
+        )
+
+        assert builder.calls == 0, "no generation may be built from a non-compliant population"
+        assert state_of(session_factory) == CUTOVER_IN_PROGRESS
+        assert STAGE_SEARCH_RECONCILED not in stages_of(session_factory)

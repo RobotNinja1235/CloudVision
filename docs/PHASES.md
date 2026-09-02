@@ -163,17 +163,19 @@ As of the current repository state:
     must be measured independently before any migration is proposed.
 - **Phase 16 — Problem Dashboard — has not started.**
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
-  ACCEPTED, IMPLEMENTED and VALIDATED IN DEVELOPMENT.** Planning passed
-  independent review with `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved,
-  implementation passed with `CV-CF-IMPL-001` through `CV-CF-IMPL-010`
-  resolved, and the runtime landed in migrations
+  ACCEPTED and IMPLEMENTED; development closure is PENDING REMEDIATION.**
+  Planning passed independent review with `CV-CF-PLAN-001` through
+  `CV-CF-PLAN-008` resolved, implementation passed with `CV-CF-IMPL-001`
+  through `CV-CF-IMPL-010` resolved, and the runtime landed in migrations
   `0013_changeforge_change_contract` and `0014_changeforge_source_exact`, and
   the `app.services.changeforge` package. It supersedes specific Change
   contracts inside Phases 03, 04, 05, 06, 07, 10, 11 and 13, which remain
-  historically FINAL. **The controlled cutover has been run against
-  development only**, on 2026-09-02, and completed. No production environment
-  exists to run it against; Phase 23 is where one is built. See the amendment
-  section below.
+  historically FINAL. The controlled cutover was **run against development
+  only, on 2026-09-02**, and reached `COMPLETED` — but final closure review
+  then found `CV-CF-CLOSE-001` and `CV-CF-CLOSE-002`, so that run is **not
+  accepted**: development is awaiting a corrective controlled rerun. No
+  production environment exists to run it against; Phase 23 is where one is
+  built. See the amendment section below.
 
 ### Phase 01–10 audit corrections
 
@@ -1407,7 +1409,7 @@ write to ServiceNow at all, and both are displayed as the numbers they are.
 
 # ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment
 
-**Status: ACCEPTED / IMPLEMENTED / VALIDATED IN DEVELOPMENT.**
+**Status: ACCEPTED / IMPLEMENTED. Development closure PENDING REMEDIATION.**
 
 Planning passed independent review with `CV-CF-PLAN-001` through
 `CV-CF-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining.
@@ -1427,9 +1429,10 @@ followed:
   atomic acceptance guard, the population cleanup, and cutover coordination.
 - `app/jobs/changeforge_cutover.py` - the controlled maintenance operation.
 
-## The development cutover
+## The development cutover, and why it is not closure
 
-**Run against development only, on 2026-09-02. State `COMPLETED`.**
+**Run against development only, on 2026-09-02. State `COMPLETED`, and not
+accepted.**
 
 It is destructive by design - it removes out-of-baseline Change rows and resets
 derived values - so it was run as a controlled operation, once, behind a
@@ -1459,8 +1462,42 @@ one global twenty-minute interval, one `SYNC_ORDER`, all four tables, per-table
 watermarks intact - and a post-cutover cycle ran incrementally without
 re-entering bootstrap.
 
-What this is not: a production deployment. The amendment is validated in
-development, which is the environment that exists.
+What this is not: a production deployment. Production was not touched, and
+still has nothing to touch.
+
+### Closure review found two P1 defects
+
+The run above completed, and completing was not the same as being right.
+
+`CV-CF-CLOSE-001` — the authoritative import fetched the closed interval
+`baseline_cutoff_at <= sys_created_on <= cutover_at`, and the local cleanup
+enforced only the lower bound. Six Changes that were already local and created
+after the frozen instant survived cleanup and became documents in the search
+generation the cutover activated. The bootstrap population was therefore the
+authoritative window plus whatever happened to be newer, which is not what
+"authoritative" claims.
+
+`CV-CF-CLOSE-002` — `schema_prepared` was declared in `CUTOVER_STAGES` and
+never written by anything, and `complete()` checked only the maintenance state.
+`COMPLETED` recorded that someone called it, not that the cutover had happened.
+A test meant to catch exactly this subtracted the offending stage from its own
+assertion.
+
+Both are fixed in the code. The upper bound and the undated-row rule now live
+in one predicate shared by the cleanup and a pre-completion invariant, and
+`complete()` refuses to leave `IN_PROGRESS` until every declared stage is
+recorded. The bootstrap bound is deliberately confined to the bootstrap:
+`partition_baseline` still admits genuinely new Changes created after
+`cutover_at`, because `cutover_at` defines a historical population and is not a
+ceiling on the system.
+
+**Development still holds the results of the unaccepted run** - 73 Changes, six
+of them outside the window, and a generation built from that population. It has
+not been repaired, and repairing it is a separate controlled operation to be
+run after this remediation passes independent review. A pre-migration `pg_dump`
+of the development database is kept outside this repository.
+
+ChangeForge is not closed.
 
 Phase 16 has not started.
 
