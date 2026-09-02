@@ -34,7 +34,16 @@ SECRET = "sk-not-a-real-key-0123456789"
 
 
 def settings(**overrides: Any) -> Settings:
-    return Settings(database_url=DSN, **overrides)
+    """Settings built from code defaults plus the overrides under test.
+
+    ``_env_file=None`` because these are assertions about what CloudVision
+    decides, not about how this machine happens to be configured. Without it
+    pydantic-settings layers the developer's ``.env`` underneath, and a test
+    that asserts an unset default silently becomes a test of somebody's local
+    file - which is how enabling the documented ``EMBEDDING_BACKEND`` option
+    for local search came to fail a policy test that has nothing to do with it.
+    """
+    return Settings(database_url=DSN, _env_file=None, **overrides)
 
 
 def company(**overrides: Any) -> Settings:

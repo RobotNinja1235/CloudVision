@@ -163,13 +163,17 @@ As of the current repository state:
     must be measured independently before any migration is proposed.
 - **Phase 16 — Problem Dashboard — has not started.**
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
-  ACCEPTED and IMPLEMENTED.** Planning passed independent review with
-  `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved, and the runtime landed in
-  migrations `0013_changeforge_change_contract` and
-  `0014_changeforge_source_exact`, and the `app.services.changeforge` package. It supersedes specific Change contracts inside Phases 03, 04, 05, 06,
-  07, 10, 11 and 13, which remain historically FINAL. **The controlled cutover
-  has not been run against any environment** - the mechanism exists and is
-  tested; running it is an operator decision. See the amendment section below.
+  ACCEPTED, IMPLEMENTED and VALIDATED IN DEVELOPMENT.** Planning passed
+  independent review with `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved,
+  implementation passed with `CV-CF-IMPL-001` through `CV-CF-IMPL-010`
+  resolved, and the runtime landed in migrations
+  `0013_changeforge_change_contract` and `0014_changeforge_source_exact`, and
+  the `app.services.changeforge` package. It supersedes specific Change
+  contracts inside Phases 03, 04, 05, 06, 07, 10, 11 and 13, which remain
+  historically FINAL. **The controlled cutover has been run against
+  development only**, on 2026-09-02, and completed. No production environment
+  exists to run it against; Phase 23 is where one is built. See the amendment
+  section below.
 
 ### Phase 01–10 audit corrections
 
@@ -1403,11 +1407,13 @@ write to ServiceNow at all, and both are displayed as the numbers they are.
 
 # ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment
 
-**Status: ACCEPTED / IMPLEMENTED. Cutover NOT RUN.**
+**Status: ACCEPTED / IMPLEMENTED / VALIDATED IN DEVELOPMENT.**
 
 Planning passed independent review with `CV-CF-PLAN-001` through
-`CV-CF-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining. The
-runtime followed:
+`CV-CF-PLAN-008` resolved and no BLOCKER, P1 or P2 finding remaining.
+Implementation passed a second independent review with `CV-CF-IMPL-001`
+through `CV-CF-IMPL-010` resolved, on the same standard. The runtime
+followed:
 
 - `0013_changeforge_change_contract` - the schema half: seven derived renames,
   `u_duration` and `db_duration`, the six Change-only drops, the Hebrew
@@ -1421,10 +1427,40 @@ runtime followed:
   atomic acceptance guard, the population cleanup, and cutover coordination.
 - `app/jobs/changeforge_cutover.py` - the controlled maintenance operation.
 
-**The cutover has not been run against development or production.** It is
-destructive by design - it removes out-of-baseline Change rows and resets
-derived values - so the code existing is not a reason to have executed it. It
-has been exercised against the dedicated test database only.
+## The development cutover
+
+**Run against development only, on 2026-09-02. State `COMPLETED`.**
+
+It is destructive by design - it removes out-of-baseline Change rows and resets
+derived values - so it was run as a controlled operation, once, behind a
+`pg_dump` of the development database taken first and kept outside this
+repository. Production was not touched, and there is nothing to touch: no
+production environment exists yet, which is Phase 23's work.
+
+What the run did, from the persisted stage record:
+
+| Stage | Result |
+| --- | --- |
+| maintenance entered | global ServiceNow sync lock held; state `IN_PROGRESS` |
+| population synchronized | one authoritative year fetched from the source, GET-only |
+| out-of-baseline removed | 5 Changes and 5 source records; 0 classifications, 0 state history, 0 message links |
+| baseline reset | 73 rows, `db_*` to NULL, once |
+| legacy classifications retired | 0 demoted - development had none |
+| search reconciled | generation 1 built complete, then activated |
+
+`cutover_at` and `baseline_cutoff_at` are fixed exactly one year apart, and
+`bootstrap_completed_at` is set. Development finished at 73 Changes, all inside
+the baseline, every `db_*` column NULL, the seven Hebrew taxonomy values active
+with the legacy English keys retired, and one active search generation holding
+73 Change documents and no removed field.
+
+Normal synchronisation resumed afterwards through the ordinary scheduler path -
+one global twenty-minute interval, one `SYNC_ORDER`, all four tables, per-table
+watermarks intact - and a post-cutover cycle ran incrementally without
+re-entering bootstrap.
+
+What this is not: a production deployment. The amendment is validated in
+development, which is the environment that exists.
 
 Phase 16 has not started.
 
