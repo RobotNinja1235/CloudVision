@@ -94,21 +94,37 @@ COMMON_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + OPERATIONAL_ASSIGNMENT_FIEL
 #: amendment, and a discovery spec that still probed for them would keep
 #: resolving columns nothing mirrors.
 #:
-#: `work_start` survives as a *candidate* for `planned_start` below, which is a
-#: different thing entirely: a name an instance might use for the planned start
-#: column, not a field CloudVision mirrors in its own right.
+#: They are absent as *candidates* too, which is the part that was missed the
+#: first time. Removing a field spec stops discovery resolving that logical
+#: field; leaving the same column name in another field's candidate list leaves
+#: a way back in. `work_start` and `work_end` sat in `planned_start` and
+#: `planned_end`, so an instance without `start_date` would have re-admitted a
+#: column the amendment had just removed - and every assertion about the
+#: mirror's thirteen columns would still have passed, because the mirror had
+#: not changed yet.
 CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
     FieldSpec(
         "planned_start",
-        ("start_date", "planned_start_date", "work_start", "date_start", "u_planned_start"),
+        ("start_date",),
         required=True,
-        description="Planned start; drives the weekly calendar and delay metrics",
+        description=(
+            "Planned start; drives the weekly calendar and delay metrics. "
+            "One candidate, because `start_date` is the accepted authority and "
+            "the amendment's source contract is exhaustive - a fallback is a "
+            "standing permission to resolve onto a column the contract does not "
+            "include. `work_start` sat here until it was noticed, which would "
+            "have re-admitted a column ChangeForge had just removed."
+        ),
     ),
     FieldSpec(
         "planned_end",
-        ("end_date", "planned_end_date", "work_end", "date_end", "u_planned_end"),
+        ("end_date",),
         required=True,
-        description="Planned end; drives the weekly calendar and delay metrics",
+        description=(
+            "Planned end; drives the weekly calendar and delay metrics. "
+            "One candidate, for the same reason as `planned_start`, and "
+            "`work_end` sat here for the same length of time."
+        ),
     ),
     FieldSpec(
         "planned_duration",

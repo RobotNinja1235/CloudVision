@@ -9,6 +9,16 @@ while search still answers from a generation full of Changes it just deleted.
 So these tests do not check that the stages exist. They check that
 ``COMPLETED`` is unreachable without them, which is the only version of the
 property that survives someone refactoring the sequence later.
+
+**Both database URLs must name the test database.** ``run()`` takes its
+advisory lock on the *application* engine - ``get_engine()``, driven by
+``DATABASE_URL`` - while its data work goes through the injected session
+factory bound to ``TEST_DATABASE_URL``. That split is correct for production,
+where there is one database, and it is a trap here: with the two pointing
+somewhere different, these tests write to the test database while locking
+another one, and the lock behaviour they appear to exercise is not the lock
+behaviour they get. The fixture below refuses to run rather than let that pass
+quietly.
 """
 
 from __future__ import annotations
@@ -94,6 +104,30 @@ class FakeGenerationBuilder:
         self.calls += 1
         assert activate, "the cutover must activate the generation it builds"
         return self.outcome
+
+
+@pytest.fixture(autouse=True)
+def _one_database(schema_engine: Engine) -> None:
+    """Refuse to run unless the lock and the data land in the same database.
+
+    Stated as a hard failure rather than a skip: a skip here would read as
+    "this environment cannot run these tests", when what has actually happened
+    is that they would run, pass, and prove something else.
+    """
+    from app.db.session import get_engine
+
+    application = get_engine().url
+    if (application.database, application.host, application.port) != (
+        schema_engine.url.database,
+        schema_engine.url.host,
+        schema_engine.url.port,
+    ):
+        pytest.fail(
+            "the cutover takes its advisory lock on DATABASE_URL and writes through "
+            f"TEST_DATABASE_URL; these name different databases "
+            f"({application.database!r} and {schema_engine.url.database!r}). "
+            "Point both at the dedicated test database before running these tests."
+        )
 
 
 @pytest.fixture

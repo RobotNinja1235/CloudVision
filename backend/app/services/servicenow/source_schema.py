@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.services.servicenow.datasets import dataset_spec
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.models import (
     DISCOVERY_SCHEMA_VERSION,
@@ -164,7 +165,19 @@ def resolve_schema(
         field_map: dict[str, str] = {}
         unresolved_required: list[str] = []
         if table is not None:
+            # Only the logical fields this dataset currently asks for.
+            #
+            # The artifact is *evidence*: it records what discovery found on the
+            # instance, including columns CloudVision has since stopped
+            # mirroring, and that history is worth keeping. This mapping is a
+            # different thing - what the application will actually use - and a
+            # stale artifact must not be able to widen it. Without the
+            # intersection, removing a field spec stops discovery *looking* for
+            # a column while the last artifact goes on mapping it.
+            wanted_fields = {spec.logical_name for spec in dataset_spec(dataset).fields}
             for logical_name, discovered in table.fields.items():
+                if logical_name not in wanted_fields:
+                    continue
                 if discovered.internal_name:
                     field_map[logical_name] = discovered.internal_name
                 elif discovered.required:
