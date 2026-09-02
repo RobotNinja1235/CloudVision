@@ -20,6 +20,8 @@ import pytest
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
+from tests.database_safety import assert_dedicated_test_database
+
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 DISCOVERY_FIXTURE = FIXTURES / "servicenow_discovery.json"
 
@@ -41,6 +43,13 @@ def schema_engine() -> Iterator[Engine]:
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.skip("TEST_DATABASE_URL is not set; skipping schema integration tests")
+
+    # Before the engine exists, let alone a destructive fixture. Every schema
+    # test reaches its database through this one, so this is the single place
+    # the whole suite can be gated - and a failure here is louder than a skip
+    # on purpose: a misconfigured target is a mistake to fix, not a capability
+    # this environment happens to lack.
+    assert_dedicated_test_database(url, what="schema integration tests")
 
     engine = create_engine(url, pool_pre_ping=True, future=True)
     with engine.connect() as connection:

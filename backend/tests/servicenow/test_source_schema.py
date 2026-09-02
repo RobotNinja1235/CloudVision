@@ -51,10 +51,41 @@ def change_table(**overrides: Any) -> DiscoveredTable:
             "state": field("state", "state", required=True),
             "planned_start": field("planned_start", "start_date", required=True),
             "planned_end": field("planned_end", "end_date", required=True),
+            # Required since ChangeForge: `db_duration` is derived from it, so
+            # an instance without it must fail rather than report no planned
+            # durations at all. Absent here until the resolver learned to look
+            # for required fields the artifact never mentions.
+            "planned_duration": field("planned_duration", "u_duration", required=True),
         },
         "state_choices": [
             StateChoice(raw_value="3", display_value="Closed", source="choice_metadata")
         ],
+    }
+    defaults.update(overrides)
+    return DiscoveredTable(**defaults)
+
+
+def incident_table(**overrides: Any) -> DiscoveredTable:
+    """Incident, which still declares several candidates per field.
+
+    Needed because Change no longer has any: every Change field resolves to
+    exactly one permitted column, so "the override won over discovery" cannot
+    be demonstrated there without naming a column the contract forbids.
+    """
+    defaults: dict[str, Any] = {
+        "logical_dataset": LogicalDataset.INCIDENTS,
+        "internal_name": "incident",
+        "status": "verified",
+        "state_field": "state",
+        "fields": {
+            "sys_id": field("sys_id", "sys_id", required=True),
+            "sys_updated_on": field("sys_updated_on", "sys_updated_on", required=True),
+            "state": field("state", "state", required=True),
+            "priority": field("priority", "priority", required=True),
+            "opened_at": field("opened_at", "opened_at", required=True),
+            "assignment_group": field("assignment_group", "assignment_group"),
+        },
+        "state_choices": [],
     }
     defaults.update(overrides)
     return DiscoveredTable(**defaults)
@@ -65,7 +96,7 @@ def discovery(table: DiscoveredTable) -> ServiceNowDiscoveryResult:
         generated_at=datetime.now(tz=UTC),
         instance_host="cloudvision-demo.invalid",
         connection_ok=True,
-        tables={LogicalDataset.CHANGES: table},
+        tables={table.logical_dataset: table},
     )
 
 
@@ -107,23 +138,70 @@ class TestResolution:
 
 
 class TestOverrides:
+    """An override settles an ambiguity. It does not create a new option.
+
+    These tests read differently than they once did. The override file used to
+    be able to name any column at all, on the reasoning that a human had looked
+    at the instance and decided. That is true of the table name, where the
+    candidate list is a guess about spelling; it is not true of a field, where
+    the candidate list *is* the contract - and an override naming something
+    outside it produced a mirror column nobody had accepted.
+    """
+
     def test_an_override_supplies_a_missing_required_field(self) -> None:
+        """The case overrides exist for: discovery could not settle it."""
+        table = change_table()
+        table.fields["planned_end"] = field("planned_end", None, required=True, status="unresolved")
+        overrides = {"changes": {"fields": {"planned_end": "end_date"}}}
+
+        schema = resolve_schema(discovery(table), overrides)
+
+        assert schema.table(LogicalDataset.CHANGES).column("planned_end") == "end_date"
+
+    def test_an_override_cannot_supply_an_undeclared_column(self) -> None:
+        """The same shape as above, naming a column the contract omits.
+
+        This is the case the previous version of this file asserted was valid.
+        """
         table = change_table()
         table.fields["planned_end"] = field("planned_end", None, required=True, status="unresolved")
         overrides = {"changes": {"fields": {"planned_end": "u_window_end"}}}
 
-        schema = resolve_schema(discovery(table), overrides)
+        with pytest.raises(ServiceNowConfigurationError) as excinfo:
+            resolve_schema(discovery(table), overrides)
 
-        assert schema.table(LogicalDataset.CHANGES).column("planned_end") == "u_window_end"
+        assert "u_window_end" in str(excinfo.value)
 
-    def test_an_override_wins_over_discovery(self) -> None:
-        overrides = {"changes": {"table": "u_change_request", "fields": {"state": "u_state"}}}
+    def test_an_override_replaces_the_discovered_table(self) -> None:
+        """The table name stays overridable: the candidates there are spelling
+        guesses about one instance, not an accepted set of columns."""
+        overrides = {"changes": {"table": "u_change_request"}}
 
         schema = resolve_schema(discovery(change_table()), overrides)
 
-        resolved = schema.table(LogicalDataset.CHANGES)
-        assert resolved.internal_name == "u_change_request"
-        assert resolved.column("state") == "u_state"
+        assert schema.table(LogicalDataset.CHANGES).internal_name == "u_change_request"
+
+    def test_an_override_wins_over_discovery_within_the_candidates(self) -> None:
+        """Discovery resolved `assignment_group`; the operator picked another
+        declared candidate, and that decision stands."""
+        overrides = {"incidents": {"fields": {"assignment_group": "u_team"}}}
+
+        schema = resolve_schema(discovery(incident_table()), overrides)
+
+        assert schema.table(LogicalDataset.INCIDENTS).column("assignment_group") == "u_team"
+
+    def test_an_override_outside_the_candidates_loses_to_nothing(self) -> None:
+        """Not obeyed, and not quietly dropped either.
+
+        Dropping it silently would leave the operator with the discovered
+        mapping and no sign their file said otherwise.
+        """
+        overrides = {"incidents": {"fields": {"assignment_group": "u_squad"}}}
+
+        with pytest.raises(ServiceNowConfigurationError) as excinfo:
+            resolve_schema(discovery(incident_table()), overrides)
+
+        assert "u_squad" in str(excinfo.value)
 
     def test_override_state_values_are_merged(self) -> None:
         overrides = {"changes": {"state_values": {"-1": "Implement"}}}

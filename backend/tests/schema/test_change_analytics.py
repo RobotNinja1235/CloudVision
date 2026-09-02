@@ -30,6 +30,7 @@ from app.models.organization import Team
 from app.models.servicenow import CHANGE_STATE_CANCELED, ChangeRequest
 from app.schemas.time_range import TimeRange
 from app.services.analytics import change_activity
+from tests.database_safety import assert_dedicated_test_database
 
 pytestmark = pytest.mark.integration
 
@@ -51,9 +52,7 @@ def _clean(schema_engine: Engine) -> Iterator[None]:
 
     def empty() -> None:
         with schema_engine.begin() as connection:
-            database = connection.execute(text("SELECT current_database()")).scalar_one()
-            if "test" not in database.lower():
-                raise RuntimeError(f"refusing to truncate {database!r}")
+            assert_dedicated_test_database(connection.engine.url)
             connection.execute(
                 text(
                     "TRUNCATE change_classifications, change_state_history, change_request, teams"

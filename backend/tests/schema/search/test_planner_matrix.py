@@ -37,6 +37,7 @@ from app.services.assistant.plans import (
     TimeAxis,
     TimeRange,
 )
+from tests.database_safety import assert_dedicated_test_database
 from tests.schema.search.conftest import NOW, add_change
 
 pytestmark = pytest.mark.integration
@@ -51,9 +52,7 @@ STORAGE = "c" * 32
 def _clean_teams(schema_engine: Engine) -> Iterator[None]:
     def empty() -> None:
         with schema_engine.begin() as connection:
-            database = connection.execute(text("SELECT current_database()")).scalar_one()
-            if "test" not in database.lower():
-                raise RuntimeError(f"refusing to truncate {database!r}")
+            assert_dedicated_test_database(connection.engine.url)
             connection.execute(text("TRUNCATE teams RESTART IDENTITY CASCADE"))
 
     empty()

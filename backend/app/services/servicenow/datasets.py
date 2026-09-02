@@ -86,6 +86,60 @@ OPERATIONAL_ASSIGNMENT_FIELDS: tuple[FieldSpec, ...] = (
 COMMON_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + OPERATIONAL_ASSIGNMENT_FIELDS
 
 
+#: The thirteen physical columns the amended Change contract permits.
+#:
+#: Declared as a set so the candidate lists below can be checked against it at
+#: import time. A contract that is only written in a document is a contract the
+#: code can drift away from quietly.
+CHANGE_SOURCE_CONTRACT: frozenset[str] = frozenset(
+    {
+        "sys_id",
+        "number",
+        "sys_created_on",
+        "sys_updated_on",
+        "state",
+        "short_description",
+        "description",
+        "type",
+        "start_date",
+        "end_date",
+        "assignment_group",
+        "business_service",
+        "u_duration",
+    }
+)
+
+#: What every mirror shares, with Change's candidates narrowed to the contract.
+#:
+#: Change needs its own core because the shared one probes alternative spellings
+#: - `on_updated_sys` for `sys_updated_on`, `u_team` or `support_group` for
+#: `assignment_group` - which are useful for the other three mirrors and are
+#: exactly what the Change contract forbids. Each is a standing permission for
+#: a future discovery run to resolve a logical field onto a fourteenth physical
+#: column, and the amendment's whole point is that there is no fourteenth.
+#:
+#: The other three keep `CORE_FIELDS` untouched; this amendment is Change-only.
+CHANGE_CORE_FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("sys_id", ("sys_id",), required=True, description="Stable source identity"),
+    FieldSpec(
+        "sys_updated_on",
+        ("sys_updated_on",),
+        required=True,
+        description="Source update timestamp; drives the sync watermark",
+    ),
+    FieldSpec("sys_created_on", ("sys_created_on",), description="Source creation timestamp"),
+    FieldSpec("number", ("number",), description="Human-facing record number"),
+    FieldSpec("state", ("state",), required=True, description="Lifecycle state"),
+    FieldSpec("short_description", ("short_description",), description="Title"),
+    FieldSpec("description", ("description",), description="Full description"),
+    FieldSpec(
+        "assignment_group",
+        ("assignment_group",),
+        description="Responsible team; the identity every Change dashboard groups on",
+    ),
+)
+
+
 #: The ChangeForge Change source contract: thirteen retained fields.
 #:
 #: `active`, `assigned_to`, `implementation_plan`, `close_notes`, `company`,
@@ -102,7 +156,7 @@ COMMON_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + OPERATIONAL_ASSIGNMENT_FIEL
 #: column the amendment had just removed - and every assertion about the
 #: mirror's thirteen columns would still have passed, because the mirror had
 #: not changed yet.
-CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
+CHANGE_FIELDS: tuple[FieldSpec, ...] = CHANGE_CORE_FIELDS + (
     FieldSpec(
         "planned_start",
         ("start_date",),
@@ -128,7 +182,7 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
     ),
     FieldSpec(
         "planned_duration",
-        ("u_duration", "duration", "work_duration"),
+        ("u_duration",),
         required=True,
         description=(
             "The planned-duration authority. Verified as `u_duration`: a custom "
@@ -141,11 +195,36 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
     ),
     FieldSpec(
         "service",
-        ("business_service", "service_offering", "cmdb_ci", "u_service"),
+        ("business_service",),
         description="Affected service",
     ),
-    FieldSpec("change_type", ("type", "category"), description="Native ServiceNow change type"),
+    FieldSpec("change_type", ("type",), description="Native ServiceNow change type"),
 )
+
+
+def _assert_change_candidates_match_the_contract() -> None:
+    """Fail at import if a Change candidate could resolve outside the contract.
+
+    Checked here rather than only in a test because this is the property the
+    whole amendment rests on, and the failure it guards against is silent: an
+    added alias changes nothing until the day an instance happens to lack the
+    canonical column, at which point a fourteenth physical field becomes live
+    and every assertion about the mirror still passes.
+
+    The union must *equal* the contract, not merely be contained by it - a
+    contracted column with no candidate is a field that can never resolve.
+    """
+    union = {candidate for spec in CHANGE_FIELDS for candidate in spec.candidates}
+    if union != CHANGE_SOURCE_CONTRACT:
+        extra = sorted(union - CHANGE_SOURCE_CONTRACT)
+        missing = sorted(CHANGE_SOURCE_CONTRACT - union)
+        raise RuntimeError(
+            "Change discovery candidates do not match the accepted source contract: "
+            f"outside the contract={extra}, contracted but unreachable={missing}"
+        )
+
+
+_assert_change_candidates_match_the_contract()
 
 
 INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
@@ -238,7 +317,9 @@ def dataset_spec(dataset: LogicalDataset) -> DatasetSpec:
 
 
 __all__ = [
+    "CHANGE_CORE_FIELDS",
     "CHANGE_FIELDS",
+    "CHANGE_SOURCE_CONTRACT",
     "COMMON_FIELDS",
     "DATASET_SPECS",
     "INCIDENT_FIELDS",

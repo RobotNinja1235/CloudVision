@@ -34,6 +34,7 @@ from app.services.ai.exceptions import LLMGatewayUnavailableError
 from app.services.ai.gateway_types import GatewayCompletion
 from app.services.assistant.service import AssistantService
 from app.services.search.embedding import DeterministicFakeEmbeddingBackend
+from tests.database_safety import assert_dedicated_test_database
 from tests.schema.search.conftest import NOW, add_change, builder
 
 pytestmark = pytest.mark.integration
@@ -47,9 +48,7 @@ _LOCAL_TABLES = ("ai_message_sources", "ai_messages", "ai_conversations", "teams
 def _clean_local_tables(schema_engine: Engine) -> Iterator[None]:
     def empty() -> None:
         with schema_engine.begin() as connection:
-            database = connection.execute(text("SELECT current_database()")).scalar_one()
-            if "test" not in database.lower():
-                raise RuntimeError(f"refusing to truncate {database!r}")
+            assert_dedicated_test_database(connection.engine.url)
             connection.execute(
                 text(f"TRUNCATE {', '.join(_LOCAL_TABLES)} RESTART IDENTITY CASCADE")
             )

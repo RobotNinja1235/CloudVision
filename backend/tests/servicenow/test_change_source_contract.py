@@ -21,11 +21,21 @@ from app.services.servicenow.datasets import (
     CHANGE_FIELDS,
     DATASET_SPECS,
     OPERATIONAL_ASSIGNMENT_FIELDS,
+    FieldSpec,
+)
+from app.services.servicenow.datasets import (
+    CHANGE_SOURCE_CONTRACT as DECLARED_CONTRACT,
 )
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.source_schema import load_discovery_result, resolve_schema
 
-#: The amended Change source contract, exhaustively.
+#: The amended Change source contract, written out here on purpose.
+#:
+#: `datasets.CHANGE_SOURCE_CONTRACT` declares the same thirteen names, and the
+#: two are compared below. A test that imported the production constant and
+#: asserted against it would agree with any value that constant happened to
+#: hold, including a wrong one - which is the whole failure this file exists to
+#: catch.
 CHANGE_SOURCE_CONTRACT = frozenset(
     {
         "sys_id",
@@ -94,6 +104,77 @@ class TestNoRemovedColumnCanBeResolved:
         assert offenders == {}, f"removed columns still reachable: {offenders}"
 
 
+class TestTheCandidateUnionIsTheContract:
+    """The property CV-CF-IMPL-001 turned on, asserted as an equality.
+
+    Containment is not enough in either direction. A candidate outside the
+    contract is a standing permission to resolve a fourteenth physical column;
+    a contracted column with no candidate is a field that can never resolve at
+    all. Equality catches both, and catches them here rather than on the day an
+    instance happens to be shaped differently.
+    """
+
+    def test_the_union_equals_the_accepted_contract(self) -> None:
+        union = {candidate for spec in CHANGE_FIELDS for candidate in spec.candidates}
+
+        assert union == CHANGE_SOURCE_CONTRACT
+
+    def test_the_production_constant_matches_the_contract(self) -> None:
+        assert DECLARED_CONTRACT == CHANGE_SOURCE_CONTRACT
+
+    def test_no_candidate_is_outside_the_contract(self) -> None:
+        outside = {
+            name: sorted(set(spec.candidates) - CHANGE_SOURCE_CONTRACT)
+            for name, spec in ((f.logical_name, f) for f in CHANGE_FIELDS)
+            if set(spec.candidates) - CHANGE_SOURCE_CONTRACT
+        }
+
+        assert outside == {}, f"these could resolve outside the contract: {outside}"
+
+    @pytest.mark.parametrize(
+        "alias",
+        [
+            "work_start",
+            "work_end",
+            "on_updated_sys",
+            "u_team",
+            "support_group",
+            "duration",
+            "work_duration",
+            "service_offering",
+            "cmdb_ci",
+            "u_service",
+            "category",
+        ],
+    )
+    def test_each_legacy_alias_is_gone(self, alias: str) -> None:
+        """Named individually so a failure says which one came back."""
+        union = {candidate for spec in CHANGE_FIELDS for candidate in spec.candidates}
+
+        assert alias not in union
+
+    def test_the_import_time_invariant_rejects_a_widened_list(self) -> None:
+        """`datasets` checks itself on import; this proves that check works.
+
+        Without exercising it, the guard is a line of code nobody has ever seen
+        fail - which is indistinguishable from one that cannot.
+        """
+        from app.services.servicenow import datasets
+
+        original = datasets.CHANGE_FIELDS
+        widened = original + (
+            FieldSpec("smuggled", ("u_smuggled_column",), description="not contracted"),
+        )
+        try:
+            datasets.CHANGE_FIELDS = widened  # type: ignore[misc]
+            with pytest.raises(RuntimeError, match="outside the contract"):
+                datasets._assert_change_candidates_match_the_contract()
+        finally:
+            datasets.CHANGE_FIELDS = original  # type: ignore[misc]
+
+        datasets._assert_change_candidates_match_the_contract()
+
+
 class TestThePlannedDateAuthorities:
     """`start_date` and `end_date` are the authorities, and the only ones."""
 
@@ -102,6 +183,9 @@ class TestThePlannedDateAuthorities:
 
     def test_planned_end_resolves_only_to_end_date(self) -> None:
         assert change_candidates()["planned_end"] == ("end_date",)
+
+    def test_the_planned_duration_source_is_only_u_duration(self) -> None:
+        assert change_candidates()["planned_duration"] == ("u_duration",)
 
     @pytest.mark.parametrize("logical_name", ["planned_start", "planned_end"])
     def test_the_planned_date_fields_stay_required(self, logical_name: str) -> None:

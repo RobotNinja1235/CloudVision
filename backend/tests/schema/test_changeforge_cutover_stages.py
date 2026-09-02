@@ -44,6 +44,7 @@ from app.models.changeforge import (
 from app.models.servicenow import ChangeRequest
 from app.services.changeforge import cutover
 from app.services.servicenow.models import LogicalDataset
+from tests.database_safety import UnsafeTestDatabase, assert_single_test_database
 
 pytestmark = pytest.mark.integration
 
@@ -107,27 +108,26 @@ class FakeGenerationBuilder:
 
 
 @pytest.fixture(autouse=True)
-def _one_database(schema_engine: Engine) -> None:
-    """Refuse to run unless the lock and the data land in the same database.
+def _one_dedicated_database(schema_engine: Engine) -> None:
+    """Both engines must be the same database, and it must be disposable.
 
-    Stated as a hard failure rather than a skip: a skip here would read as
-    "this environment cannot run these tests", when what has actually happened
-    is that they would run, pass, and prove something else.
+    An earlier version of this fixture compared the two URLs and stopped there.
+    Agreement is necessary - this code locks through one engine and writes
+    through the other - but it is not sufficient, because two URLs pointing at
+    development agree perfectly. The shared gate asks both questions.
+
+    Stated as a hard failure rather than a skip: a skip would read as "this
+    environment cannot run these tests", when what has actually happened is
+    that they would run, pass, and prove something else.
     """
     from app.db.session import get_engine
 
-    application = get_engine().url
-    if (application.database, application.host, application.port) != (
-        schema_engine.url.database,
-        schema_engine.url.host,
-        schema_engine.url.port,
-    ):
-        pytest.fail(
-            "the cutover takes its advisory lock on DATABASE_URL and writes through "
-            f"TEST_DATABASE_URL; these name different databases "
-            f"({application.database!r} and {schema_engine.url.database!r}). "
-            "Point both at the dedicated test database before running these tests."
+    try:
+        assert_single_test_database(
+            get_engine().url, schema_engine.url, what="the ChangeForge cutover-stage tests"
         )
+    except UnsafeTestDatabase as exc:
+        pytest.fail(str(exc))
 
 
 @pytest.fixture

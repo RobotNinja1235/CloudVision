@@ -162,29 +162,83 @@ def resolve_schema(
             problems.append(f"{dataset.value}: no internal table resolved")
             continue
 
+        # The current specification is the authority on what may become live.
+        # The artifact is evidence of what was found on the instance once, and
+        # the override file is a human resolving an ambiguity - neither may
+        # widen the contract the code declares today.
+        specs = {spec.logical_name: spec for spec in dataset_spec(dataset).fields}
+
         field_map: dict[str, str] = {}
         unresolved_required: list[str] = []
-        if table is not None:
-            # Only the logical fields this dataset currently asks for.
-            #
-            # The artifact is *evidence*: it records what discovery found on the
-            # instance, including columns CloudVision has since stopped
-            # mirroring, and that history is worth keeping. This mapping is a
-            # different thing - what the application will actually use - and a
-            # stale artifact must not be able to widen it. Without the
-            # intersection, removing a field spec stops discovery *looking* for
-            # a column while the last artifact goes on mapping it.
-            wanted_fields = {spec.logical_name for spec in dataset_spec(dataset).fields}
-            for logical_name, discovered in table.fields.items():
-                if logical_name not in wanted_fields:
-                    continue
-                if discovered.internal_name:
-                    field_map[logical_name] = discovered.internal_name
-                elif discovered.required:
-                    unresolved_required.append(logical_name)
+        rejected: list[str] = []
 
-        # Overrides win: a human reviewed the instance and decided.
-        field_map.update({str(k): str(v) for k, v in (override.get("fields") or {}).items()})
+        if table is not None:
+            for logical_name, discovered in table.fields.items():
+                spec = specs.get(logical_name)
+                if spec is None:
+                    # A logical field the dataset no longer asks for. Retained
+                    # in the evidence deliberately; simply not live.
+                    continue
+                if not discovered.internal_name:
+                    if spec.required:
+                        unresolved_required.append(logical_name)
+                    continue
+                if discovered.internal_name not in spec.candidates:
+                    # The artifact names a physical column this field is no
+                    # longer allowed to resolve to - a stale artifact written
+                    # before the candidate list was narrowed. Recording the
+                    # rejection rather than skipping quietly: the difference
+                    # between "this field is unresolved" and "this field points
+                    # somewhere it may not" is what an operator needs to know.
+                    rejected.append(
+                        f"{logical_name} -> {discovered.internal_name!r} "
+                        f"(allowed: {', '.join(spec.candidates)})"
+                    )
+                    if spec.required:
+                        unresolved_required.append(logical_name)
+                    continue
+                field_map[logical_name] = discovered.internal_name
+
+        # Overrides resolve ambiguity *inside* the current contract. A human
+        # reviewed the instance and decided - between the candidates the code
+        # declares, not beyond them. An override naming an undeclared column is
+        # a configuration error, and is reported as one rather than obeyed or
+        # silently dropped: both of those turn a mistake into a mapping nobody
+        # meant to make.
+        for raw_key, raw_value in (override.get("fields") or {}).items():
+            logical_name, internal = str(raw_key), str(raw_value)
+            spec = specs.get(logical_name)
+            if spec is None:
+                rejected.append(
+                    f"override {logical_name!r} is not a field of {dataset.value} "
+                    f"(known: {', '.join(sorted(specs))})"
+                )
+                continue
+            if internal not in spec.candidates:
+                rejected.append(
+                    f"override {logical_name} -> {internal!r} is not an accepted "
+                    f"source column (allowed: {', '.join(spec.candidates)})"
+                )
+                continue
+            field_map[logical_name] = internal
+
+        # A required field the artifact never mentions at all. The loop above
+        # only sees what the artifact contains, so absence has to be checked
+        # against the specification instead of inferred from it.
+        missing_entirely = [
+            name
+            for name, spec in specs.items()
+            if spec.required and name not in field_map and name not in unresolved_required
+        ]
+        unresolved_required.extend(missing_entirely)
+
+        if rejected:
+            problems.append(
+                f"{dataset.value}: source mapping outside the accepted contract: "
+                + "; ".join(sorted(rejected))
+            )
+            continue
+
         still_missing = [name for name in unresolved_required if name not in field_map]
         if still_missing:
             problems.append(
