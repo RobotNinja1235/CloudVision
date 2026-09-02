@@ -192,11 +192,12 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     :class:`ServiceNowOperationalAssignmentMixin`: ChangeForge removed
     ``active`` and ``assigned_to`` from Change only.
 
-    ``work_start`` / ``work_end`` are ServiceNow timestamp fields, mirrored as
-    source facts. They are not CloudVision's actual-timing authority, so the
-    two never get conflated. ChangeForge did not remove them: its removal list
-    is exactly six columns, and dropping a seventh because it is unused would
-    be the blind drop the amendment prohibits.
+    **The source contract is exhaustive.** Thirteen ServiceNow facts are
+    mirrored here and nothing else. ``work_start`` and ``work_end`` were
+    mirrored before the amendment and are not on that list, so they are gone
+    too - they were ServiceNow's own actual timestamps, never CloudVision's
+    actual-timing authority, and keeping them would have left ingestion asking
+    for a broader contract than the one that was adopted.
     """
 
     __tablename__ = CHANGE_TABLE
@@ -238,9 +239,6 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     #: INTERVAL so it aggregates correctly. Mirrored as a source fact;
     #: ``db_duration`` is what CloudVision reasons with.
     u_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
-    #: ServiceNow actual times - source facts, not CloudVision-derived.
-    work_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    work_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     business_service: Mapped[str | None] = _reference()
     #: ServiceNow's own change type. Distinct from CloudVision's db_change_type.
     type: Mapped[str | None] = mapped_column(Text, nullable=True)

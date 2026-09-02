@@ -1710,6 +1710,25 @@ stage — the coordination lock is held at session scope, but no single
 transaction spans migration, synchronization, inference and embedding. Normal
 writers resume only after `COMPLETED`.
 
+The stages, in order, and all of them required for `COMPLETED`:
+
+```text
+1  enter maintenance            lock, fence, freeze the window
+2  synchronize the population   the fixed one-year window, by sys_created_on
+3  remove out-of-baseline rows  local cleanup, batched, by the real FK graph
+4  reset baseline db_* to NULL  once, ever
+5  retire legacy classifications
+6  rebuild and activate the Change search generation
+7  verify invariants, then COMPLETED
+```
+
+Steps 2 and 6 are the ones most easily mistaken for someone else's job, because
+each has a CLI of its own. They are not: without step 2 the cutover declares a
+baseline authoritative without having fetched it, and without step 6 it
+declares itself finished while retrieval still answers from a generation
+containing the Changes it has just deleted and the fields it has just dropped.
+A cutover that cannot complete either one stays `IN_PROGRESS`.
+
 ## 11. Ticket / Incident Dashboard
 
 Primary source: the mirrored `incident` table. Deterministic analytics computed

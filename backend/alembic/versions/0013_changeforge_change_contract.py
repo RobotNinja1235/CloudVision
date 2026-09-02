@@ -217,19 +217,23 @@ def upgrade() -> None:
         sa.column("active", sa.Boolean),
         sa.column("sort_order", sa.Integer),
     )
-    op.bulk_insert(
-        lookup,
-        [
-            {
-                "key": key,
-                "display_name_en": display_en,
-                "display_name_he": display_he,
-                "active": True,
-                "sort_order": order,
-            }
-            for key, display_en, display_he, order in HEBREW_TYPES
-        ],
-    )
+    # Idempotent by design, because the downgrade *deactivates* these rows
+    # rather than deleting them - historical classifications name them, and a
+    # foreign key with no lookup row is a record nobody can read. A plain
+    # INSERT would therefore collide on the second upgrade of any database
+    # that has been downgraded once.
+    for key, display_en, display_he, order in HEBREW_TYPES:
+        op.execute(
+            sa.text(
+                "INSERT INTO change_type_values "
+                "(key, display_name_en, display_name_he, active, sort_order) "
+                "VALUES (:key, :en, :he, true, :sort) "
+                "ON CONFLICT (key) DO UPDATE SET active = true, "
+                "display_name_en = EXCLUDED.display_name_en, "
+                "display_name_he = EXCLUDED.display_name_he, "
+                "sort_order = EXCLUDED.sort_order"
+            ).bindparams(key=key, en=display_en, he=display_he, sort=order)
+        )
     op.execute(
         lookup.update()
         .where(lookup.c.key.in_(LEGACY_TYPE_KEYS))
@@ -311,21 +315,72 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Reverse the schema move.
+    """Reverse the schema move, on a database that has actually been running.
 
-    Honest about what it cannot undo. Restoring the six dropped columns
-    restores the *columns*, never their contents: this migration does not copy
-    them anywhere, because ChangeForge's position is that CloudVision should
-    stop mirroring them, and a hidden backup table would be a second, stale
-    account of ServiceNow data. A downgrade therefore returns the shape of the
-    old schema with those columns empty, and a re-import repopulates the five
-    that ServiceNow still has.
+    An earlier version of this function refused to run once any Hebrew
+    classification existed, and called that refusal principled. It was not:
+    every live Change carries a Hebrew value and an eligibility row within one
+    synchronisation cycle, so "it fails if ChangeForge data is present" meant
+    "it always fails". A downgrade nobody can run is not a safeguard.
 
-    It will legitimately fail if a Hebrew ``db_change_type`` value is still
-    stored, because the pre-amendment lookup has no row for it. That is
-    intended: silently discarding a real classification to make a downgrade
-    succeed is the failure mode this project exists to avoid.
+    The two taxonomies are genuinely not translatable - the amendment forbids
+    turning an old English classification into a Hebrew one, and the reverse is
+    no better - so this does not attempt a mapping. It retires ChangeForge
+    classification state and keeps its evidence:
+
+    ``the Hebrew lookup rows stay``
+        Deactivated, exactly as the upgrade deactivates the English ones.
+        Deleting them would break the foreign key on every historical
+        classification that names one, and would destroy real model results to
+        tidy up a lookup table.
+
+    ``db_change_type is cleared, and its classification demoted``
+        A Hebrew value cannot be the *current* answer under a schema whose code
+        expects an English key. The classification row survives as history,
+        with its value, model and timestamp intact.
+
+    ``pending_default rows are removed``
+        They are ChangeForge eligibility markers, not model results. The
+        concept does not exist in the old schema and no measurement is lost
+        with them - which is why deleting these, and only these, is honest.
+
+    Restoring the six dropped columns restores the *columns*, never their
+    contents: nothing copies them aside, because a hidden backup table would be
+    a second, ageing account of ServiceNow data. A re-import repopulates the
+    five that ServiceNow still has.
     """
+    classification = sa.table(
+        "change_classifications",
+        sa.column("id", sa.BigInteger),
+        sa.column("change_sys_id", sa.String),
+        sa.column("classification_value", sa.String),
+        sa.column("status", sa.String),
+        sa.column("is_current", sa.Boolean),
+    )
+    change = sa.table(
+        CHANGE,
+        sa.column("sys_id", sa.String),
+        sa.column("db_change_type", sa.String),
+    )
+    hebrew_keys = [key for key, _en, _he, _order in HEBREW_TYPES]
+
+    # 1. Retire the ChangeForge answer before any constraint narrows under it.
+    #    The column is cleared and the row demoted together, so the mirror and
+    #    the history that explains it never disagree.
+    op.execute(
+        change.update()
+        .where(change.c.db_change_type.in_(hebrew_keys))
+        .values(db_change_type=None)
+    )
+    op.execute(
+        classification.update()
+        .where(classification.c.classification_value.in_(hebrew_keys))
+        .values(is_current=False)
+    )
+
+    # 2. Remove the eligibility markers. Nothing else in the table is deleted.
+    op.execute(classification.delete().where(classification.c.status == PENDING_DEFAULT))
+
     op.drop_table("changeforge_cutover")
 
     for column, kind in (
@@ -358,12 +413,10 @@ def downgrade() -> None:
         sa.column("key", sa.String),
         sa.column("active", sa.Boolean),
     )
-    op.execute(
-        lookup.update().where(lookup.c.key.in_(LEGACY_TYPE_KEYS)).values(active=True)
-    )
-    op.execute(
-        lookup.delete().where(lookup.c.key.in_([key for key, _en, _he, _o in HEBREW_TYPES]))
-    )
+    op.execute(lookup.update().where(lookup.c.key.in_(LEGACY_TYPE_KEYS)).values(active=True))
+    # Deactivated, not deleted: historical classifications still name them, and
+    # a lookup row is the thing that makes such a row readable years later.
+    op.execute(lookup.update().where(lookup.c.key.in_(hebrew_keys)).values(active=False))
 
     op.drop_constraint(op.f(_ck("db_duration_positive")), CHANGE, type_="check")
     op.drop_column(CHANGE, "db_duration")

@@ -74,8 +74,6 @@ def change_record(
         "start_date": start_date,
         "end_date": "2026-01-05 17:00:00",
         "u_duration": u_duration,
-        "work_start": "",
-        "work_end": "",
         "business_service": "",
         "company": "",
         "type": "normal",

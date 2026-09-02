@@ -805,9 +805,11 @@ class ServiceNowSyncService:
             return
 
         try:
-            with self._session_factory() as session:
-                outcome = classifier.classify_batch(session, change_sys_ids)
-                session.commit()
+            # The factory, not a session: the service runs its claim, its
+            # inference and each acceptance in separate short transactions, so
+            # no lock is held while a model is thinking and the next cycle can
+            # write these Changes meanwhile.
+            outcome = classifier.classify_batch(self._session_factory, change_sys_ids)
         except Exception as exc:  # noqa: BLE001 - the mirror must survive anything
             # Last-resort net, for something the service could not attribute
             # to a single change - a database failure, say. ERROR with a

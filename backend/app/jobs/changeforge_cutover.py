@@ -15,9 +15,11 @@ The shape of a run::
 
     acquire the global SERVICENOW_SYNC_LOCK_KEY   (or stop, and retry later)
       persist state IN_PROGRESS, freeze the window
-        stage: retire legacy classifications
-        stage: reset baseline db_* to NULL        (once, ever)
+        stage: synchronize the authoritative one-year population
         stage: remove out-of-baseline Changes     (batched)
+        stage: reset baseline db_* to NULL        (once, ever)
+        stage: retire legacy classifications
+        stage: rebuild and activate the Change search generation
         verify invariants
       persist state COMPLETED
     release the lock
@@ -27,10 +29,17 @@ Every stage commits on its own and records itself. An interrupted run leaves
 and a resume skips whatever is already durably recorded, so the one-time reset
 cannot run twice.
 
-What this job does **not** do: it does not migrate the schema, which is
-``0013_changeforge_change_contract``'s work and must already be applied; it
-does not call ServiceNow; and it does not re-embed the search corpus, which is
-the existing reconciliation job's work and runs after ``COMPLETED``.
+**COMPLETED depends on every stage.** Two of them were originally left out, on
+the reasoning that each already had a job of its own that an operator could run
+afterwards. That reasoning was wrong in the same way both times: it made the
+cutover able to declare a baseline authoritative without having fetched it, and
+able to declare itself finished while search still answered from a generation
+containing removed Changes and removed fields. A cutover that cannot do these
+stages does not finish - it stays ``IN_PROGRESS``, which keeps normal writers
+fenced, and says why.
+
+What this job still does **not** do: it does not migrate the schema, which is
+``0013``/``0014``'s work and must already be applied.
 """
 
 from __future__ import annotations
@@ -38,9 +47,11 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine
 from app.models.changeforge import (
@@ -48,8 +59,20 @@ from app.models.changeforge import (
     STAGE_LEGACY_CLASSIFICATIONS_RETIRED,
     STAGE_MAINTENANCE_ENTERED,
     STAGE_OUT_OF_BASELINE_REMOVED,
+    STAGE_POPULATION_SYNCHRONIZED,
+    STAGE_SEARCH_RECONCILED,
 )
 from app.services.changeforge import cutover, population
+from app.services.search.exceptions import EmbeddingBackendError
+from app.services.search.factory import require_embedding_backend
+from app.services.search.generations import GenerationBuilder
+from app.services.servicenow.client import ServiceNowClient
+from app.services.servicenow.config import ServiceNowConfig
+from app.services.servicenow.exceptions import ServiceNowConfigurationError
+from app.services.servicenow.importer import ImportWindow, InitialServiceNowImporter
+from app.services.servicenow.models import LogicalDataset
+from app.services.servicenow.sanitizer import sanitize_message
+from app.services.servicenow.source_schema import load_resolved_schema
 
 logger = get_logger(__name__)
 
@@ -112,8 +135,20 @@ def _dry_run(session: Session) -> int:
     return EXIT_OK
 
 
-def run(session_factory: sessionmaker[Session], *, batch: int) -> int:
-    """Execute the cutover under the global lock, stage by stage."""
+def run(
+    session_factory: sessionmaker[Session],
+    *,
+    batch: int,
+    importer: Any,
+    generation_builder: Any,
+) -> int:
+    """Execute the cutover under the global lock, stage by stage.
+
+    ``importer`` and ``generation_builder`` are injected rather than built
+    here, so a test can drive the whole sequence without a ServiceNow instance
+    or an embedding backend - and so ``main`` is the single place that decides
+    whether the real ones are available at all.
+    """
     engine = get_engine()
     try:
         with cutover.maintenance_lock(engine):
@@ -123,20 +158,53 @@ def run(session_factory: sessionmaker[Session], *, batch: int) -> int:
                 session.commit()
                 row = cutover.load_state(session)
 
-            # Legacy classifications first. Until they are demoted, a retained
-            # baseline Change still carries a *current* classification, and the
-            # reset below would leave the column NULL while the metadata went
-            # on claiming an answer for it.
-            if not cutover.stage_done(row, STAGE_LEGACY_CLASSIFICATIONS_RETIRED):
-                with session_factory() as session:
-                    demoted = population.retire_legacy_classifications(session)
-                    cutover.record_stage(
-                        session, STAGE_LEGACY_CLASSIFICATIONS_RETIRED, demoted=demoted
+            # The authoritative population comes first. Everything after this
+            # reasons about "the Changes that belong to the baseline", and
+            # doing that against whatever happens to be in the local database
+            # would make the word authoritative do no work at all.
+            #
+            # Selected by sys_created_on, because the Change baseline is a year
+            # of Change *history*. GET-only, through the existing import path.
+            if not cutover.stage_done(row, STAGE_POPULATION_SYNCHRONIZED):
+                result = importer.run(
+                    ImportWindow(
+                        from_timestamp=window.baseline_cutoff_at,
+                        to_timestamp=window.cutover_at,
+                    ),
+                    datasets=[LogicalDataset.CHANGES],
+                )
+                if not result.succeeded:
+                    logger.error(
+                        "changeforge_population_sync_failed",
+                        extra={"component": "changeforge_cutover", "status": result.status},
                     )
+                    print(
+                        "Baseline synchronization failed; the cutover stays IN_PROGRESS.",
+                        file=sys.stderr,
+                    )
+                    return EXIT_FAILED
+                with session_factory() as session:
+                    cutover.record_stage(session, STAGE_POPULATION_SYNCHRONIZED)
+                    session.commit()
+                logger.info(
+                    "changeforge_population_synchronized",
+                    extra={
+                        "component": "changeforge_cutover",
+                        "baseline_cutoff_at": window.baseline_cutoff_at.isoformat(),
+                        "cutover_at": window.cutover_at.isoformat(),
+                    },
+                )
+
+            if not cutover.stage_done(row, STAGE_OUT_OF_BASELINE_REMOVED):
+                with session_factory() as session:
+                    counts = population.remove_all_out_of_baseline(
+                        session, window.baseline_cutoff_at, batch=batch
+                    )
+                    cutover.record_stage(session, STAGE_OUT_OF_BASELINE_REMOVED, **counts.__dict__)
                     session.commit()
                     logger.info(
-                        "changeforge_legacy_classifications_retired",
-                        extra={"component": "changeforge_cutover", "demoted": demoted},
+                        "changeforge_population_cleanup_complete",
+                        extra={"component": "changeforge_cutover", **counts.__dict__},
                     )
 
             # The one-time reset. Guarded by the persisted stage rather than by
@@ -153,17 +221,58 @@ def run(session_factory: sessionmaker[Session], *, batch: int) -> int:
                         extra={"component": "changeforge_cutover", "rows": reset},
                     )
 
-            if not cutover.stage_done(row, STAGE_OUT_OF_BASELINE_REMOVED):
+            # Retiring the legacy classifications is what makes the NULLs above
+            # durable: a demoted row cannot make a baseline Change eligible
+            # again on the next fingerprint sweep.
+            if not cutover.stage_done(row, STAGE_LEGACY_CLASSIFICATIONS_RETIRED):
                 with session_factory() as session:
-                    counts = population.remove_all_out_of_baseline(
-                        session, window.baseline_cutoff_at, batch=batch
+                    demoted = population.retire_legacy_classifications(session)
+                    cutover.record_stage(
+                        session, STAGE_LEGACY_CLASSIFICATIONS_RETIRED, demoted=demoted
                     )
-                    cutover.record_stage(session, STAGE_OUT_OF_BASELINE_REMOVED, **counts.__dict__)
                     session.commit()
                     logger.info(
-                        "changeforge_population_cleanup_complete",
-                        extra={"component": "changeforge_cutover", **counts.__dict__},
+                        "changeforge_legacy_classifications_retired",
+                        extra={"component": "changeforge_cutover", "demoted": demoted},
                     )
+
+            # Search last, because it is the only stage that reads the finished
+            # population. The builder fills a non-active generation, proves it
+            # complete, and activates it in one step - so retrieval either
+            # answers from the old corpus or the new one, never from half of
+            # each. Removed Changes and removed fields cannot survive into it,
+            # because it is built from the population as it now stands.
+            if not cutover.stage_done(row, STAGE_SEARCH_RECONCILED):
+                outcome = generation_builder.build(activate=True)
+                if not outcome.activated:
+                    logger.error(
+                        "changeforge_search_reconciliation_failed",
+                        extra={
+                            "component": "changeforge_cutover",
+                            "reason": outcome.failure_reason,
+                            "generation_id": outcome.generation_id,
+                        },
+                    )
+                    print(
+                        "Search reconciliation did not activate a generation; the "
+                        "cutover stays IN_PROGRESS.",
+                        file=sys.stderr,
+                    )
+                    return EXIT_FAILED
+                with session_factory() as session:
+                    cutover.record_stage(
+                        session,
+                        STAGE_SEARCH_RECONCILED,
+                        generation_id=outcome.generation_id,
+                    )
+                    session.commit()
+                logger.info(
+                    "changeforge_search_reconciled",
+                    extra={
+                        "component": "changeforge_cutover",
+                        "generation_id": outcome.generation_id,
+                    },
+                )
 
             with session_factory() as session:
                 invariants = population.baseline_invariants(session, window.baseline_cutoff_at)
@@ -195,14 +304,53 @@ def run(session_factory: sessionmaker[Session], *, batch: int) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    configure_logging()
+    """Resolve what the cutover needs, then run it - or say what is missing.
+
+    Both collaborators are required, and both are checked before the lock is
+    taken. A cutover that starts without them would reach the population stage,
+    fail, and leave ``IN_PROGRESS`` behind - fencing synchronisation for a
+    reason the operator could have been told about up front.
+    """
+    settings = get_settings()
+    configure_logging(settings)
     args = build_parser().parse_args(argv)
     session_factory = sessionmaker(bind=get_engine(), expire_on_commit=False)
 
     if args.dry_run:
         with session_factory() as session:
             return _dry_run(session)
-    return run(session_factory, batch=args.batch)
+
+    try:
+        servicenow_config = ServiceNowConfig.from_settings(settings)
+        schema = load_resolved_schema()
+    except ServiceNowConfigurationError as exc:
+        print(sanitize_message(exc), file=sys.stderr)
+        return EXIT_REFUSED
+
+    try:
+        backend = require_embedding_backend(settings)
+    except EmbeddingBackendError as exc:
+        print(
+            f"{exc}\n\nThe cutover rebuilds the Change search corpus and activates it "
+            "before completing, so it cannot run without an embedding backend.",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
+
+    with ServiceNowClient(servicenow_config) as client:
+        importer = InitialServiceNowImporter(
+            client,
+            session_factory,
+            schema,
+            page_size=settings.servicenow_import_page_size,
+        )
+        builder = GenerationBuilder(session_factory, backend, engine=get_engine())
+        return run(
+            session_factory,
+            batch=args.batch,
+            importer=importer,
+            generation_builder=builder,
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - CLI entry point

@@ -164,19 +164,20 @@ def classify_all(
     cursor: str | None = None
 
     while True:
+        # Enumeration is its own short read. The service opens and closes its
+        # own transactions around each phase, so nothing this loop holds spans
+        # a model call.
         with session_factory() as session:
             sys_ids = repository.iter_change_batches(session, batch_size=batch_size, after=cursor)
-            if not sys_ids:
-                return total
+            session.rollback()
 
-            total = total + service.classify_batch(session, sys_ids, force=force, dry_run=dry_run)
-            if dry_run:
-                # Nothing should have been written, but a stray flush could
-                # still emit SQL; rolling back makes it unconditional.
-                session.rollback()
-            else:
-                session.commit()
-            cursor = sys_ids[-1]
+        if not sys_ids:
+            return total
+
+        total = total + service.classify_batch(
+            session_factory, sys_ids, force=force, dry_run=dry_run
+        )
+        cursor = sys_ids[-1]
 
 
 def print_summary(outcome: ClassificationOutcome, *, dry_run: bool, model_id: str) -> None:

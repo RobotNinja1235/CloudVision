@@ -169,6 +169,12 @@ class ClassificationOutcome:
     #: from a rejection, because the model answered perfectly well - the answer
     #: was simply about a version of the record that no longer exists.
     superseded: int = 0
+    #: Changes the model was never asked about because they are not
+    #: ChangeForge-eligible - a retained baseline row with no current
+    #: classification. Counted rather than silently skipped: after cutover this
+    #: is the entire historical population, and an operator watching a rebuild
+    #: should see that it declined the work rather than failed to find it.
+    skipped_ineligible: int = 0
     #: (change_sys_id, status) for anything not accepted. Codes, never text.
     rejections: list[tuple[str, str]] = field(default_factory=list)
 
@@ -187,6 +193,7 @@ class ClassificationOutcome:
             unchanged_label=self.unchanged_label + other.unchanged_label,
             changed_label=self.changed_label + other.changed_label,
             superseded=self.superseded + other.superseded,
+            skipped_ineligible=self.skipped_ineligible + other.skipped_ineligible,
             rejections=self.rejections + other.rejections,
         )
 

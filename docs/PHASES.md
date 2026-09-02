@@ -165,8 +165,8 @@ As of the current repository state:
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
   ACCEPTED and IMPLEMENTED.** Planning passed independent review with
   `CV-CF-PLAN-001` through `CV-CF-PLAN-008` resolved, and the runtime landed in
-  migration `0013_changeforge_change_contract` and the `app.services.changeforge`
-  package. It supersedes specific Change contracts inside Phases 03, 04, 05, 06,
+  migrations `0013_changeforge_change_contract` and
+  `0014_changeforge_source_exact`, and the `app.services.changeforge` package. It supersedes specific Change contracts inside Phases 03, 04, 05, 06,
   07, 10, 11 and 13, which remain historically FINAL. **The controlled cutover
   has not been run against any environment** - the mechanism exists and is
   tested; running it is an operator decision. See the amendment section below.
@@ -1412,6 +1412,10 @@ runtime followed:
 - `0013_changeforge_change_contract` - the schema half: seven derived renames,
   `u_duration` and `db_duration`, the six Change-only drops, the Hebrew
   taxonomy with the legacy keys retired, and the cutover control row.
+- `0014_changeforge_source_exact` - `work_start` and `work_end` dropped from
+  Change. The amendment's source contract is stated positively and is
+  exhaustive at thirteen fields; reading its six-item removal list as the
+  authority on what goes had left the mirror carrying fifteen.
 - `app/services/changeforge/` - duration decoding, the calculation engine, the
   OLD-versus-NEW lifecycle state machine, classification eligibility and the
   atomic acceptance guard, the population cleanup, and cutover coordination.

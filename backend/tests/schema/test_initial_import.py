@@ -59,8 +59,6 @@ def change_record(seed: str, *, updated: str, number: str, state: str = "-1") ->
         "start_date": "2026-01-05 09:00:00",
         "end_date": "2026-01-05 17:00:00",
         "u_duration": "",
-        "work_start": "",
-        "work_end": "",
         "business_service": "",
         "company": "",
         "type": "normal",

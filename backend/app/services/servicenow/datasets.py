@@ -88,10 +88,15 @@ COMMON_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + OPERATIONAL_ASSIGNMENT_FIEL
 
 #: The ChangeForge Change source contract: thirteen retained fields.
 #:
-#: `active`, `assigned_to`, `implementation_plan`, `close_notes`, `company` and
-#: `source_duration` (`calendar_duration`) are deliberately absent. They were
-#: removed from the Change model by the amendment, and a discovery spec that
-#: still probed for them would keep resolving columns nothing mirrors.
+#: `active`, `assigned_to`, `implementation_plan`, `close_notes`, `company`,
+#: `source_duration` (`calendar_duration`), `work_start` and `work_end` are
+#: deliberately absent. They were removed from the Change model by the
+#: amendment, and a discovery spec that still probed for them would keep
+#: resolving columns nothing mirrors.
+#:
+#: `work_start` survives as a *candidate* for `planned_start` below, which is a
+#: different thing entirely: a name an instance might use for the planned start
+#: column, not a field CloudVision mirrors in its own right.
 CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
     FieldSpec(
         "planned_start",
@@ -117,19 +122,6 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = CORE_FIELDS + (
             "- an instance without it must fail loudly rather than silently "
             "reporting no planned durations at all."
         ),
-    ),
-    FieldSpec(
-        "work_start",
-        ("work_start",),
-        description=(
-            "ServiceNow actual start. CloudVision still derives its own "
-            "db_actual_start_date from the ChangeForge state machine."
-        ),
-    ),
-    FieldSpec(
-        "work_end",
-        ("work_end",),
-        description="ServiceNow actual end. See work_start.",
     ),
     FieldSpec(
         "service",

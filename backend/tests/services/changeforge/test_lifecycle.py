@@ -463,6 +463,91 @@ class TestMultiFieldPrecedence:
         assert result.derived.db_actual_end_date is None
 
 
+class TestRetainedBaselineIsNeverBackfilled:
+    """CV-CF-IMPL-004. A baseline row's NULL db_* is a decision, not a gap.
+
+    Bootstrap deliberately leaves every derived value NULL: CloudVision did not
+    observe those lifecycle events and will not pretend it did. The subtle way
+    to break that is not a backfill job - it is deriving a value because the
+    source fact happens to be sitting there, one row at a time, the first time
+    anything unrelated touches the record.
+
+    Each test below starts from exactly that state - real source facts, all
+    db_* NULL - and applies an update that says nothing about duration.
+    """
+
+    def baseline(self) -> ChangeSource:
+        """A retained historical Change: source present, nothing derived."""
+        return source(state=CHANGE_STATE_SCHEDULED, sys_updated_on=at(9))
+
+    def test_a_description_only_update_does_not_derive_a_planned_duration(self) -> None:
+        old = self.baseline()
+        result = derive_change(
+            old, ChangeDerived(), source(state=CHANGE_STATE_SCHEDULED, description="rewritten")
+        )
+        assert result.derived.db_duration is None
+        assert result.flags.text_changed
+
+    def test_a_short_description_only_update_does_not_derive_one(self) -> None:
+        old = self.baseline()
+        result = derive_change(
+            old,
+            ChangeDerived(),
+            source(state=CHANGE_STATE_SCHEDULED, short_description="New title"),
+        )
+        assert result.derived.db_duration is None
+
+    def test_an_end_date_only_update_does_not_derive_one(self) -> None:
+        old = self.baseline()
+        result = derive_change(
+            old, ChangeDerived(), source(state=CHANGE_STATE_SCHEDULED, end_date=at(20))
+        )
+        assert result.derived.db_duration is None
+
+    def test_a_state_only_update_does_not_derive_one(self) -> None:
+        """Entering Implement starts actual timing; it says nothing of plan."""
+        old = self.baseline()
+        result = derive_change(
+            old, ChangeDerived(), source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(10))
+        )
+        assert result.derived.db_actual_start_date == at(10)
+        assert result.derived.db_duration is None
+
+    def test_closing_a_baseline_row_leaves_the_percentages_null(self) -> None:
+        """The honest consequence, asserted rather than left implicit.
+
+        Without a planned duration there is no divisor, so a baseline row that
+        completes reports an actual duration and no percentages. That is a
+        truthful "not available for this change", and the metric eligibility
+        rules already exclude it - which is the whole reason the amendment
+        refuses to invent the missing input.
+        """
+        old = source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(9))
+        stored = ChangeDerived(db_actual_start_date=at(8))
+        result = derive_change(
+            old, stored, source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16))
+        )
+        assert result.derived.db_actual_duration == timedelta(hours=8)
+        assert result.derived.db_duration is None
+        assert result.derived.db_actual_unused_percents is None
+        assert result.derived.db_actual_percents_exceeded is None
+
+    def test_a_real_u_duration_edit_still_derives(self) -> None:
+        """The fix must not disable the one trigger that is supposed to fire."""
+        old = self.baseline()
+        result = derive_change(
+            old,
+            ChangeDerived(),
+            source(state=CHANGE_STATE_SCHEDULED, u_duration=timedelta(hours=6)),
+        )
+        assert result.derived.db_duration == timedelta(hours=6)
+
+    def test_a_live_insert_still_derives(self) -> None:
+        """A first sighting has no persisted duration to preserve."""
+        result = derive_change(None, ChangeDerived(), source())
+        assert result.derived.db_duration == PLAN
+
+
 class TestDeterminism:
     def test_deriving_the_same_inputs_repeatedly_gives_the_same_answer(self) -> None:
         old = source(state=CHANGE_STATE_IMPLEMENT)

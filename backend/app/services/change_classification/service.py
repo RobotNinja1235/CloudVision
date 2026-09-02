@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
 from app.services.change_classification import repository
@@ -67,6 +68,22 @@ DEFAULT_MIN_CONFIDENCE = Decimal("0.70")
 #: unreachable model should cost one extra request, not an unbounded loop
 #: inside a synchronisation cycle.
 MAX_TRANSPORT_RETRIES = 1
+
+
+@dataclass(frozen=True)
+class _ClaimedJob:
+    """One unit of inference, and what it was claimed against.
+
+    Carried rather than re-read, because the point of the acceptance guard is
+    to compare a recorded claim with the current state. Re-reading here would
+    make it compare the world with itself.
+    """
+
+    normalized: NormalizedInput
+    #: The classification row that made this Change eligible, at claim time.
+    eligibility_id: int | None
+    #: What the mirror column held, so an unchanged answer can be counted.
+    previous_label: str | None
 
 
 class ChangeClassificationService:
@@ -203,13 +220,29 @@ class ChangeClassificationService:
 
     def classify_batch(
         self,
-        session: Session,
+        session_factory: sessionmaker[Session],
         change_sys_ids: Sequence[str],
         *,
         force: bool = False,
         dry_run: bool = False,
     ) -> ClassificationOutcome:
-        """Classify a batch inside the caller's transaction.
+        """Classify a batch in three phases, holding nothing across the model.
+
+        The phases exist for one reason: a model call is a network call of
+        unbounded duration, and anything a database is holding while it runs is
+        held for that long. An earlier version claimed rows with
+        ``SELECT ... FOR UPDATE`` and then called the model inside the same
+        transaction, so a slow local model blocked the next ServiceNow
+        synchronisation from writing those Changes - source freshness made
+        hostage to inference latency, which is precisely backwards.
+
+        ``A. claim``
+            One short transaction. Read the eligible work, capture what each
+            job must still be true of, commit.
+        ``B. infer``
+            No transaction, no lock, no session.
+        ``C. accept``
+            One short transaction per result, re-verifying under a row lock.
 
         ``force`` re-runs even when the stored fingerprint and versions still
         match - the operator's escape hatch after a model swap, which the
@@ -219,65 +252,12 @@ class ChangeClassificationService:
         if not change_sys_ids:
             return outcome
 
-        # Claim first, so a rebuild and a sync cannot both send the same
-        # record to the model. Rows another transaction holds are skipped
-        # rather than waited on.
-        claimed = set(repository.claim_changes(session, change_sys_ids))
-        sources = repository.load_inputs(session, change_sys_ids)
-        current = repository.load_current(session, change_sys_ids)
-        versions = version_key()
+        jobs, outcome = self._claim(session_factory, change_sys_ids, force=force)
 
-        for source in sources:
-            outcome.scanned += 1
-            if source.change_sys_id not in claimed:
-                outcome.skipped_locked += 1
-                continue
-
-            normalized = normalize_input(source)
-            stored = current.get(source.change_sys_id)
-            if (
-                not force
-                and stored is not None
-                and stored.is_current_for(normalized.fingerprint, versions)
-            ):
-                # Same text, same prompt, same classifier. The model could
-                # only repeat itself.
-                outcome.skipped_current += 1
-                continue
-
-            outcome.eligible += 1
-            if normalized.is_empty:
-                attempt = self._attempt(
-                    normalized, STATUS_EMPTY_INPUT, failure_reason=STATUS_EMPTY_INPUT
-                )
-            else:
+        for job in jobs:
+            if not job.normalized.is_empty:
                 outcome.model_called += 1
-                try:
-                    attempt = self._call_model(normalized)
-                except Exception:  # noqa: BLE001 - see below
-                    # An unexpected exception is a *bug*, not an AI failure
-                    # mode. It must not take the batch down with it, and it
-                    # must not vanish either: the remaining records still get
-                    # classified, this one is recorded as
-                    # `internal_validation_error` so it stays visible and
-                    # retryable, and the traceback is logged at ERROR.
-                    #
-                    # Logged with the change identity and nothing else - no
-                    # description, no implementation plan, no close notes.
-                    logger.exception(
-                        "change_classification_internal_error",
-                        extra={
-                            "component": "change_classification",
-                            "change_sys_id": normalized.change_sys_id,
-                            "status": STATUS_INTERNAL_VALIDATION_ERROR,
-                        },
-                    )
-                    attempt = self._attempt(
-                        normalized,
-                        STATUS_INTERNAL_VALIDATION_ERROR,
-                        failure_reason=STATUS_INTERNAL_VALIDATION_ERROR,
-                    )
-
+            attempt = self._infer(job.normalized)
             outcome.record(attempt)
             if attempt.status != STATUS_ACCEPTED:
                 logger.info(
@@ -293,27 +273,138 @@ class ChangeClassificationService:
             if dry_run:
                 continue
 
+            self._accept(session_factory, job, attempt, outcome)
+
+        return outcome
+
+    # -- phase A -----------------------------------------------------------
+
+    def _claim(
+        self,
+        session_factory: sessionmaker[Session],
+        change_sys_ids: Sequence[str],
+        *,
+        force: bool,
+    ) -> tuple[list[_ClaimedJob], ClassificationOutcome]:
+        """Decide what to infer, and capture what each job assumes.
+
+        Everything this reads is released before the model is called, so the
+        expectations travel with the job rather than being implied by a held
+        lock. That is what makes the acceptance check meaningful: it compares
+        a recorded claim against the world as it is at the moment of writing.
+        """
+        outcome = ClassificationOutcome()
+        jobs: list[_ClaimedJob] = []
+        versions = version_key()
+
+        with session_factory() as session:
+            # Rows another transaction is actively writing are skipped rather
+            # than waited on - a sync in flight owns them, and the next pass
+            # will pick them up. The claim is released with this transaction.
+            claimed = set(repository.claim_changes(session, change_sys_ids))
+            sources = repository.load_inputs(session, change_sys_ids)
+            current = repository.load_current(session, change_sys_ids)
+
+            for source in sources:
+                outcome.scanned += 1
+                if source.change_sys_id not in claimed:
+                    outcome.skipped_locked += 1
+                    continue
+
+                stored = current.get(source.change_sys_id)
+
+                # Bootstrap-only Changes never reach the model. Eligibility is
+                # "a current classification row exists", and a retained
+                # baseline row has none by design. Letting one through and
+                # rejecting it at acceptance would spend a model call to
+                # rediscover a fact already in the database - and after cutover
+                # that is the whole retained population.
+                if stored is None or not stored.is_eligible:
+                    outcome.skipped_ineligible += 1
+                    continue
+
+                normalized = normalize_input(source)
+                if not force and stored.is_current_for(normalized.fingerprint, versions):
+                    # Same text, same prompt, same classifier. The model could
+                    # only repeat itself.
+                    outcome.skipped_current += 1
+                    continue
+
+                outcome.eligible += 1
+                jobs.append(
+                    _ClaimedJob(
+                        normalized=normalized,
+                        eligibility_id=stored.classification_id,
+                        previous_label=stored.db_change_type,
+                    )
+                )
+            session.rollback()
+
+        return jobs, outcome
+
+    # -- phase B -----------------------------------------------------------
+
+    def _infer(self, normalized: NormalizedInput) -> ClassificationAttempt:
+        """Call the model. No database work happens here, by construction."""
+        if normalized.is_empty:
+            return self._attempt(normalized, STATUS_EMPTY_INPUT, failure_reason=STATUS_EMPTY_INPUT)
+        try:
+            return self._call_model(normalized)
+        except Exception:  # noqa: BLE001 - see below
+            # An unexpected exception is a *bug*, not an AI failure mode. It
+            # must not take the batch down with it, and it must not vanish
+            # either: the remaining records still get classified, this one is
+            # recorded as `internal_validation_error` so it stays visible and
+            # retryable, and the traceback is logged at ERROR.
+            #
+            # Logged with the change identity and nothing else - no
+            # description, no close notes.
+            logger.exception(
+                "change_classification_internal_error",
+                extra={
+                    "component": "change_classification",
+                    "change_sys_id": normalized.change_sys_id,
+                    "status": STATUS_INTERNAL_VALIDATION_ERROR,
+                },
+            )
+            return self._attempt(
+                normalized,
+                STATUS_INTERNAL_VALIDATION_ERROR,
+                failure_reason=STATUS_INTERNAL_VALIDATION_ERROR,
+            )
+
+    # -- phase C -----------------------------------------------------------
+
+    def _accept(
+        self,
+        session_factory: sessionmaker[Session],
+        job: _ClaimedJob,
+        attempt: ClassificationAttempt,
+        outcome: ClassificationOutcome,
+    ) -> None:
+        """Write one result in its own short transaction, or record why not."""
+        with session_factory() as session:
             if attempt.accepted:
                 written = repository.accept_classification(
-                    session, attempt, current_fingerprint=classifier_fingerprint()
+                    session,
+                    attempt,
+                    current_fingerprint=classifier_fingerprint(),
+                    eligibility_id=job.eligibility_id,
                 )
                 if written is None:
                     # The locked guard refused: the text moved, the fingerprint
-                    # moved, or a newer result already landed while this one
-                    # was in flight. Recording the attempt keeps the trail
-                    # without letting a stale answer become current.
+                    # moved, or a newer result landed while this one was in
+                    # flight. Recording the attempt keeps the trail without
+                    # letting a stale answer become current.
                     outcome.superseded += 1
                     repository.record_attempt(session, attempt)
+                elif job.previous_label == attempt.change_type.key:  # type: ignore[union-attr]
+                    outcome.unchanged_label += 1
                 else:
-                    previous = stored.db_change_type if stored else None
-                    if attempt.change_type is not None and previous == attempt.change_type.key:
-                        outcome.unchanged_label += 1
-                    else:
-                        outcome.changed_label += 1
+                    outcome.changed_label += 1
             else:
                 repository.record_attempt(session, attempt)
-
-        return outcome
+            session.commit()
 
 
 __all__ = [

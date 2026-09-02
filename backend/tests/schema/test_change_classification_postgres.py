@@ -83,8 +83,6 @@ def change_record(
         "start_date": start_date,
         "end_date": end_date,
         "u_duration": u_duration,
-        "work_start": "",
-        "work_end": "",
         "business_service": business_service,
         "company": "",
         "type": native_type,
@@ -831,9 +829,7 @@ class TestConcurrency:
                 text("SELECT sys_id FROM change_request WHERE sys_id = :s FOR UPDATE"),
                 {"s": sys_id("1")},
             )
-            with session_factory() as session:
-                outcome = make_service(model).classify_batch(session, [sys_id("1")])
-                session.commit()
+            outcome = make_service(model).classify_batch(session_factory, [sys_id("1")])
         finally:
             holder.rollback()
             holder.close()

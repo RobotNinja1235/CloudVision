@@ -70,7 +70,7 @@ class TestColumnType:
             ).all()
         )
 
-        for column in ("start_date", "end_date", "sys_updated_on", "work_start"):
+        for column in ("start_date", "end_date", "sys_updated_on"):
             assert types[column] == "timestamp with time zone", column
         assert types["u_duration"] == "interval"
 

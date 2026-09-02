@@ -225,16 +225,21 @@ def derive_change(
         if derived.db_actual_start_date is None:
             derived = replace(derived, db_actual_start_date=new_source.start_date)
 
-    # 8. db_duration follows u_duration. Dependency-driven, per the amendment's
-    #    derived dependency graph: the output is brought into line whenever it
-    #    does not reflect the current source fact. That covers an insert, a
-    #    genuine u_duration edit, and a retained baseline row reaching its
-    #    first post-cutover derivation - without a historical backfill pass,
-    #    which the amendment forbids and which this is not: nothing is derived
-    #    for a row the sync never brings back.
-    planned = planned_duration_from_source(new_source.u_duration)
-    if planned != derived.db_duration:
-        derived = replace(derived, db_duration=planned)
+    # 8. db_duration follows u_duration, and *only* a change to u_duration.
+    #
+    #    An earlier version derived it whenever the decoded value differed from
+    #    the stored one, reasoning that this merely brought the output into line
+    #    with its input. It did something worse: a retained baseline row starts
+    #    with every db_* NULL deliberately, so the first unrelated update - a
+    #    description edit, a reassignment - would silently backfill a planned
+    #    duration from pre-cutover source data. That is exactly the historical
+    #    derived data the amendment refuses to invent, arriving one row at a
+    #    time instead of in a batch.
+    #
+    #    An insert is the other legitimate case: a live Change seen for the
+    #    first time has no persisted duration to preserve.
+    if flags.is_insert or flags.u_duration_changed:
+        derived = replace(derived, db_duration=planned_duration_from_source(new_source.u_duration))
 
     # 9. The start_date override has final precedence, deliberately above the
     #    Implement timestamp set in step 6. The business rule is that the

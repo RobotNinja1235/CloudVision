@@ -1,0 +1,308 @@
+"""CV-CF-IMPL-002 and 003: what the cutover must do before it may finish.
+
+Both findings were the same mistake made twice. Each missing stage had a job of
+its own that an operator could run afterwards, which made leaving it out look
+like separation of concerns rather than what it was: a cutover that declares a
+baseline authoritative without having fetched it, and declares itself finished
+while search still answers from a generation full of Changes it just deleted.
+
+So these tests do not check that the stages exist. They check that
+``COMPLETED`` is unreachable without them, which is the only version of the
+property that survives someone refactoring the sequence later.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy import Engine, delete
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.jobs import changeforge_cutover as job
+from app.models.change_analysis import ChangeClassification
+from app.models.changeforge import (
+    CUTOVER_COMPLETED,
+    CUTOVER_IN_PROGRESS,
+    STAGE_POPULATION_SYNCHRONIZED,
+    STAGE_SEARCH_RECONCILED,
+    ChangeForgeCutover,
+)
+from app.models.servicenow import ChangeRequest
+from app.services.changeforge import cutover
+from app.services.servicenow.models import LogicalDataset
+
+pytestmark = pytest.mark.integration
+
+NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+
+@dataclass
+class FakeImportResult:
+    status: str = "succeeded"
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status == "succeeded"
+
+
+@dataclass
+class FakeImporter:
+    """Records the window and datasets it was asked for."""
+
+    result: FakeImportResult = field(default_factory=FakeImportResult)
+    calls: list[tuple[Any, Any]] = field(default_factory=list)
+    #: Changes to insert when the "import" runs, standing in for records that
+    #: exist in ServiceNow and are missing locally.
+    supplies: list[str] = field(default_factory=list)
+    session_factory: Any = None
+
+    def run(self, window: Any, *, datasets: Any = None, dry_run: bool = False) -> Any:
+        self.calls.append((window, tuple(datasets or ())))
+        if self.supplies and self.session_factory is not None:
+            with self.session_factory() as session:
+                for sys_id in self.supplies:
+                    session.add(
+                        ChangeRequest(
+                            sys_id=sys_id,
+                            number=f"CHG{sys_id[:6]}",
+                            sys_created_on=NOW - timedelta(days=30),
+                            sys_updated_on=NOW,
+                            state=3,
+                        )
+                    )
+                session.commit()
+        return self.result
+
+
+@dataclass
+class FakeBuildOutcome:
+    activated: bool = True
+    generation_id: int | None = 42
+    failure_reason: str | None = None
+
+
+@dataclass
+class FakeGenerationBuilder:
+    outcome: FakeBuildOutcome = field(default_factory=FakeBuildOutcome)
+    calls: int = 0
+
+    def build(self, *, dry_run: bool = False, activate: bool = True) -> FakeBuildOutcome:
+        self.calls += 1
+        assert activate, "the cutover must activate the generation it builds"
+        return self.outcome
+
+
+@pytest.fixture
+def session_factory(schema_engine: Engine) -> Iterator[sessionmaker[Session]]:
+    yield sessionmaker(bind=schema_engine, expire_on_commit=False)
+
+
+@pytest.fixture
+def clean(schema_engine: Engine) -> Iterator[None]:
+    def wipe() -> None:
+        with Session(schema_engine) as session:
+            session.execute(delete(ChangeClassification))
+            session.execute(delete(ChangeRequest))
+            session.execute(delete(ChangeForgeCutover))
+            session.commit()
+
+    wipe()
+    yield
+    wipe()
+
+
+def state_of(session_factory: sessionmaker[Session]) -> str:
+    with session_factory() as session:
+        return cutover.current_state(session)
+
+
+def stages_of(session_factory: sessionmaker[Session]) -> set[str]:
+    with session_factory() as session:
+        return set(cutover.completed_stages(cutover.load_state(session)))
+
+
+class TestThePopulationIsFetchedBeforeItIsTrusted:
+    """CV-CF-IMPL-002."""
+
+    def test_the_cutover_synchronises_the_fixed_window_by_creation_time(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        importer = FakeImporter()
+        builder = FakeGenerationBuilder()
+
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=importer,
+                generation_builder=builder,
+            )
+            == job.EXIT_OK
+        )
+
+        assert len(importer.calls) == 1, "the baseline was never synchronised"
+        window, datasets = importer.calls[0]
+        assert datasets == (LogicalDataset.CHANGES,), "the cutover touched another dataset"
+
+        with session_factory() as session:
+            row = cutover.load_state(session)
+        assert window.from_timestamp == row.baseline_cutoff_at
+        assert window.to_timestamp == row.cutover_at
+        assert (window.to_timestamp - window.from_timestamp) == timedelta(days=365)
+
+    def test_a_locally_missing_in_window_change_is_imported_before_completion(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        """The scenario the finding names: the local database is incomplete.
+
+        Without this stage the cutover would clean, reset and complete over
+        whatever happened to be present, and call the result authoritative.
+        """
+        missing = "s1" + "0" * 30
+        importer = FakeImporter(supplies=[missing], session_factory=session_factory)
+
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=importer,
+                generation_builder=FakeGenerationBuilder(),
+            )
+            == job.EXIT_OK
+        )
+
+        with session_factory() as session:
+            assert session.get(ChangeRequest, missing) is not None
+
+    def test_a_failed_synchronisation_stops_short_of_completed(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        importer = FakeImporter(result=FakeImportResult(status="failed"))
+        builder = FakeGenerationBuilder()
+
+        assert (
+            job.run(session_factory, batch=100, importer=importer, generation_builder=builder)
+            == job.EXIT_FAILED
+        )
+
+        assert state_of(session_factory) == CUTOVER_IN_PROGRESS
+        assert STAGE_POPULATION_SYNCHRONIZED not in stages_of(session_factory)
+        assert builder.calls == 0, "later stages ran after the population failed"
+
+    def test_a_resume_does_not_re_import(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        """The stage is persisted, so a second run skips work already done."""
+        first = FakeImporter()
+        job.run(
+            session_factory,
+            batch=100,
+            importer=first,
+            generation_builder=FakeGenerationBuilder(),
+        )
+        assert STAGE_POPULATION_SYNCHRONIZED in stages_of(session_factory)
+
+        # A completed cutover refuses to start again; the point here is that
+        # the recorded stage is what a resume would consult.
+        with session_factory() as session:
+            row = cutover.load_state(session)
+            assert cutover.stage_done(row, STAGE_POPULATION_SYNCHRONIZED)
+
+
+class TestSearchIsReconciledBeforeCompletion:
+    """CV-CF-IMPL-003."""
+
+    def test_the_cutover_builds_and_activates_a_generation(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        builder = FakeGenerationBuilder()
+
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=FakeImporter(),
+                generation_builder=builder,
+            )
+            == job.EXIT_OK
+        )
+
+        assert builder.calls == 1, "the Change corpus was never rebuilt"
+        assert STAGE_SEARCH_RECONCILED in stages_of(session_factory)
+        assert state_of(session_factory) == CUTOVER_COMPLETED
+
+    def test_a_generation_that_does_not_activate_stops_short_of_completed(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        """Otherwise search answers from a corpus describing deleted Changes.
+
+        The cutover has by this point removed rows and dropped fields. Letting
+        normal writers resume while retrieval still serves the old generation
+        is exactly the semantically stale state the stage exists to prevent.
+        """
+        builder = FakeGenerationBuilder(
+            outcome=FakeBuildOutcome(activated=False, failure_reason="incomplete")
+        )
+
+        assert (
+            job.run(
+                session_factory,
+                batch=100,
+                importer=FakeImporter(),
+                generation_builder=builder,
+            )
+            == job.EXIT_FAILED
+        )
+
+        assert state_of(session_factory) == CUTOVER_IN_PROGRESS
+        assert STAGE_SEARCH_RECONCILED not in stages_of(session_factory)
+
+    def test_reconciliation_runs_after_the_population_is_final(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        """Order matters: a corpus built before the cleanup would index rows
+        the cutover is about to delete."""
+        order: list[str] = []
+
+        class OrderedImporter(FakeImporter):
+            def run(self, window: Any, *, datasets: Any = None, dry_run: bool = False) -> Any:
+                order.append("import")
+                return super().run(window, datasets=datasets, dry_run=dry_run)
+
+        class OrderedBuilder(FakeGenerationBuilder):
+            def build(self, *, dry_run: bool = False, activate: bool = True) -> FakeBuildOutcome:
+                order.append("search")
+                return super().build(dry_run=dry_run, activate=activate)
+
+        job.run(
+            session_factory,
+            batch=100,
+            importer=OrderedImporter(),
+            generation_builder=OrderedBuilder(),
+        )
+
+        assert order == ["import", "search"]
+
+
+class TestEveryStageIsRecorded:
+    def test_a_completed_cutover_recorded_all_of_them(
+        self, session_factory: sessionmaker[Session], clean: None
+    ) -> None:
+        """A stage constant that nothing ever writes is the shape both of
+        these findings took."""
+        job.run(
+            session_factory,
+            batch=100,
+            importer=FakeImporter(),
+            generation_builder=FakeGenerationBuilder(),
+        )
+
+        from app.models.changeforge import CUTOVER_STAGES
+
+        recorded = stages_of(session_factory)
+        missing = set(CUTOVER_STAGES) - recorded - {"schema_prepared"}
+        assert missing == set(), f"declared but never recorded: {sorted(missing)}"

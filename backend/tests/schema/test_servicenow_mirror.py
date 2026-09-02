@@ -217,12 +217,71 @@ class TestSourceVersusDerived:
             assert columns[name].precision == 12, f"{name} must stay NUMERIC(12, 3)"
             assert columns[name].scale == 3
 
-    def test_servicenow_actual_times_are_kept_separate_from_derived_ones(self) -> None:
-        """work_start/work_end are source facts; CloudVision derives its own."""
+    #: The ChangeForge source contract, exhaustively.
+    CHANGE_SOURCE_CONTRACT = frozenset(
+        {
+            "sys_id",
+            "number",
+            "sys_created_on",
+            "sys_updated_on",
+            "state",
+            "short_description",
+            "description",
+            "type",
+            "start_date",
+            "end_date",
+            "assignment_group",
+            "business_service",
+            "u_duration",
+        }
+    )
+
+    def test_the_change_source_contract_is_exactly_thirteen_fields(self) -> None:
+        """Stated as a set, because the contract is a list of what remains.
+
+        An earlier version of this file asserted that `work_start` and
+        `work_end` were still present, reading the amendment's six-item removal
+        list as the authority on what goes. It is not: the source contract is
+        given positively and is exhaustive, so a column that is not on it does
+        not belong regardless of whether anything explicitly asked for its
+        removal. Written as a set comparison so the next extra column fails
+        here rather than being normalised into the expectation.
+        """
+        columns = {
+            column.name
+            for column in Base.metadata.tables[CHANGE_TABLE].columns
+            if not column.name.startswith("db_")
+        }
+
+        assert columns == self.CHANGE_SOURCE_CONTRACT
+
+    def test_servicenow_actual_times_are_no_longer_mirrored_for_change(self) -> None:
+        """`work_start`/`work_end` were ServiceNow's own actual timestamps.
+
+        They were never CloudVision's actual-timing authority - that is the
+        derived pair below, which the ChangeForge state machine produces from
+        the persisted-versus-incoming comparison. Keeping them would have left
+        two source facts sitting beside the two derived values they are most
+        easily confused with.
+        """
         columns = Base.metadata.tables[CHANGE_TABLE].columns
 
-        assert "work_start" in columns and "work_end" in columns
+        assert "work_start" not in columns
+        assert "work_end" not in columns
         assert "db_actual_start_date" in columns and "db_actual_end_date" in columns
+
+    def test_the_change_field_request_matches_the_model(self) -> None:
+        """Ingestion must not ask for more than the contract keeps.
+
+        The columns are derived from the mirror, so a field the model has
+        dropped cannot be requested - this asserts the discovery spec agrees,
+        which is what stops a future re-run resolving a column nothing stores.
+        """
+        from app.services.servicenow.datasets import CHANGE_FIELDS
+
+        requested = {spec.logical_name for spec in CHANGE_FIELDS}
+        assert "work_start" not in requested
+        assert "work_end" not in requested
 
     def test_u_duration_is_the_verified_planned_duration_source(
         self, discovery: dict[str, Any]

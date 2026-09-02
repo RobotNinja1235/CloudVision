@@ -743,52 +743,6 @@
           ],
           "raw_shape": null
         },
-        "work_start": {
-          "logical_name": "work_start",
-          "internal_name": "work_start",
-          "label": "Actual start",
-          "internal_type": "glide_date_time",
-          "internal_type_label": "Date/Time",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 40,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "work_start"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "ServiceNow actual start. CloudVision still derives its own date_start_actual_db from state transitions."
-          ],
-          "raw_shape": "display_string"
-        },
-        "work_end": {
-          "logical_name": "work_end",
-          "internal_name": "work_end",
-          "label": "Actual end",
-          "internal_type": "glide_date_time",
-          "internal_type_label": "Date/Time",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 40,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "work_end"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "ServiceNow actual end. See work_start."
-          ],
-          "raw_shape": "display_string"
-        },
         "implementation_plan": {
           "logical_name": "implementation_plan",
           "internal_name": "implementation_plan",

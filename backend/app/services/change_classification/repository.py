@@ -45,6 +45,19 @@ class CurrentClassification:
     input_fingerprint: str | None
     classifier_version: str | None
     prompt_version: str | None
+    #: Identity of the current classification row, or None when there is none.
+    #:
+    #: Two jobs read this. Eligibility is exactly "a current row exists", so
+    #: None marks a bootstrap-only Change that must never reach the model. And
+    #: the id is what a classification job carries as the generation it was
+    #: claimed against, so acceptance can prove it is writing over the same
+    #: state it read rather than one that moved underneath it.
+    classification_id: int | None = None
+
+    @property
+    def is_eligible(self) -> bool:
+        """Whether this Change participates in ChangeForge classification."""
+        return self.classification_id is not None
 
     def is_current_for(self, fingerprint: str, version_key: str) -> bool:
         """Whether re-running the model could only reproduce this result.
@@ -146,6 +159,7 @@ def load_current(
             select(
                 change.c.sys_id,
                 change.c.db_change_type,
+                classification.c.id.label("classification_id"),
                 classification.c.input_fingerprint,
                 classification.c.classifier_version,
                 classification.c.prompt_version,
@@ -165,6 +179,7 @@ def load_current(
     )
     return {
         row["sys_id"]: CurrentClassification(
+            classification_id=row["classification_id"],
             db_change_type=row["db_change_type"],
             input_fingerprint=row["input_fingerprint"],
             classifier_version=row["classifier_version"],
@@ -214,6 +229,7 @@ def accept_classification(
     *,
     classification_type: str = CLASSIFICATION_TYPE_CHANGE_TYPE,
     current_fingerprint: str | None = None,
+    eligibility_id: int | None = None,
 ) -> ChangeClassification | None:
     """Make this attempt the current classification, if it is still valid.
 
@@ -229,6 +245,12 @@ def accept_classification(
     eligibility, text hash, fingerprint and generation immediately before the
     write, so no window exists in which the text could move underneath a result
     that was validated earlier.
+
+    ``eligibility_id`` is the classification row the job was claimed against.
+    Passing it is what makes the guard's generation check real rather than
+    nominal: without it, a job whose text and fingerprint still happen to match
+    could be accepted over a classification that was replaced while the model
+    was thinking.
 
     Returns ``None`` when the guard rejected the result. That is not an error -
     a result arriving after its text was rewritten is *supposed* to be
@@ -253,6 +275,7 @@ def accept_classification(
             change_sys_id=attempt.change_sys_id,
             expected_text_hash=attempt.input_fingerprint or "",
             expected_fingerprint=current_fingerprint,
+            eligibility_id=eligibility_id,
         )
         verdict = verify_acceptable(
             session, job, attempt.change_type.key, current_fingerprint=current_fingerprint

@@ -6,10 +6,13 @@ a constraint that was defined in Python but never migrated is caught here.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
@@ -54,6 +57,24 @@ EXPECTED_TABLES = {
     "search_documents",
     "search_chunks",
 }
+
+
+@pytest.fixture
+def alembic_config(schema_engine: Engine) -> Config:
+    """Alembic bound to the *test* database, explicitly.
+
+    `schema_engine` already refuses to run without TEST_DATABASE_URL, and the
+    URL is taken from that engine rather than from the environment - so a
+    downgrade in a test cannot reach the development database even if someone
+    later changes how the environment is loaded.
+    """
+    database = schema_engine.url.database or ""
+    if "test" not in database.lower():
+        raise RuntimeError(f"refusing to run migrations against {database!r}")
+
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    config.attributes["target_url"] = schema_engine.url.render_as_string(hide_password=False)
+    return config
 
 
 def unique_constraint_columns(engine: Engine, table: str) -> list[set[str]]:
@@ -189,6 +210,140 @@ class TestCriticalIndexes:
         ]
 
         assert ("start_date", "end_date") in combos
+
+
+class TestChangeForgeDowngradeOnAPopulatedDatabase:
+    """CV-CF-IMPL-006. The revision must be reversible after real use.
+
+    Migration tests normally exercise an essentially empty schema, which is
+    exactly the case a data-dependent downgrade survives by accident. Within
+    one synchronisation cycle a live ChangeForge database has Hebrew values in
+    ``db_change_type`` and ``pending_default`` eligibility rows - and an earlier
+    version of this downgrade could not run in the presence of either, while
+    describing that as a principled refusal.
+
+    Runs against the dedicated test database, and puts the schema back at head
+    whether it passes or fails.
+    """
+
+    HEBREW = "שדרוג"
+    DEFAULT = "תחזוקה"
+
+    @pytest.fixture
+    def populated(self, schema_engine: Engine) -> Iterator[tuple[str, str]]:
+        accepted = "d1" + "0" * 30
+        pending = "d2" + "0" * 30
+        with schema_engine.begin() as connection:
+            self._insert(connection, accepted, self.HEBREW, "accepted")
+            self._insert(connection, pending, self.DEFAULT, "pending_default")
+        try:
+            yield accepted, pending
+        finally:
+            with schema_engine.begin() as connection:
+                connection.execute(
+                    text("DELETE FROM change_classifications WHERE change_sys_id IN (:a, :b)"),
+                    {"a": accepted, "b": pending},
+                )
+                connection.execute(
+                    text("DELETE FROM change_request WHERE sys_id IN (:a, :b)"),
+                    {"a": accepted, "b": pending},
+                )
+
+    @staticmethod
+    def _insert(connection: Any, sys_id: str, value: str, status: str) -> None:
+        connection.execute(
+            text(
+                "INSERT INTO change_request "
+                "(sys_id, sys_updated_on, number, state, db_change_type) "
+                "VALUES (:sys_id, now(), :number, 3, :value)"
+            ),
+            {"sys_id": sys_id, "number": f"CHG-{sys_id[:4]}", "value": value},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO change_classifications "
+                "(change_sys_id, classification_type, classification_value, status, "
+                " is_current, classified_at, metadata) "
+                "VALUES (:sys_id, 'change_type', :value, :status, true, now(), '{}'::jsonb)"
+            ),
+            {"sys_id": sys_id, "value": value, "status": status},
+        )
+
+    def test_a_populated_database_downgrades_and_upgrades_again(
+        self, schema_engine: Engine, alembic_config: Any, populated: tuple[str, str]
+    ) -> None:
+        accepted, pending = populated
+
+        command.downgrade(alembic_config, "0012_ai_conversations")
+        try:
+            with schema_engine.connect() as connection:
+                # The ChangeForge answer is retired, not translated: the old
+                # schema has no Hebrew key, and inventing an English one would
+                # assert a classification that never happened.
+                values = (
+                    connection.execute(
+                        text("SELECT change_type_db FROM change_request WHERE sys_id IN (:a, :b)"),
+                        {"a": accepted, "b": pending},
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert values == [None, None]
+
+                # The accepted result survives as demoted history - it is a
+                # real model output, and the point of keeping the lookup rows
+                # is that it stays readable.
+                surviving = connection.execute(
+                    text(
+                        "SELECT classification_value, is_current "
+                        "FROM change_classifications WHERE change_sys_id = :a"
+                    ),
+                    {"a": accepted},
+                ).one()
+                assert surviving.classification_value == self.HEBREW
+                assert surviving.is_current is False
+
+                # The eligibility marker is gone. It asserts no measurement,
+                # and the concept does not exist in the old schema.
+                assert (
+                    connection.execute(
+                        text(
+                            "SELECT count(*) FROM change_classifications WHERE change_sys_id = :b"
+                        ),
+                        {"b": pending},
+                    ).scalar_one()
+                    == 0
+                )
+
+                # The lookup keeps both vocabularies, so no foreign key dangles.
+                active, inactive = connection.execute(
+                    text(
+                        "SELECT count(*) FILTER (WHERE active), "
+                        "count(*) FILTER (WHERE NOT active) FROM change_type_values"
+                    )
+                ).one()
+                assert active == 7, "the pre-amendment taxonomy was not reactivated"
+                assert inactive == 7, "the Hebrew rows were deleted, orphaning history"
+        finally:
+            command.upgrade(alembic_config, "head")
+
+    def test_the_upgrade_is_idempotent_after_a_downgrade(
+        self, schema_engine: Engine, alembic_config: Any
+    ) -> None:
+        """Because the downgrade keeps the lookup rows, the seed must not
+        collide with itself the second time round."""
+        command.downgrade(alembic_config, "0012_ai_conversations")
+        command.upgrade(alembic_config, "head")
+        command.downgrade(alembic_config, "0012_ai_conversations")
+        command.upgrade(alembic_config, "head")
+
+        with schema_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM change_type_values WHERE active")
+                ).scalar_one()
+                == 7
+            )
 
 
 class TestSeedData:

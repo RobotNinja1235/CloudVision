@@ -49,9 +49,27 @@ class TestPartitionBaseline:
         assert [r["sys_id"] for r in admitted] == ["d"]
         assert rejected == []
 
-    def test_an_unknown_change_with_no_creation_time_is_admitted(self) -> None:
-        """Absence of a fact is not evidence that the change is too old."""
+    def test_an_unknown_change_with_no_creation_time_is_rejected(self) -> None:
+        """CV-CF-IMPL-007. Admission needs positive evidence.
+
+        The eligibility rule is `sys_created_on >= baseline_cutoff_at`, and a
+        NULL does not satisfy it. Reading the absence as "no evidence it is
+        old" inverts the burden: this is a fixed population, and a record that
+        cannot be placed on the axis has not been shown to belong on it.
+        """
         admitted, rejected = partition_baseline([row("e", None)], set(), CUTOFF)
+
+        assert admitted == []
+        assert rejected == ["e"]
+
+    def test_a_known_change_with_no_creation_time_still_receives_updates(self) -> None:
+        """Rejection is about *admission*, never about evicting a member.
+
+        A row already in the population was admitted under the fixed cutoff.
+        Re-deciding that on every sync - and on a field that may simply be
+        absent from one response - is how a fixed population stops being fixed.
+        """
+        admitted, rejected = partition_baseline([row("e", None)], {"e"}, CUTOFF)
 
         assert [r["sys_id"] for r in admitted] == ["e"]
         assert rejected == []
@@ -64,6 +82,20 @@ class TestPartitionBaseline:
 
         assert [r["sys_id"] for r in admitted] == ["f"]
         assert rejected == []
+
+    def test_the_four_boundary_cases_together(self) -> None:
+        """Before / exactly on / after the cutoff, and no creation time."""
+        rows = [
+            row("before", CUTOFF - timedelta(seconds=1)),
+            row("exactly", CUTOFF),
+            row("after", CUTOFF + timedelta(seconds=1)),
+            row("null", None),
+        ]
+
+        admitted, rejected = partition_baseline(rows, set(), CUTOFF)
+
+        assert [r["sys_id"] for r in admitted] == ["exactly", "after"]
+        assert rejected == ["before", "null"]
 
     def test_a_mixed_page_is_split_rather_than_dropped_wholesale(self) -> None:
         rows = [

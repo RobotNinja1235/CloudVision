@@ -130,6 +130,19 @@ def partition_baseline(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Split incoming rows into insertable and out-of-baseline.
 
+    Admission requires positive evidence: an unknown Change enters only when
+    ``sys_created_on >= baseline_cutoff_at``. A missing creation timestamp is
+    therefore a rejection, not a pass. It is tempting to read a NULL as "no
+    evidence it is old", but the eligibility rule is a statement about what
+    must be *proved* before a record joins a fixed population, and a row that
+    cannot be placed on that axis has not been proved to belong.
+
+    Note the deliberate asymmetry with the cutover cleanup, which *keeps* a
+    NULL-creation row rather than deleting it. Both refuse to act without
+    evidence; they differ because the risky action differs. Admitting an
+    unplaceable row lets the population drift; deleting one destroys data over
+    a missing field.
+
     Only *unknown* Changes are filtered. A Change already in the population
     stays there and keeps receiving updates: it was admitted under the fixed
     cutoff, and re-evaluating admission on every sync is how a population
@@ -149,7 +162,7 @@ def partition_baseline(
             admitted.append(row)
             continue
         created = row.get("sys_created_on")
-        if created is not None and created < baseline_cutoff_at:
+        if created is None or created < baseline_cutoff_at:
             rejected.append(row["sys_id"])
             continue
         admitted.append(row)

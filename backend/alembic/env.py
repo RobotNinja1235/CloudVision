@@ -27,12 +27,28 @@ from app.db.base import Base  # noqa: E402
 
 config = context.config
 
-if config.config_file_name is not None:
+#: A programmatic caller identifies itself by supplying ``target_url``. When it
+#: does, alembic leaves logging alone.
+#:
+#: ``fileConfig`` reconfigures the *root* logger from alembic.ini, which is the
+#: right thing for the CLI - alembic is the whole process there - and the wrong
+#: thing inside a host that has already configured its own. It silently
+#: detaches every existing handler, so a test harness capturing logs stops
+#: capturing them, and an application driving a migration in-process loses its
+#: log routing for the rest of its life.
+_driven_programmatically = config.attributes.get("target_url") is not None
+
+if config.config_file_name is not None and not _driven_programmatically:
     fileConfig(config.config_file_name)
 
+#: The same opt-in names the database. It exists so a test can downgrade
+#: against the dedicated test database: without it, `set_main_option` from the
+#: caller would be silently overwritten here and the migration would run
+#: against *development* - the kind of thing only discovered afterwards.
+_explicit_url = config.attributes.get("target_url")
 config.set_main_option(
     "sqlalchemy.url",
-    get_settings().database_url.get_secret_value().replace("%", "%%"),
+    (_explicit_url or get_settings().database_url.get_secret_value()).replace("%", "%%"),
 )
 
 target_metadata = Base.metadata
