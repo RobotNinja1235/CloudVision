@@ -721,14 +721,19 @@ no vendor SDK is involved and no model is ever downloaded by the tests.
 
 ### A closed vocabulary
 
-Maintenance, Upgrade, Backup and Restore, Migration, Decommissioning,
-Certificate Renewal, Incident Remediation - and nothing else. There is no
-`Other` or `Unknown`: that would turn "the classifier could not decide" into a
-category dashboards would count. An answer outside the seven is rejected, and
-`change_type_db` stays as it was.
+תחזוקה, שדרוג, גיבוי ושחזור, מיגרציה, גריטה, חידוש תעודות, טיפול בתקלה - and
+nothing else. The stored value is the Hebrew label itself; the English names
+above were the pre-ChangeForge taxonomy and are not translated forward. There
+is no `Other` or `Unknown`: that would turn "the classifier could not decide"
+into a category dashboards would count. An answer outside the seven is
+rejected, and `db_change_type` stays as it was.
 
-ServiceNow's own `type` column is never written. It is offered to the model as
-weak secondary evidence, with no mapping to the CloudVision categories.
+The model is given the title and the description, and nothing else. The
+instance's own activity type `u_type` is a separate source fact - never
+written by CloudVision, and not evidence: there is no mapping between its
+three values and these seven, in either direction. `implementation_plan` is
+not mirrored at all. Team and service are mirrored but withheld, because they
+say who owns the work rather than what it is.
 
 ### The model is rarely called
 

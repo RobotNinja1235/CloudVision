@@ -188,6 +188,19 @@ RETIRED_CHANGE_COLUMNS: frozenset[str] = frozenset(
 #: mirror cannot disagree about what "derived" means.
 CANONICAL_DERIVED_COLUMNS: frozenset[str] = frozenset(CHANGE_DERIVED_COLUMNS)
 
+#: Change columns that must be unbounded text, per migration ``0016``.
+#:
+#: They hold ServiceNow reference *display values* - "Database San Diego",
+#: "SAP Financial Accounting" - and were ``VARCHAR(32)``, the width of the
+#: ``sys_id`` they no longer store. A schema that still bounds them is not
+#: ready: the cutover's authoritative import would fail on the first team name
+#: longer than the bound, in the middle of a maintenance window, holding the
+#: global lock.
+#:
+#: The other three mirrors keep ``VARCHAR(32)`` for their reference columns and
+#: are not checked here - for them the bound is correct and is doing real work.
+CHANGE_DISPLAY_TEXT_COLUMNS: tuple[str, ...] = ("assignment_group", "business_service")
+
 
 def schema_problems(session: Session) -> list[str]:
     """Why this database is not ChangeForge-ready, or an empty list.
@@ -202,6 +215,12 @@ def schema_problems(session: Session) -> list[str]:
     Alembic is not run here. Migration is an external prerequisite, and this
     stage says the cutover *checked* that it happened, which is a claim the
     cutover is entitled to make and one every later stage depends on.
+
+    Types as well as names. The check originally asked only whether the columns
+    existed, which a database at ``0015`` answers yes to - and that database
+    would still reject any team name over 32 characters, halfway through a
+    maintenance window with the global lock held. "The column is there" and
+    "the column can hold what we are about to write" are different questions.
     """
     problems: list[str] = []
     inspector = inspect(session.get_bind())
@@ -227,6 +246,22 @@ def schema_problems(session: Session) -> list[str]:
     still_there = sorted(RETIRED_CHANGE_COLUMNS & columns)
     if still_there:
         problems.append(f"{CHANGE_TABLE} still carries retired columns {still_there}")
+
+    # Presence is not readiness. A database at 0015 has every column this check
+    # asked about before, and would still reject a display name of ordinary
+    # length - so the *type* is part of what "prepared" means.
+    by_name = {column["name"]: column for column in inspector.get_columns(CHANGE_TABLE)}
+    for name in CHANGE_DISPLAY_TEXT_COLUMNS:
+        column = by_name.get(name)
+        if column is None:
+            continue  # already reported as a missing source column above
+        bound = getattr(column["type"], "length", None)
+        if bound is not None:
+            problems.append(
+                f"{CHANGE_TABLE}.{name} is bounded at {bound} characters and must be "
+                "unbounded text: it stores a ServiceNow display name, not a sys_id. "
+                "Apply migration 0016."
+            )
 
     expected_types = {key for key, _en, _he, _order in CHANGE_TYPE_SEED}
     active_types = set(
@@ -352,6 +387,7 @@ def maintenance_lock(engine: Engine) -> Iterator[None]:
 __all__ = [
     "BASELINE_WINDOW",
     "CANONICAL_DERIVED_COLUMNS",
+    "CHANGE_DISPLAY_TEXT_COLUMNS",
     "RETIRED_CHANGE_COLUMNS",
     "CutoverContentionError",
     "CutoverError",

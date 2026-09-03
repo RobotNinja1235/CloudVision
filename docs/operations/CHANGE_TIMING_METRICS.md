@@ -29,7 +29,7 @@ No source column is ever written by this phase. Every derived column ends in
 `_db`, and no ServiceNow field does, so the suffix alone tells a reader which
 side of the line a value is on.
 
-`change_type_db` also ends in `_db` but belongs to **Phase 07**. Timing never
+`db_change_type` also ends in `_db` but belongs to **Phase 07**. Timing never
 reads or writes it.
 
 ## 2. State codes
@@ -411,7 +411,7 @@ no longer names Implement or Closed. Re-run
 |---|---|
 | ServiceNow is never modified | Timing is computed locally; the sync remains GET-only |
 | No source column is overwritten | Only the six `*_db` columns are in the UPDATE set |
-| Phase 07's column is untouched | `change_type_db` is not in the timing column list |
+| Phase 07's column is untouched | `db_change_type` is not in the timing column list |
 | Nothing is inferred from the current state | Only recorded transitions plus the documented planned-start fallback |
 | Metrics are deterministic | `Decimal` arithmetic, one rounding policy, no clock input |
 | Replay changes nothing | Same inputs produce the same result; unchanged rows are not rewritten |

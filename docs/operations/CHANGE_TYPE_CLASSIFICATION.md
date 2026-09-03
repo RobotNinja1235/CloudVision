@@ -50,7 +50,7 @@ chart as if it meant something.
 | Incident Remediation | `incident_remediation` |
 
 The keys are the primary key of `change_type_values`, which both
-`change_type_db` and `change_classifications.classification_value` reference.
+`db_change_type` and `change_classifications.classification_value` reference.
 The enum and the seeded rows are checked against each other at start-up, so
 they cannot drift into a foreign-key violation mid-run.
 
@@ -189,7 +189,7 @@ categories on different runs.
 ## 7. Acceptance
 
 Only a result that is structurally valid, carries an allowed label **and**
-meets the confidence threshold may change `change_type_db`:
+meets the confidence threshold may change `db_change_type`:
 
 ```text
 confidence >= CHANGE_CLASSIFICATION_MIN_CONFIDENCE   ->  accepted
@@ -228,7 +228,7 @@ reasonably does. Such an exception is caught **per change**, so:
 - the rest of the batch is still classified;
 - an `internal_validation_error` attempt is persisted, carrying the change
   `sys_id` and that status code — never the record's text;
-- `change_type_db` is untouched, and since no accepted classification was
+- `db_change_type` is untouched, and since no accepted classification was
   written the record stays eligible, so the next run retries the same input;
 - the traceback is logged at **ERROR** as
   `change_classification_internal_error` with the change identity attached.
@@ -256,7 +256,7 @@ watermark.
 
 If classification-relevant text changes while the model is unavailable:
 
-- `change_type_db` keeps its previous accepted value;
+- `db_change_type` keeps its previous accepted value;
 - the failed attempt is recorded with the *new* fingerprint;
 - the record stays eligible, because the stored **accepted** fingerprint is
   still the old one, so the next run retries it automatically.
@@ -272,7 +272,7 @@ model_name  classifier_version  prompt_version
 classified_at  is_current
 ```
 
-`change_request.change_type_db` is the current accepted value; the row flagged
+`change_request.db_change_type` is the current accepted value; the row flagged
 `is_current` is the classification that explains it. Both move in one
 transaction, so they cannot disagree.
 
@@ -282,7 +282,7 @@ level, not merely unlikely.
 
 ```sql
 -- what a change is classified as, and why
-SELECT c.number, c.change_type_db, k.classification_value, k.confidence,
+SELECT c.number, c.db_change_type, k.classification_value, k.confidence,
        k.status, k.model_name, k.classifier_version, k.prompt_version, k.reason
 FROM change_request c
 LEFT JOIN change_classifications k
@@ -297,7 +297,7 @@ WHERE change_sys_id = (SELECT sys_id FROM change_request WHERE number = :number)
 ORDER BY id;
 
 -- how much of the table is classified
-SELECT count(*) FILTER (WHERE change_type_db IS NOT NULL) AS classified,
+SELECT count(*) FILTER (WHERE db_change_type IS NOT NULL) AS classified,
        count(*) AS total
 FROM change_request;
 ```
@@ -413,7 +413,7 @@ LLM gateway only: no ServiceNow request, no `sync_runs` row, no watermark
 change.
 
 A dry run evaluates eligibility and may call the model, but writes nothing —
-no `change_type_db`, no attempt rows, no fingerprints.
+no `db_change_type`, no attempt rows, no fingerprints.
 
 Held under its own advisory lock, separate from the synchronisation lock, so
 a backfill never blocks a sync cycle and two backfills cannot send the same
@@ -502,7 +502,7 @@ on the current row. An empty fingerprint means the row predates migration
 | ServiceNow is never modified | Classification is local; the sync stays GET-only |
 | `change_request.type` is never written | Not in any update statement |
 | Only seven labels can be stored | Enum validation plus a foreign key to `change_type_values` |
-| Low confidence never overwrites a good label | Acceptance is the only path to `change_type_db` |
+| Low confidence never overwrites a good label | Acceptance is the only path to `db_change_type` |
 | An AI outage cannot stall the watermark | Classification runs after the page commit, in its own transaction, and never raises |
 | A transient failure loses nothing | The previous label stays; the record remains eligible |
 | Timing changes never reclassify | Timing fields are absent from the input type |
