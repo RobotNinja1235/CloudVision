@@ -21,7 +21,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.search import SearchDocument
@@ -214,6 +214,49 @@ class TestEachFilterMatchesRealIndexedMetadata:
             filters=SearchFilters(record_numbers=("CHG0004002",)),
         )
         assert {result.source_reference for result in results} == {"CHG0004002"}
+
+    def test_a_legacy_change_document_cannot_be_matched_on_the_retired_key(
+        self,
+        db: Session,
+        session_factory: sessionmaker[Session],
+        backend: DeterministicFakeEmbeddingBackend,
+    ) -> None:
+        """CV-CF-SN-002, against a real indexed document.
+
+        A Change built under the previous document version carries ``state``
+        and no ``u_state``. The filter used to coalesce, so this document
+        answered a question about the company's lifecycle using ServiceNow's
+        retired one. Here the metadata is rewritten in place to the legacy
+        shape after indexing - which is exactly what an index that has not been
+        rebuilt looks like.
+        """
+        legacy = add_change(db, "9" * 32, number="CHG0009001", title="retire the old racks")
+        legacy.u_state = 3
+        db.commit()
+        assert builder(session_factory, backend).build().activated
+
+        with session_factory() as session:
+            session.execute(
+                text(
+                    "UPDATE search_documents "
+                    "SET metadata = (metadata - 'u_state') || jsonb_build_object('state', 3) "
+                    "WHERE source_identity = :sys_id"
+                ),
+                {"sys_id": "9" * 32},
+            )
+            session.commit()
+
+        results = retrieval.search(
+            session_factory,
+            backend,
+            "retire the old racks",
+            limit=10,
+            filters=SearchFilters(source_tables=("change_request",), states=(3,)),
+        )
+
+        assert {result.source_identity for result in results} == set(), (
+            "a retired built-in state answered a u_state filter"
+        )
 
     def test_state_filters_on_the_indexed_metadata_value(
         self,

@@ -78,6 +78,25 @@ CHANGE_U_STATE_IMPLEMENT = -1
 CHANGE_U_STATE_CLOSED = 3
 CHANGE_U_STATE_CANCELED = 4
 
+#: The complete accepted enumeration. Six values, and nothing else.
+#:
+#: ServiceNow's built-in ladder has an Assess (-4) and a Review (0) that the
+#: company's does not. Those two are the ones worth naming: they are what an
+#: instance would send if a Change were somehow reading the built-in field, and
+#: an integer column accepts them silently. A Change stored at ``u_state = 0``
+#: would sit in a lifecycle position CloudVision has no meaning for, excluded
+#: from nothing and counted as nothing.
+CHANGE_U_STATE_VALUES: frozenset[int] = frozenset(
+    {
+        CHANGE_U_STATE_NEW,
+        CHANGE_U_STATE_AWAITING_APPROVAL,
+        CHANGE_U_STATE_AWAITING_EXECUTION,
+        CHANGE_U_STATE_IMPLEMENT,
+        CHANGE_U_STATE_CLOSED,
+        CHANGE_U_STATE_CANCELED,
+    }
+)
+
 #: Display labels for ``u_state``. Presentation metadata: the number is the
 #: authority everywhere else.
 CHANGE_U_STATE_LABELS: dict[int, str] = {
@@ -98,6 +117,15 @@ CHANGE_U_STATE_LABELS: dict[int, str] = {
 CHANGE_U_TYPE_UNIT_COORDINATION = 0
 CHANGE_U_TYPE_EMERGENT = 1
 CHANGE_U_TYPE_INCIDENT_PROCEDURE = 2
+
+#: The complete accepted ``u_type`` enumeration.
+CHANGE_U_TYPE_VALUES: frozenset[int] = frozenset(
+    {
+        CHANGE_U_TYPE_UNIT_COORDINATION,
+        CHANGE_U_TYPE_EMERGENT,
+        CHANGE_U_TYPE_INCIDENT_PROCEDURE,
+    }
+)
 
 CHANGE_U_TYPE_LABELS: dict[int, str] = {
     CHANGE_U_TYPE_UNIT_COORDINATION: "תיאום פעילות יחידתי",
@@ -136,14 +164,29 @@ def _reference() -> Mapped[str | None]:
     return mapped_column(String(SYS_ID_LENGTH), nullable=True)
 
 
+def _display_name() -> Mapped[str | None]:
+    """A ServiceNow reference stored as its human-readable display value.
+
+    Unbounded text, like the other business strings on the mirror. A reference
+    *identity* has a known width; a reference *label* does not, and a column
+    sized for the identity turns a longer team name into a synchronisation
+    failure rather than a longer team name.
+    """
+    return mapped_column(Text, nullable=True)
+
+
 class ServiceNowMirrorCore:
     """Columns every mirrored ServiceNow table shares.
 
     All are source facts. ``sys_updated_on`` is indexed because incremental
     synchronisation queries on it every 20 minutes.
 
-    ``assignment_group`` is here rather than in the assignment mixin below:
-    Change keeps it, and it is the team identity every dashboard groups on.
+    ``assignment_group`` is deliberately *not* here either. All four mirrors
+    have one, but they no longer hold the same **kind** of value: Change stores
+    the reference's display name and the other three store its ``sys_id``. One
+    inherited column would have to pick a width, and picking the identity width
+    is what made a legitimate team name fail to synchronise. See
+    :class:`ServiceNowReferenceIdentityMixin`.
 
     ``state`` is deliberately *not* here. It was, until the Change source
     realignment: the instance's Change lifecycle is carried by the custom
@@ -161,6 +204,22 @@ class ServiceNowMirrorCore:
     number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     short_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ServiceNowReferenceIdentityMixin:
+    """``assignment_group`` as the referenced ``sys_id``.
+
+    For the three mirrors whose accepted contract stores reference identities.
+    Change stores the display name instead, in a text column of its own, so the
+    two cannot share a definition: ``VARCHAR(32)`` is exactly right for a
+    ``sys_id`` and exactly wrong for "Database San Diego".
+
+    Splitting rather than widening is deliberate. Making the shared column wide
+    enough for Change would silently relax a constraint that is doing real work
+    for the other three - a 40-character value in one of *their*
+    ``assignment_group`` columns is a bug, and the width is what says so.
+    """
+
     assignment_group: Mapped[str | None] = _reference()
 
 
@@ -287,7 +346,15 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     #: Stored as the reference's **display value**, not its sys_id: this is a
     #: dashboard axis and an assistant filter, and an identity is unreadable in
     #: both. See ``flatten_display_all`` in the conversion layer.
-    business_service: Mapped[str | None] = _reference()
+    #:
+    #: ``Text``, not ``VARCHAR(32)``. The width that fits a ``sys_id`` exactly
+    #: is an arbitrary cap on a business name, and "Outlook Web Access (OWA)"
+    #: is already 25 characters - the next one is not a schema decision anybody
+    #: should be making. A guessed 64 or 128 would only move the failure.
+    business_service: Mapped[str | None] = _display_name()
+    #: The team, as a name. Same reasoning, and the dimension every Change
+    #: dashboard groups on.
+    assignment_group: Mapped[str | None] = _display_name()
     #: The instance's operational activity type - a custom field, integer
     #: valued. Distinct from ``db_change_type``, which is CloudVision's derived
     #: classification; neither is ever computed from the other.
@@ -326,6 +393,7 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
 
 class Incident(
     ServiceNowMirrorCore,
+    ServiceNowReferenceIdentityMixin,
     ServiceNowBuiltInStateMixin,
     ServiceNowOperationalAssignmentMixin,
     Base,
@@ -360,6 +428,7 @@ class Incident(
 
 class Problem(
     ServiceNowMirrorCore,
+    ServiceNowReferenceIdentityMixin,
     ServiceNowBuiltInStateMixin,
     ServiceNowOperationalAssignmentMixin,
     Base,
@@ -380,6 +449,7 @@ class Problem(
 
 class RequestItem(
     ServiceNowMirrorCore,
+    ServiceNowReferenceIdentityMixin,
     ServiceNowBuiltInStateMixin,
     ServiceNowOperationalAssignmentMixin,
     Base,
@@ -420,10 +490,12 @@ __all__ = [
     "CHANGE_U_STATE_IMPLEMENT",
     "CHANGE_U_STATE_LABELS",
     "CHANGE_U_STATE_NEW",
+    "CHANGE_U_STATE_VALUES",
     "CHANGE_U_TYPE_EMERGENT",
     "CHANGE_U_TYPE_INCIDENT_PROCEDURE",
     "CHANGE_U_TYPE_LABELS",
     "CHANGE_U_TYPE_UNIT_COORDINATION",
+    "CHANGE_U_TYPE_VALUES",
     "INCIDENT_STATE_LABELS",
     "CHANGE_TABLE",
     "INCIDENT_TABLE",
@@ -437,5 +509,6 @@ __all__ = [
     "ServiceNowMirror",
     "ServiceNowBuiltInStateMixin",
     "ServiceNowMirrorCore",
+    "ServiceNowReferenceIdentityMixin",
     "ServiceNowOperationalAssignmentMixin",
 ]

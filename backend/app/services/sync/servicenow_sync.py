@@ -86,7 +86,6 @@ from app.services.servicenow.exceptions import (
 from app.services.servicenow.importer import (
     IMPORT_ORDER,
     REQUIRED_RESPONSE_FIELDS,
-    display_value_fields,
     display_value_mode,
     format_servicenow_timestamp,
     get_importable_source_columns,
@@ -409,12 +408,7 @@ class ServiceNowSyncService:
             )
             self._validate_page(resolved.internal_name, page)
             for record in page:
-                convert_record(
-                    resolved.internal_name,
-                    record,
-                    column_types,
-                    display_fields=display_value_fields(resolved.internal_name),
-                )
+                convert_record(resolved.internal_name, record, column_types)
             outcome.counts = RecordCounts(seen=len(page))
             outcome.pages = 1 if page else 0
         except (

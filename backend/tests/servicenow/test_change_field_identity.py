@@ -112,12 +112,9 @@ class TestWhatIsStoredForChange:
         assert row["u_duration"] == "1970-01-02 10:20:00"
 
     def test_a_record_converts_end_to_end(self) -> None:
-        converted = convert_record(
-            "change_request",
-            DISPLAY_ALL_ROW,
-            CHANGE_TYPES,
-            display_fields=CHANGE_DISPLAY_VALUE_FIELDS,
-        )
+        # No display-field argument: the table decides. That is the fix for
+        # the incremental path, which had silently omitted it.
+        converted = convert_record("change_request", DISPLAY_ALL_ROW, CHANGE_TYPES)
 
         assert converted["u_state"] == -1
         assert converted["u_type"] == 1

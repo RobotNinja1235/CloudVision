@@ -127,7 +127,6 @@ class TestColumnNamesMatchDiscovery:
         weakened rather than corrected the next time a column moved.
         """
         references = {
-            CHANGE_TABLE: ("assignment_group", "business_service"),
             INCIDENT_TABLE: ("assignment_group", "assigned_to", "business_service", "company"),
             PROBLEM_TABLE: ("assignment_group", "assigned_to", "business_service"),
             REQUEST_ITEM_TABLE: ("assignment_group", "assigned_to", "company"),
@@ -139,6 +138,31 @@ class TestColumnNamesMatchDiscovery:
                 assert columns[reference].type.length == 32, (
                     f"{table}.{reference} must hold a 32-character sys_id, not a display name"
                 )
+
+    def test_the_change_reference_columns_hold_display_names_instead(self) -> None:
+        """Change is the deliberate exception, and this test used to deny it.
+
+        It asserted every mirror's references were 32 characters, including
+        Change's - which had already been changed to store display values. The
+        assertion and the behaviour disagreed, and the assertion was the stale
+        half: a team called "Database San Diego" is 18 characters and a longer
+        one would have failed to synchronise against a column sized for a
+        sys_id.
+
+        Unbounded text, so no future name is a schema decision.
+        """
+        columns = Base.metadata.tables[CHANGE_TABLE].columns
+
+        for reference in ("assignment_group", "business_service"):
+            assert columns[reference].type.length is None, (
+                f"change_request.{reference} holds a display name and must not be capped"
+            )
+
+    def test_capping_change_at_the_identity_width_would_reject_a_real_name(
+        self,
+    ) -> None:
+        """Why the width mattered, stated as the value that would have failed."""
+        assert len("Enterprise Application Integration Services") > 32
 
 
 class TestSourceVersusDerived:

@@ -44,29 +44,67 @@ anywhere, rather than a Python list spliced into an ``IN`` clause.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Integer, Select, cast, func
+from sqlalchemy import Integer, Select, and_, cast, or_
 
 from app.models.search import SearchDocument
+from app.models.servicenow import (
+    CHANGE_TABLE,
+    INCIDENT_TABLE,
+    PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
+)
 
 #: Metadata keys this module reads, and the builders that write them. Kept
 #: explicit so a reader can check the claim without going hunting.
-#: The lifecycle key. Two of them, because Change was realigned onto the
-#: instance's custom `u_state` while Incident, Problem and Request Item keep
-#: ServiceNow's built-in `state`. A document carries exactly one, so the filter
-#: coalesces rather than branching per source table - one predicate, and a
-#: mixed-source query still filters all four in the same statement.
+#: The lifecycle metadata key, per source table.
+#:
+#: Change keeps the company's lifecycle in ``u_state``; Incident, Problem and
+#: Request Item keep ServiceNow's built-in ``state``. Two different
+#: enumerations, and which one a document carries is decided by which table it
+#: came from - not by which key happens to be populated.
+#:
+#: This was a ``COALESCE(u_state, state)``, and the difference matters. The
+#: index outlives a document version: a Change indexed under ``v2`` carries
+#: ``state`` and no ``u_state``, so a coalesce would fall through to the
+#: retired built-in authority and let a filter for "finished" match a Change
+#: whose built-in ``state`` happened to be 3. That is the retired ladder
+#: answering a question about the company's - silently, and only for the
+#: documents that had not been rebuilt yet, which is the hardest kind of wrong
+#: answer to notice.
+#:
+#: So there is no fallback. A Change with no ``u_state`` matches no state
+#: filter, which is correct: nothing is known about its lifecycle under the
+#: contract that is being asked about.
 STATE_KEY = "state"
 CHANGE_STATE_KEY = "u_state"
+
+#: Source table -> the metadata key holding its lifecycle value.
+STATE_KEY_BY_TABLE: dict[str, str] = {CHANGE_TABLE: CHANGE_STATE_KEY}
+
+#: Every mirrored table, for a filter that names none.
+ALL_SOURCE_TABLES: tuple[str, ...] = (
+    CHANGE_TABLE,
+    INCIDENT_TABLE,
+    PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
+)
 CHANGE_TYPE_KEY = "change_type"
 OPENED_AT_KEY = "opened_at"
 
 
 def _metadata(key: str) -> Any:
     return SearchDocument.__table__.c["metadata"][key].astext
+
+
+def _state_matches(table: str, states: Sequence[int]) -> Any:
+    """This table's own lifecycle key, compared against the wanted values."""
+    key = STATE_KEY_BY_TABLE.get(table, STATE_KEY)
+    return cast(_metadata(key), Integer).in_(list(states))
 
 
 @dataclass(frozen=True)
@@ -116,6 +154,25 @@ class SearchFilters:
     def is_empty(self) -> bool:
         return not self.predicates()
 
+    def _state_clause(self) -> Any:
+        """A lifecycle filter that means the same thing for every dataset.
+
+        One table in the query is the common case and produces one comparison.
+        A mixed-source query becomes a disjunction of per-table comparisons -
+        each document is matched against *its own* authority, so a Change is
+        never matched on ``state`` and an incident is never matched on
+        ``u_state``.
+        """
+        tables = tuple(self.source_tables) or ALL_SOURCE_TABLES
+        if len(tables) == 1:
+            return _state_matches(tables[0], self.states)
+        return or_(
+            *(
+                and_(SearchDocument.source_table == table, _state_matches(table, self.states))
+                for table in tables
+            )
+        )
+
     def predicates(self) -> list[Any]:
         """The constraints, as expressions for the retrieval statement.
 
@@ -133,8 +190,7 @@ class SearchFilters:
         if self.record_numbers:
             clauses.append(SearchDocument.source_reference.in_(list(self.record_numbers)))
         if self.states:
-            lifecycle = func.coalesce(_metadata(CHANGE_STATE_KEY), _metadata(STATE_KEY))
-            clauses.append(cast(lifecycle, Integer).in_(list(self.states)))
+            clauses.append(self._state_clause())
         if self.change_types:
             clauses.append(_metadata(CHANGE_TYPE_KEY).in_(list(self.change_types)))
         if self.updated_from is not None:

@@ -16,7 +16,7 @@ text.
 
 | Source | Searchable unit | Fields that become text |
 |---|---|---|
-| `change_request` | one change | number, short description, description, implementation plan, close notes, CloudVision change type |
+| `change_request` | one change | number, short description, description, CloudVision change type |
 | `incident` | one incident | number, short description, description, latest comment, latest work note |
 | `problem` | one problem | number, short description, description, cause notes |
 | `sc_req_item` | one requested item | number, short description, description |

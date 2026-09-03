@@ -55,6 +55,13 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.models.servicenow import (
+    CHANGE_TABLE,
+    CHANGE_U_STATE_VALUES,
+    CHANGE_U_TYPE_VALUES,
+)
+from app.services.servicenow.datasets import display_value_fields
+
 #: ServiceNow serialises glide_date_time as a naive string in UTC.
 SERVICENOW_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 SERVICENOW_DATE_FORMAT = "%Y-%m-%d"
@@ -288,25 +295,74 @@ def flatten_display_all(
     return flattened
 
 
+#: ``(table, field)`` -> the values that field is allowed to hold.
+#:
+#: Only Change, and only its two custom enumerations. The mirror's other
+#: columns are free text, timestamps or identities, and the general position of
+#: this layer is that the source decides - CloudVision converts, it does not
+#: police. These two are the exception because they are *closed* enumerations
+#: that CloudVision reasons over: the lifecycle engine branches on ``u_state``,
+#: analytics exclude on it, and a value outside the six is not a state anybody
+#: can act on. Storing it would produce a Change that is excluded from nothing,
+#: counted in nothing, and visible only as a number no dashboard has a label
+#: for.
+ENUMERATED_SOURCE_VALUES: dict[tuple[str, str], frozenset[int]] = {
+    (CHANGE_TABLE, "u_state"): CHANGE_U_STATE_VALUES,
+    (CHANGE_TABLE, "u_type"): CHANGE_U_TYPE_VALUES,
+}
+
+
+def check_enumerated_value(table: str, field: str, value: Any) -> Any:
+    """Reject a value outside a closed source enumeration.
+
+    ``None`` passes. The columns are nullable by design and the analytics are
+    written for it - the canceled filter uses ``IS DISTINCT FROM`` precisely so
+    a Change whose state is unknown is not silently dropped from every chart.
+    "The instance did not tell us" is a state CloudVision represents; a
+    substitute integer would not be.
+
+    Anything else outside the enumeration raises, which fails this table for
+    this cycle and leaves its watermark untouched, so the window is re-read
+    rather than skipped. That is the existing table-failure contract, and it is
+    the right one here: an unexpected lifecycle value means the instance's
+    definition moved, and importing the rest of the page as though it had not
+    would leave a mirror nobody can reason about.
+    """
+    allowed = ENUMERATED_SOURCE_VALUES.get((table, field))
+    if allowed is None or value is None or value in allowed:
+        return value
+    raise ServiceNowRecordConversionError(
+        table,
+        field,
+        f"{value!r} is not an accepted value (expected one of {sorted(allowed)})",
+    )
+
+
 def convert_record(
     table: str,
     record: dict[str, Any],
     column_types: dict[str, str],
-    *,
-    display_fields: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """Convert one raw record into a row keyed by mirror column name.
 
     Fields present in the response but absent from ``column_types`` are
     ignored: the mirror schema is authoritative and is never widened at
     import time.
+
+    Which fields keep their display text is read from the table, not passed in.
+    It *was* a keyword argument, and the incremental sync path did not pass it:
+    Change rows were fetched with display values and then converted as though
+    they had not been, so ``assignment_group`` stored a sys_id. Nothing raised -
+    a sys_id is a perfectly good string. Deriving it here means the question is
+    answered once, in the place that already knows the table.
     """
-    record = flatten_display_all(record, display_fields)
+    record = flatten_display_all(record, display_value_fields(table))
     row: dict[str, Any] = {}
     for column, servicenow_type in column_types.items():
         if column not in record:
             continue
-        row[column] = convert_value(table, column, servicenow_type, record[column])
+        converted = convert_value(table, column, servicenow_type, record[column])
+        row[column] = check_enumerated_value(table, column, converted)
     return row
 
 
@@ -318,6 +374,8 @@ __all__ = [
     "ServiceNowRecordConversionError",
     "convert_record",
     "convert_value",
+    "ENUMERATED_SOURCE_VALUES",
+    "check_enumerated_value",
     "extract_reference_raw_value",
     "flatten_display_all",
     "is_display_all_payload",

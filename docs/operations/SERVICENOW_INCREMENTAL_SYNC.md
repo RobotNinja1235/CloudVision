@@ -114,7 +114,24 @@ worse, record a reversed state transition that never happened in ServiceNow.
 
 ### State transitions
 
-Every `change_request` whose `state` changed between the stored row and the
+> **Change source realignment.** `change_request` is read with
+> `sysparm_display_value=all`. Every field keeps its raw value except
+> `assignment_group` and `business_service`, which are stored as the
+> reference's display name - they are dashboard dimensions, and a `sys_id` is
+> unreadable on an axis. `u_state` and `u_type` stay raw numbers; taking their
+> Hebrew labels would replace the comparison authority with a string.
+>
+> `u_state` is validated at the boundary against its six accepted values
+> (-5, -3, -2, -1, 3, 4). A non-null value outside them fails the table for
+> that cycle and leaves its watermark untouched, so the window is re-read
+> rather than skipped. A genuinely absent `u_state` is stored as NULL: the
+> column is nullable by design and the analytics use `IS DISTINCT FROM` so an
+> unknown state is not dropped from every chart.
+>
+> The other three mirrors are unaffected: they are fetched raw, store
+> reference `sys_id`s, and keep ServiceNow's built-in `state`.
+
+Every `change_request` whose `u_state` changed between the stored row and the
 incoming one produces a row in `change_state_history`:
 
 ```

@@ -37,7 +37,6 @@ from app.db.base import Base
 from app.db.upsert import EMPTY_COUNTS, UpsertCounts, upsert_rows
 from app.models import CHANGE_DERIVED_COLUMNS
 from app.models.common import SOURCE_SERVICENOW
-from app.models.servicenow import CHANGE_TABLE
 from app.models.sync import SourceRecord
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
@@ -45,7 +44,7 @@ from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
     convert_record,
 )
-from app.services.servicenow.datasets import CHANGE_DISPLAY_VALUE_FIELDS
+from app.services.servicenow.datasets import display_value_fields, display_value_mode
 from app.services.servicenow.exceptions import (
     ServiceNowError,
     ServiceNowSchemaMismatchError,
@@ -182,34 +181,6 @@ def build_initial_import_query(
         f"^{date_field}<={format_servicenow_timestamp(window.to_timestamp)}"
         f"^ORDERBY{date_field}^ORDERBYsys_id"
     )
-
-
-#: Per-table fields whose ServiceNow *display value* CloudVision stores.
-#:
-#: Only Change declares any. The other three mirrors keep the sys_id for their
-#: references, which is their accepted contract and is not what this
-#: realignment is about - and leaving them alone means their fetch mode, their
-#: parsing and their stored values are all bit-for-bit what they were.
-DISPLAY_VALUE_FIELDS_BY_TABLE: dict[str, frozenset[str]] = {
-    CHANGE_TABLE: CHANGE_DISPLAY_VALUE_FIELDS,
-}
-
-
-def display_value_fields(table_name: str) -> frozenset[str]:
-    """Fields of this table stored as display text rather than raw value."""
-    return DISPLAY_VALUE_FIELDS_BY_TABLE.get(table_name, frozenset())
-
-
-def display_value_mode(table_name: str) -> bool | str:
-    """The ``sysparm_display_value`` this table must be fetched with.
-
-    ``"all"`` for a table that needs display text, which returns every field as
-    ``{"value": ..., "display_value": ...}`` so both sides are available and
-    the raw one is still the authority for everything not declared above.
-    ``False`` - the raw form - for tables that need none, so nothing changes
-    for them.
-    """
-    return "all" if display_value_fields(table_name) else False
 
 
 def get_importable_source_columns(table_name: str) -> dict[str, Any]:
@@ -412,12 +383,7 @@ class InitialServiceNowImporter:
             self._validate_page(resolved.internal_name, page)
             # Convert to prove the mapping works, then discard.
             for record in page:
-                convert_record(
-                    resolved.internal_name,
-                    record,
-                    self._column_types(resolved),
-                    display_fields=display_value_fields(resolved.internal_name),
-                )
+                convert_record(resolved.internal_name, record, self._column_types(resolved))
             outcome.counts = UpsertCounts(seen=len(page), inserted=0, updated=0)
             outcome.pages = 1
         except (ServiceNowError, ServiceNowRecordConversionError, InitialImportError) as exc:
@@ -552,13 +518,7 @@ class InitialServiceNowImporter:
     def _write_page(self, resolved: ResolvedTable, page: Sequence[dict[str, Any]]) -> UpsertCounts:
         """Convert and persist one page inside a single transaction."""
         column_types = self._column_types(resolved)
-        display_fields = display_value_fields(resolved.internal_name)
-        rows = [
-            convert_record(
-                resolved.internal_name, record, column_types, display_fields=display_fields
-            )
-            for record in page
-        ]
+        rows = [convert_record(resolved.internal_name, record, column_types) for record in page]
         rows = [row for row in rows if row.get("sys_id")]
         if not rows:
             return EMPTY_COUNTS

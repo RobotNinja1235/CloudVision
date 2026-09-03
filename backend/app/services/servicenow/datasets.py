@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.models.servicenow import CHANGE_TABLE
 from app.services.servicenow.models import LogicalDataset
 
 
@@ -126,6 +127,36 @@ CHANGE_DISPLAY_VALUE_FIELDS: frozenset[str] = frozenset(
         "business_service",
     }
 )
+
+#: Physical table -> fields stored as display text. The single authority.
+#:
+#: Keyed by the ServiceNow table name because that is what the conversion layer
+#: is handed, and looked up *there* rather than passed in by each caller. It
+#: was a caller-supplied argument until the incremental sync path forgot it and
+#: stored sys_ids: the fetch already asked for display values, the conversion
+#: silently kept the raw side, and nothing failed - the dashboard simply filled
+#: with 32-character identities. An optional argument that four call sites must
+#: remember is not a contract, it is four chances to get it wrong.
+DISPLAY_VALUE_FIELDS_BY_TABLE: dict[str, frozenset[str]] = {
+    CHANGE_TABLE: CHANGE_DISPLAY_VALUE_FIELDS,
+}
+
+
+def display_value_fields(table_name: str) -> frozenset[str]:
+    """Fields of this table stored as display text rather than raw value."""
+    return DISPLAY_VALUE_FIELDS_BY_TABLE.get(table_name, frozenset())
+
+
+def display_value_mode(table_name: str) -> bool | str:
+    """The ``sysparm_display_value`` this table must be fetched with.
+
+    ``"all"`` for a table that needs display text - every field arrives as
+    ``{"value": …, "display_value": …}``, so both sides are available and the
+    raw one remains the authority for everything not declared above. ``False``
+    for tables that need none, so nothing changes for them.
+    """
+    return "all" if display_value_fields(table_name) else False
+
 
 #: What every mirror shares, with Change's candidates narrowed to the contract.
 #:
@@ -374,6 +405,9 @@ def dataset_spec(dataset: LogicalDataset) -> DatasetSpec:
 
 __all__ = [
     "CHANGE_DISPLAY_VALUE_FIELDS",
+    "DISPLAY_VALUE_FIELDS_BY_TABLE",
+    "display_value_fields",
+    "display_value_mode",
     "CHANGE_CORE_FIELDS",
     "CHANGE_FIELDS",
     "CHANGE_SOURCE_CONTRACT",

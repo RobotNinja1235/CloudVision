@@ -479,7 +479,7 @@ class TestRecordClassification:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0"
+                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2"
                             )
                         ]
                     ]
@@ -490,7 +490,7 @@ class TestRecordClassification:
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         assert second.tables[0].counts.updated == 1
-        assert stored_state(db, "1") == 0
+        assert stored_state(db, "1") == -2
 
     def test_an_older_version_is_ignored_rather_than_written(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -507,7 +507,7 @@ class TestRecordClassification:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0"
+                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2"
                             )
                         ]
                     ]
@@ -535,7 +535,7 @@ class TestRecordClassification:
 
         assert stale_cycle.tables[0].counts.stale == 1
         assert stale_cycle.tables[0].counts.updated == 0
-        assert stored_state(db, "1") == 0
+        assert stored_state(db, "1") == -2
         assert count(db, "change_state_history") == 0
 
     def test_the_classification_column_survives_a_resync(
@@ -605,7 +605,7 @@ class TestStateTransitions:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0"
+                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2"
                             )
                         ]
                     ]
@@ -622,7 +622,7 @@ class TestStateTransitions:
                 "FROM change_state_history"
             )
         ).one()
-        assert (row.previous_state, row.new_state) == (-1, 0)
+        assert (row.previous_state, row.new_state) == (-1, -2)
         assert row.source_sys_updated_on == datetime(2026, 8, 19, 12, 20, tzinfo=UTC)
         assert row.sync_run_id is not None
 
@@ -653,7 +653,7 @@ class TestStateTransitions:
         }
         second = {
             CHANGE_TABLE: [
-                [change_record("1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0")]
+                [change_record("1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2")]
             ]
         }
         for pages in (first, second, second, second):
@@ -669,7 +669,7 @@ class TestStateTransitions:
         seed_watermark(session_factory, CHANGE_TABLE)
         for updated, u_state in (
             ("2026-08-19 12:01:00", "-1"),
-            ("2026-08-19 12:10:00", "0"),
+            ("2026-08-19 12:10:00", "-2"),
             ("2026-08-19 12:20:00", "3"),
         ):
             make_service(
@@ -690,7 +690,7 @@ class TestStateTransitions:
                 "ORDER BY source_sys_updated_on"
             )
         ).all()
-        assert [(row.previous_state, row.new_state) for row in rows] == [(-1, 0), (0, 3)]
+        assert [(row.previous_state, row.new_state) for row in rows] == [(-1, -2), (-2, 3)]
 
     def test_an_update_that_leaves_the_state_alone_records_nothing(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session

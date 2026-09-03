@@ -19,12 +19,18 @@ is contacted, and every other part of CloudVision behaves exactly as before.
 
 | ServiceNow source fact | CloudVision-derived |
 |---|---|
-| `change_request.type` — the instance's own change type | `change_request.change_type_db` — CloudVision's AI classification |
+| `change_request.u_type` — the instance's operational activity type | `change_request.db_change_type` — CloudVision's AI classification |
 
-`type` is **never written**. It is offered to the model as weak secondary
-evidence and nothing more; there is no mapping from ServiceNow's values to
-the seven CloudVision categories, and a test asserts the native type cannot
-force a label.
+`u_type` is **never written**, and it is **not evidence**. It was offered to
+the model as weak secondary evidence under the previous contract; it is not
+offered at all now. The two are different dimensions - one is what the
+instance says the activity is, the other is what CloudVision infers the work
+was about - and there is no mapping between ServiceNow's three values and the
+seven CloudVision categories in either direction.
+
+The built-in `type` column is retired from the Change source contract
+entirely, along with `implementation_plan`. Neither is mirrored, so neither
+can reach the classifier.
 
 ## 2. The seven categories
 
@@ -55,11 +61,14 @@ Included, in this order — which is also the truncation priority:
 ```text
 short_description      ->  Title
 description            ->  Description
-implementation_plan    ->  Implementation plan
-type                   ->  Source system change type (secondary evidence only)
-business_service_name  ->  Service          (resolved name, see below)
-assignment_group_name  ->  Owning team      (resolved name, see below)
 ```
+
+Two fields, and deliberately only two. `implementation_plan` and the built-in
+`type` were on this list and are no longer mirrored at all. `u_type`,
+`assignment_group` and `business_service` are mirrored but are **not** offered:
+they are facts about who owns the work and how the instance categorises it, not
+about what the work is, and including them would let a reassignment change a
+classification.
 
 ### Reference fields are names, never identifiers
 
@@ -123,11 +132,11 @@ from the current ones.
 
 | Change to the record | Model called? |
 |---|---|
-| `short_description`, `description`, `implementation_plan` edited | **yes** |
-| `type` edited | **yes** |
-| `state` changed | no |
-| reassigned to a different group (`assignment_group` sys_id) | no |
-| `business_service` sys_id changed | no |
+| `short_description` or `description` edited | **yes** |
+| `u_type` changed | no |
+| `u_state` changed | no |
+| reassigned to a different group (`assignment_group`) | no |
+| `business_service` changed | no |
 | a locally resolved team **name** changed | **yes** |
 | `start_date` / `end_date` moved | no |
 | `calendar_duration` changed | no |
