@@ -114,6 +114,14 @@ _TIME_COLUMNS: dict[str, dict[TimeAxis, str]] = {
 #: Two tables lacking a dimension is not a reason to degrade it globally: a
 #: question about incident customers is still answerable, and answering it is
 #: not made less correct by a Change question that is not.
+#: Which physical column each dimension groups by.
+#:
+#: ``STATE`` resolves through :func:`_state_column`, not through this table:
+#: Change keeps its lifecycle in ``u_state`` and the other three mirrors keep
+#: theirs in the built-in ``state``, so one name here would be wrong for
+#: somebody. ``_column`` raises when a table lacks the attribute, which is what
+#: turns "this dataset does not support that" into a refusal rather than a
+#: query against a column that means something else.
 _DIMENSION_COLUMNS: dict[GroupDimension, str] = {
     GroupDimension.STATE: "state",
     GroupDimension.CHANGE_TYPE: "db_change_type",
@@ -142,7 +150,20 @@ def _time_column(table: str, axis: TimeAxis) -> Any:
     return _column(table, axes[axis])
 
 
+def _state_column_name(table: str) -> str:
+    """The lifecycle column for this table.
+
+    Change was realigned onto the instance's custom ``u_state``; Incident,
+    Problem and Request Item continue to use ServiceNow's built-in ``state``.
+    Resolved by table rather than assumed, because the two enumerations differ
+    and a query built against the wrong one still runs.
+    """
+    return "u_state" if table == CHANGE_TABLE else "state"
+
+
 def _dimension_column(table: str, dimension: GroupDimension) -> Any:
+    if dimension is GroupDimension.STATE:
+        return _column(table, _state_column_name(table))
     return _column(table, _DIMENSION_COLUMNS[dimension])
 
 
@@ -159,7 +180,10 @@ def supports_axis(table: str, axis: TimeAxis) -> bool:
 
 def supports_dimension(table: str, dimension: GroupDimension) -> bool:
     """Whether this table carries the column that dimension groups by."""
-    name = _DIMENSION_COLUMNS.get(dimension)
+    if dimension is GroupDimension.STATE:
+        name: str | None = _state_column_name(table)
+    else:
+        name = _DIMENSION_COLUMNS.get(dimension)
     if name is None:
         return False
     return getattr(SERVICENOW_MODELS[table], name, None) is not None
@@ -182,7 +206,7 @@ def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | Non
     if filters.customers:
         clauses.append(_column(table, "company").in_(list(filters.customers)))
     if filters.states:
-        clauses.append(_column(table, "state").in_(list(filters.states)))
+        clauses.append(_column(table, _state_column_name(table)).in_(list(filters.states)))
     if filters.change_types:
         if table != CHANGE_TABLE:
             raise UnsupportedQueryError("only changes carry a classification")
@@ -250,12 +274,22 @@ class StructuredFact:
 
 
 def _record_summary(row: Any) -> dict[str, Any]:
-    """The handful of fields a source card needs. Never the whole record."""
+    """The handful of fields a source card needs. Never the whole record.
+
+    ``state`` here is the *concept* - the lifecycle value of whichever dataset
+    the row came from - not a ServiceNow column name. Change keeps that value
+    in ``u_state`` and the other three in the built-in ``state``, and the two
+    are read in that order because a row has exactly one of them: the ORM split
+    the attribute so that a Change cannot answer to ``state`` at all.
+    """
+    lifecycle = getattr(row, "u_state", None)
+    if lifecycle is None:
+        lifecycle = getattr(row, "state", None)
     return {
         "sys_id": row.sys_id,
         "number": getattr(row, "number", None),
         "short_description": getattr(row, "short_description", None),
-        "state": getattr(row, "state", None),
+        "state": lifecycle,
         "sys_updated_on": (
             row.sys_updated_on.isoformat() if getattr(row, "sys_updated_on", None) else None
         ),

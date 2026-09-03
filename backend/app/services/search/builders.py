@@ -49,7 +49,15 @@ AUTHORED_KIND = "authored"
 #: bump is what makes incremental refresh re-embed the Change corpus and
 #: nothing else, inside the active generation, rather than leaving half the
 #: index describing documents that no longer exist in that form.
-CHANGE_DOCUMENT_VERSION = "search-change-v2"
+#:
+#: ``v3`` under the source realignment. The metadata key ``state`` held
+#: ServiceNow's built-in ladder; it is now ``u_state``, holding the company's,
+#: and ``u_type`` joins it. The values are not interchangeable, so a document
+#: filtered on the old key would answer a lifecycle question from the wrong
+#: enumeration - which is a wrong answer, not a stale one. A version this
+#: builder no longer produces must not be silently mixed into a generation
+#: alongside one it does.
+CHANGE_DOCUMENT_VERSION = "search-change-v3"
 INCIDENT_DOCUMENT_VERSION = "search-incident-v1"
 PROBLEM_DOCUMENT_VERSION = "search-problem-v1"
 REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v1"
@@ -92,12 +100,24 @@ def build_change_document(
     activated atomically, rather than the fields being retained to avoid the
     embedding work.
 
-    The *state* is deliberately not here, even as a readable label. A change
-    walks through eight of them, and every step moves `sys_updated_on`; putting
-    the label in the text would make each step cost an embedding call for a
-    record whose description never changed. It is the textbook non-semantic
-    update, and "how many changes are closed" is a SQL question anyway - so it
-    lives in metadata, where an exact filter can use it.
+    The *state* is deliberately not in the text, even as a readable label. A
+    change walks through the ladder, and every step moves `sys_updated_on`;
+    putting the label in the text would make each step cost an embedding call
+    for a record whose description never changed. It is the textbook
+    non-semantic update, and "how many changes are closed" is a SQL question
+    anyway - so it lives in metadata, where an exact filter can use it.
+
+    That metadata now carries `u_state` and `u_type`, the instance's own custom
+    fields, rather than ServiceNow's built-in `state` and `type`. Both are kept
+    as raw numbers: the label is presentation, and a filter that compared
+    against Hebrew text would match nothing while looking like it worked.
+
+    `assignment_group` and `business_service` are the reference *display*
+    values now, so the metadata names a team and a service a person recognises
+    rather than two sys_ids. They stay in metadata rather than moving into the
+    text: an exact filter is what a "which changes did Network do" question
+    actually needs, and a name in the embedded text would match fuzzily against
+    every other team's documents. Readable and filterable, not searched.
     """
     text = build_text(
         [
@@ -116,8 +136,16 @@ def build_change_document(
         document_version=CHANGE_DOCUMENT_VERSION,
         text=text,
         metadata={
-            "state": row.state,
+            "u_state": row.u_state,
+            #: The source activity type. Never merged with `change_type`
+            #: below, which is CloudVision's derived classification - they are
+            #: different dimensions and a question about one is not a question
+            #: about the other.
+            "u_type": row.u_type,
             "change_type": row.db_change_type,
+            #: Display values, so a filter reads as a person would write it.
+            "assignment_group": row.assignment_group,
+            "business_service": row.business_service,
             # The revision this representation was built from. Phase 07 can
             # accept a new classification without ServiceNow's
             # ``sys_updated_on`` moving at all, so this is the only durable

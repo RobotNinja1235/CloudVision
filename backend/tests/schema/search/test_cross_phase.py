@@ -102,7 +102,7 @@ class _Publisher(threading.Thread):
                         description="Written by the racing publisher.",
                         sys_updated_on=NOW + timedelta(hours=1),
                         sys_created_on=NOW,
-                        state=3,
+                        u_state=3,
                     )
                 )
                 session.commit()

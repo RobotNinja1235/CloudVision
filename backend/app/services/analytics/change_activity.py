@@ -43,7 +43,7 @@ from sqlalchemy import Integer, Select, func, select
 from sqlalchemy.orm import Session
 
 from app.models.change_analysis import ChangeTypeValue
-from app.models.servicenow import CHANGE_STATE_CANCELED, ChangeRequest
+from app.models.servicenow import CHANGE_U_STATE_CANCELED, ChangeRequest
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import (
     MAPPING_AMBIGUOUS,
@@ -71,7 +71,7 @@ PLANNED_AXIS = ChangeRequest.start_date
 #: A post-filter would still let a canceled row into a COUNT, an AVG or a
 #: denominator - and a denominator is exactly where an excluded row does the
 #: most damage while being hardest to see.
-CANCELED_STATE = CHANGE_STATE_CANCELED
+CANCELED_STATE = CHANGE_U_STATE_CANCELED
 
 #: Upper bound on the longest-delayed list, whatever a caller asks for.
 MAX_ACTIVITY_LIMIT = 50
@@ -137,12 +137,16 @@ def _active(*predicates: Any) -> list[Any]:
     not happen, and averaging it in either direction states something false.
 
     ``IS DISTINCT FROM``, not ``!=``. Plain inequality evaluates to NULL for a
-    row whose state is NULL, so such a row would be filtered out of every
+    row whose ``u_state`` is NULL, so such a row would be filtered out of every
     chart on this page - and a change with an unknown state is not a canceled
     change. That is the silent under-reporting this codebase keeps refusing:
     the record is real, it simply has not told us what state it is in.
+
+    Reads ``u_state``, the custom field the instance actually keeps the Change
+    lifecycle in. The built-in ``state`` column is no longer mirrored for
+    Change at all, so this cannot silently fall back to it.
     """
-    return [*predicates, ChangeRequest.state.is_distinct_from(CANCELED_STATE)]
+    return [*predicates, ChangeRequest.u_state.is_distinct_from(CANCELED_STATE)]
 
 
 #: The shared builder, under this module's historical name.

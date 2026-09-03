@@ -97,15 +97,33 @@ CHANGE_SOURCE_CONTRACT: frozenset[str] = frozenset(
         "number",
         "sys_created_on",
         "sys_updated_on",
-        "state",
+        "u_state",
         "short_description",
         "description",
-        "type",
+        "u_type",
         "start_date",
         "end_date",
         "assignment_group",
         "business_service",
         "u_duration",
+    }
+)
+
+#: Change fields whose ServiceNow *display value* is what CloudVision keeps.
+#:
+#: Both are references. Their sys_id is an identity nothing downstream can
+#: read: these are the team and service dimensions every dashboard groups on,
+#: every chart labels with, and the assistant filters by. Declared here, beside
+#: the contract, because which side of a reference to keep is a property of the
+#: source contract and not of the code that happens to fetch it.
+#:
+#: Deliberately short. ``u_state`` and ``u_type`` also arrive with labels
+#: attached, and taking the label would replace an integer authority with a
+#: Hebrew string that compares equal to nothing.
+CHANGE_DISPLAY_VALUE_FIELDS: frozenset[str] = frozenset(
+    {
+        "assignment_group",
+        "business_service",
     }
 )
 
@@ -129,13 +147,15 @@ CHANGE_CORE_FIELDS: tuple[FieldSpec, ...] = (
     ),
     FieldSpec("sys_created_on", ("sys_created_on",), description="Source creation timestamp"),
     FieldSpec("number", ("number",), description="Human-facing record number"),
-    FieldSpec("state", ("state",), required=True, description="Lifecycle state"),
     FieldSpec("short_description", ("short_description",), description="Title"),
     FieldSpec("description", ("description",), description="Full description"),
     FieldSpec(
         "assignment_group",
         ("assignment_group",),
-        description="Responsible team; the identity every Change dashboard groups on",
+        description=(
+            "Responsible team; the identity every Change dashboard groups on. "
+            "Stored as the reference display value, never the sys_id."
+        ),
     ),
 )
 
@@ -157,6 +177,29 @@ CHANGE_CORE_FIELDS: tuple[FieldSpec, ...] = (
 #: mirror's thirteen columns would still have passed, because the mirror had
 #: not changed yet.
 CHANGE_FIELDS: tuple[FieldSpec, ...] = CHANGE_CORE_FIELDS + (
+    FieldSpec(
+        "u_state",
+        ("u_state",),
+        required=True,
+        description=(
+            "The Change lifecycle authority: a custom field carrying the "
+            "company's own six-value ladder. One candidate, and deliberately "
+            "not ('state', 'u_state'): the built-in column exists on the same "
+            "table with a similar-looking ladder that means something else, so "
+            "a fallback would not be a fallback - it would be a silent "
+            "substitution of one lifecycle for another."
+        ),
+    ),
+    FieldSpec(
+        "u_type",
+        ("u_type",),
+        required=True,
+        description=(
+            "The instance's operational activity type. One candidate, for the "
+            "same reason as u_state: the built-in `type` is a different field. "
+            "Distinct from db_change_type, which CloudVision derives."
+        ),
+    ),
     FieldSpec(
         "planned_start",
         ("start_date",),
@@ -196,9 +239,11 @@ CHANGE_FIELDS: tuple[FieldSpec, ...] = CHANGE_CORE_FIELDS + (
     FieldSpec(
         "service",
         ("business_service",),
-        description="Affected service",
+        description=(
+            "Affected service. Stored as the reference display value: it is a "
+            "dashboard dimension, and a sys_id cannot be read off an axis."
+        ),
     ),
-    FieldSpec("change_type", ("type",), description="Native ServiceNow change type"),
 )
 
 
@@ -213,6 +258,13 @@ def _assert_change_candidates_match_the_contract() -> None:
 
     The union must *equal* the contract, not merely be contained by it - a
     contracted column with no candidate is a field that can never resolve.
+
+    The realignment added a sharper version of the same trap. ``state`` and
+    ``type`` still exist on ``change_request``; they are simply not authorities
+    for it. Re-admitting either as a candidate would not fail anywhere - the
+    column is real, the type is right, the import would succeed - and every
+    Change lifecycle decision would quietly be made from ServiceNow's ladder
+    instead of the company's.
     """
     union = {candidate for spec in CHANGE_FIELDS for candidate in spec.candidates}
     if union != CHANGE_SOURCE_CONTRACT:
@@ -285,7 +337,11 @@ DATASET_SPECS: dict[LogicalDataset, DatasetSpec] = {
         # The planning document alternates between these two spellings.
         table_candidates=("change_request", "request_change", "u_change_request"),
         fields=CHANGE_FIELDS,
-        semantic_markers=("number", "state", "short_description"),
+        # `u_state` rather than `state`: the choice list worth enumerating is
+        # the company's, and pointing discovery at the built-in column would
+        # record an enumeration CloudVision never reads.
+        state_field_candidates=("u_state",),
+        semantic_markers=("number", "u_state", "short_description"),
         notes=(
             "The planning document uses both request_change and change_request; "
             "only the instance decides which is real.",
@@ -317,6 +373,7 @@ def dataset_spec(dataset: LogicalDataset) -> DatasetSpec:
 
 
 __all__ = [
+    "CHANGE_DISPLAY_VALUE_FIELDS",
     "CHANGE_CORE_FIELDS",
     "CHANGE_FIELDS",
     "CHANGE_SOURCE_CONTRACT",

@@ -59,33 +59,50 @@ SERVICENOW_MIRROR_TABLES = (
     REQUEST_ITEM_TABLE,
 )
 
-#: Raw change-state values as enumerated from sys_choice on the instance.
-#: These are source codes, not CloudVision concepts; later phases map meaning
-#: onto them rather than guessing numbers.
+#: Raw ``u_state`` values, as defined on the instance's custom Change field.
 #:
-#: **Integers, not strings.** ``change_request.state`` is an ``Integer`` column,
-#: so a string constant compared against it never matches - the comparison is
-#: not a type error, it is silently always false. The ChangeForge amendment
-#: made these integers for that reason, and there is deliberately no string
-#: form left anywhere in active runtime for a comparison to pick up by mistake.
-CHANGE_STATE_NEW = -5
-CHANGE_STATE_ASSESS = -4
-CHANGE_STATE_AUTHORIZE = -3
-CHANGE_STATE_SCHEDULED = -2
-CHANGE_STATE_IMPLEMENT = -1
-CHANGE_STATE_REVIEW = 0
-CHANGE_STATE_CLOSED = 3
-CHANGE_STATE_CANCELED = 4
+#: These are the company's Change lifecycle, not ServiceNow's out-of-the-box
+#: one. The built-in ``state`` column still exists on ``change_request`` and is
+#: **not** an authority: it carries ServiceNow's own -5/-4/-3/-2/-1/0/3/4
+#: ladder, which looks similar enough to be mistaken for this one and means
+#: something different. CloudVision reads ``u_state`` and nothing else.
+#:
+#: **Integers, not strings.** ``change_request.u_state`` is an ``Integer``
+#: column, so a string constant compared against it never matches - not a type
+#: error, silently always false. The Hebrew text below is a label for display,
+#: never a comparison value.
+CHANGE_U_STATE_NEW = -5
+CHANGE_U_STATE_AWAITING_APPROVAL = -2
+CHANGE_U_STATE_AWAITING_EXECUTION = -3
+CHANGE_U_STATE_IMPLEMENT = -1
+CHANGE_U_STATE_CLOSED = 3
+CHANGE_U_STATE_CANCELED = 4
 
-CHANGE_STATE_LABELS: dict[int, str] = {
-    CHANGE_STATE_NEW: "New",
-    CHANGE_STATE_ASSESS: "Assess",
-    CHANGE_STATE_AUTHORIZE: "Authorize",
-    CHANGE_STATE_SCHEDULED: "Scheduled",
-    CHANGE_STATE_IMPLEMENT: "Implement",
-    CHANGE_STATE_REVIEW: "Review",
-    CHANGE_STATE_CLOSED: "Closed",
-    CHANGE_STATE_CANCELED: "Canceled",
+#: Display labels for ``u_state``. Presentation metadata: the number is the
+#: authority everywhere else.
+CHANGE_U_STATE_LABELS: dict[int, str] = {
+    CHANGE_U_STATE_NEW: "נפתח",
+    CHANGE_U_STATE_AWAITING_APPROVAL: "ממתין לאישור",
+    CHANGE_U_STATE_AWAITING_EXECUTION: "ממתין לביצוע",
+    CHANGE_U_STATE_IMPLEMENT: "בביצוע",
+    CHANGE_U_STATE_CLOSED: "הסתיים",
+    CHANGE_U_STATE_CANCELED: "בוטל",
+}
+
+#: Raw ``u_type`` values - the instance's operational activity type.
+#:
+#: Not to be confused with ``db_change_type``, which is CloudVision's derived
+#: AI classification over a seven-value Hebrew taxonomy. These are three source
+#: facts read from ServiceNow; that one is an inference CloudVision makes. They
+#: are different dimensions and both are legitimately groupable.
+CHANGE_U_TYPE_UNIT_COORDINATION = 0
+CHANGE_U_TYPE_EMERGENT = 1
+CHANGE_U_TYPE_INCIDENT_PROCEDURE = 2
+
+CHANGE_U_TYPE_LABELS: dict[int, str] = {
+    CHANGE_U_TYPE_UNIT_COORDINATION: "תיאום פעילות יחידתי",
+    CHANGE_U_TYPE_EMERGENT: "פעילות מתפרצת",
+    CHANGE_U_TYPE_INCIDENT_PROCEDURE: "נוהל תקלה",
 }
 
 #: Incident state display values, as verified by Phase 02 discovery from the
@@ -127,6 +144,13 @@ class ServiceNowMirrorCore:
 
     ``assignment_group`` is here rather than in the assignment mixin below:
     Change keeps it, and it is the team identity every dashboard groups on.
+
+    ``state`` is deliberately *not* here. It was, until the Change source
+    realignment: the instance's Change lifecycle is carried by the custom
+    ``u_state`` field, and the built-in ``state`` is not an authority for
+    Change at all. Removing it from this core rather than from four tables is
+    the same reasoning that split ``active``/``assigned_to`` out below - see
+    :class:`ServiceNowBuiltInStateMixin`.
     """
 
     sys_id: Mapped[str] = _sys_id()
@@ -135,10 +159,28 @@ class ServiceNowMirrorCore:
         DateTime(timezone=True), nullable=False, index=True
     )
     number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    state: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     short_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     assignment_group: Mapped[str | None] = _reference()
+
+
+class ServiceNowBuiltInStateMixin:
+    """ServiceNow's own ``state`` - for the three mirrors that use it.
+
+    Incident, Problem and Request Item read their lifecycle from the built-in
+    ``state`` column and continue to do so; nothing about the Change
+    realignment touches their contract. Change carries ``u_state`` instead,
+    which is a different physical field with different values, so the two must
+    not be reachable through one inherited attribute: a query written against
+    the shared base would otherwise compile for Change and silently mean the
+    wrong column.
+
+    A schema test asserts that ``change_request`` has no ``state`` and that the
+    other three do, because "we changed the authority for one table" is exactly
+    the kind of change that quietly becomes "we changed it for four".
+    """
+
+    state: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
 
 class ServiceNowOperationalAssignmentMixin:
@@ -230,6 +272,9 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     )
 
     # --- ServiceNow source fields ----------------------------------------
+    #: The Change lifecycle authority. A custom field on the instance, holding
+    #: the company's own six-value ladder; the built-in ``state`` is not read.
+    u_state: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     start_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: The verified planned-duration source field: a custom ``glide_duration``
@@ -239,9 +284,14 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     #: INTERVAL so it aggregates correctly. Mirrored as a source fact;
     #: ``db_duration`` is what CloudVision reasons with.
     u_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    #: Stored as the reference's **display value**, not its sys_id: this is a
+    #: dashboard axis and an assistant filter, and an identity is unreadable in
+    #: both. See ``flatten_display_all`` in the conversion layer.
     business_service: Mapped[str | None] = _reference()
-    #: ServiceNow's own change type. Distinct from CloudVision's db_change_type.
-    type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The instance's operational activity type - a custom field, integer
+    #: valued. Distinct from ``db_change_type``, which is CloudVision's derived
+    #: classification; neither is ever computed from the other.
+    u_type: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
     # --- CloudVision-derived fields (never written by an import) ----------
     #: Planned duration, decoded from ``u_duration`` and subject to
@@ -274,7 +324,12 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     )
 
 
-class Incident(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
+class Incident(
+    ServiceNowMirrorCore,
+    ServiceNowBuiltInStateMixin,
+    ServiceNowOperationalAssignmentMixin,
+    Base,
+):
     """Mirror of ``incident`` - customer tickets.
 
     ``comments`` and ``work_notes`` are ``journal_input`` columns. The Table
@@ -303,7 +358,12 @@ class Incident(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base)
     work_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-class Problem(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
+class Problem(
+    ServiceNowMirrorCore,
+    ServiceNowBuiltInStateMixin,
+    ServiceNowOperationalAssignmentMixin,
+    Base,
+):
     """Mirror of ``problem`` - reported operational problems and outages."""
 
     __tablename__ = PROBLEM_TABLE
@@ -318,7 +378,12 @@ class Problem(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
     business_service: Mapped[str | None] = _reference()
 
 
-class RequestItem(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Base):
+class RequestItem(
+    ServiceNowMirrorCore,
+    ServiceNowBuiltInStateMixin,
+    ServiceNowOperationalAssignmentMixin,
+    Base,
+):
     """Mirror of ``sc_req_item`` - customer requested items.
 
     This resolves the planning document's ``item_req_sc``, which does not
@@ -348,16 +413,18 @@ class RequestItem(ServiceNowMirrorCore, ServiceNowOperationalAssignmentMixin, Ba
 
 
 __all__ = [
-    "CHANGE_STATE_ASSESS",
-    "CHANGE_STATE_AUTHORIZE",
-    "CHANGE_STATE_CANCELED",
-    "CHANGE_STATE_CLOSED",
-    "CHANGE_STATE_IMPLEMENT",
-    "CHANGE_STATE_LABELS",
+    "CHANGE_U_STATE_AWAITING_APPROVAL",
+    "CHANGE_U_STATE_AWAITING_EXECUTION",
+    "CHANGE_U_STATE_CANCELED",
+    "CHANGE_U_STATE_CLOSED",
+    "CHANGE_U_STATE_IMPLEMENT",
+    "CHANGE_U_STATE_LABELS",
+    "CHANGE_U_STATE_NEW",
+    "CHANGE_U_TYPE_EMERGENT",
+    "CHANGE_U_TYPE_INCIDENT_PROCEDURE",
+    "CHANGE_U_TYPE_LABELS",
+    "CHANGE_U_TYPE_UNIT_COORDINATION",
     "INCIDENT_STATE_LABELS",
-    "CHANGE_STATE_NEW",
-    "CHANGE_STATE_REVIEW",
-    "CHANGE_STATE_SCHEDULED",
     "CHANGE_TABLE",
     "INCIDENT_TABLE",
     "PROBLEM_TABLE",
@@ -368,6 +435,7 @@ __all__ = [
     "Problem",
     "RequestItem",
     "ServiceNowMirror",
+    "ServiceNowBuiltInStateMixin",
     "ServiceNowMirrorCore",
     "ServiceNowOperationalAssignmentMixin",
 ]

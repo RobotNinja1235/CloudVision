@@ -224,8 +224,8 @@ class TestEachFilterMatchesRealIndexedMetadata:
         """``state`` is stored in metadata as a number, and compared as one."""
         first = add_change(db, "a" * 32, number="CHG0005001", title="decommission the old racks")
         second = add_change(db, "b" * 32, number="CHG0005002", title="decommission the old racks")
-        first.state = 3
-        second.state = 7
+        first.u_state = 3
+        second.u_state = 7
         db.commit()
         assert builder(session_factory, backend).build().activated
 
@@ -280,8 +280,8 @@ class TestEachFilterMatchesRealIndexedMetadata:
         wrong_state = add_change(
             db, "b" * 32, number="CHG0007002", title="migrate the object store"
         )
-        wanted.state = 3
-        wrong_state.state = 7
+        wanted.u_state = 3
+        wrong_state.u_state = 7
         add_incident(db, "c" * 32, number="INC0007003")
         db.commit()
         assert builder(session_factory, backend).build().activated

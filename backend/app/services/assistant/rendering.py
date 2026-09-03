@@ -26,8 +26,8 @@ from typing import Any
 
 from app.models.change_analysis import CHANGE_TYPE_SEED
 from app.models.servicenow import (
-    CHANGE_STATE_LABELS,
     CHANGE_TABLE,
+    CHANGE_U_STATE_LABELS,
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
@@ -126,11 +126,11 @@ def _group_key(dimension: GroupDimension | None, key: str) -> str:
         return "(ללא ערך)"
     if dimension is GroupDimension.STATE:
         # The grouping key arrives as text; the state codes are integers,
-        # because `change_request.state` is an Integer column. A non-numeric
+        # because `change_request.u_state` is an Integer column. A non-numeric
         # value is shown as itself rather than dropped - a state the instance
         # added later is still a real answer.
         try:
-            return CHANGE_STATE_LABELS.get(int(key), key)
+            return CHANGE_U_STATE_LABELS.get(int(key), key)
         except ValueError:
             return key
     if dimension is GroupDimension.CHANGE_TYPE:

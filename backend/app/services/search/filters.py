@@ -48,13 +48,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Integer, Select, cast
+from sqlalchemy import Integer, Select, cast, func
 
 from app.models.search import SearchDocument
 
 #: Metadata keys this module reads, and the builders that write them. Kept
 #: explicit so a reader can check the claim without going hunting.
+#: The lifecycle key. Two of them, because Change was realigned onto the
+#: instance's custom `u_state` while Incident, Problem and Request Item keep
+#: ServiceNow's built-in `state`. A document carries exactly one, so the filter
+#: coalesces rather than branching per source table - one predicate, and a
+#: mixed-source query still filters all four in the same statement.
 STATE_KEY = "state"
+CHANGE_STATE_KEY = "u_state"
 CHANGE_TYPE_KEY = "change_type"
 OPENED_AT_KEY = "opened_at"
 
@@ -127,7 +133,8 @@ class SearchFilters:
         if self.record_numbers:
             clauses.append(SearchDocument.source_reference.in_(list(self.record_numbers)))
         if self.states:
-            clauses.append(cast(_metadata(STATE_KEY), Integer).in_(list(self.states)))
+            lifecycle = func.coalesce(_metadata(CHANGE_STATE_KEY), _metadata(STATE_KEY))
+            clauses.append(cast(lifecycle, Integer).in_(list(self.states)))
         if self.change_types:
             clauses.append(_metadata(CHANGE_TYPE_KEY).in_(list(self.change_types)))
         if self.updated_from is not None:

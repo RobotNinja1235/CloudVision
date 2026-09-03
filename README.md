@@ -734,13 +734,17 @@ weak secondary evidence, with no mapping to the CloudVision categories.
 
 Every record is fingerprinted (SHA-256) over exactly the normalised text the
 prompt would contain. A sync that only advanced `sys_updated_on`, moved a
-planned date, changed `state`, reassigned the change to another group or
+planned date, changed `u_state`, reassigned the change to another group or
 recomputed a Phase 06 metric produces the same fingerprint and calls nothing.
 An edited description or implementation plan does.
 
-Reference columns never take part. The mirror stores them as raw referenced
-`sys_id`s, which carry no meaning for a model and would make reassignment look
-like a change of purpose. Only a locally resolved human-readable name counts -
+Reference columns never take part. For Incident, Problem and Request Item the
+mirror stores them as raw referenced `sys_id`s, which carry no meaning for a
+model and would make reassignment look like a change of purpose. Change stores
+`assignment_group` and `business_service` as their display values instead - the
+source realignment made them dashboard dimensions - and they still take no part
+in the fingerprint, for the same reason: reassigning a change is not a change of
+what it is about. Only a locally resolved human-readable name counts -
 today that means a team name from CloudVision's own `teams` table, and nothing
 for business service.
 

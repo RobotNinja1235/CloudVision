@@ -6,10 +6,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.models.servicenow import (
-    CHANGE_STATE_CANCELED,
-    CHANGE_STATE_CLOSED,
-    CHANGE_STATE_IMPLEMENT,
-    CHANGE_STATE_SCHEDULED,
+    CHANGE_U_STATE_AWAITING_APPROVAL,
+    CHANGE_U_STATE_CANCELED,
+    CHANGE_U_STATE_CLOSED,
+    CHANGE_U_STATE_IMPLEMENT,
 )
 from app.services.changeforge.lifecycle import (
     ChangeDerived,
@@ -28,7 +28,7 @@ def at(hour: int, minute: int = 0) -> datetime:
 def source(**kwargs: object) -> ChangeSource:
     base = {
         "sys_updated_on": at(9),
-        "state": CHANGE_STATE_SCHEDULED,
+        "u_state": CHANGE_U_STATE_AWAITING_APPROVAL,
         "start_date": at(8),
         "end_date": at(18),
         "u_duration": PLAN,
@@ -43,10 +43,10 @@ class TestStateConstantsAreIntegers:
     """A string constant against an Integer column silently never matches."""
 
     def test_the_three_lifecycle_codes_are_integers(self) -> None:
-        assert CHANGE_STATE_IMPLEMENT == -1
-        assert CHANGE_STATE_CLOSED == 3
-        assert CHANGE_STATE_CANCELED == 4
-        for value in (CHANGE_STATE_IMPLEMENT, CHANGE_STATE_CLOSED, CHANGE_STATE_CANCELED):
+        assert CHANGE_U_STATE_IMPLEMENT == -1
+        assert CHANGE_U_STATE_CLOSED == 3
+        assert CHANGE_U_STATE_CANCELED == 4
+        for value in (CHANGE_U_STATE_IMPLEMENT, CHANGE_U_STATE_CLOSED, CHANGE_U_STATE_CANCELED):
             assert isinstance(value, int)
             assert not isinstance(value, str)
 
@@ -69,14 +69,14 @@ class TestFlags:
         old = source()
         assert compute_flags(old, source(short_description="Other")).text_changed
         assert compute_flags(old, source(description="Other")).text_changed
-        assert not compute_flags(old, source(state=CHANGE_STATE_IMPLEMENT)).text_changed
+        assert not compute_flags(old, source(u_state=CHANGE_U_STATE_IMPLEMENT)).text_changed
 
 
 class TestIdenticalRefetch:
     """The overlap window replays these every cycle; none may have an effect."""
 
     def test_nothing_moves(self) -> None:
-        row = source(state=CHANGE_STATE_IMPLEMENT)
+        row = source(u_state=CHANGE_U_STATE_IMPLEMENT)
         stored = ChangeDerived(
             db_duration=PLAN,
             db_actual_start_date=at(9),
@@ -86,9 +86,9 @@ class TestIdenticalRefetch:
         assert not result.entered_implement
 
     def test_a_later_sys_updated_on_alone_does_not_move_the_actual_start(self) -> None:
-        old = source(state=CHANGE_STATE_IMPLEMENT)
+        old = source(u_state=CHANGE_U_STATE_IMPLEMENT)
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(9))
-        result = derive_change(old, stored, source(state=CHANGE_STATE_IMPLEMENT))
+        result = derive_change(old, stored, source(u_state=CHANGE_U_STATE_IMPLEMENT))
         assert result.derived.db_actual_start_date == at(9)
 
 
@@ -97,14 +97,14 @@ class TestImplement:
         result = derive_change(
             source(),
             ChangeDerived(),
-            source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(10)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(10)),
         )
         assert result.entered_implement
         assert result.derived.db_actual_start_date == at(10)
 
     def test_a_first_sighting_already_in_implement_starts_the_cycle(self) -> None:
         result = derive_change(
-            None, ChangeDerived(), source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(10))
+            None, ChangeDerived(), source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(10))
         )
         assert result.derived.db_actual_start_date == at(10)
 
@@ -119,9 +119,9 @@ class TestImplement:
             db_delay_duration=timedelta(0),
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(10)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(10)),
         )
         assert result.derived.db_actual_start_date == at(10)
         assert result.derived.db_actual_end_date is None
@@ -135,9 +135,9 @@ class TestClosed:
     def test_entering_closed_sets_the_actual_end_and_computes_the_metrics(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16)),
+            source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(16)),
         )
         assert result.entered_closed
         assert result.derived.db_actual_end_date == at(16)
@@ -150,16 +150,16 @@ class TestClosed:
         result = derive_change(
             source(),
             ChangeDerived(db_duration=PLAN),
-            source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16)),
+            source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(16)),
         )
         assert result.derived.db_actual_start_date == at(8)
 
     def test_an_existing_actual_start_is_kept(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(9))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16)),
+            source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(16)),
         )
         assert result.derived.db_actual_start_date == at(9)
 
@@ -167,7 +167,7 @@ class TestClosed:
         result = derive_change(
             None,
             ChangeDerived(),
-            source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16)),
+            source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(16)),
         )
         assert result.derived.db_actual_end_date == at(16)
         assert result.derived.db_actual_start_date == at(8)
@@ -175,9 +175,9 @@ class TestClosed:
     def test_late_completion_produces_a_positive_delay(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(20)),
+            source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(20)),
         )
         assert result.derived.db_delay_duration == timedelta(hours=2)
 
@@ -194,9 +194,9 @@ class TestLeavingClosed:
             db_delay_duration=timedelta(0),
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_SCHEDULED, sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, sys_updated_on=at(17)),
         )
         assert result.left_closed
         assert result.derived.db_actual_end_date is None
@@ -208,9 +208,9 @@ class TestLeavingClosed:
             db_duration=PLAN, db_actual_start_date=at(8), db_actual_end_date=at(16)
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_SCHEDULED, sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, sys_updated_on=at(17)),
         )
         assert result.derived.db_actual_start_date == at(8)
 
@@ -219,9 +219,9 @@ class TestLeavingClosed:
             db_duration=PLAN, db_actual_start_date=at(8), db_actual_end_date=at(16)
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(17)),
         )
         assert result.derived.db_actual_start_date == at(17)
         assert result.derived.db_actual_end_date is None
@@ -234,9 +234,9 @@ class TestLeavingClosed:
             db_delay_duration=timedelta(0),
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_CANCELED, sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_CANCELED, sys_updated_on=at(17)),
         )
         assert result.left_closed
         assert result.derived.db_actual_end_date is None
@@ -248,9 +248,9 @@ class TestCanceled:
         """No delete flow is invented. Analytics excludes the row instead."""
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_CANCELED, sys_updated_on=at(12)),
+            source(u_state=CHANGE_U_STATE_CANCELED, sys_updated_on=at(12)),
         )
         assert result.derived.db_actual_start_date == at(8)
         assert not result.left_closed
@@ -269,7 +269,7 @@ class TestStartDateOverride:
         result = derive_change(
             source(),
             ChangeDerived(db_duration=PLAN),
-            source(state=CHANGE_STATE_IMPLEMENT, start_date=at(11), sys_updated_on=at(10)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, start_date=at(11), sys_updated_on=at(10)),
         )
         assert result.entered_implement
         assert result.derived.db_actual_start_date == at(11)
@@ -277,9 +277,9 @@ class TestStartDateOverride:
     def test_it_overrides_a_value_that_originally_came_from_implement(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(10, 15))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_IMPLEMENT, start_date=at(11), sys_updated_on=at(12)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, start_date=at(11), sys_updated_on=at(12)),
         )
         assert result.derived.db_actual_start_date == at(11)
 
@@ -292,9 +292,9 @@ class TestStartDateOverride:
             db_actual_unused_percents=Decimal("20.000"),
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_CLOSED, start_date=at(11), sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_CLOSED, start_date=at(11), sys_updated_on=at(17)),
         )
         assert result.derived.db_actual_duration == timedelta(hours=5)
         assert result.derived.db_actual_unused_percents == Decimal("50.000")
@@ -307,9 +307,9 @@ class TestStartDateOverride:
             db_actual_duration=timedelta(hours=8),
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_CLOSED, start_date=at(20), sys_updated_on=at(21)),
+            source(u_state=CHANGE_U_STATE_CLOSED, start_date=at(20), sys_updated_on=at(21)),
         )
         assert result.derived.db_actual_duration is None
         assert result.derived.db_actual_unused_percents is None
@@ -333,9 +333,11 @@ class TestPlannedDurationDependency:
             db_actual_unused_percents=Decimal("20.000"),
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_CLOSED, u_duration=timedelta(hours=4), sys_updated_on=at(17)),
+            source(
+                u_state=CHANGE_U_STATE_CLOSED, u_duration=timedelta(hours=4), sys_updated_on=at(17)
+            ),
         )
         assert result.derived.db_duration == timedelta(hours=4)
         assert result.derived.db_actual_percents_exceeded == Decimal("100.000")
@@ -347,9 +349,9 @@ class TestPlannedDurationDependency:
             db_duration=PLAN, db_actual_start_date=at(8), db_actual_end_date=at(16)
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_CLOSED, end_date=at(14), sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_CLOSED, end_date=at(14), sys_updated_on=at(17)),
         )
         assert result.derived.db_delay_duration == timedelta(hours=2)
 
@@ -357,7 +359,7 @@ class TestPlannedDurationDependency:
         result = derive_change(
             None,
             ChangeDerived(),
-            source(state=CHANGE_STATE_CLOSED, u_duration=timedelta(0), sys_updated_on=at(16)),
+            source(u_state=CHANGE_U_STATE_CLOSED, u_duration=timedelta(0), sys_updated_on=at(16)),
         )
         assert result.derived.db_duration is None
         assert result.derived.db_actual_unused_percents is None
@@ -371,7 +373,7 @@ class TestMultiFieldPrecedence:
         result = derive_change(
             source(),
             ChangeDerived(db_duration=PLAN),
-            source(state=CHANGE_STATE_IMPLEMENT, start_date=at(11), sys_updated_on=at(10)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, start_date=at(11), sys_updated_on=at(10)),
         )
         assert result.derived.db_actual_start_date == at(11)
 
@@ -380,7 +382,9 @@ class TestMultiFieldPrecedence:
             source(),
             ChangeDerived(db_duration=PLAN),
             source(
-                state=CHANGE_STATE_IMPLEMENT, u_duration=timedelta(hours=6), sys_updated_on=at(10)
+                u_state=CHANGE_U_STATE_IMPLEMENT,
+                u_duration=timedelta(hours=6),
+                sys_updated_on=at(10),
             ),
         )
         assert result.derived.db_actual_start_date == at(10)
@@ -391,7 +395,7 @@ class TestMultiFieldPrecedence:
             source(),
             ChangeDerived(db_duration=PLAN),
             source(
-                state=CHANGE_STATE_IMPLEMENT,
+                u_state=CHANGE_U_STATE_IMPLEMENT,
                 start_date=at(11),
                 u_duration=timedelta(hours=6),
                 sys_updated_on=at(10),
@@ -403,9 +407,9 @@ class TestMultiFieldPrecedence:
     def test_closed_plus_start_date(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_CLOSED, start_date=at(9), sys_updated_on=at(16)),
+            source(u_state=CHANGE_U_STATE_CLOSED, start_date=at(9), sys_updated_on=at(16)),
         )
         assert result.derived.db_actual_start_date == at(9)
         assert result.derived.db_actual_end_date == at(16)
@@ -414,9 +418,11 @@ class TestMultiFieldPrecedence:
     def test_closed_plus_u_duration(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
-            source(state=CHANGE_STATE_CLOSED, u_duration=timedelta(hours=4), sys_updated_on=at(16)),
+            source(
+                u_state=CHANGE_U_STATE_CLOSED, u_duration=timedelta(hours=4), sys_updated_on=at(16)
+            ),
         )
         assert result.derived.db_duration == timedelta(hours=4)
         assert result.derived.db_actual_percents_exceeded == Decimal("100.000")
@@ -424,10 +430,10 @@ class TestMultiFieldPrecedence:
     def test_closed_plus_start_date_plus_u_duration(self) -> None:
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         result = derive_change(
-            source(state=CHANGE_STATE_IMPLEMENT),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT),
             stored,
             source(
-                state=CHANGE_STATE_CLOSED,
+                u_state=CHANGE_U_STATE_CLOSED,
                 start_date=at(12),
                 u_duration=timedelta(hours=4),
                 sys_updated_on=at(16),
@@ -443,9 +449,9 @@ class TestMultiFieldPrecedence:
             db_duration=PLAN, db_actual_start_date=at(8), db_actual_end_date=at(16)
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(17)),
         )
         assert result.derived.db_actual_start_date == at(17)
         assert result.derived.db_actual_end_date is None
@@ -455,9 +461,9 @@ class TestMultiFieldPrecedence:
             db_duration=PLAN, db_actual_start_date=at(8), db_actual_end_date=at(16)
         )
         result = derive_change(
-            source(state=CHANGE_STATE_CLOSED),
+            source(u_state=CHANGE_U_STATE_CLOSED),
             stored,
-            source(state=CHANGE_STATE_CANCELED, sys_updated_on=at(17)),
+            source(u_state=CHANGE_U_STATE_CANCELED, sys_updated_on=at(17)),
         )
         assert result.derived.db_actual_start_date == at(8)
         assert result.derived.db_actual_end_date is None
@@ -478,12 +484,14 @@ class TestRetainedBaselineIsNeverBackfilled:
 
     def baseline(self) -> ChangeSource:
         """A retained historical Change: source present, nothing derived."""
-        return source(state=CHANGE_STATE_SCHEDULED, sys_updated_on=at(9))
+        return source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, sys_updated_on=at(9))
 
     def test_a_description_only_update_does_not_derive_a_planned_duration(self) -> None:
         old = self.baseline()
         result = derive_change(
-            old, ChangeDerived(), source(state=CHANGE_STATE_SCHEDULED, description="rewritten")
+            old,
+            ChangeDerived(),
+            source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, description="rewritten"),
         )
         assert result.derived.db_duration is None
         assert result.flags.text_changed
@@ -493,14 +501,14 @@ class TestRetainedBaselineIsNeverBackfilled:
         result = derive_change(
             old,
             ChangeDerived(),
-            source(state=CHANGE_STATE_SCHEDULED, short_description="New title"),
+            source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, short_description="New title"),
         )
         assert result.derived.db_duration is None
 
     def test_an_end_date_only_update_does_not_derive_one(self) -> None:
         old = self.baseline()
         result = derive_change(
-            old, ChangeDerived(), source(state=CHANGE_STATE_SCHEDULED, end_date=at(20))
+            old, ChangeDerived(), source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, end_date=at(20))
         )
         assert result.derived.db_duration is None
 
@@ -508,7 +516,7 @@ class TestRetainedBaselineIsNeverBackfilled:
         """Entering Implement starts actual timing; it says nothing of plan."""
         old = self.baseline()
         result = derive_change(
-            old, ChangeDerived(), source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(10))
+            old, ChangeDerived(), source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(10))
         )
         assert result.derived.db_actual_start_date == at(10)
         assert result.derived.db_duration is None
@@ -522,10 +530,10 @@ class TestRetainedBaselineIsNeverBackfilled:
         rules already exclude it - which is the whole reason the amendment
         refuses to invent the missing input.
         """
-        old = source(state=CHANGE_STATE_IMPLEMENT, sys_updated_on=at(9))
+        old = source(u_state=CHANGE_U_STATE_IMPLEMENT, sys_updated_on=at(9))
         stored = ChangeDerived(db_actual_start_date=at(8))
         result = derive_change(
-            old, stored, source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16))
+            old, stored, source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(16))
         )
         assert result.derived.db_actual_duration == timedelta(hours=8)
         assert result.derived.db_duration is None
@@ -538,7 +546,7 @@ class TestRetainedBaselineIsNeverBackfilled:
         result = derive_change(
             old,
             ChangeDerived(),
-            source(state=CHANGE_STATE_SCHEDULED, u_duration=timedelta(hours=6)),
+            source(u_state=CHANGE_U_STATE_AWAITING_APPROVAL, u_duration=timedelta(hours=6)),
         )
         assert result.derived.db_duration == timedelta(hours=6)
 
@@ -550,8 +558,8 @@ class TestRetainedBaselineIsNeverBackfilled:
 
 class TestDeterminism:
     def test_deriving_the_same_inputs_repeatedly_gives_the_same_answer(self) -> None:
-        old = source(state=CHANGE_STATE_IMPLEMENT)
-        new = source(state=CHANGE_STATE_CLOSED, sys_updated_on=at(16))
+        old = source(u_state=CHANGE_U_STATE_IMPLEMENT)
+        new = source(u_state=CHANGE_U_STATE_CLOSED, sys_updated_on=at(16))
         stored = ChangeDerived(db_duration=PLAN, db_actual_start_date=at(8))
         results = {derive_change(old, stored, new).derived for _ in range(25)}
         assert len(results) == 1

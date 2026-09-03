@@ -63,6 +63,16 @@ This matters most where source and derived facts look alike:
 | `calendar_duration` — ServiceNow source duration field (`INTERVAL`) | `duration_actual_db` — derived (`INTERVAL`) |
 | `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
 
+> **Superseded for Change.** The table above records the pre-ChangeForge
+> contract, including its `*_db` suffix naming. Change now mirrors `u_state`
+> and `u_type` - the instance's custom fields - and its derived columns use the
+> `db_*` prefix. `work_start`, `work_end` and `calendar_duration` are no longer
+> mirrored at all, and the built-in `state`/`type` are no longer Change source
+> authorities. See the ChangeForge amendment and the source realignment in
+> [`PHASES.md`](PHASES.md). The distinction the table is making - a source fact
+> is not its derived lookalike - is unchanged, and `u_type` versus
+> `db_change_type` is now the sharpest example of it.
+
 `change_type_db` is written only by an accepted CloudVision AI classification through the approved deployment-profile LLM backend, and
 `type` is never written at all. The two are not mappings of each other: see
 [`operations/CHANGE_TYPE_CLASSIFICATION.md`](operations/CHANGE_TYPE_CLASSIFICATION.md).

@@ -117,11 +117,37 @@ class TestChangeSourceContract:
         assert "active" in names
         assert "assigned_to" in names
 
-    def test_the_core_is_what_all_four_share(self) -> None:
+    def test_the_core_is_what_all_four_share_apart_from_the_lifecycle_field(
+        self,
+    ) -> None:
+        """`state` is the second field to leave the shared core.
+
+        `active` and `assigned_to` left when ChangeForge stopped mirroring
+        them; `state` left when Change was realigned onto the instance's
+        custom `u_state`. Everything else in the core really is common to all
+        four, and the assertion is written as that exact set difference rather
+        than relaxed to a weaker containment - a `<=` that quietly tolerated
+        further divergence would stop being a statement about sharing at all.
+        """
         core = self._logical_names(CORE_FIELDS)
+        change = self._logical_names(CHANGE_FIELDS)
+
         assert core & self._logical_names(OPERATIONAL_ASSIGNMENT_FIELDS) == set()
-        assert core <= self._logical_names(CHANGE_FIELDS)
+        assert core - change == {"state"}
         assert core <= self._logical_names(COMMON_FIELDS)
+
+    def test_change_carries_u_state_where_the_others_carry_state(self) -> None:
+        change = self._logical_names(CHANGE_FIELDS)
+        common = self._logical_names(COMMON_FIELDS)
+
+        assert "u_state" in change and "state" not in change
+        assert "state" in common and "u_state" not in common
+
+    def test_change_carries_u_type_and_not_the_builtin_type(self) -> None:
+        change = self._logical_names(CHANGE_FIELDS)
+
+        assert "u_type" in change
+        assert "change_type" not in change, "the old logical name mapped to `type`"
 
     def test_planned_duration_is_required_and_prefers_u_duration(self) -> None:
         """An instance without it must fail loudly, not report no durations."""

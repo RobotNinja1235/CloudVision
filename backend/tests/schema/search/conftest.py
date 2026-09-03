@@ -209,7 +209,8 @@ def add_change(
         description=description,
         sys_updated_on=updated,
         sys_created_on=created or updated,
-        state=3,
+        u_state=3,
+        u_type=0,
     )
     db.add(row)
     db.flush()

@@ -394,7 +394,7 @@ class TestCorrelation:
 
 class TestChangeStateHistory:
     def test_a_transition_is_recorded_against_the_change(self, db: Session) -> None:
-        db.add(ChangeRequest(sys_id="3" * 32, sys_updated_on=NOW, number="CHG0007", state=-1))
+        db.add(ChangeRequest(sys_id="3" * 32, sys_updated_on=NOW, number="CHG0007", u_state=-1))
         db.flush()
         db.add(
             ChangeStateHistory(
@@ -408,7 +408,7 @@ class TestChangeStateHistory:
         db.flush()
 
     def test_an_identical_transition_observation_is_rejected(self, db: Session) -> None:
-        db.add(ChangeRequest(sys_id="4" * 32, sys_updated_on=NOW, state=-1))
+        db.add(ChangeRequest(sys_id="4" * 32, sys_updated_on=NOW, u_state=-1))
         db.flush()
         for _ in range(2):
             db.add(
@@ -428,7 +428,7 @@ class TestChangeStateHistory:
         Under default NULL semantics two such rows would both be accepted,
         which is why the constraint uses NULLS NOT DISTINCT.
         """
-        db.add(ChangeRequest(sys_id="5" * 32, sys_updated_on=NOW, state=-5))
+        db.add(ChangeRequest(sys_id="5" * 32, sys_updated_on=NOW, u_state=-5))
         db.flush()
         for _ in range(2):
             db.add(

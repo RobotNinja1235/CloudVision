@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 
 from app.models.change_analysis import CHANGE_TYPE_SEED
-from app.models.servicenow import CHANGE_STATE_LABELS
+from app.models.servicenow import CHANGE_U_STATE_LABELS, CHANGE_U_TYPE_LABELS
 from app.services.assistant.plans import AverageField, GroupDimension, TimeAxis
 
 # ---------------------------------------------------------------------------
@@ -138,36 +138,71 @@ TIME_AXIS_PHRASES: tuple[tuple[str, TimeAxis], ...] = (
 # States and change types
 # ---------------------------------------------------------------------------
 
-#: Hebrew for each change state, beside the English label already defined for
-#: it. The codes come from ``CHANGE_STATE_LABELS`` so this cannot drift from
-#: the enumeration discovered on the instance.
-#: Keyed by the raw **integer**, matching ``CHANGE_STATE_LABELS`` and the
-#: ``Integer`` state column. It was keyed by strings until ChangeForge made the
-#: constants integers - and a string key here against an integer lookup does
-#: not fail, it silently returns nothing, which would drop every Hebrew state
-#: word from the vocabulary while leaving the English ones working.
+#: Extra Hebrew phrasings for each ``u_state``, beside its own label.
+#:
+#: The canonical label already comes from ``CHANGE_U_STATE_LABELS``, which is
+#: the instance's own six-value enumeration; these are the other ways a person
+#: asks for the same state. Keyed by the raw **integer**, matching the
+#: ``Integer`` column - a string key here does not fail, it silently returns
+#: nothing, which would drop every synonym while leaving the labels working.
+#:
+#: Six entries, not eight. The built-in ServiceNow ladder had an Assess (-4)
+#: and a Review (0) that ``u_state`` does not; keeping phrases for them would
+#: map a question onto a code no Change can hold.
 _STATE_HEBREW: dict[int, tuple[str, ...]] = {
-    -5: ("חדש", "חדשים", "חדשות"),
-    -4: ("בהערכה", "הערכה"),
-    -3: ("באישור", "ממתין לאישור", "אישור"),
-    -2: ("מתוזמן", "מתוזמנים", "מתוזמנות"),
-    -1: ("בביצוע", "מתבצע", "מתבצעים"),
-    0: ("בבדיקה", "בסקירה"),
-    3: ("סגור", "סגורים", "סגורות", "שנסגרו"),
-    4: ("מבוטל", "מבוטלים", "מבוטלות", "בוטלו"),
+    -5: ("חדש", "חדשים", "חדשות", "נפתחו"),
+    -3: ("ממתין לביצוע", "ממתינים לביצוע", "בהמתנה לביצוע"),
+    -2: ("ממתין לאישור", "ממתינים לאישור", "באישור", "בהמתנה לאישור"),
+    -1: ("בביצוע", "מתבצע", "מתבצעים", "בעבודה"),
+    3: ("הסתיים", "הסתיימו", "סגור", "סגורים", "שנסגרו"),
+    4: ("בוטל", "בוטלו", "מבוטל", "מבוטלים"),
 }
 
-#: Phrase to raw state code, for ``change_request`` only. Other mirrors use
-#: different enumerations, and CloudVision has not validated theirs - so a
-#: state word on an incident question is refused rather than mapped by
-#: analogy.
+#: English words for the same codes.
+#:
+#: The instance labels ``u_state`` in Hebrew only, so these are synonyms rather
+#: than labels - people ask in both languages and asking in English was a
+#: capability before the realignment. Kept as a separate table to make the
+#: distinction visible: nothing here is a value CloudVision compares against or
+#: renders, only a phrase it recognises.
+_STATE_ENGLISH: dict[int, tuple[str, ...]] = {
+    -5: ("new", "opened"),
+    -3: ("awaiting execution", "pending execution"),
+    -2: ("awaiting approval", "pending approval"),
+    -1: ("implement", "in progress", "executing"),
+    3: ("closed", "finished", "completed", "done"),
+    4: ("canceled", "cancelled"),
+}
+
+#: Phrase to raw ``u_state`` code, for ``change_request`` only. Other mirrors
+#: use ServiceNow's built-in ``state`` with different enumerations, and
+#: CloudVision has not validated theirs - so a state word on an incident
+#: question is refused rather than mapped by analogy.
 STATE_PHRASES: tuple[tuple[str, int], ...] = tuple(
     sorted(
         (
             (phrase.lower(), code)
-            for code, label in CHANGE_STATE_LABELS.items()
-            for phrase in (label, *_STATE_HEBREW.get(code, ()))
+            for code, label in CHANGE_U_STATE_LABELS.items()
+            for phrase in (
+                label,
+                *_STATE_HEBREW.get(code, ()),
+                *_STATE_ENGLISH.get(code, ()),
+            )
         ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+)
+
+#: Phrase to raw ``u_type`` code - the instance's operational activity type.
+#:
+#: Separate from the ``db_change_type`` vocabulary below on purpose. A question
+#: about "פעילות מתפרצת" is asking about the source field; a question about
+#: "תחזוקה" is asking about CloudVision's classification. Collapsing them would
+#: answer one question with the other's data.
+U_TYPE_PHRASES: tuple[tuple[str, int], ...] = tuple(
+    sorted(
+        ((label.lower(), code) for code, label in CHANGE_U_TYPE_LABELS.items()),
         key=lambda item: len(item[0]),
         reverse=True,
     )

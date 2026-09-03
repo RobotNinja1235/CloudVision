@@ -442,8 +442,7 @@
           "required": true,
           "status": "verified",
           "candidates": [
-            "sys_updated_on",
-            "on_updated_sys"
+            "sys_updated_on"
           ],
           "evidence": [
             "dictionary",
@@ -497,52 +496,6 @@
           ],
           "notes": [
             "Human-facing record number"
-          ],
-          "raw_shape": "display_string"
-        },
-        "state": {
-          "logical_name": "state",
-          "internal_name": "state",
-          "label": "State",
-          "internal_type": "integer",
-          "internal_type_label": "Integer",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 40,
-          "required": true,
-          "status": "verified",
-          "candidates": [
-            "state"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "Lifecycle state"
-          ],
-          "raw_shape": "display_string"
-        },
-        "active": {
-          "logical_name": "active",
-          "internal_name": "active",
-          "label": "Active",
-          "internal_type": "boolean",
-          "internal_type_label": "True/False",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 40,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "active"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "Whether the record is open"
           ],
           "raw_shape": "display_string"
         },
@@ -604,41 +557,62 @@
           "required": false,
           "status": "verified",
           "candidates": [
-            "assignment_group",
-            "u_team",
-            "support_group"
+            "assignment_group"
           ],
           "evidence": [
             "dictionary",
             "sample"
           ],
           "notes": [
-            "Responsible team"
+            "Responsible team; the identity every Change dashboard groups on. Stored as the reference display value, never the sys_id."
           ],
           "raw_shape": "link_object"
         },
-        "assigned_to": {
-          "logical_name": "assigned_to",
-          "internal_name": "assigned_to",
-          "label": "Assigned to",
-          "internal_type": "reference",
-          "internal_type_label": "Reference",
-          "reference": "sys_user",
-          "reference_label": "User",
-          "max_length": 32,
-          "required": false,
+        "u_state": {
+          "logical_name": "u_state",
+          "internal_name": "u_state",
+          "label": "state",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
           "status": "verified",
           "candidates": [
-            "assigned_to"
+            "u_state"
           ],
           "evidence": [
             "dictionary",
             "sample"
           ],
           "notes": [
-            "Responsible person"
+            "The Change lifecycle authority: a custom field carrying the company's own six-value ladder. One candidate, and deliberately not ('state', 'u_state'): the built-in column exists on the same table with a similar-looking ladder that means something else, so a fallback would not be a fallback - it would be a silent substitution of one lifecycle for another."
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
+        },
+        "u_type": {
+          "logical_name": "u_type",
+          "internal_name": "u_type",
+          "label": "type",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "u_type"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "The instance's operational activity type. One candidate, for the same reason as u_state: the built-in `type` is a different field. Distinct from db_change_type, which CloudVision derives."
+          ],
+          "raw_shape": "display_string"
         },
         "planned_start": {
           "logical_name": "planned_start",
@@ -652,20 +626,16 @@
           "required": true,
           "status": "verified",
           "candidates": [
-            "start_date",
-            "planned_start_date",
-            "work_start",
-            "date_start",
-            "u_planned_start"
+            "start_date"
           ],
           "evidence": [
             "dictionary",
             "sample"
           ],
           "notes": [
-            "Planned start; drives the weekly calendar and delay metrics"
+            "Planned start; drives the weekly calendar and delay metrics. One candidate, because `start_date` is the accepted authority and the amendment's source contract is exhaustive - a fallback is a standing permission to resolve onto a column the contract does not include. `work_start` sat here until it was noticed, which would have re-admitted a column ChangeForge had just removed."
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
         },
         "planned_end": {
           "logical_name": "planned_end",
@@ -679,35 +649,29 @@
           "required": true,
           "status": "verified",
           "candidates": [
-            "end_date",
-            "planned_end_date",
-            "work_end",
-            "date_end",
-            "u_planned_end"
+            "end_date"
           ],
           "evidence": [
             "dictionary",
             "sample"
           ],
           "notes": [
-            "Planned end; drives the weekly calendar and delay metrics"
+            "Planned end; drives the weekly calendar and delay metrics. One candidate, for the same reason as `planned_start`, and `work_end` sat here for the same length of time."
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
         },
         "planned_duration": {
           "logical_name": "planned_duration",
           "internal_name": "u_duration",
-          "label": null,
+          "label": "duration",
           "internal_type": "glide_duration",
-          "internal_type_label": null,
+          "internal_type_label": "Duration",
           "reference": null,
           "reference_label": null,
           "max_length": 40,
-          "required": false,
+          "required": true,
           "status": "verified",
           "candidates": [
-            "duration",
-            "work_duration",
             "u_duration"
           ],
           "evidence": [
@@ -715,79 +679,7 @@
             "sample"
           ],
           "notes": [
-            "A distinct planned-duration column, if the instance defines one. Otherwise the planned window is planned_end - planned_start."
-          ],
-          "raw_shape": null
-        },
-        "source_duration": {
-          "logical_name": "source_duration",
-          "internal_name": "calendar_duration",
-          "label": "Duration",
-          "internal_type": "glide_duration",
-          "internal_type_label": "Duration",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 40,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "calendar_duration",
-            "business_duration"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "ServiceNow source duration field, mirrored as a raw source fact. CloudVision does not use this field as its planned-duration or actual-duration authority."
-          ],
-          "raw_shape": null
-        },
-        "implementation_plan": {
-          "logical_name": "implementation_plan",
-          "internal_name": "implementation_plan",
-          "label": "Implementation plan",
-          "internal_type": "string",
-          "internal_type_label": "String",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 4000,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "implementation_plan",
-            "u_implementation",
-            "work_notes"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "Implementation steps; a priority input for AI classification"
-          ],
-          "raw_shape": "display_string"
-        },
-        "close_notes": {
-          "logical_name": "close_notes",
-          "internal_name": "close_notes",
-          "label": "Close notes",
-          "internal_type": "string",
-          "internal_type_label": "String",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 4000,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "close_notes"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "Closure summary"
+            "The planned-duration authority. Verified as `u_duration`: a custom glide_duration column defined directly on change_request, encoded as an offset from 1970-01-01. Required, because ChangeForge derives db_duration from it and every planned-duration statistic reads that - an instance without it must fail loudly rather than silently reporting no planned durations at all."
           ],
           "raw_shape": "display_string"
         },
@@ -803,122 +695,58 @@
           "required": false,
           "status": "verified",
           "candidates": [
-            "business_service",
-            "service_offering",
-            "cmdb_ci",
-            "u_service"
+            "business_service"
           ],
           "evidence": [
             "dictionary",
             "sample"
           ],
           "notes": [
-            "Affected service"
+            "Affected service. Stored as the reference display value: it is a dashboard dimension, and a sys_id cannot be read off an axis."
           ],
-          "raw_shape": null
-        },
-        "company": {
-          "logical_name": "company",
-          "internal_name": "company",
-          "label": "Company",
-          "internal_type": "reference",
-          "internal_type_label": "Reference",
-          "reference": "core_company",
-          "reference_label": "Company",
-          "max_length": 32,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "company"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "Customer, when modelled"
-          ],
-          "raw_shape": null
-        },
-        "change_type": {
-          "logical_name": "change_type",
-          "internal_name": "type",
-          "label": "Type",
-          "internal_type": "string",
-          "internal_type_label": "String",
-          "reference": null,
-          "reference_label": null,
-          "max_length": 40,
-          "required": false,
-          "status": "verified",
-          "candidates": [
-            "type",
-            "category"
-          ],
-          "evidence": [
-            "dictionary",
-            "sample"
-          ],
-          "notes": [
-            "Native ServiceNow change type"
-          ],
-          "raw_shape": "display_string"
+          "raw_shape": "link_object"
         }
       },
-      "state_field": "state",
+      "state_field": "u_state",
       "state_choices": [
         {
           "raw_value": "-1",
-          "display_value": "Implement",
+          "display_value": "בביצוע",
           "inactive": false,
           "language": "en",
           "source": "choice_metadata"
         },
         {
           "raw_value": "-2",
-          "display_value": "Scheduled",
+          "display_value": "ממתין לאישור",
           "inactive": false,
           "language": "en",
           "source": "choice_metadata"
         },
         {
           "raw_value": "-3",
-          "display_value": "Authorize",
-          "inactive": false,
-          "language": "en",
-          "source": "choice_metadata"
-        },
-        {
-          "raw_value": "-4",
-          "display_value": "Assess",
+          "display_value": "ממתין לביצוע",
           "inactive": false,
           "language": "en",
           "source": "choice_metadata"
         },
         {
           "raw_value": "-5",
-          "display_value": "New",
-          "inactive": false,
-          "language": "en",
-          "source": "choice_metadata"
-        },
-        {
-          "raw_value": "0",
-          "display_value": "Review",
+          "display_value": "נפתח",
           "inactive": false,
           "language": "en",
           "source": "choice_metadata"
         },
         {
           "raw_value": "3",
-          "display_value": "Closed",
+          "display_value": "הסתיים",
           "inactive": false,
           "language": "en",
           "source": "choice_metadata"
         },
         {
           "raw_value": "4",
-          "display_value": "Canceled",
+          "display_value": "בוטל",
           "inactive": false,
           "language": "en",
           "source": "choice_metadata"

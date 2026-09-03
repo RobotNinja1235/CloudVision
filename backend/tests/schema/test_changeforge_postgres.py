@@ -108,7 +108,7 @@ def make_change(session: Session, sys_id: str, *, created: datetime, **kw: Any) 
         "number": f"CHG{sys_id[:7]}",
         "sys_created_on": created,
         "sys_updated_on": created + timedelta(hours=1),
-        "state": 3,
+        "u_state": 3,
         "short_description": "Patch the database",
         "description": "Apply 16.2",
     }

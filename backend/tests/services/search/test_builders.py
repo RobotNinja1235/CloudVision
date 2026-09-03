@@ -39,10 +39,16 @@ def change_row(**overrides: object) -> SimpleNamespace:
         "implementation_plan": "Drain traffic, promote replica, verify.",
         "close_notes": "Completed with no incidents.",
         "db_change_type": "migration",
-        "state": 3,
+        # The instance's own lifecycle and activity type. Not `state`/`type`:
+        # Change no longer has either, and a fixture that still supplied them
+        # would keep passing while the builder read nothing.
+        "u_state": 3,
+        "u_type": 1,
         "start_date": datetime(2026, 8, 1, 22, 0, tzinfo=UTC),
         "end_date": datetime(2026, 8, 2, 2, 0, tzinfo=UTC),
-        "assignment_group": "db-team",
+        # Reference display values, as stored.
+        "assignment_group": "Database San Diego",
+        "business_service": "SAP Financial Accounting",
         "assigned_to": "someone",
     }
     row.update(overrides)
@@ -98,11 +104,17 @@ def request_item_row(**overrides: object) -> SimpleNamespace:
     return SimpleNamespace(**row)
 
 
+#: Each builder, its row factory, and the name of *its* lifecycle field.
+#:
+#: The third element exists because Change was realigned onto `u_state` while
+#: the other three keep the built-in `state`. A shared literal here would set
+#: an attribute the Change builder does not read, and the metadata test below
+#: would compare two identical documents and pass while proving nothing.
 ALL_ROWS = [
-    (build_change_document, change_row),
-    (build_incident_document, incident_row),
-    (build_problem_document, problem_row),
-    (build_request_item_document, request_item_row),
+    (build_change_document, change_row, "u_state"),
+    (build_incident_document, incident_row, "state"),
+    (build_problem_document, problem_row, "state"),
+    (build_request_item_document, request_item_row, "state"),
 ]
 
 
@@ -129,17 +141,42 @@ class TestFieldSelection:
         assert "Completed with no incidents." not in text
 
     def test_the_change_state_is_metadata_rather_than_text(self) -> None:
-        """A change walks through eight states and re-embeds for none of them.
+        """A change walks the ladder and re-embeds for none of it.
 
         Every transition moves `sys_updated_on`, so a state label in the text
         would turn the canonical non-semantic update into a paid one. The
-        filterable value is still there.
+        filterable value is still there - under `u_state`, which is where the
+        instance keeps the Change lifecycle.
         """
-        closed = build_change_document(change_row(state=3))
-        cancelled = build_change_document(change_row(state=4))
+        closed = build_change_document(change_row(u_state=3))
+        cancelled = build_change_document(change_row(u_state=4))
         assert closed.document_hash == cancelled.document_hash
-        assert closed.metadata["state"] == 3
-        assert cancelled.metadata["state"] == 4
+        assert closed.metadata["u_state"] == 3
+        assert cancelled.metadata["u_state"] == 4
+
+    def test_the_source_type_is_metadata_and_separate_from_the_classification(
+        self,
+    ) -> None:
+        """`u_type` and `db_change_type` are different dimensions.
+
+        One is a ServiceNow fact, the other is CloudVision's inference. A
+        document that folded them together would answer a question about the
+        instance's activity type with an AI classification.
+        """
+        document = build_change_document(change_row(u_type=1, db_change_type="migration"))
+
+        assert document.metadata["u_type"] == 1
+        assert document.metadata["change_type"] == "migration"
+
+    def test_the_team_and_service_are_readable_names_in_metadata(self) -> None:
+        """Stored as display values, so a filter names a team a person
+        recognises rather than a sys_id - and stays out of the embedded text,
+        where a name would match every other team's documents fuzzily."""
+        document = build_change_document(change_row())
+
+        assert document.metadata["assignment_group"] == "Database San Diego"
+        assert document.metadata["business_service"] == "SAP Financial Accounting"
+        assert "Database San Diego" not in document.text
 
     def test_incident_documents_include_the_latest_journal_entries(self) -> None:
         text = build_incident_document(incident_row()).text
@@ -156,8 +193,8 @@ class TestFieldSelection:
         assert "Access to the reporting database" in text
         assert "Read-only, for the quarterly report." in text
 
-    @pytest.mark.parametrize(("builder", "row"), ALL_ROWS)
-    def test_every_builder_is_versioned(self, builder, row) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize(("builder", "row", "state_field"), ALL_ROWS)
+    def test_every_builder_is_versioned(self, builder, row, state_field) -> None:  # type: ignore[no-untyped-def]
         assert builder(row()).document_version
 
     def test_the_version_map_covers_every_builder(self) -> None:
@@ -169,29 +206,29 @@ class TestFieldSelection:
             REQUEST_ITEM_TABLE,
         }
 
-    @pytest.mark.parametrize(("builder", "row"), ALL_ROWS)
-    def test_the_recorded_version_matches_the_table_map(self, builder, row) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize(("builder", "row", "state_field"), ALL_ROWS)
+    def test_the_recorded_version_matches_the_table_map(self, builder, row, state_field) -> None:  # type: ignore[no-untyped-def]
         document = builder(row())
         assert SERVICENOW_DOCUMENT_VERSIONS[document.source_table] == document.document_version
 
 
 class TestWhatMustNotBeSearchable:
-    @pytest.mark.parametrize(("builder", "row"), ALL_ROWS)
-    def test_opaque_identifiers_never_enter_the_text(self, builder, row) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize(("builder", "row", "state_field"), ALL_ROWS)
+    def test_opaque_identifiers_never_enter_the_text(self, builder, row, state_field) -> None:  # type: ignore[no-untyped-def]
         """A sys_id means nothing to a reader and dilutes the vector."""
         document = builder(row())
         assert SYS_ID not in document.text
         assert document.source_identity == SYS_ID
 
-    @pytest.mark.parametrize(("builder", "row"), ALL_ROWS)
-    def test_team_identity_is_metadata_not_text(self, builder, row) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize(("builder", "row", "state_field"), ALL_ROWS)
+    def test_team_identity_is_metadata_not_text(self, builder, row, state_field) -> None:  # type: ignore[no-untyped-def]
         """Filters want an exact match; a vector would match it fuzzily."""
         document = builder(row(assignment_group="db-team", assigned_to="a.person"))
         assert "db-team" not in document.text
         assert "a.person" not in document.text
 
-    @pytest.mark.parametrize(("builder", "row"), ALL_ROWS)
-    def test_a_row_of_nothing_still_builds(self, builder, row) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize(("builder", "row", "state_field"), ALL_ROWS)
+    def test_a_row_of_nothing_still_builds(self, builder, row, state_field) -> None:  # type: ignore[no-untyped-def]
         """Builders are total.
 
         Every mirrored text column is nullable, so a row with nothing but an
@@ -203,11 +240,11 @@ class TestWhatMustNotBeSearchable:
         assert document.source_identity == SYS_ID
         assert document.chunks()
 
-    @pytest.mark.parametrize(("builder", "row"), ALL_ROWS)
-    def test_metadata_does_not_move_the_hash(self, builder, row) -> None:  # type: ignore[no-untyped-def]
+    @pytest.mark.parametrize(("builder", "row", "state_field"), ALL_ROWS)
+    def test_metadata_does_not_move_the_hash(self, builder, row, state_field) -> None:  # type: ignore[no-untyped-def]
         """A state change alters what a filter matches, not what text means."""
-        first = builder(row(state=1))
-        second = builder(row(state=7))
+        first = builder(row(**{state_field: 1}))
+        second = builder(row(**{state_field: 7}))
         assert first.metadata != second.metadata
         assert first.document_hash == second.document_hash
 

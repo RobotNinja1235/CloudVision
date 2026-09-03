@@ -316,8 +316,10 @@ class TestGrouping:
                 contributing=6,
             )
         )
-        assert "Closed" in rendered
-        assert "Canceled" in rendered
+        # The instance's own u_state labels. English names came from
+        # ServiceNow's built-in ladder, which Change no longer reads.
+        assert "\u05d4\u05e1\u05ea\u05d9\u05d9\u05dd" in rendered  # 3
+        assert "\u05d1\u05d5\u05d8\u05dc" in rendered  # 4
 
     def test_a_reference_identity_is_shown_as_itself(self) -> None:
         """Teams group by sys_id and there is no local catalogue to invert.

@@ -248,11 +248,11 @@ class TestTouchCarriesProvenance:
         """
         generation_id, row = indexed
         document = documents_of(db, generation_id)[0]
-        assert document.extra["state"] == 3
+        assert document.extra["u_state"] == 3
         calls = backend.calls
         chunks_before = chunk_texts(db, document.id)
 
-        row.state = 4
+        row.u_state = 4
         row.assignment_group = "another-team"
         row.sys_updated_on = NOW + timedelta(hours=1)
         db.commit()
@@ -265,11 +265,11 @@ class TestTouchCarriesProvenance:
 
         db.refresh(document)
         assert document.source_version == NOW + timedelta(hours=1)
-        assert document.extra["state"] == 4
+        assert document.extra["u_state"] == 4
         assert chunk_texts(db, document.id) == chunks_before
 
         result = retrieval.search(session_factory, backend, "original title", limit=1)[0]
-        assert result.metadata["state"] == 4
+        assert result.metadata["u_state"] == 4
 
     def test_an_older_touch_cannot_regress_newer_metadata(
         self,
@@ -281,7 +281,7 @@ class TestTouchCarriesProvenance:
         generation_id, _row = indexed
         document = documents_of(db, generation_id)[0]
 
-        newer = _document_at(db, NOW + timedelta(hours=5), "V0 original title", state=7)
+        newer = _document_at(db, NOW + timedelta(hours=5), "V0 original title", u_state=7)
         assert repository.touch_document(
             db,
             document.id,
@@ -291,7 +291,7 @@ class TestTouchCarriesProvenance:
         )
         db.commit()
 
-        older = _document_at(db, NOW + timedelta(hours=2), "V0 original title", state=1)
+        older = _document_at(db, NOW + timedelta(hours=2), "V0 original title", u_state=1)
         assert not repository.touch_document(
             db,
             document.id,
@@ -303,7 +303,7 @@ class TestTouchCarriesProvenance:
 
         db.refresh(document)
         assert document.source_version == NOW + timedelta(hours=5)
-        assert document.extra["state"] == 7
+        assert document.extra["u_state"] == 7
 
     def test_a_touch_cannot_attach_itself_to_a_different_representation(
         self,
@@ -1424,7 +1424,7 @@ class TestRetrievalIsCutoverSafe:
             retrieval.search(session_factory, cutting, "payments", limit=5)
 
 
-def _document_at(db: Session, version: datetime | None, title: str, *, state: int = 3):  # type: ignore[no-untyped-def]
+def _document_at(db: Session, version: datetime | None, title: str, *, u_state: int = 3):  # type: ignore[no-untyped-def]
     """A change document at an explicit source version, without a mirror row.
 
     Built through the real builder so the hash and metadata are exactly what
@@ -1441,7 +1441,10 @@ def _document_at(db: Session, version: datetime | None, title: str, *, state: in
             short_description=title,
             description="Move the primary to the new cluster.",
             db_change_type=None,
-            state=state,
+            u_state=u_state,
+            u_type=0,
+            assignment_group="Network",
+            business_service="Outlook Web Access (OWA)",
             start_date=None,
             end_date=None,
             sys_updated_on=version,

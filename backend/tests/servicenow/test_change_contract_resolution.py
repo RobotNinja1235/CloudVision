@@ -39,10 +39,10 @@ CONTRACT = frozenset(
         "number",
         "sys_created_on",
         "sys_updated_on",
-        "state",
+        "u_state",
         "short_description",
         "description",
-        "type",
+        "u_type",
         "start_date",
         "end_date",
         "assignment_group",
@@ -58,7 +58,7 @@ CANONICAL: dict[str, tuple[str, bool]] = {
     "sys_updated_on": ("sys_updated_on", True),
     "sys_created_on": ("sys_created_on", False),
     "number": ("number", False),
-    "state": ("state", True),
+    "u_state": ("u_state", True),
     "short_description": ("short_description", False),
     "description": ("description", False),
     "assignment_group": ("assignment_group", False),
@@ -66,7 +66,7 @@ CANONICAL: dict[str, tuple[str, bool]] = {
     "planned_end": ("end_date", True),
     "planned_duration": ("u_duration", True),
     "service": ("business_service", False),
-    "change_type": ("type", False),
+    "u_type": ("u_type", True),
 }
 
 
@@ -108,7 +108,7 @@ def artifact(**mutations: Any) -> ServiceNowDiscoveryResult:
                 logical_dataset=LogicalDataset.CHANGES,
                 internal_name="change_request",
                 status="verified",
-                state_field="state",
+                state_field="u_state",
                 fields=fields,
                 state_choices=[
                     StateChoice(raw_value="3", display_value="Closed", source="choice_metadata")
@@ -200,7 +200,15 @@ class TestARetiredFieldDoesNotComeBack:
 class TestAMissingRequiredFieldFailsClosed:
     @pytest.mark.parametrize(
         "logical_name",
-        ["sys_id", "sys_updated_on", "state", "planned_start", "planned_end", "planned_duration"],
+        [
+            "sys_id",
+            "sys_updated_on",
+            "u_state",
+            "u_type",
+            "planned_start",
+            "planned_end",
+            "planned_duration",
+        ],
     )
     def test_a_required_field_absent_from_the_artifact_fails(self, logical_name: str) -> None:
         """Absence has to be checked against the spec, not inferred from the
@@ -211,7 +219,7 @@ class TestAMissingRequiredFieldFailsClosed:
 
     @pytest.mark.parametrize(
         "logical_name",
-        ["sys_id", "state", "planned_start", "planned_end", "planned_duration"],
+        ["sys_id", "u_state", "u_type", "planned_start", "planned_end", "planned_duration"],
     )
     def test_a_required_field_marked_unresolved_fails(self, logical_name: str) -> None:
         with pytest.raises(ServiceNowConfigurationError, match="unresolved"):
@@ -222,6 +230,20 @@ class TestAMissingRequiredFieldFailsClosed:
         columns = resolved_columns(artifact(number=None))
 
         assert columns == CONTRACT - {"number"}
+
+    def test_the_builtin_state_cannot_stand_in_for_u_state(self) -> None:
+        """The realignment's central case.
+
+        `state` is a real column on `change_request` with a real integer in it,
+        so nothing downstream would fail - every Change would simply be
+        reported against ServiceNow's ladder instead of the company's.
+        """
+        with pytest.raises(ServiceNowConfigurationError, match="u_state"):
+            resolved_columns(artifact(u_state=field("state", required=True)))
+
+    def test_the_builtin_type_cannot_stand_in_for_u_type(self) -> None:
+        with pytest.raises(ServiceNowConfigurationError, match="u_type"):
+            resolved_columns(artifact(u_type=field("type", required=True)))
 
 
 class TestAnOverrideCannotBroadenTheContract:
@@ -273,7 +295,8 @@ class TestAnOverrideCannotBroadenTheContract:
             ("planned_end", "work_end"),
             ("planned_duration", "work_duration"),
             ("service", "cmdb_ci"),
-            ("change_type", "category"),
+            ("u_type", "type"),
+            ("u_state", "state"),
             ("assignment_group", "u_team"),
             ("sys_updated_on", "on_updated_sys"),
         ):

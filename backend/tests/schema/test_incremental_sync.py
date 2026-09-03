@@ -55,7 +55,7 @@ def change_record(
     *,
     updated: str,
     number: str,
-    state: str = "-1",
+    u_state: str = "-1",
     u_duration: str = "",
     start_date: str = "2026-01-05 09:00:00",
 ) -> dict[str, Any]:
@@ -65,7 +65,7 @@ def change_record(
         "sys_updated_on": updated,
         "sys_created_on": "2026-01-01 08:00:00",
         "number": number,
-        "state": state,
+        "u_state": u_state,
         "active": "true",
         "short_description": "fake activity",
         "description": "",
@@ -86,7 +86,7 @@ def incident_record(seed: str, *, updated: str, number: str) -> dict[str, Any]:
         "sys_updated_on": updated,
         "sys_created_on": "2026-01-01 08:00:00",
         "number": number,
-        "state": "1",
+        "u_state": "1",
         "active": "true",
         "short_description": "fake incident",
         "description": "",
@@ -221,7 +221,7 @@ def count(db: Session, table: str) -> int:
 
 def stored_state(db: Session, seed: str) -> int | None:
     return db.execute(
-        text("SELECT state FROM change_request WHERE sys_id = :sys_id"),
+        text("SELECT u_state FROM change_request WHERE sys_id = :sys_id"),
         {"sys_id": sys_id(seed)},
     ).scalar_one()
 
@@ -479,7 +479,7 @@ class TestRecordClassification:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", state="0"
+                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0"
                             )
                         ]
                     ]
@@ -507,7 +507,7 @@ class TestRecordClassification:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", state="0"
+                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0"
                             )
                         ]
                     ]
@@ -523,7 +523,7 @@ class TestRecordClassification:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:05:00", number="CHG1", state="-1"
+                                "1", updated="2026-08-19 12:05:00", number="CHG1", u_state="-1"
                             )
                         ]
                     ]
@@ -589,7 +589,7 @@ class TestStateTransitions:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:01:00", number="CHG1", state="-1"
+                                "1", updated="2026-08-19 12:01:00", number="CHG1", u_state="-1"
                             )
                         ]
                     ]
@@ -605,7 +605,7 @@ class TestStateTransitions:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", state="0"
+                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0"
                             )
                         ]
                     ]
@@ -648,12 +648,12 @@ class TestStateTransitions:
         seed_watermark(session_factory, CHANGE_TABLE)
         first = {
             CHANGE_TABLE: [
-                [change_record("1", updated="2026-08-19 12:01:00", number="CHG1", state="-1")]
+                [change_record("1", updated="2026-08-19 12:01:00", number="CHG1", u_state="-1")]
             ]
         }
         second = {
             CHANGE_TABLE: [
-                [change_record("1", updated="2026-08-19 12:20:00", number="CHG1", state="0")]
+                [change_record("1", updated="2026-08-19 12:20:00", number="CHG1", u_state="0")]
             ]
         }
         for pages in (first, second, second, second):
@@ -667,7 +667,7 @@ class TestStateTransitions:
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
         seed_watermark(session_factory, CHANGE_TABLE)
-        for updated, state in (
+        for updated, u_state in (
             ("2026-08-19 12:01:00", "-1"),
             ("2026-08-19 12:10:00", "0"),
             ("2026-08-19 12:20:00", "3"),
@@ -676,7 +676,7 @@ class TestStateTransitions:
                 PagedInstance(
                     {
                         CHANGE_TABLE: [
-                            [change_record("1", updated=updated, number="CHG1", state=state)]
+                            [change_record("1", updated=updated, number="CHG1", u_state=u_state)]
                         ]
                     }
                 ),
@@ -719,12 +719,12 @@ class TestStateTransitions:
         is not a change of what it is for.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
-        for updated, state in (("2026-08-19 12:01:00", "-1"), ("2026-08-19 12:20:00", "3")):
+        for updated, u_state in (("2026-08-19 12:01:00", "-1"), ("2026-08-19 12:20:00", "3")):
             make_service(
                 PagedInstance(
                     {
                         CHANGE_TABLE: [
-                            [change_record("1", updated=updated, number="CHG1", state=state)]
+                            [change_record("1", updated=updated, number="CHG1", u_state=u_state)]
                         ]
                     }
                 ),
@@ -1136,11 +1136,15 @@ class TestAcceptedStateTransition:
         sync_schema: Any,
         *,
         updated: str,
-        state: str,
+        u_state: str,
     ) -> Any:
         return make_service(
             PagedInstance(
-                {CHANGE_TABLE: [[change_record("1", updated=updated, number="CHG1", state=state)]]}
+                {
+                    CHANGE_TABLE: [
+                        [change_record("1", updated=updated, number="CHG1", u_state=u_state)]
+                    ]
+                }
             ),
             session_factory,
             sync_schema,
@@ -1150,12 +1154,12 @@ class TestAcceptedStateTransition:
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
         seed_watermark(session_factory, CHANGE_TABLE)
-        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, u_state=self.IMPLEMENT)
         assert stored_state(db, "1") == -1
         assert count(db, "change_state_history") == 0  # first sighting invents nothing
 
         result = self._cycle(
-            session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED
+            session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED
         )
 
         assert result.tables[0].counts.updated == 1
@@ -1176,11 +1180,11 @@ class TestAcceptedStateTransition:
     ) -> None:
         """The same source record comes back every cycle inside the overlap."""
         seed_watermark(session_factory, CHANGE_TABLE)
-        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
-        self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, u_state=self.IMPLEMENT)
+        self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED)
 
         replay = self._cycle(
-            session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED
+            session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED
         )
 
         assert replay.tables[0].counts.unchanged == 1
@@ -1192,9 +1196,9 @@ class TestAcceptedStateTransition:
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
         seed_watermark(session_factory, CHANGE_TABLE)
-        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, u_state=self.IMPLEMENT)
         for _ in range(4):
-            self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
+            self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED)
 
         assert count(db, "change_state_history") == 1
 
@@ -1217,8 +1221,8 @@ class TestAcceptedStateTransition:
         transition.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
-        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, state=self.IMPLEMENT)
-        self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, state=self.CLOSED)
+        self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, u_state=self.IMPLEMENT)
+        self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED)
 
         row = db.execute(
             text(

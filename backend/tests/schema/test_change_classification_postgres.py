@@ -56,10 +56,10 @@ def change_record(
     *,
     updated: str,
     seed: str = "1",
-    state: str = "-2",
+    u_state: str = "-2",
     short_description: str = "Upgrade PostgreSQL from 15 to 16",
     description: str = "",
-    native_type: str = "normal",
+    native_u_type: int = 0,
     assignment_group: str = "",
     business_service: str = "",
     start_date: str = "2026-06-05 08:00:00",
@@ -74,7 +74,7 @@ def change_record(
         "sys_updated_on": updated,
         "sys_created_on": "2026-06-01 08:00:00",
         "number": f"CHG-{seed}",
-        "state": state,
+        "u_state": u_state,
         "active": "true",
         "short_description": short_description,
         "description": description,
@@ -85,7 +85,7 @@ def change_record(
         "u_duration": u_duration,
         "business_service": business_service,
         "company": "",
-        "type": native_type,
+        "u_type": native_u_type,
     }
 
 
@@ -452,8 +452,8 @@ class TestReclassificationTriggers:
         model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
-        sync.push(change_record(updated="2026-06-05 10:00:00", state="-1"))
-        sync.push(change_record(updated="2026-06-05 11:00:00", state="3"))
+        sync.push(change_record(updated="2026-06-05 10:00:00", u_state="-1"))
+        sync.push(change_record(updated="2026-06-05 11:00:00", u_state="3"))
 
         assert model.calls == 1
 
@@ -502,7 +502,7 @@ class TestReclassificationTriggers:
         model = FixedLabelModel("שדרוג")
         sync = self._synced(session_factory, classification_schema, model)
 
-        sync.push(change_record(updated="2026-06-05 10:00:00", state="3"))
+        sync.push(change_record(updated="2026-06-05 10:00:00", u_state="3"))
 
         assert model.calls == 1
 
@@ -515,7 +515,7 @@ class TestReclassificationTriggers:
         sync = SyncHarness(
             session_factory, classification_schema, make_service(FixedLabelModel("תחזוקה"))
         )
-        sync.push(change_record(updated="2026-06-05 09:00:00", native_type="emergency"))
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_u_type=1))
 
         assert label_of(db) == "תחזוקה"
 
@@ -582,9 +582,9 @@ class TestSyncIsolation:
         sync = SyncHarness(
             session_factory, classification_schema, make_service(FixedLabelModel("שדרוג"))
         )
-        sync.push(change_record(updated="2026-06-05 07:00:00", state="-2"))
-        sync.push(change_record(updated="2026-06-05 08:00:00", state="-1"))
-        sync.push(change_record(updated="2026-06-05 16:00:00", state="3"))
+        sync.push(change_record(updated="2026-06-05 07:00:00", u_state="-2"))
+        sync.push(change_record(updated="2026-06-05 08:00:00", u_state="-1"))
+        sync.push(change_record(updated="2026-06-05 16:00:00", u_state="3"))
 
         row = db.execute(
             text(
@@ -606,13 +606,17 @@ class TestSyncIsolation:
         sync = SyncHarness(
             session_factory, classification_schema, make_service(FixedLabelModel("מיגרציה"))
         )
-        sync.push(change_record(updated="2026-06-05 09:00:00", native_type="normal"))
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_u_type=0))
 
+        # `u_type` is the instance's activity type. The classifier writes
+        # `db_change_type` and must never touch it: one is a source fact and
+        # the other an inference, and folding them together would let an AI
+        # result overwrite what ServiceNow said.
         stored = db.execute(
-            text("SELECT type FROM change_request WHERE sys_id = :sys_id"),
+            text("SELECT u_type FROM change_request WHERE sys_id = :sys_id"),
             {"sys_id": sys_id("1")},
         ).scalar_one()
-        assert stored == "normal"
+        assert stored == 0
         assert label_of(db) == "מיגרציה"
 
     def test_the_source_is_only_ever_read(

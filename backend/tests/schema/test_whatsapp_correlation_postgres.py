@@ -24,8 +24,8 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.servicenow import (
-    CHANGE_STATE_CANCELED,
     CHANGE_TABLE,
+    CHANGE_U_STATE_CANCELED,
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
@@ -230,13 +230,22 @@ class World:
         state: str | None = None,
         register: bool = True,
     ) -> tuple[str, int | None]:
-        """A mirror row plus, unless suppressed, its cross-source identity."""
+        """A mirror row plus, unless suppressed, its cross-source identity.
+
+        ``state`` is the caller's *concept* - the lifecycle value - and lands in
+        whichever column this mirror keeps it in. Change was realigned onto the
+        instance's custom ``u_state``; the other three keep the built-in
+        ``state``. Hardcoding one name here would write to a column
+        ``change_request`` does not have.
+        """
         self._records += 1
         record_sys_id = sys_id(self._records)
+        lifecycle_column = "u_state" if table == CHANGE_TABLE else "state"
         with self.factory() as session:
             session.execute(
                 text(
-                    f"INSERT INTO {table} (sys_id, sys_updated_on, number, state) "  # noqa: S608
+                    f"INSERT INTO {table} "  # noqa: S608
+                    f"(sys_id, sys_updated_on, number, {lifecycle_column}) "
                     "VALUES (:id, :ts, :n, :st)"
                 ),
                 {"id": record_sys_id, "ts": BASE, "n": number, "st": state},
@@ -773,7 +782,7 @@ class TestExplicitNumbers:
     ) -> None:
         # Correlation identifies the referenced record. Whether a dashboard
         # shows it is a separate decision.
-        _, record = world.record(CHANGE_TABLE, CHANGE_NUMBER, state=CHANGE_STATE_CANCELED)
+        _, record = world.record(CHANGE_TABLE, CHANGE_NUMBER, state=CHANGE_U_STATE_CANCELED)
         import_id = world.whatsapp_import()
         world.say(import_id, 0, 0, f"{CHANGE_NUMBER} was cancelled")
 
@@ -1454,7 +1463,7 @@ class TestIsolation:
         def snapshot() -> list[Any]:
             return db.execute(
                 text(
-                    "SELECT sys_id, sys_updated_on, number, state, db_change_type, "
+                    "SELECT sys_id, sys_updated_on, number, u_state, db_change_type, "
                     "db_actual_start_date FROM change_request ORDER BY sys_id"
                 )
             ).all()

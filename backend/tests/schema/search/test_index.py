@@ -106,12 +106,12 @@ class TestInitialBuild:
         """Phase 10 introduces no ServiceNow write path, local or remote."""
         row = add_change(db, "d" * 32, number="CHG0000004")
         db.commit()
-        before = (row.short_description, row.sys_updated_on, row.state)
+        before = (row.short_description, row.sys_updated_on, row.u_state)
 
         builder(session_factory, backend).build()
 
         db.expire(row)
-        assert (row.short_description, row.sys_updated_on, row.state) == before
+        assert (row.short_description, row.sys_updated_on, row.u_state) == before
 
 
 # -- B, C, D, G, H ----------------------------------------------------------

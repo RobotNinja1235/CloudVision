@@ -24,9 +24,9 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from app.models.servicenow import (
-    CHANGE_STATE_CANCELED,
-    CHANGE_STATE_CLOSED,
-    CHANGE_STATE_IMPLEMENT,
+    CHANGE_U_STATE_CANCELED,
+    CHANGE_U_STATE_CLOSED,
+    CHANGE_U_STATE_IMPLEMENT,
 )
 from app.services.changeforge.calculations import (
     actual_duration,
@@ -37,9 +37,11 @@ from app.services.changeforge.calculations import (
 from app.services.changeforge.duration import planned_duration_from_source
 
 #: Re-exported so a caller comparing states never reaches for a string form.
-IMPLEMENT = CHANGE_STATE_IMPLEMENT
-CLOSED = CHANGE_STATE_CLOSED
-CANCELED = CHANGE_STATE_CANCELED
+#: The lifecycle values, read from ``u_state``. The built-in ``state`` column
+#: is not consulted anywhere in this engine.
+IMPLEMENT = CHANGE_U_STATE_IMPLEMENT
+CLOSED = CHANGE_U_STATE_CLOSED
+CANCELED = CHANGE_U_STATE_CANCELED
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,10 @@ class ChangeSource:
     """The ServiceNow source facts this engine reasons about."""
 
     sys_updated_on: datetime | None = None
-    state: int | None = None
+    #: The custom Change lifecycle field. Named for the physical column on
+    #: purpose: an attribute called `state` that carried `u_state` is exactly
+    #: the ambiguity this realignment removed.
+    u_state: int | None = None
     start_date: datetime | None = None
     end_date: datetime | None = None
     u_duration: timedelta | None = None
@@ -85,7 +90,7 @@ class ChangeFlags:
     """What actually changed between the persisted row and the incoming one."""
 
     is_insert: bool = False
-    state_changed: bool = False
+    u_state_changed: bool = False
     start_date_changed: bool = False
     end_date_changed: bool = False
     u_duration_changed: bool = False
@@ -106,7 +111,7 @@ class ChangeFlags:
     def any_changed(self) -> bool:
         return (
             self.is_insert
-            or self.state_changed
+            or self.u_state_changed
             or self.start_date_changed
             or self.end_date_changed
             or self.u_duration_changed
@@ -138,7 +143,7 @@ def compute_flags(old: ChangeSource | None, new: ChangeSource) -> ChangeFlags:
     if old is None:
         return ChangeFlags(is_insert=True)
     return ChangeFlags(
-        state_changed=old.state != new.state,
+        u_state_changed=old.u_state != new.u_state,
         start_date_changed=old.start_date != new.start_date,
         end_date_changed=old.end_date != new.end_date,
         u_duration_changed=old.u_duration != new.u_duration,
@@ -147,7 +152,7 @@ def compute_flags(old: ChangeSource | None, new: ChangeSource) -> ChangeFlags:
     )
 
 
-def _entering(old: ChangeSource | None, new: ChangeSource, state: int) -> bool:
+def _entering(old: ChangeSource | None, new: ChangeSource, u_state: int) -> bool:
     """Whether this update *enters* a state, rather than sitting in it.
 
     An insert observed already in the state counts as entering it: CloudVision
@@ -156,11 +161,11 @@ def _entering(old: ChangeSource | None, new: ChangeSource, state: int) -> bool:
     intermediate transitions it never saw - only the handler for the state the
     record actually arrived in runs.
     """
-    if new.state != state:
+    if new.u_state != u_state:
         return False
     if old is None:
         return True
-    return old.state != state
+    return old.u_state != u_state
 
 
 def derive_change(
@@ -188,7 +193,7 @@ def derive_change(
     #    the actual start: the generic rule never touches it, and Closed ->
     #    Implement gets a fresh start from the Implement handler instead.
     left_closed = (
-        old_source is not None and old_source.state == CLOSED and new_source.state != CLOSED
+        old_source is not None and old_source.u_state == CLOSED and new_source.u_state != CLOSED
     )
     if left_closed:
         derived = replace(

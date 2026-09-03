@@ -86,6 +86,8 @@ from app.services.servicenow.exceptions import (
 from app.services.servicenow.importer import (
     IMPORT_ORDER,
     REQUIRED_RESPONSE_FIELDS,
+    display_value_fields,
+    display_value_mode,
     format_servicenow_timestamp,
     get_importable_source_columns,
 )
@@ -402,11 +404,17 @@ class ServiceNowSyncService:
                 resolved.internal_name,
                 query=outcome.query,
                 fields=list(get_importable_source_columns(resolved.internal_name)),
+                display_value=display_value_mode(resolved.internal_name),
                 limit=self._page_size,
             )
             self._validate_page(resolved.internal_name, page)
             for record in page:
-                convert_record(resolved.internal_name, record, column_types)
+                convert_record(
+                    resolved.internal_name,
+                    record,
+                    column_types,
+                    display_fields=display_value_fields(resolved.internal_name),
+                )
             outcome.counts = RecordCounts(seen=len(page))
             outcome.pages = 1 if page else 0
         except (
@@ -576,6 +584,7 @@ class ServiceNowSyncService:
                 fields=columns,
                 limit=self._page_size,
                 offset=offset,
+                display_value=display_value_mode(resolved.internal_name),
             )
             if not page:
                 return
@@ -851,8 +860,14 @@ class ServiceNowSyncService:
         otherwise cost 500 round trips to the database.
         """
         columns = [mirror.c.sys_id, mirror.c.sys_updated_on]
-        if "state" in mirror.c:
-            columns.append(mirror.c.state)
+        # Whichever lifecycle column this mirror has. Change carries `u_state`
+        # and the other three the built-in `state`; the transition recorder
+        # reads whichever one came back, so projecting only `state` would leave
+        # every Change comparison with a missing previous value - and a
+        # transition from None is not a transition anybody can audit.
+        for lifecycle in ("state", "u_state"):
+            if lifecycle in mirror.c:
+                columns.append(mirror.c[lifecycle])
         rows = session.execute(
             select(*columns).where(mirror.c.sys_id.in_(list(sys_ids)))
         ).mappings()
@@ -901,8 +916,12 @@ class ServiceNowSyncService:
             writable.append(row)
 
             if tracks_state:
-                previous_state = stored.get("state")
-                new_state = row.get("state")
+                # `tracks_state` is Change and only Change, so the column is
+                # `u_state` - the instance's own lifecycle field. Reading
+                # `state` here would have found nothing after the realignment
+                # and recorded no transitions at all, silently.
+                previous_state = stored.get("u_state")
+                new_state = row.get("u_state")
                 if new_state is not None and previous_state != new_state:
                     transitions.append(
                         {

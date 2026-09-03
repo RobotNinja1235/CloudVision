@@ -195,10 +195,24 @@ class DiscoveryEngine:
                 field_spec, dictionary, sample_keys, sample
             )
 
-        state_field = table.fields.get("state")
-        if state_field and state_field.internal_name:
-            table.state_field = state_field.internal_name
-            table.state_choices = self._discover_state_choices(accepted, state_field.internal_name)
+        # Which resolved field *is* the lifecycle one, per the dataset's own
+        # declaration. Looked up by the spec's `state_field_candidates` rather
+        # than by the literal logical name "state": Change keeps its lifecycle
+        # in `u_state`, and a hardcoded name silently enumerated nothing for it
+        # while reporting a warning that read like an instance problem.
+        resolved_state = next(
+            (
+                discovered
+                for discovered in table.fields.values()
+                if discovered.internal_name in spec.state_field_candidates
+            ),
+            None,
+        )
+        if resolved_state and resolved_state.internal_name:
+            table.state_field = resolved_state.internal_name
+            table.state_choices = self._discover_state_choices(
+                accepted, resolved_state.internal_name
+            )
 
         table.status = self._table_status(table)
         return table

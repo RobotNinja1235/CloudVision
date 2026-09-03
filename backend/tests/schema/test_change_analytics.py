@@ -27,7 +27,7 @@ from app.models.change_analysis import (
     ChangeClassification,
 )
 from app.models.organization import Team
-from app.models.servicenow import CHANGE_STATE_CANCELED, ChangeRequest
+from app.models.servicenow import CHANGE_U_STATE_CANCELED, ChangeRequest
 from app.schemas.time_range import TimeRange
 from app.services.analytics import change_activity
 from tests.database_safety import assert_dedicated_test_database
@@ -83,7 +83,7 @@ def add_change(
     change_type: str | None = None,
     number: str | None = None,
     title: str = "work",
-    state: int | None = None,
+    u_state: int | None = None,
 ) -> ChangeRequest:
     row = ChangeRequest(
         sys_id=sys_id,
@@ -100,7 +100,7 @@ def add_change(
         db_delay_duration=delay,
         db_duration=planned_duration,
         db_change_type=change_type,
-        state=state,
+        u_state=u_state,
     )
     db.add(row)
     db.flush()
@@ -801,7 +801,7 @@ class TestCancelledActivitiesAreExcluded:
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             planned_end=datetime(2026, 8, 10, 4, tzinfo=UTC),
             change_type="תחזוקה",
-            state=CHANGE_STATE_CANCELED,
+            u_state=CHANGE_U_STATE_CANCELED,
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
@@ -831,7 +831,7 @@ class TestCancelledActivitiesAreExcluded:
             delay=timedelta(hours=1),
             unused="0.000",
             change_type="תחזוקה",
-            state=CHANGE_STATE_CANCELED,
+            u_state=CHANGE_U_STATE_CANCELED,
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
@@ -853,7 +853,7 @@ class TestCancelledActivitiesAreExcluded:
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             planned_end=datetime(2026, 8, 10, 4, tzinfo=UTC),
             actual_end=None,
-            state=CHANGE_STATE_CANCELED,
+            u_state=CHANGE_U_STATE_CANCELED,
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
@@ -878,7 +878,7 @@ class TestCancelledActivitiesAreExcluded:
             team=TEAM_A,
             planned_start=datetime(2026, 8, 10, tzinfo=UTC),
             change_type="תחזוקה",
-            state=None,
+            u_state=None,
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 

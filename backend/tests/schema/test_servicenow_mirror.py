@@ -14,10 +14,10 @@ from sqlalchemy.orm import Session
 from app.db.base import Base
 from app.models import CHANGE_DERIVED_COLUMNS
 from app.models.servicenow import (
-    CHANGE_STATE_CANCELED,
-    CHANGE_STATE_CLOSED,
-    CHANGE_STATE_IMPLEMENT,
     CHANGE_TABLE,
+    CHANGE_U_STATE_CANCELED,
+    CHANGE_U_STATE_CLOSED,
+    CHANGE_U_STATE_IMPLEMENT,
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
@@ -39,7 +39,7 @@ def change_row(sys_id: str, **overrides: Any) -> dict[str, Any]:
         "sys_id": sys_id,
         "sys_updated_on": datetime(2026, 8, 1, 10, 0, tzinfo=UTC),
         "number": "CHG0000001",
-        "state": CHANGE_STATE_IMPLEMENT,
+        "u_state": CHANGE_U_STATE_IMPLEMENT,
     }
     row.update(overrides)
     return row
@@ -224,10 +224,10 @@ class TestSourceVersusDerived:
             "number",
             "sys_created_on",
             "sys_updated_on",
-            "state",
+            "u_state",
             "short_description",
             "description",
-            "type",
+            "u_type",
             "start_date",
             "end_date",
             "assignment_group",
@@ -312,12 +312,17 @@ class TestSourceVersusDerived:
         """
         fields = discovery["tables"]["changes"]["fields"]
 
-        assert fields["source_duration"]["internal_name"] == "calendar_duration"
-        assert (
-            fields["source_duration"]["internal_name"]
-            != (fields["planned_duration"]["internal_name"])
-        )
+        # `source_duration` is gone from the *spec*, so a fresh discovery run
+        # no longer probes for it and the artifact no longer records it. The
+        # point the test defends is unchanged and is asserted directly: the
+        # planned-duration authority is `u_duration`, and `calendar_duration`
+        # is neither mirrored nor reachable.
+        assert fields["planned_duration"]["internal_name"] == "u_duration"
+        assert "source_duration" not in fields
         assert "calendar_duration" not in Base.metadata.tables[CHANGE_TABLE].columns
+        assert not any(
+            entry.get("internal_name") == "calendar_duration" for entry in fields.values()
+        )
 
     def test_the_planned_window_columns_remain(self) -> None:
         """`end_date` stays: it is still the delay authority."""
@@ -516,25 +521,29 @@ class TestDiscoveredStateValues:
     ) -> None:
         # The artifact stores raw values as strings, because that is what the
         # Table API returns. The runtime constants are integers, because
-        # `change_request.state` is an Integer column - so the comparison is
+        # `change_request.u_state` is an Integer column - so the comparison is
         # made explicitly rather than by hoping the two types meet.
+        #
+        # The labels are the instance's own Hebrew. They were English while
+        # CloudVision read ServiceNow's built-in `state`; `u_state` is a custom
+        # field the company labelled itself, and its text is what discovery
+        # enumerated.
         choices = {
             int(c["raw_value"]): c["display_value"]
             for c in discovery["tables"]["changes"]["state_choices"]
         }
 
-        assert choices[CHANGE_STATE_IMPLEMENT] == "Implement"
-        assert choices[CHANGE_STATE_CLOSED] == "Closed"
-        # The instance spells it without the second "l".
-        assert choices[CHANGE_STATE_CANCELED] == "Canceled"
+        assert choices[CHANGE_U_STATE_IMPLEMENT] == "\u05d1\u05d1\u05d9\u05e6\u05d5\u05e2"
+        assert choices[CHANGE_U_STATE_CLOSED] == "\u05d4\u05e1\u05ea\u05d9\u05d9\u05dd"
+        assert choices[CHANGE_U_STATE_CANCELED] == "\u05d1\u05d5\u05d8\u05dc"
 
     def test_state_is_stored_as_the_raw_source_code(self, db: Session) -> None:
         """Never the display label: labels are mutable, codes are stable."""
-        db.add(ChangeRequest(**change_row("2" * 32, state=CHANGE_STATE_CLOSED)))
+        db.add(ChangeRequest(**change_row("2" * 32, u_state=CHANGE_U_STATE_CLOSED)))
         db.flush()
 
         stored = db.execute(
-            text(f"SELECT state FROM {CHANGE_TABLE} WHERE sys_id = :sys_id"),
+            text(f"SELECT u_state FROM {CHANGE_TABLE} WHERE sys_id = :sys_id"),
             {"sys_id": "2" * 32},
         ).scalar_one()
         assert stored == 3

@@ -104,7 +104,7 @@ def add_change(session: Session, sys_id: str, *, eligible: bool, text_suffix: st
             number=f"CHG{sys_id[:6]}",
             sys_created_on=NOW - timedelta(days=1),
             sys_updated_on=NOW,
-            state=3,
+            u_state=3,
             short_description=f"Patch the database {text_suffix}".strip(),
             description="Apply 16.2",
             db_change_type="תחזוקה" if eligible else None,

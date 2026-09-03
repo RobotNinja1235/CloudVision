@@ -254,7 +254,7 @@ class TestChangeForgeDowngradeOnAPopulatedDatabase:
         connection.execute(
             text(
                 "INSERT INTO change_request "
-                "(sys_id, sys_updated_on, number, state, db_change_type) "
+                "(sys_id, sys_updated_on, number, u_state, db_change_type) "
                 "VALUES (:sys_id, now(), :number, 3, :value)"
             ),
             {"sys_id": sys_id, "number": f"CHG-{sys_id[:4]}", "value": value},

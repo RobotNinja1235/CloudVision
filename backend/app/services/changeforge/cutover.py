@@ -175,6 +175,11 @@ RETIRED_CHANGE_COLUMNS: frozenset[str] = frozenset(
         "calendar_duration",
         "close_notes",
         "implementation_plan",
+        # Retired by the source realignment. Both still exist on the
+        # ServiceNow table; neither is an authority for CloudVision, and
+        # finding either here means 0015 has not been applied.
+        "state",
+        "type",
     }
 )
 

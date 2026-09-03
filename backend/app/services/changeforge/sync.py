@@ -44,7 +44,7 @@ logger = get_logger(__name__)
 #: query per page, never one query per record.
 LIFECYCLE_SOURCE_COLUMNS: tuple[str, ...] = (
     "sys_updated_on",
-    "state",
+    "u_state",
     "start_date",
     "end_date",
     "u_duration",
@@ -84,7 +84,7 @@ def _source_of(row: Any) -> ChangeSource:
     get = row.get if hasattr(row, "get") else (lambda key: getattr(row, key, None))
     return ChangeSource(
         sys_updated_on=get("sys_updated_on"),
-        state=get("state"),
+        u_state=get("u_state"),
         start_date=get("start_date"),
         end_date=get("end_date"),
         u_duration=get("u_duration"),

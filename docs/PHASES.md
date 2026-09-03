@@ -163,7 +163,9 @@ As of the current repository state:
     must be measured independently before any migration is proposed.
 - **Phase 16 — Problem Dashboard — has not started.**
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
-  ACCEPTED and IMPLEMENTED; development closure is PENDING REMEDIATION.**
+  ACCEPTED and IMPLEMENTED; development closure is PENDING REMEDIATION, and
+  the Change source contract has since been realigned onto the instance's
+  custom `u_state` / `u_type` fields (migration `0015`).**
   Planning passed independent review with `CV-CF-PLAN-001` through
   `CV-CF-PLAN-008` resolved, implementation passed with `CV-CF-IMPL-001`
   through `CV-CF-IMPL-010` resolved, and the runtime landed in migrations
@@ -1498,6 +1500,76 @@ run after this remediation passes independent review. A pre-migration `pg_dump`
 of the development database is kept outside this repository.
 
 ChangeForge is not closed.
+
+## Amendment: the Change source is `u_state` and `u_type`
+
+Superseding the thirteen-field contract recorded above, and everything in
+Phases 03-13 that named ServiceNow's built-in `state` or `type` as a Change
+source. Those phase records stand as written - they were accurate when the
+instance was read that way - and this section is the authority from here.
+
+The instance keeps the company's Change lifecycle in custom fields. `state` and
+`type` still exist on `change_request`; they are ServiceNow's own, they are not
+what the business runs on, and the built-in state ladder is close enough to the
+company's to be mistaken for it. CloudVision now reads:
+
+| Was | Is | Values |
+| --- | --- | --- |
+| `state` | `u_state` | -5 נפתח · -3 ממתין לביצוע · -2 ממתין לאישור · -1 בביצוע · 3 הסתיים · 4 בוטל |
+| `type` | `u_type` | 0 תיאום פעילות יחידתי · 1 פעילות מתפרצת · 2 נוהל תקלה |
+
+The number is the authority; the Hebrew is a label. The exact thirteen physical
+fields are now:
+
+`sys_id`, `number`, `sys_created_on`, `sys_updated_on`, `u_state`,
+`short_description`, `description`, `u_type`, `start_date`, `end_date`,
+`assignment_group`, `business_service`, `u_duration`.
+
+`u_state` and `u_type` each declare exactly one candidate. There is deliberately
+no `("state", "u_state")` fallback: a fallback here would not be a fallback, it
+would resolve a real column of the same type holding a different enumeration,
+and every lifecycle decision would come from the wrong ladder with nothing
+failing.
+
+**`u_type` is not `db_change_type`.** One is a ServiceNow fact about the kind of
+activity; the other is CloudVision's AI classification over the seven-value
+Hebrew taxonomy. Both are legitimately groupable and they are never derived from
+one another. The classifier's inputs are unchanged - `short_description` and
+`description` - so a `u_type` or `u_state` change alone still calls no model.
+
+**`assignment_group` and `business_service` are stored as display values.** Both
+are references, both are dashboard dimensions, and a 32-character `sys_id` is
+unreadable on an axis. Change rows are fetched with
+`sysparm_display_value=all`, which returns every field as
+`{"value": …, "display_value": …}`, and one normalisation step keeps the display
+side for exactly those two fields and the raw side for the other eleven. The
+other three mirrors still fetch raw and are untouched.
+
+**The ORM split again.** `state` left the shared mirror core into a mixin that
+Incident, Problem and Request Item carry, exactly as `active` and `assigned_to`
+did under ChangeForge. Those three keep the built-in field and their accepted
+contracts.
+
+**`u_duration` is unchanged in meaning.** The API returns a Glide Duration as an
+offset from `1970-01-01 00:00:00`, so `1970-01-02 10:20:00` is 1 day 10 hours
+20 minutes. It is decoded at the boundary into a PostgreSQL `INTERVAL`, with no
+timezone conversion - it is duration arithmetic, not a 1970 timestamp. Analytics
+convert intervals to numeric seconds at the query boundary
+(`EXTRACT(EPOCH FROM …)`) so charts get a numeric axis while storage keeps exact
+interval semantics.
+
+Migration `0015_change_u_state_u_type` drops `state` and `type` from the mirror
+and adds `u_state` and `u_type`, empty and nullable. It is **not** a rename:
+copying built-in values into the custom columns would relabel one enumeration as
+another, and a Change sitting at built-in `3` would arrive as company `3` and be
+reported as finished. The authoritative synchronisation populates them.
+
+ServiceNow remained GET-only throughout. The records used to verify this against
+the development PDI were created manually, outside CloudVision, purely as source
+data; CloudVision only reads them.
+
+**DEVELOPMENT has not been restored, migrated or re-cut-over under this
+contract.** Production remains untouched. Phase 16 has not started.
 
 Phase 16 has not started.
 

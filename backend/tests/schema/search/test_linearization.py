@@ -81,7 +81,7 @@ def _rebuilt(document: SearchDocument, *, version_shift_hours: int) -> Searchabl
         source_version=NOW + timedelta(hours=version_shift_hours),
         document_version=document.document_version,
         text="newer text nobody should store here",
-        metadata={"state": 7},
+        metadata={"u_state": 7},
     )
 
 

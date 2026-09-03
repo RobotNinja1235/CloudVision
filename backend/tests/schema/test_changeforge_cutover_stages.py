@@ -84,7 +84,7 @@ class FakeImporter:
                             number=f"CHG{sys_id[:6]}",
                             sys_created_on=NOW - timedelta(days=30),
                             sys_updated_on=NOW,
-                            state=3,
+                            u_state=3,
                         )
                     )
                 session.commit()
@@ -430,7 +430,7 @@ class TestTheCutoverGenerationSeesOnlyTheWindow:
                     number="CHGAFTER",
                     sys_created_on=window.cutover_at + timedelta(days=2),
                     sys_updated_on=window.cutover_at + timedelta(days=2),
-                    state=3,
+                    u_state=3,
                 )
             )
             session.add(
@@ -439,7 +439,7 @@ class TestTheCutoverGenerationSeesOnlyTheWindow:
                     number="CHGBEFORE",
                     sys_created_on=window.baseline_cutoff_at - timedelta(days=2),
                     sys_updated_on=window.cutover_at,
-                    state=3,
+                    u_state=3,
                 )
             )
             session.commit()
@@ -485,7 +485,7 @@ class TestTheCutoverGenerationSeesOnlyTheWindow:
                     number="CHGX",
                     sys_created_on=window.cutover_at + timedelta(days=1),
                     sys_updated_on=window.cutover_at + timedelta(days=1),
-                    state=3,
+                    u_state=3,
                 )
             )
             session.commit()

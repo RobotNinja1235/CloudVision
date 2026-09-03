@@ -32,6 +32,21 @@ Two rules follow from that:
 Conversion failures raise. A record that cannot be converted is a signal that
 the source changed, and importing "most of" a record silently would corrupt
 the mirror.
+
+**Display values.** Some fields are worth more as text than as identity.
+``assignment_group`` and ``business_service`` on Change are read by dashboards,
+grouped on, put on chart axes and handed to the assistant, and a 32-character
+``sys_id`` is useless in every one of those places. Those rows are therefore
+fetched with ``sysparm_display_value=all``, which returns every field as
+``{"value": ..., "display_value": ...}``, and :func:`flatten_display_all` picks
+one side per field: the display side only for fields a dataset explicitly
+declares, and the raw side for everything else.
+
+The default is raw on purpose. ``u_state`` and ``u_type`` carry a numeric value
+and a Hebrew label, and storing ``"בביצוע"`` where ``-1`` belongs would replace
+the comparison authority with a presentation string - silently, because both
+are non-empty. One declared list, applied in one place, is what keeps that from
+being a per-field judgement call.
 """
 
 from __future__ import annotations
@@ -234,10 +249,51 @@ def convert_value(table: str, field: str, servicenow_type: str, value: Any) -> A
         raise ServiceNowRecordConversionError(table, field, str(exc)) from exc
 
 
+def is_display_all_payload(value: Any) -> bool:
+    """Whether one field arrived in ``sysparm_display_value=all`` form.
+
+    That form is a two-key mapping. A reference in raw mode is also a mapping,
+    but carries ``link`` rather than ``display_value``, so the presence of the
+    display key is what distinguishes them - not the mere fact of being a dict.
+    """
+    return isinstance(value, dict) and "display_value" in value and "value" in value
+
+
+def flatten_display_all(
+    record: dict[str, Any], display_fields: frozenset[str] | set[str] = frozenset()
+) -> dict[str, Any]:
+    """Pick one side of each field of a ``display_value=all`` response.
+
+    ``display_fields`` names the fields whose *display* text is the value
+    CloudVision keeps. Everything else keeps its raw value, which is the
+    authority for comparison, arithmetic and lifecycle.
+
+    A record that is not in display-all form passes through unchanged, so a
+    caller fetching in raw mode is unaffected and the two modes can coexist
+    while only one dataset needs the richer one.
+    """
+    flattened: dict[str, Any] = {}
+    for field, value in record.items():
+        if not is_display_all_payload(value):
+            flattened[field] = value
+            continue
+        if field in display_fields:
+            display = value.get("display_value")
+            # An unset reference has an empty display value *and* an empty
+            # raw value; falling back to the raw one would put a sys_id in a
+            # label column the first time a display value is merely blank.
+            flattened[field] = None if is_unset(display) else display
+            continue
+        flattened[field] = value.get("value")
+    return flattened
+
+
 def convert_record(
     table: str,
     record: dict[str, Any],
     column_types: dict[str, str],
+    *,
+    display_fields: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """Convert one raw record into a row keyed by mirror column name.
 
@@ -245,6 +301,7 @@ def convert_record(
     ignored: the mirror schema is authoritative and is never widened at
     import time.
     """
+    record = flatten_display_all(record, display_fields)
     row: dict[str, Any] = {}
     for column, servicenow_type in column_types.items():
         if column not in record:
@@ -262,6 +319,8 @@ __all__ = [
     "convert_record",
     "convert_value",
     "extract_reference_raw_value",
+    "flatten_display_all",
+    "is_display_all_payload",
     "is_unset",
     "parse_servicenow_boolean",
     "parse_servicenow_date",

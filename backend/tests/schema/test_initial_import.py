@@ -43,14 +43,14 @@ def sys_id(seed: str) -> str:
     return seed * (32 // len(seed)) + seed[: 32 % len(seed)]
 
 
-def change_record(seed: str, *, updated: str, number: str, state: str = "-1") -> dict[str, Any]:
+def change_record(seed: str, *, updated: str, number: str, u_state: str = "-1") -> dict[str, Any]:
     """A raw ServiceNow payload in the exact shape the instance returns."""
     return {
         "sys_id": sys_id(seed),
         "sys_updated_on": updated,
         "sys_created_on": "2025-09-01 08:00:00",
         "number": number,
-        "state": state,
+        "u_state": u_state,
         "active": "true",
         "short_description": "fake activity",
         "description": "",
@@ -352,17 +352,17 @@ class TestUpsertSemantics:
         self, session_factory: sessionmaker[Session], import_schema: Any, db: Session
     ) -> None:
         """The importer mirrors source truth; the UI filters later."""
-        cancelled = change_record("9", updated="2026-01-01 10:00:00", number="CHG9", state="4")
+        cancelled = change_record("9", updated="2026-01-01 10:00:00", number="CHG9", u_state="4")
         importer = make_importer(
             PagedInstance({CHANGE_TABLE: [[cancelled]]}), session_factory, import_schema
         )
 
         importer.run(WINDOW, datasets=[LogicalDataset.CHANGES])
 
-        state = db.execute(
-            text(f"SELECT state FROM {CHANGE_TABLE} WHERE sys_id = :sid"), {"sid": sys_id("9")}
+        u_state = db.execute(
+            text(f"SELECT u_state FROM {CHANGE_TABLE} WHERE sys_id = :sid"), {"sid": sys_id("9")}
         ).scalar_one()
-        assert state == 4
+        assert u_state == 4
 
 
 class TestSourceRecords:
