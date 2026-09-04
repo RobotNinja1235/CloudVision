@@ -17,30 +17,62 @@ Phase 10 retrieval - these are SQL questions.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import SessionDep
 from app.schemas.analytics import (
     AppliedRange,
+    ChangeTeamsResponse,
+    CompletedTeamAverages,
     DelayedActivity,
+    LifecycleResponse,
+    LifecycleStatus,
     LongestDelayedResponse,
     MetricAverage,
     SummaryResponse,
     TeamBucket,
     TeamMetricsResponse,
+    TeamTypeCounts,
+    TeamValueBucket,
+    TopActivitiesResponse,
+    TopActivity,
     TrendPoint,
     TrendResponse,
     TypeBucket,
     TypeCountsResponse,
+    TypesByTeamResponse,
     VolumeBucket,
     VolumeResponse,
 )
 from app.schemas.time_range import TimeRange, TimeRangeDep
-from app.services.analytics import change_activity
+from app.services.analytics import change_activity, change_dashboard
 
 router = APIRouter(prefix="/analytics/changes")
+
+
+#: The optional team filter every dashboard endpoint accepts.
+#:
+#: Absent means "כל הצוותים" and applies no restriction. Compared against the
+#: stored ``assignment_group`` display value directly - the Change contract
+#: keeps names, not identities, so there is no mapping step and no way for a
+#: caller to pass a sys_id by mistake and get a plausible-looking empty result.
+TeamQuery = Annotated[
+    str | None,
+    Query(
+        description="Filter to one assignment group display name. Omit for all teams.",
+        max_length=200,
+    ),
+]
+
+
+def _team(value: str | None) -> str | None:
+    """Normalise the team parameter. Blank and whitespace mean "all"."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
 
 
 def _applied(range_: TimeRange) -> AppliedRange:
@@ -57,6 +89,182 @@ def _average(value: change_activity.Average, unit: str) -> MetricAverage:
         unit=unit,  # type: ignore[arg-type]
         qualifying_count=value.qualifying,
         contributing_count=value.contributing,
+    )
+
+
+@router.get(
+    "/teams",
+    response_model=ChangeTeamsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Distinct Change team names, for the dashboard filter",
+)
+def read_teams(session: SessionDep) -> ChangeTeamsResponse:
+    """Every real team name, alphabetically.
+
+    Not range-scoped: the selector filters the whole page, so a team whose work
+    all falls outside the current window must still be selectable - otherwise
+    choosing it would be impossible precisely when the user wants to widen the
+    range to find it.
+    """
+    return ChangeTeamsResponse(teams=change_dashboard.distinct_teams(session))
+
+
+@router.get(
+    "/lifecycle",
+    response_model=LifecycleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Counts for each lifecycle status in the selected range",
+)
+def read_lifecycle(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> LifecycleResponse:
+    """The five lifecycle statuses, each with its count.
+
+    Not completed-only: this is the one part of the dashboard whose purpose is
+    to count the *other* statuses. Canceled is absent because it is an exit
+    from the path rather than a stage on it.
+    """
+    selected = _team(team)
+    counts = change_dashboard.lifecycle_counts(session, window, selected)
+    return LifecycleResponse(
+        applied_range=_applied(window),
+        team=selected,
+        statuses=[
+            LifecycleStatus(u_state=item.u_state, label=item.label, count=item.count)
+            for item in counts
+        ],
+    )
+
+
+def _averages(
+    window: TimeRange, selected: str | None, unit: str, rows: list[Any]
+) -> CompletedTeamAverages:
+    return CompletedTeamAverages(
+        applied_range=_applied(window),
+        team=selected,
+        unit=unit,  # type: ignore[arg-type]
+        teams=[
+            TeamValueBucket(team=row.team, value=row.value, contributing_count=row.contributing)
+            for row in rows
+        ],
+    )
+
+
+@router.get(
+    "/completed/delay-by-team",
+    response_model=CompletedTeamAverages,
+    status_code=status.HTTP_200_OK,
+    summary="Average delay per team, over completed activities only",
+)
+def read_delay_by_team(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> CompletedTeamAverages:
+    """How late finished work was, per team.
+
+    Completed-only, in the query rather than in the caller: an activity still
+    in progress has no delay yet, and letting one into the denominator moves a
+    team's average without meaning anything.
+    """
+    selected = _team(team)
+    rows = change_dashboard.average_delay_by_team(session, window, selected)
+    return _averages(window, selected, "seconds", rows)
+
+
+@router.get(
+    "/completed/overrun-by-team",
+    response_model=CompletedTeamAverages,
+    status_code=status.HTTP_200_OK,
+    summary="Average percentage overrun per team, over completed activities only",
+)
+def read_overrun_by_team(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> CompletedTeamAverages:
+    selected = _team(team)
+    rows = change_dashboard.average_overrun_by_team(session, window, selected)
+    return _averages(window, selected, "percent", rows)
+
+
+def _top(window: TimeRange, selected: str | None, rows: list[Any]) -> TopActivitiesResponse:
+    return TopActivitiesResponse(
+        applied_range=_applied(window),
+        team=selected,
+        activities=[
+            TopActivity(
+                sys_id=row.sys_id,
+                number=row.number,
+                short_description=row.short_description,
+                team=change_dashboard._team_label(row.assignment_group),
+                planned_end=row.end_date.isoformat() if row.end_date else None,
+                actual_end=(row.db_actual_end_date.isoformat() if row.db_actual_end_date else None),
+                delay_seconds=float(row.delay_seconds) if row.delay_seconds is not None else None,
+                planned_duration_seconds=(
+                    float(row.planned_seconds) if row.planned_seconds is not None else None
+                ),
+                actual_duration_seconds=(
+                    float(row.actual_seconds) if row.actual_seconds is not None else None
+                ),
+                percents_exceeded=change_dashboard.as_decimal(row.db_actual_percents_exceeded),
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.get(
+    "/completed/top-delay",
+    response_model=TopActivitiesResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The ten most delayed completed activities",
+)
+def read_top_delay(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> TopActivitiesResponse:
+    """The same population as the delay chart above it.
+
+    Sharing the filter is the point: a chart and a table that disagree because
+    one counts unfinished work is a contradiction the reader has to resolve.
+    """
+    selected = _team(team)
+    return _top(window, selected, change_dashboard.top_delayed(session, window, selected))
+
+
+@router.get(
+    "/completed/top-overrun",
+    response_model=TopActivitiesResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The ten completed activities that overran their plan by the most",
+)
+def read_top_overrun(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> TopActivitiesResponse:
+    selected = _team(team)
+    return _top(window, selected, change_dashboard.top_overrun(session, window, selected))
+
+
+@router.get(
+    "/completed/types-by-team",
+    response_model=TypesByTeamResponse,
+    status_code=status.HTTP_200_OK,
+    summary="AI classification mix per team, over completed activities only",
+)
+def read_types_by_team(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> TypesByTeamResponse:
+    """``db_change_type`` per team.
+
+    An unclassified completed activity is reported as such rather than folded
+    into a category: the classifier either produced an answer or it did not.
+    """
+    selected = _team(team)
+    labels, teams = change_dashboard.types_by_team(session, window, selected)
+    return TypesByTeamResponse(
+        applied_range=_applied(window),
+        team=selected,
+        labels=labels,
+        teams=[
+            TeamTypeCounts(team=row["team"], counts=row["counts"], total=row["total"])
+            for row in teams
+        ],
     )
 
 

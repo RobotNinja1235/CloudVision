@@ -273,7 +273,18 @@ class TestSurface:
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/changes")
         }
-        assert len(found) == 6
+        # Named rather than counted. The count changed when the Change
+        # dashboard was redesigned and gained its own endpoints, which says
+        # nothing about whether *this* phase disturbed Phase 13 - the question
+        # the test exists to answer. The six are still there, unchanged.
+        assert {
+            "/api/analytics/changes/summary",
+            "/api/analytics/changes/by-team",
+            "/api/analytics/changes/by-type",
+            "/api/analytics/changes/volume",
+            "/api/analytics/changes/trend",
+            "/api/analytics/changes/longest-delayed",
+        } <= found
 
 
 class TestTimeContract:

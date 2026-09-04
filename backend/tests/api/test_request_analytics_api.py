@@ -256,7 +256,18 @@ class TestSurface:
     def test_the_change_and_incident_surfaces_are_untouched(self, app: FastAPI) -> None:
         """Phases 13 and 14 are FINAL; Phase 15 adds routes beside them."""
         paths = app.openapi()["paths"]
-        assert len({p for p in paths if p.startswith("/api/analytics/changes")}) == 6
+        # Named rather than counted: the Change count changed when that
+        # dashboard was redesigned, which says nothing about whether Phase 15
+        # disturbed it. Incident is still exactly six, and is still counted -
+        # nothing has been added there.
+        assert {
+            "/api/analytics/changes/summary",
+            "/api/analytics/changes/by-team",
+            "/api/analytics/changes/by-type",
+            "/api/analytics/changes/volume",
+            "/api/analytics/changes/trend",
+            "/api/analytics/changes/longest-delayed",
+        } <= set(paths)
         assert len({p for p in paths if p.startswith("/api/analytics/incidents")}) == 6
 
 

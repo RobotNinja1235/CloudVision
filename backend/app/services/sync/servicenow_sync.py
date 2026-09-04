@@ -1,7 +1,7 @@
 """Incremental ServiceNow synchronisation.
 
-The cadence is every 20 minutes, but the *query* is never
-``sys_updated_on >= now - 20 minutes``. A missed run, an outage or a restart
+The cadence is every 10 minutes, but the *query* is never
+``sys_updated_on >= now - 10 minutes``. A missed run, an outage or a restart
 would then leave a permanent hole in the mirror. The window comes from the
 persisted watermark instead, so a late run simply covers more ground.
 
@@ -43,6 +43,7 @@ overrides an observed Implement timestamp.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -249,7 +250,7 @@ class ServiceNowSyncService:
 
         with servicenow_sync_lock(self._engine) as acquired:
             if not acquired:
-                # Not a failure. On a 20-minute schedule an overrunning cycle
+                # Not a failure. On a 10-minute schedule an overrunning cycle
                 # is already covering this window.
                 return SyncResult.already_running(self._clock())
             return self.sync_all(datasets=datasets)
@@ -261,9 +262,17 @@ class ServiceNowSyncService:
         *,
         datasets: Sequence[LogicalDataset] | None = None,
         dry_run: bool = False,
+        trigger: str = "manual",
     ) -> SyncResult:
-        """Run one synchronisation cycle across the selected tables."""
+        """Run one synchronisation cycle across the selected tables.
+
+        ``trigger`` names what caused this cycle - ``startup``, ``interval`` or
+        ``manual`` - and is recorded on the cycle log events. Without it a slow
+        cycle in a log cannot be told from the immediate run-on-start one, and
+        those have different expected costs.
+        """
         selected = tuple(datasets) if datasets else SYNC_ORDER
+        self._fetch_elapsed_ms = 0.0
         started_at = self._clock()
         # Captured once. Every table shares this upper boundary, so a cycle
         # describes one coherent moment of the source rather than a smear
@@ -279,11 +288,14 @@ class ServiceNowSyncService:
             return result
 
         result.run_id = self._open_parent_run(cycle_sync_to, selected)
+        cycle_started = time.perf_counter()
         logger.info(
             "servicenow_sync_started",
             extra={
                 "component": "servicenow_sync",
                 "run_id": result.run_id,
+                "cycle_id": result.run_id,
+                "trigger": trigger,
                 "sync_to": cycle_sync_to.isoformat(),
                 "datasets": [d.value for d in selected],
             },
@@ -322,12 +334,29 @@ class ServiceNowSyncService:
         result.error_summary = aborted
         result.finished_at = self._clock()
         self._close_parent_run(result)
+        total_elapsed_ms = round((time.perf_counter() - cycle_started) * 1000, 2)
+        logger.info(
+            "servicenow_sync_cycle_completed",
+            extra={
+                "component": "servicenow_sync",
+                "cycle_id": result.run_id,
+                "trigger": trigger,
+                "status": result.status,
+                "tables_succeeded": sum(
+                    1 for table in result.tables if table.status == STATUS_SUCCEEDED
+                ),
+                "tables_failed": sum(1 for table in result.tables if table.status == STATUS_FAILED),
+                "records_seen_total": result.counts.seen,
+                "total_elapsed_ms": total_elapsed_ms,
+            },
+        )
         logger.info(
             "servicenow_sync_finished",
             extra={
                 "component": "servicenow_sync",
                 "run_id": result.run_id,
                 "status": result.status,
+                "total_elapsed_ms": total_elapsed_ms,
                 "records_seen": result.counts.seen,
                 "records_inserted": result.counts.inserted,
                 "records_updated": result.counts.updated,
@@ -427,6 +456,18 @@ class ServiceNowSyncService:
         parent_run_id: int | None,
     ) -> TableSyncResult:
         resolved = self._schema.table(dataset)
+        table_started = time.perf_counter()
+        # Reset per table, so the fetch share reported below belongs to this
+        # table rather than accumulating across the cycle.
+        self._fetch_elapsed_ms = 0.0
+        logger.info(
+            "servicenow_sync_table_started",
+            extra={
+                "component": "servicenow_sync",
+                "sn_table": resolved.internal_name,
+                "run_id": parent_run_id,
+            },
+        )
         outcome = TableSyncResult(
             dataset=dataset, source_table=resolved.internal_name, sync_to=sync_to
         )
@@ -505,6 +546,34 @@ class ServiceNowSyncService:
         outcome.status = STATUS_SUCCEEDED
         outcome.watermark_advanced_to = sync_to
         self._close_table_run(outcome, STATUS_SUCCEEDED, None)
+        total_elapsed_ms = round((time.perf_counter() - table_started) * 1000, 2)
+        logger.info(
+            "servicenow_sync_table_completed",
+            extra={
+                "component": "servicenow_sync",
+                "sn_table": resolved.internal_name,
+                "run_id": outcome.run_id,
+                "status": outcome.status,
+                "records_seen": outcome.counts.seen,
+                "records_inserted": outcome.counts.inserted,
+                "records_updated": outcome.counts.updated,
+                "records_unchanged": outcome.counts.unchanged,
+                "records_stale": outcome.counts.stale,
+                "pages": outcome.pages,
+                "watermark_before": (
+                    outcome.watermark_from.isoformat() if outcome.watermark_from else None
+                ),
+                "watermark_after": sync_to.isoformat(),
+                # Fetch time is the share spent waiting on ServiceNow; the
+                # remainder is conversion and database work. Separating them is
+                # what makes a slow cycle diagnosable rather than just slow.
+                "fetch_elapsed_ms": round(self._fetch_elapsed_ms, 2),
+                "processing_elapsed_ms": round(
+                    max(total_elapsed_ms - self._fetch_elapsed_ms, 0.0), 2
+                ),
+                "total_elapsed_ms": total_elapsed_ms,
+            },
+        )
         return outcome
 
     def _open_table_run(
@@ -568,18 +637,48 @@ class ServiceNowSyncService:
 
     # -- pages -------------------------------------------------------------
 
+    def _fetch_page(
+        self, resolved: ResolvedTable, query: str, columns: list[str], offset: int
+    ) -> tuple[list[dict[str, Any]], float]:
+        """One page from ServiceNow, and how many milliseconds it took.
+
+        Timed with :func:`time.perf_counter`, which is monotonic - a wall-clock
+        difference can go backwards across an NTP correction and produce a
+        negative duration in a log nobody would think to distrust.
+
+        The transport already logs each HTTP round trip; this adds the number
+        of records that came back, which is the field that makes a slow page
+        interpretable. Two hundred milliseconds for five hundred records and
+        for zero records are different facts.
+        """
+        started = time.perf_counter()
+        page = self._client.get_records(
+            resolved.internal_name,
+            query=query,
+            fields=columns,
+            limit=self._page_size,
+            offset=offset,
+            display_value=display_value_mode(resolved.internal_name),
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        logger.info(
+            "servicenow_fetch_completed",
+            extra={
+                "component": "servicenow_sync",
+                "sn_table": resolved.internal_name,
+                "offset": offset,
+                "records_returned": len(page),
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        return page, elapsed_ms
+
     def _iter_pages(self, resolved: ResolvedTable, query: str) -> Iterator[list[dict[str, Any]]]:
         columns = list(get_importable_source_columns(resolved.internal_name))
         offset = 0
         while True:
-            page = self._client.get_records(
-                resolved.internal_name,
-                query=query,
-                fields=columns,
-                limit=self._page_size,
-                offset=offset,
-                display_value=display_value_mode(resolved.internal_name),
-            )
+            page, elapsed_ms = self._fetch_page(resolved, query, columns, offset)
+            self._fetch_elapsed_ms += elapsed_ms
             if not page:
                 return
             self._validate_page(resolved.internal_name, page)
@@ -736,7 +835,7 @@ class ServiceNowSyncService:
         # availability, which is precisely backwards.
         # Only Changes whose classifier input actually moved. A state or
         # assignment-group edit is not a reason to call a model, and treating
-        # it as one turns a 20-minute sync into a 20-minute inference bill.
+        # it as one turns a 10-minute sync into a 10-minute inference bill.
         if tracks_state and changeforge.classification_targets:
             self._classify_changes(resolved, changeforge.classification_targets)
 

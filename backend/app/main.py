@@ -7,6 +7,7 @@ WhatsApp export is parsed and no model is loaded.
 
 from __future__ import annotations
 
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -24,11 +25,43 @@ logger = get_logger(__name__)
 API_PREFIX = "/api"
 
 
+#: What this process is, said once at startup.
+#:
+#: CloudVision runs two long-lived Python processes and they are easy to
+#: confuse in a terminal: both log the same component names, both talk to the
+#: same database, both read the same settings. Only one of them serves HTTP,
+#: and only the other one synchronises ServiceNow. A developer looking at the
+#: wrong window is a routine way to lose ten minutes.
+API_ROLE = "serves the CloudVision HTTP API"
+
+#: Stated as a negative on purpose. "Does not own the scheduler" is the fact a
+#: reader needs when they are wondering why no synchronisation is happening -
+#: and the answer is that it lives in a separate process, on purpose.
+API_NOT_ROLE = "does not run the ServiceNow sync scheduler"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Log a safe startup summary and release database connections on shutdown."""
     settings: Settings = app.state.settings
+    started = time.perf_counter()
+    logger.info(
+        "cloudvision_api_starting",
+        extra={"component": "api", "role": API_ROLE, "not_role": API_NOT_ROLE},
+    )
     logger.info("application_started", extra=settings.safe_summary())
+    logger.info(
+        "cloudvision_api_ready",
+        extra={
+            "component": "api",
+            "role": API_ROLE,
+            "not_role": API_NOT_ROLE,
+            # Monotonic: a wall clock can step backwards mid-startup and
+            # produce a negative duration nobody would think to distrust.
+            "startup_elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+            **settings.safe_summary(),
+        },
+    )
     try:
         yield
     finally:

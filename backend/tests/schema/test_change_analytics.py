@@ -385,169 +385,105 @@ class TestOnTimeRate:
 
 
 class TestTeamGrouping:
-    def test_a_mapped_team_resolves_to_its_display_name(self, db: Session) -> None:
-        add_team(db, "platform", "פלטפורמה", TEAM_A)
-        add_change(db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
+    """The team is the name stored in ``assignment_group``.
+
+    This class used to describe a mapping: ``assignment_group`` held a
+    ``sys_id``, ``teams.servicenow_group_sys_id`` translated it, and the
+    interesting cases were the ones where translation failed - unmapped groups,
+    two active teams claiming one group, insertion order deciding a label.
+
+    The Change source realignment removed the premise. The column holds the
+    ServiceNow reference's *display value* now, so "Software" arrives as
+    "Software" and there is nothing to translate. None of those failure modes
+    can occur, and the mapping table is not consulted for Change at all.
+
+    That is not a simplification for its own sake - it fixed a live bug. A map
+    keyed by ``sys_id`` matches no display value, so every Change team resolved
+    to *unmapped*; with no local teams configured, which is the ordinary case,
+    the dashboard rendered "צוות לא ממופה" over data whose team was sitting
+    unread in the column.
+
+    Incident, Problem and Request Item still store identities and still resolve
+    through the mapping table. Their tests still cover the ambiguity cases,
+    which is where those cases still exist.
+    """
+
+    def test_the_stored_name_is_the_team_name(self, db: Session) -> None:
+        add_change(db, "1" * 32, team="Software", actual_end=datetime(2026, 8, 10, tzinfo=UTC))
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         teams = change_activity.team_metrics(db, august)
-        assert teams[0].team_name == "פלטפורמה"
+
+        assert teams[0].team_name == "Software"
         assert teams[0].mapping_status == "mapped"
 
-    def test_an_unmapped_group_is_reported_as_itself(self, db: Session) -> None:
-        """Never dropped, never given an invented name.
+    def test_a_local_team_row_cannot_rename_it(self, db: Session) -> None:
+        """The mapping table is not consulted, so it cannot override the source.
 
-        Dropping it removes real work from the page; naming it would be a
-        fabrication.
+        A local row claiming this group would once have replaced the label. It
+        no longer can: ServiceNow's own display value is the authority, and a
+        second name for the same team is a local opinion about it.
         """
-        add_change(db, "1" * 32, team=TEAM_B, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
+        add_team(db, "platform", "פלטפורמה", "Software")
+        add_change(db, "1" * 32, team="Software", actual_end=datetime(2026, 8, 10, tzinfo=UTC))
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         teams = change_activity.team_metrics(db, august)
-        assert len(teams) == 1
-        assert teams[0].team_id == TEAM_B
-        assert teams[0].team_name is None
-        assert teams[0].mapping_status == "unmapped"
 
-    def test_a_null_assignment_group_is_its_own_bucket(self, db: Session) -> None:
+        assert teams[0].team_name == "Software"
+
+    def test_two_local_rows_cannot_make_it_ambiguous(self, db: Session) -> None:
+        """The ambiguity case is gone because its cause is gone.
+
+        Two active teams claiming one group used to produce a label nobody
+        could justify, so the code reported the conflict instead. With the name
+        coming from the source there is no conflict to have.
+        """
+        add_team(db, "one", "צוות א", "Software")
+        add_team(db, "two", "צוות ב", "Software")
+        add_change(db, "1" * 32, team="Software", actual_end=datetime(2026, 8, 10, tzinfo=UTC))
+        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
+
+        teams = change_activity.team_metrics(db, august)
+
+        assert teams[0].team_name == "Software"
+        assert teams[0].mapping_status == "mapped"
+
+    def test_an_absent_group_is_reported_as_unassigned(self, db: Session) -> None:
+        """Never dropped, never given an invented name.
+
+        A NULL group is not a mapping failure - it is work ServiceNow never
+        assigned to anyone - so it keeps its own status rather than borrowing
+        the one that meant "we could not translate this".
+        """
         add_change(db, "1" * 32, team=None, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         teams = change_activity.team_metrics(db, august)
-        assert len(teams) == 1
-        assert teams[0].team_id is None
-        # Not a mapping failure: ServiceNow never assigned this work, and
-        # calling that "unmapped" would send someone looking for a team row
-        # that should not exist.
+
+        assert teams[0].team_name is None
         assert teams[0].mapping_status == "none"
 
-    def test_two_teams_mapping_one_group_do_not_inflate_counts(self, db: Session) -> None:
-        """The join hazard, stated as a test.
+    def test_the_name_reaches_volume_and_the_delayed_list_too(self, db: Session) -> None:
+        """One resolution, used by every Change endpoint.
 
-        `teams.servicenow_group_sys_id` has no unique constraint. Joining it to
-        `change_request` before aggregating multiplies rows, and every count
-        and average silently doubles.
+        The bug was not confined to one chart, and neither is the fix.
         """
-        add_team(db, "first", "ראשון", TEAM_A)
-        add_team(db, "second", "שני", TEAM_A)
-        add_change(
-            db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC), unused="40.000"
-        )
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert len(teams) == 1
-        assert teams[0].record_count == 1, "a duplicate mapping inflated the count"
-        assert teams[0].unused.average == pytest.approx(40.0)
-
-    def test_conflicting_mappings_are_reported_as_ambiguous(self, db: Session) -> None:
-        """Two active teams claiming one group: say so, do not pick one.
-
-        Choosing by lowest `teams.id` would be perfectly deterministic and
-        perfectly unfounded - nothing makes the older row the true owner. A
-        wrong team name attached to another team's work is worse than an
-        admission of ambiguity, because nobody can see that it is wrong.
-        """
-        add_team(db, "first", "ראשון", TEAM_A)
-        add_team(db, "second", "שני", TEAM_A)
-        add_change(db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert teams[0].mapping_status == "ambiguous"
-        assert teams[0].team_name is None, "a contested group must not show either claimant"
-        assert teams[0].team_id == TEAM_A, "machine identity survives, so the row is traceable"
-
-    def test_insertion_order_cannot_decide_which_team_is_shown(self, db: Session) -> None:
-        """The mutation guard for the lowest-id rule.
-
-        If resolution ever goes back to picking a winner by id, one of these
-        two orderings produces a name and this fails.
-        """
-        add_team(db, "second", "שני", TEAM_A)
-        add_team(db, "first", "ראשון", TEAM_A)
-        add_change(db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert teams[0].mapping_status == "ambiguous"
-        assert teams[0].team_name is None
-
-    def test_identical_names_are_not_ambiguous(self, db: Session) -> None:
-        """The one objective exception.
-
-        Two rows, same display name: whichever is "chosen", the answer is the
-        same string. There is nothing for a reader to be misled about.
-        """
-        add_team(db, "primary", "פלטפורמה", TEAM_A)
-        add_team(db, "duplicate", "פלטפורמה", TEAM_A)
-        add_change(db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert teams[0].mapping_status == "mapped"
-        assert teams[0].team_name == "פלטפורמה"
-
-    def test_an_ambiguous_mapping_still_does_not_inflate_numbers(self, db: Session) -> None:
-        """Ambiguity is a labelling problem, never an arithmetic one."""
-        add_team(db, "first", "ראשון", TEAM_A)
-        add_team(db, "second", "שני", TEAM_A)
-        add_change(
-            db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC), unused="40.000"
-        )
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert len(teams) == 1
-        assert teams[0].record_count == 1
-        assert teams[0].unused.average == pytest.approx(40.0)
-
-    def test_an_inactive_duplicate_does_not_create_ambiguity(self, db: Session) -> None:
-        """Only active teams can contest a group."""
-        add_team(db, "current", "נוכחי", TEAM_A)
-        retired = Team(team_key="retired", display_name="ישן", servicenow_group_sys_id=TEAM_A)
-        retired.active = False
-        db.add(retired)
-        add_change(db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
-        db.flush()
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert teams[0].mapping_status == "mapped"
-        assert teams[0].team_name == "נוכחי"
-
-    def test_ambiguity_reaches_volume_and_delayed_lists_too(self, db: Session) -> None:
-        """One resolution rule, applied everywhere a team is named."""
-        add_team(db, "first", "ראשון", TEAM_A)
-        add_team(db, "second", "שני", TEAM_A)
         add_change(
             db,
             "1" * 32,
-            team=TEAM_A,
-            planned_start=datetime(2026, 8, 10, tzinfo=UTC),
+            team="Software",
+            planned_start=datetime(2026, 8, 5, tzinfo=UTC),
             actual_end=datetime(2026, 8, 10, tzinfo=UTC),
-            delay=timedelta(hours=3),
+            delay=timedelta(hours=1),
         )
         august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
 
         volume, _ = change_activity.volume_by_team(db, august)
-        assert volume[0]["mapping_status"] == "ambiguous"
-        assert volume[0]["team_name"] is None
+        delayed = change_activity.longest_delayed(db, august, limit=5)
 
-        delayed = change_activity.longest_delayed(db, august)
-        assert delayed[0]["mapping_status"] == "ambiguous"
-        assert delayed[0]["team_name"] is None
-
-    def test_an_inactive_team_does_not_supply_a_name(self, db: Session) -> None:
-        team = Team(team_key="old", display_name="ישן", servicenow_group_sys_id=TEAM_A)
-        team.active = False
-        db.add(team)
-        add_change(db, "1" * 32, team=TEAM_A, actual_end=datetime(2026, 8, 10, tzinfo=UTC))
-        db.flush()
-        august = window(datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
-
-        teams = change_activity.team_metrics(db, august)
-        assert teams[0].mapping_status == "unmapped"
+        assert volume[0]["team_name"] == "Software"
+        assert delayed[0]["team_name"] == "Software"
 
 
 class TestChangeTypes:

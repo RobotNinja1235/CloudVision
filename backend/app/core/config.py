@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     # boundary precision and query-timing tolerance, not missed records.
     servicenow_sync_overlap_seconds: int = 300
     #: Production cadence. Tests and development may override it.
-    servicenow_sync_interval_minutes: int = 20
+    servicenow_sync_interval_minutes: int = 10
     #: Run one catch-up sync when the scheduler starts, so downtime is not
     #: carried for a whole interval.
     servicenow_sync_run_on_start: bool = True

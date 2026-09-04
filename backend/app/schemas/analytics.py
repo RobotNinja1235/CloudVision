@@ -258,8 +258,130 @@ class LongestDelayedResponse(BaseModel):
     activities: list[DelayedActivity] = Field(default_factory=list)
 
 
+class ChangeTeamsResponse(BaseModel):
+    """Every team name the Change mirror holds, for the filter selector.
+
+    Display names as stored - the Change source contract keeps the ServiceNow
+    reference's display value, so there is no identity to translate and none
+    reaches the browser.
+    """
+
+    teams: list[str] = Field(default_factory=list)
+
+
+class LifecycleStatus(BaseModel):
+    """One shape in the lifecycle strip."""
+
+    u_state: int
+    label: str
+    count: int
+
+
+class LifecycleResponse(BaseModel):
+    """The lifecycle strip.
+
+    Deliberately not restricted to completed activities - counting the other
+    statuses is the whole point - and filtered on the planned start, which is
+    the date an unfinished activity actually has.
+    """
+
+    applied_range: AppliedRange
+    time_axis: TimeAxis = "planned_start"
+    axis_field: str = "start_date"
+    team: str | None = None
+    statuses: list[LifecycleStatus] = Field(default_factory=list)
+
+
+class TeamValueBucket(BaseModel):
+    """One team's average, with the count behind it."""
+
+    team: str
+    value: float | None
+    contributing_count: int
+
+
+class CompletedTeamAverages(BaseModel):
+    """An average-per-team chart over completed activities only.
+
+    ``completed_only`` is stated in the payload rather than assumed by the
+    caller: the filter is a business contract, and a consumer that cannot see
+    it in the response would have to trust a comment.
+    """
+
+    applied_range: AppliedRange
+    time_axis: TimeAxis = "execution_end"
+    axis_field: str = "db_actual_end_date"
+    completed_only: bool = True
+    completed_u_state: int = 3
+    team: str | None = None
+    unit: MetricUnit
+    teams: list[TeamValueBucket] = Field(default_factory=list)
+
+
+class TopActivity(BaseModel):
+    """One row of a Top-10 table."""
+
+    sys_id: str
+    number: str | None = None
+    short_description: str | None = None
+    team: str
+    planned_end: str | None = None
+    actual_end: str | None = None
+    delay_seconds: float | None = None
+    planned_duration_seconds: float | None = None
+    actual_duration_seconds: float | None = None
+    percents_exceeded: Decimal | None = None
+
+
+class TopActivitiesResponse(BaseModel):
+    """The worst ten completed activities by one measure."""
+
+    applied_range: AppliedRange
+    time_axis: TimeAxis = "execution_end"
+    axis_field: str = "db_actual_end_date"
+    completed_only: bool = True
+    completed_u_state: int = 3
+    team: str | None = None
+    activities: list[TopActivity] = Field(default_factory=list)
+
+
+class TeamTypeCounts(BaseModel):
+    """One team's classification mix."""
+
+    team: str
+    counts: dict[str, int] = Field(default_factory=dict)
+    total: int
+
+
+class TypesByTeamResponse(BaseModel):
+    """AI classification distribution per team, over completed activities.
+
+    ``db_change_type`` - CloudVision's inference - and never ``u_type``, which
+    is the instance's own activity type and a different dimension entirely.
+    """
+
+    applied_range: AppliedRange
+    time_axis: TimeAxis = "execution_end"
+    axis_field: str = "db_actual_end_date"
+    completed_only: bool = True
+    completed_u_state: int = 3
+    team: str | None = None
+    #: Category order, with the unclassified bucket last when present.
+    labels: list[str] = Field(default_factory=list)
+    teams: list[TeamTypeCounts] = Field(default_factory=list)
+
+
 __all__ = [
     "AppliedRange",
+    "ChangeTeamsResponse",
+    "CompletedTeamAverages",
+    "LifecycleResponse",
+    "LifecycleStatus",
+    "TeamTypeCounts",
+    "TeamValueBucket",
+    "TopActivitiesResponse",
+    "TopActivity",
+    "TypesByTeamResponse",
     "BucketSize",
     "DelayedActivity",
     "LongestDelayedResponse",

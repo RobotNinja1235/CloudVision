@@ -124,14 +124,37 @@ def test_source_system_credentials_are_optional_in_phase_01() -> None:
 class TestSynchronisationSettings:
     """Sync cadence and freshness configuration."""
 
-    def test_the_production_cadence_is_twenty_minutes(self) -> None:
-        """ChangeForge moved this from 30, globally.
+    def test_the_default_cadence_is_ten_minutes(self) -> None:
+        """30 -> 20 under ChangeForge, 20 -> 10 now. Globally.
 
         Globally by construction, not by choice: there is one scheduler, one
         `run_cycle()` and one interval setting, so all four datasets move
         together. A Change-only cadence would have meant a second scheduler.
+
+        Asserted against ``Settings()`` - the code default - because that is
+        what actually runs when no environment variable overrides it, which is
+        the development case. A default and an example file that disagree is
+        how a cadence change gets applied in one place and not the other.
         """
-        assert Settings().servicenow_sync_interval_minutes == 20
+        assert Settings().servicenow_sync_interval_minutes == 10
+
+    def test_the_shipped_example_agrees_with_the_default(self) -> None:
+        """`.env.example` documented 30 while the code ran 20.
+
+        Nothing failed, because the example is not loaded - which is exactly
+        why it drifted, and why a developer copying it would have got a third
+        cadence. The check is cheap and the drift is silent.
+        """
+        from pathlib import Path
+
+        example = Path(__file__).resolve().parents[3] / ".env.example"
+        line = next(
+            row
+            for row in example.read_text(encoding="utf-8").splitlines()
+            if row.startswith("SERVICENOW_SYNC_INTERVAL_MINUTES=")
+        )
+
+        assert line.split("=", 1)[1].strip() == "10"
 
     def test_the_overlap_is_five_minutes(self) -> None:
         assert Settings().servicenow_sync_overlap_seconds == 300

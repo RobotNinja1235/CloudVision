@@ -1034,11 +1034,15 @@ through the shared `TimeRangeDep`, all aggregating in PostgreSQL:
 | Endpoint | Axis | Answers |
 |---|---|---|
 | `GET /api/analytics/changes/summary` | both | headline counts and averages across all teams |
-| `GET /api/analytics/changes/by-team` | `date_end_actual_db` | execution-quality averages per team |
+| `GET /api/analytics/changes/by-team` | `db_actual_end_date` | execution-quality averages per team |
 | `GET /api/analytics/changes/by-type` | `start_date` | scheduled counts per change type |
 | `GET /api/analytics/changes/volume` | `start_date` | scheduled volume per team |
 | `GET /api/analytics/changes/trend` | `start_date` | change-type mix over time |
-| `GET /api/analytics/changes/longest-delayed` | `date_end_actual_db` | the delayed records behind the averages |
+| `GET /api/analytics/changes/longest-delayed` | `db_actual_end_date` | the delayed records behind the averages |
+
+> The axis column named `date_end_actual_db` until the ChangeForge rename; the
+> column is `db_actual_end_date` and always was the same column. The endpoints
+> themselves are unchanged.
 
 `by-team` and `volume` are both "per team" and are deliberately not merged.
 They describe different populations on different axes: `by-team` reports how
@@ -1500,6 +1504,50 @@ run after this remediation passes independent review. A pre-migration `pg_dump`
 of the development database is kept outside this repository.
 
 ChangeForge is not closed.
+
+## The redesigned Change dashboard
+
+Seven endpoints beside the Phase 13 six, which are unchanged. All take the same
+`{from,to,timezone}` contract and an optional `team`.
+
+| Endpoint | Axis | Completed only | Answers |
+|---|---|---|---|
+| `GET /api/analytics/changes/teams` | none | no | the team names the filter offers |
+| `GET /api/analytics/changes/lifecycle` | `start_date` | **no** | how many activities sit in each status |
+| `GET /api/analytics/changes/completed/delay-by-team` | `db_actual_end_date` | yes | average delay per team |
+| `GET /api/analytics/changes/completed/overrun-by-team` | `db_actual_end_date` | yes | average percentage overrun per team |
+| `GET /api/analytics/changes/completed/top-delay` | `db_actual_end_date` | yes | the ten most delayed |
+| `GET /api/analytics/changes/completed/top-overrun` | `db_actual_end_date` | yes | the ten that overran most |
+| `GET /api/analytics/changes/completed/types-by-team` | `db_actual_end_date` | yes | `db_change_type` mix per team |
+
+**Completed means `u_state = 3`.** Not a non-null `db_actual_end_date`, not an
+`end_date` in the past - those correlate with completion and are not it. The
+filter lives in the query layer and is declared in the response
+(`completed_only`, `completed_u_state`), so it is an API guarantee rather than a
+frontend convention. It combines with the range and team filters; it never
+replaces them.
+
+**The lifecycle strip is deliberately not completed-only**, and is the one
+endpoint filtered on `start_date`. Counting the non-completed statuses is its
+entire purpose, and an unfinished activity has no value on `db_actual_end_date`
+- filtering it by that axis would leave every status but the last one empty.
+Canceled (`u_state = 4`) is absent from the strip: it is an exit from the path,
+not a stage on it.
+
+**The range for the completed-only endpoints means "finished during this
+window"** - `db_actual_end_date`, the axis the accepted delay metrics already
+use. Shared by all five so a chart and its Top-10 table cannot disagree about
+which activities they describe.
+
+**The team is `assignment_group`, compared as stored.** The Change source
+contract keeps the ServiceNow reference's display value, so `team=Software`
+matches directly and no mapping table is involved. The older Change endpoints
+resolved that column through `teams.servicenow_group_sys_id`, which was correct
+while it held identities and silently wrong once it held names - every team
+resolved to unmapped and the page rendered "צוות לא ממופה" over real data.
+Incident, Problem and Request Item still store identities and still resolve.
+
+
 
 ## Amendment: the Change source is `u_state` and `u_type`
 

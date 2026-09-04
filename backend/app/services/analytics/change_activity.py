@@ -56,14 +56,38 @@ from app.services.analytics.common import (
     bucket_series,
     bucket_size,
     build_average,
-    resolve_team,
-    team_resolution,
 )
 
 #: The column each metric group is filtered on. Named rather than implied,
 #: because the difference between them is the difference between two answers.
 EXECUTION_AXIS = ChangeRequest.db_actual_end_date
 PLANNED_AXIS = ChangeRequest.start_date
+
+
+def change_team(group: str | None) -> TeamMapping:
+    """How one Change assignment group should be presented.
+
+    The stored value **is** the team name. Change was realigned onto the
+    ServiceNow reference's display value, so "Software" arrives as "Software"
+    and there is nothing left to resolve.
+
+    This used to call :func:`team_resolution`, which maps a ``sys_id`` to a
+    local ``teams`` row. That was correct while the column held identities and
+    became silently wrong when it stopped: a display value matches no key in a
+    map of sys_ids, every Change team resolved to *unmapped*, and the page
+    rendered "צוות לא ממופה" for work whose team was sitting unread in the
+    column. With no local teams configured at all - the ordinary case - that
+    was every Change on the page.
+
+    Incident, Problem and Request Item still store identities and still resolve
+    through the mapping table. This function is Change's alone, which is why it
+    lives here rather than in the shared module.
+    """
+    if group is None or not group.strip():
+        # Not a mapping failure: work ServiceNow never assigned to anyone.
+        return TeamMapping(MAPPING_NONE, None)
+    return TeamMapping(MAPPING_MAPPED, group.strip())
+
 
 #: Canceled activities contribute to no Change chart or statistic.
 #:
@@ -206,11 +230,10 @@ def team_metrics(session: Session, range_: TimeRange) -> list[TeamMetrics]:
         .order_by(func.count().desc(), ChangeRequest.assignment_group)
     )
 
-    resolution = team_resolution(session)
     results: list[TeamMetrics] = []
     for row in session.execute(statement).all():
         group = row.assignment_group
-        mapping = resolve_team(group, resolution)
+        mapping = change_team(group)
         # An assignment group with no local mapping is reported as itself.
         # Dropping it would remove real work from the page; naming it would be
         # an invention.
@@ -338,11 +361,10 @@ def volume_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
         .order_by(func.count().desc(), ChangeRequest.assignment_group)
     ).all()
 
-    resolution = team_resolution(session)
     buckets: list[dict[str, Any]] = []
     total = 0
     for group, count in rows:
-        mapping = resolve_team(group, resolution)
+        mapping = change_team(group)
         buckets.append(
             {
                 "team_id": group,
@@ -444,10 +466,9 @@ def longest_delayed(
         .limit(bounded)
     ).all()
 
-    resolution = team_resolution(session)
     activities: list[dict[str, Any]] = []
     for row in rows:
-        mapping = resolve_team(row.assignment_group, resolution)
+        mapping = change_team(row.assignment_group)
         activities.append(
             {
                 "sys_id": row.sys_id,
@@ -473,6 +494,7 @@ __all__ = [
     "PLANNED_AXIS",
     "Average",
     "TeamMapping",
+    "change_team",
     "TeamMetrics",
     "bucket_size",
     "longest_delayed",

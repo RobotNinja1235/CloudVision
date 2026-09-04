@@ -38,6 +38,8 @@ from app.schemas.time_range import TimeRange
 from app.services.analytics import change_activity
 
 PREFIX = "/api/analytics/changes"
+#: Phase 13's original six. Every one takes the shared from/to/timezone
+#: contract, which is what the parametrised tests below exercise.
 ENDPOINTS = [
     f"{PREFIX}/summary",
     f"{PREFIX}/by-team",
@@ -46,6 +48,25 @@ ENDPOINTS = [
     f"{PREFIX}/trend",
     f"{PREFIX}/longest-delayed",
 ]
+
+#: The redesigned dashboard's endpoints.
+#:
+#: Listed separately rather than appended: they are a different contract. Each
+#: takes an optional ``team`` filter, and the five ``/completed/*`` ones are
+#: restricted to ``u_state = 3`` at the query layer. Folding them into
+#: ``ENDPOINTS`` would put ``/teams`` - which takes no range at all - into
+#: every parametrised time-contract test.
+DASHBOARD_ENDPOINTS = [
+    f"{PREFIX}/teams",
+    f"{PREFIX}/lifecycle",
+    f"{PREFIX}/completed/delay-by-team",
+    f"{PREFIX}/completed/overrun-by-team",
+    f"{PREFIX}/completed/top-delay",
+    f"{PREFIX}/completed/top-overrun",
+    f"{PREFIX}/completed/types-by-team",
+]
+
+ALL_CHANGE_ENDPOINTS = [*ENDPOINTS, *DASHBOARD_ENDPOINTS]
 
 VALID = {
     "from": "2026-08-01T00:00:00+03:00",
@@ -219,7 +240,7 @@ class TestSurface:
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/changes")
         }
-        assert found == set(ENDPOINTS)
+        assert found == set(ALL_CHANGE_ENDPOINTS)
 
 
 class TestTimeContract:
@@ -1120,16 +1141,35 @@ class TestDocumentationMatchesTheRoutes:
     def _phases_text() -> str:
         return DocumentationFiles.phases()
 
-    def test_all_six_endpoints_exist(self, app: FastAPI) -> None:
+    def test_every_change_endpoint_exists(self, app: FastAPI) -> None:
         paths = self._analytics_paths(app)
-        assert paths == {
-            "/api/analytics/changes/summary",
-            "/api/analytics/changes/by-team",
-            "/api/analytics/changes/by-type",
-            "/api/analytics/changes/volume",
-            "/api/analytics/changes/trend",
-            "/api/analytics/changes/longest-delayed",
-        }
+        assert paths == set(ALL_CHANGE_ENDPOINTS)
+
+    def test_the_completed_only_endpoints_declare_their_filter(self, app: FastAPI) -> None:
+        """The restriction is part of the API contract, not a UI convention.
+
+        A consumer reading the schema can see that these five return completed
+        activities only; one reading a comment in the frontend could not.
+        """
+        schemas = app.openapi()["components"]["schemas"]
+        for name in ("CompletedTeamAverages", "TopActivitiesResponse", "TypesByTeamResponse"):
+            properties = schemas[name]["properties"]
+            assert "completed_only" in properties
+            assert "completed_u_state" in properties
+
+    def test_every_dashboard_endpoint_takes_an_optional_team(self, app: FastAPI) -> None:
+        """Absent means every team. A required parameter would make "all
+        teams" impossible to express."""
+        paths = app.openapi()["paths"]
+        for path in DASHBOARD_ENDPOINTS:
+            if path.endswith("/teams"):
+                continue  # the selector's own source; it lists every team
+            parameters = {
+                parameter["name"]: parameter
+                for parameter in paths[path]["get"].get("parameters", [])
+            }
+            assert "team" in parameters, path
+            assert parameters["team"]["required"] is False, path
 
     def test_every_endpoint_is_documented(self, app: FastAPI) -> None:
         text = self._phases_text()

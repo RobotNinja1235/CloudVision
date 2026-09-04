@@ -58,9 +58,10 @@ class TestJobRegistration:
         assert isinstance(trigger, IntervalTrigger)
         assert trigger.interval.total_seconds() == settings.servicenow_sync_interval_minutes * 60
 
-    def test_the_default_cadence_is_twenty_minutes(self, settings: Settings) -> None:
-        """ChangeForge moved this from 30, for all four datasets at once."""
-        assert settings.servicenow_sync_interval_minutes == 20
+    def test_the_default_cadence_is_ten_minutes(self, settings: Settings) -> None:
+        """30 -> 20 under ChangeForge, 20 -> 10 now. All four datasets move
+        together, because there is one interval setting to move."""
+        assert settings.servicenow_sync_interval_minutes == 10
 
     def test_an_overrunning_cycle_is_not_joined_by_the_next(self, settings: Settings) -> None:
         # Two concurrent cycles would read the same window and race on the

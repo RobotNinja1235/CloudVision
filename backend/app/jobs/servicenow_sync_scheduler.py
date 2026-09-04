@@ -56,9 +56,23 @@ JOB_ID = "servicenow_incremental_sync"
 EXIT_OK = 0
 EXIT_PREFLIGHT_FAILED = 4
 
+#: What this process is. See the matching constant in ``app.main``.
+#:
+#: This is the *only* process that synchronises ServiceNow. The API server does
+#: not, deliberately: a scheduler inside an ASGI app runs once per worker, so
+#: two workers would mean two cycles racing for the same watermark.
+SCHEDULER_ROLE = "background ServiceNow GET sync worker"
+
 
 def build_trigger(settings: Settings) -> IntervalTrigger:
-    """The recurring cadence. 30 minutes in production."""
+    """The recurring cadence: every ten minutes, from the end of the last run.
+
+    An *interval* trigger, not a cron one. The distinction matters: the gap is
+    measured from when the previous cycle finished, so a slow cycle delays the
+    next one instead of stacking a second cycle on top of it. Fixed wall-clock
+    slots would do the opposite, and two cycles reading the same watermark at
+    once is exactly what the global lock exists to prevent.
+    """
     return IntervalTrigger(minutes=settings.servicenow_sync_interval_minutes)
 
 
@@ -207,6 +221,21 @@ def main(argv: list[str] | None = None) -> int:
             # Catch up immediately rather than carrying the downtime gap for a
             # whole interval. Safe because the window is watermark-driven.
             run_cycle(service)
+
+        logger.info(
+            "servicenow_sync_scheduler_started",
+            extra={
+                "component": "servicenow_sync_scheduler",
+                "role": SCHEDULER_ROLE,
+                "environment": settings.app_env,
+                "deployment_profile": settings.deployment_profile.value,
+                "interval_minutes": settings.servicenow_sync_interval_minutes,
+                "run_on_start": settings.servicenow_sync_run_on_start,
+                "overlap_seconds": settings.servicenow_sync_overlap_seconds,
+                "servicenow_configured": settings.servicenow_is_configured,
+                "database_configured": bool(settings.database_url),
+            },
+        )
 
         try:
             scheduler.start()
