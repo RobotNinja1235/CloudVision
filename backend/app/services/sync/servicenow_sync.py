@@ -224,15 +224,22 @@ class ServiceNowSyncService:
         *,
         datasets: Sequence[LogicalDataset] | None = None,
         dry_run: bool = False,
+        trigger: str = "manual",
     ) -> SyncResult:
         """One cycle, guarded by the cross-process advisory lock.
 
         A dry run takes no lock: it writes nothing, so it cannot conflict with
         a real cycle, and blocking it would make the diagnostic unavailable at
         exactly the moment an operator wants to use it.
+
+        ``trigger`` is forwarded to :meth:`sync_all` unchanged. It defaults to
+        ``manual`` because this is the entry point a human uses; the scheduler
+        passes its own value. The default used to be the *only* value any
+        automatic run could produce - ``run_cycle`` accepted no trigger at all,
+        so every scheduled cycle was logged as if somebody had typed it.
         """
         if dry_run or self._engine is None:
-            return self.sync_all(datasets=datasets, dry_run=dry_run)
+            return self.sync_all(datasets=datasets, dry_run=dry_run, trigger=trigger)
 
         # The ChangeForge maintenance fence, checked before the lock rather
         # than instead of it. The cutover holds this same lock, so contention
@@ -253,7 +260,7 @@ class ServiceNowSyncService:
                 # Not a failure. On a 10-minute schedule an overrunning cycle
                 # is already covering this window.
                 return SyncResult.already_running(self._clock())
-            return self.sync_all(datasets=datasets)
+            return self.sync_all(datasets=datasets, trigger=trigger)
 
     # -- cycle -------------------------------------------------------------
 
@@ -355,6 +362,7 @@ class ServiceNowSyncService:
             extra={
                 "component": "servicenow_sync",
                 "run_id": result.run_id,
+                "trigger": trigger,
                 "status": result.status,
                 "total_elapsed_ms": total_elapsed_ms,
                 "records_seen": result.counts.seen,

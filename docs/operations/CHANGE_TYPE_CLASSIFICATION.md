@@ -39,17 +39,24 @@ The vocabulary is closed. There is deliberately no `Other`, `Unknown`,
 "the classifier could not decide" into something dashboards would count and
 chart as if it meant something.
 
-| Label (what the model returns) | Stored key |
-|---|---|
-| Maintenance | `maintenance` |
-| Upgrade | `upgrade` |
-| Backup and Restore | `backup_restore` |
-| Migration | `migration` |
-| Decommissioning | `decommissioning` |
-| Certificate Renewal | `certificate_renewal` |
-| Incident Remediation | `incident_remediation` |
+The label **is** the stored value, and it is Hebrew:
 
-The keys are the primary key of `change_type_values`, which both
+| Category | Stored value |
+|---|---|
+| Maintenance | `תחזוקה` |
+| Upgrade | `שדרוג` |
+| Backup and Restore | `גיבוי ושחזור` |
+| Migration | `מיגרציה` |
+| Decommissioning | `גריטה` |
+| Certificate Renewal | `חידוש תעודות` |
+| Incident Remediation | `טיפול בתקלה` |
+
+The English names in the left column are for readers of this document. They
+are **not** stored, not returned by the model and not accepted as input: the
+pre-ChangeForge taxonomy used ASCII keys (`maintenance`, `upgrade`, …) and
+those are retired. A label outside the seven Hebrew strings is rejected.
+
+The stored values are the primary key of `change_type_values`, which both
 `db_change_type` and `change_classifications.classification_value` reference.
 The enum and the seeded rows are checked against each other at start-up, so
 they cannot drift into a foreign-key violation mid-run.
@@ -63,53 +70,43 @@ short_description      ->  Title
 description            ->  Description
 ```
 
-Two fields, and deliberately only two. `implementation_plan` and the built-in
-`type` were on this list and are no longer mirrored at all. `u_type`,
-`assignment_group` and `business_service` are mirrored but are **not** offered:
-they are facts about who owns the work and how the instance categorises it, not
-about what the work is, and including them would let a reassignment change a
-classification.
+Two fields, and deliberately only two — this is the whole classifier input
+contract. `implementation_plan` and the built-in `type` are not mirrored at
+all any more, so they cannot be offered. `u_type`, `assignment_group` and
+`business_service` *are* mirrored and are still **not** offered: they say how
+the instance categorises the work and who owns it, not what the work is.
 
-### Reference fields are names, never identifiers
+### The team is mirrored, and it is still not evidence
 
-The mirror stores `assignment_group` and `business_service` as the raw
-referenced `sys_id` — `287ebd7da9fe198100f92cc8d1d2154e` — deliberately,
-because display labels change and identities do not. Those raw values are
-**never** classification input, for two separate reasons:
+`change_request.assignment_group` holds the team's **display name** — the
+value ServiceNow shows, taken straight from the `change_request` record. It is
+read directly; there is no lookup through `teams`, and
+`teams.servicenow_group_sys_id` is not part of the Change contract. An earlier
+design resolved a name by joining the organisation model on that column and
+fed the result to the model. Both halves of that are gone.
 
-- a model reads no meaning at all from a hex string;
-- hashing one would put *reassignment* into the fingerprint, so handing a
-  change to a different team would trigger a full reclassification of a change
-  whose purpose had not moved.
+The name being readable does not make it evidence. It is excluded on
+principle: tying a team to an activity type would let a dashboard present "the
+network team does migrations" — a statement about who was on shift — as a
+statement about what the work was. And because it is not in the fingerprint,
+reassigning a change never reclassifies work whose purpose has not moved.
 
-`ClassificationInput` therefore carries `assignment_group_name` and
-`business_service_name`, which hold a human-readable name or nothing. The raw
-columns are not fields on the type at all, so they cannot be populated by
-accident.
-
-| Reference | Local name source | Today |
-|---|---|---|
-| assignment group | `teams.display_name`, matched on `teams.servicenow_group_sys_id` | resolved when the organisation model has the team; otherwise absent |
-| business service | none exists | always absent |
-
-The team lookup is a local join against CloudVision's own `teams` table. It
-adds no ServiceNow request and mirrors no new reference table. When a name
-*is* resolved it is genuine language, so it belongs in the prompt and a change
-to it is a real change of input — renaming a team makes its changes eligible
-again.
+`ClassificationInput` carries `change_sys_id`, `short_description` and
+`description`. Nothing else is a field on the type, so nothing else can reach
+a prompt or a fingerprint by accident — not by configuration, and not by
+someone adding a line to the prompt builder.
 
 Excluded, permanently:
 
 ```text
-calendar_duration            date_start_actual_db     duration_actual_db
-unused_percent_actual_db     exceeded_percent_actual_db
-duration_delay_db            date_end_actual_db
-state   start_date   end_date   sys_updated_on
+assignment_group   business_service   u_type   u_state
+db_duration        db_actual_start_date       db_actual_end_date
+db_actual_duration db_actual_unused_percents  db_actual_percents_exceeded
+db_delay_duration  start_date   end_date   sys_updated_on
 ```
 
-What a change is about has nothing to do with how long it ran. These fields
-are not merely unused — they are absent from `ClassificationInput` entirely,
-so no prompt and no fingerprint can reach them by accident.
+What a change is about has nothing to do with how long it ran, or with who
+ran it.
 
 **Normalisation.** NFC composition, CRLF to LF, runs of whitespace collapsed,
 paragraph boundaries preserved. Hebrew and mixed Hebrew/English pass through
@@ -136,11 +133,11 @@ from the current ones.
 | `u_type` changed | no |
 | `u_state` changed | no |
 | reassigned to a different group (`assignment_group`) | no |
+| the team's **name** changed | no |
 | `business_service` changed | no |
-| a locally resolved team **name** changed | **yes** |
 | `start_date` / `end_date` moved | no |
-| `calendar_duration` changed | no |
-| Phase 06 metrics recomputed | no |
+| `u_duration` changed | no |
+| any `db_*` metric recomputed | no |
 | `sys_updated_on` advanced, nothing else | no |
 | Overlap window replayed the same record | no |
 | `PROMPT_VERSION` or `CLASSIFIER_VERSION` bumped | **yes** |
@@ -500,7 +497,7 @@ on the current row. An empty fingerprint means the row predates migration
 | Guarantee | How |
 |---|---|
 | ServiceNow is never modified | Classification is local; the sync stays GET-only |
-| `change_request.type` is never written | Not in any update statement |
+| No source column is ever written | Classification writes `db_change_type` and `change_classifications`, nothing else |
 | Only seven labels can be stored | Enum validation plus a foreign key to `change_type_values` |
 | Low confidence never overwrites a good label | Acceptance is the only path to `db_change_type` |
 | An AI outage cannot stall the watermark | Classification runs after the page commit, in its own transaction, and never raises |
@@ -510,5 +507,5 @@ on the current row. An empty fingerprint means the row predates migration
 | No public AI call is possible | Endpoint policy at construction; no provider host appears anywhere in the package |
 | No secret is logged | Model id is provenance; URL and credentials are never logged |
 | No sensitive text in logs | Rejections carry a `sys_id` and a status code only |
-| Reassignment never reclassifies | Raw reference `sys_id`s are not fields on the input type |
+| Reassignment never reclassifies | `assignment_group` is not a field on the input type, in any form |
 | A classifier bug is never silent | Caught per change, persisted as `internal_validation_error`, logged at ERROR with the change identity |

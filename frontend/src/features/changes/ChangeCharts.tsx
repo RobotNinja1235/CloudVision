@@ -69,7 +69,15 @@ export function formatPercent(value: string | number | null): string {
   return Number.isFinite(numeric) ? `${numeric.toFixed(2)}%` : "—";
 }
 
-/** A panel with a title, a muted subtitle, and its own loading/error states. */
+/**
+ * A panel with a title, a muted subtitle, and its own loading/error states.
+ *
+ * `children` are gated on the chart's query. `footer` is not, and that is the
+ * whole point of it: the Top-10 disclosure beneath two of these panels reads a
+ * *different* endpoint, and gating it on the chart's query made one request's
+ * outcome stand in for the other's. A panel is a layout, not a claim that
+ * everything inside it came from one call.
+ */
 function ChartPanel({
   title,
   subtitle,
@@ -77,6 +85,7 @@ function ChartPanel({
   isError,
   isEmpty,
   children,
+  footer,
 }: {
   title: string;
   subtitle: string;
@@ -84,6 +93,7 @@ function ChartPanel({
   isError: boolean;
   isEmpty: boolean;
   children: ReactNode;
+  footer?: ReactNode;
 }) {
   return (
     <section className="panel" aria-label={title}>
@@ -105,6 +115,7 @@ function ChartPanel({
       ) : (
         children
       )}
+      {footer}
     </section>
   );
 }
@@ -125,6 +136,45 @@ function Expandable({ children }: { children: ReactNode }) {
       {open ? <div className="panel__disclosure-body">{children}</div> : null}
     </div>
   );
+}
+
+/**
+ * The Top-10 table, answering for its own request.
+ *
+ * Three states, because they mean different things to whoever is looking: a
+ * failure is an outage to chase, no rows is a quiet range, and pending is
+ * neither. Previously only "no rows" existed - a failed Top request left
+ * `activities` undefined, the table saw an empty array, and the outage was
+ * displayed as the sentence "no activities finished in the selected range".
+ * That sentence is a claim about the data, and it was being made with no data
+ * at all.
+ *
+ * Deliberately not worded like the panel's own error. An operator seeing a
+ * chart drawn above and an error below should be able to tell which of the two
+ * requests failed.
+ */
+function TopSection({
+  isPending,
+  isError,
+  rows,
+  columns,
+}: {
+  isPending: boolean;
+  isError: boolean;
+  rows: TopActivity[];
+  columns: { header: string; cell: (row: TopActivity) => ReactNode }[];
+}) {
+  if (isError) {
+    return (
+      <p className="panel__state panel__state--error" role="alert">
+        לא הצלחתי לטעון את רשימת הפעילויות.
+      </p>
+    );
+  }
+  if (isPending) {
+    return <p className="panel__state">טוען…</p>;
+  }
+  return <TopTable rows={rows} columns={columns} />;
 }
 
 function TopTable({
@@ -206,21 +256,25 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={teams.length === 0}
+      footer={
+        <Expandable>
+          <TopSection
+            isPending={top.isPending}
+            isError={top.isError}
+            rows={top.data?.activities ?? []}
+            columns={[
+              { header: "מספר", cell: (row) => row.number ?? "—" },
+              { header: "תיאור", cell: (row) => row.short_description ?? "—" },
+              { header: "צוות", cell: (row) => row.team },
+              { header: "סיום מתוכנן", cell: (row) => row.planned_end?.slice(0, 10) ?? "—" },
+              { header: "סיום בפועל", cell: (row) => row.actual_end?.slice(0, 10) ?? "—" },
+              { header: "איחור", cell: (row) => formatDuration(row.delay_seconds) },
+            ]}
+          />
+        </Expandable>
+      }
     >
       <TeamBarChart data={teams} colour={BAR_COLOUR} format={formatDuration} />
-      <Expandable>
-        <TopTable
-          rows={top.data?.activities ?? []}
-          columns={[
-            { header: "מספר", cell: (row) => row.number ?? "—" },
-            { header: "תיאור", cell: (row) => row.short_description ?? "—" },
-            { header: "צוות", cell: (row) => row.team },
-            { header: "סיום מתוכנן", cell: (row) => row.planned_end?.slice(0, 10) ?? "—" },
-            { header: "סיום בפועל", cell: (row) => row.actual_end?.slice(0, 10) ?? "—" },
-            { header: "איחור", cell: (row) => formatDuration(row.delay_seconds) },
-          ]}
-        />
-      </Expandable>
     </ChartPanel>
   );
 }
@@ -237,25 +291,32 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={teams.length === 0}
+      footer={
+        <Expandable>
+          <TopSection
+            isPending={top.isPending}
+            isError={top.isError}
+            rows={top.data?.activities ?? []}
+            columns={[
+              { header: "מספר", cell: (row) => row.number ?? "—" },
+              { header: "תיאור", cell: (row) => row.short_description ?? "—" },
+              { header: "צוות", cell: (row) => row.team },
+              {
+                header: "משך מתוכנן",
+                cell: (row) => formatDuration(row.planned_duration_seconds),
+              },
+              { header: "משך בפועל", cell: (row) => formatDuration(row.actual_duration_seconds) },
+              { header: "חריגה", cell: (row) => formatPercent(row.percents_exceeded) },
+            ]}
+          />
+        </Expandable>
+      }
     >
       <TeamBarChart
         data={teams}
         colour={OVERRUN_COLOUR}
         format={(value) => (value === null ? "—" : `${value.toFixed(2)}%`)}
       />
-      <Expandable>
-        <TopTable
-          rows={top.data?.activities ?? []}
-          columns={[
-            { header: "מספר", cell: (row) => row.number ?? "—" },
-            { header: "תיאור", cell: (row) => row.short_description ?? "—" },
-            { header: "צוות", cell: (row) => row.team },
-            { header: "משך מתוכנן", cell: (row) => formatDuration(row.planned_duration_seconds) },
-            { header: "משך בפועל", cell: (row) => formatDuration(row.actual_duration_seconds) },
-            { header: "חריגה", cell: (row) => formatPercent(row.percents_exceeded) },
-          ]}
-        />
-      </Expandable>
     </ChartPanel>
   );
 }

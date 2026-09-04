@@ -34,9 +34,29 @@ synchronises anything. **GET only** — the transport permits no other method an
 there is no write helper to call.
 
 Runs one cycle immediately at startup (`SERVICENOW_SYNC_RUN_ON_START`), then
-every **10 minutes**. An interval trigger, not a cron one: the gap is measured
-from the end of the previous cycle, so a slow cycle delays the next rather than
-stacking a second one on top of it.
+every **10 minutes** on an APScheduler `IntervalTrigger`.
+
+Fire times follow the schedule, **not** the previous cycle's completion. A
+cycle that overruns does not push the next one back; the next fire time has
+already been decided. What stops two cycles running at once is `max_instances=1`
+on the job — APScheduler *skips* a fire whose predecessor is still running, and
+the schedule carries on unchanged. `coalesce=True` means a gap (a suspended
+laptop, a stopped process) produces one catch-up run rather than one per missed
+slot, and `misfire_grace_time=None` lets a late fire still run, which is safe
+because the read window is watermark-driven with a 300-second overlap.
+
+Every cycle records **why** it ran, as `trigger` on the cycle log events:
+
+| `trigger` | The run |
+|---|---|
+| `startup` | the immediate catch-up at process start |
+| `interval` | a scheduled 10-minute fire |
+| `manual` | `python -m app.jobs.servicenow_sync`, or any other direct call |
+
+Worth reading in a log because they have different expected costs: a startup
+run after downtime may read hours of changes, an interval run usually reads
+minutes. Until this was carried through, every automatic cycle was recorded as
+`manual` and the two were indistinguishable.
 
 All four tables move together — `change_request`, `problem`, `incident`,
 `sc_req_item` — because there is one scheduler, one `run_cycle()` and one
@@ -67,6 +87,7 @@ nobody would think to distrust.
 | `servicenow_sync_table_started` | which table is beginning |
 | `servicenow_sync_table_completed` | `fetch_elapsed_ms` vs `processing_elapsed_ms` vs `total_elapsed_ms`, plus counts, pages and both watermarks |
 | `servicenow_sync_cycle_completed` | `cycle_id`, `trigger`, tables succeeded/failed, `records_seen_total`, `total_elapsed_ms` |
+| `servicenow_sync_started` / `servicenow_sync_finished` | `run_id`, `trigger`, and on the second the record counts and `transitions` |
 
 The fetch share is separated from the processing share because that is what
 makes a slow cycle diagnosable rather than merely slow — waiting on ServiceNow

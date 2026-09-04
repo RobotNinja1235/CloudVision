@@ -136,7 +136,7 @@ AI/rule classifications of a change with confidence, evidence and model version.
 **Check constraints:**
 
 - `ck_change_classifications_confidence_between_zero_and_one`: `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`
-- `ck_change_classifications_status_allowed`: `status IN ('accepted', 'low_confidence', 'invalid_json', 'invalid_label', 'invalid_confidence', 'empty_input', 'model_unavailable', 'timeout', 'internal_validation_error')`
+- `ck_change_classifications_status_allowed`: `status IN ('accepted', 'pending_default', 'low_confidence', 'invalid_json', 'invalid_label', 'invalid_confidence', 'empty_input', 'model_unavailable', 'timeout', 'internal_validation_error')`
 
 **Indexes:**
 
@@ -158,53 +158,49 @@ Mirror of the ServiceNow `change_request` table: planned operational change acti
 
 | Column | Type | Null | Origin | CloudVision logical name |
 |---|---|---|---|---|
+| `u_state` | INTEGER | yes | ServiceNow source field | u_state |
 | `start_date` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | planned_start |
 | `end_date` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | planned_end |
-| `calendar_duration` | INTERVAL | yes | ServiceNow source field | source_duration |
-| `work_start` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_start |
-| `work_end` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_end |
-| `implementation_plan` | TEXT | yes | ServiceNow source field | implementation_plan |
-| `close_notes` | TEXT | yes | ServiceNow source field | close_notes |
-| `business_service` | VARCHAR(32) | yes | ServiceNow source field | service |
-| `company` | VARCHAR(32) | yes | ServiceNow source field | company |
-| `type` | TEXT | yes | ServiceNow source field | change_type |
-| `date_start_actual_db` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
-| `date_end_actual_db` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
-| `duration_actual_db` | INTERVAL | yes | CloudVision derived | - |
-| `unused_percent_actual_db` | NUMERIC(12, 3) | yes | CloudVision derived | - |
-| `exceeded_percent_actual_db` | NUMERIC(12, 3) | yes | CloudVision derived | - |
-| `duration_delay_db` | INTERVAL | yes | CloudVision derived | - |
-| `change_type_db` | VARCHAR(64) | yes | CloudVision derived | - |
+| `u_duration` | INTERVAL | yes | ServiceNow source field | planned_duration |
+| `business_service` | TEXT | yes | ServiceNow source field | service |
+| `assignment_group` | TEXT | yes | ServiceNow source field | assignment_group |
+| `u_type` | INTEGER | yes | ServiceNow source field | u_type |
+| `db_duration` | INTERVAL | yes | CloudVision derived | - |
+| `db_actual_start_date` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
+| `db_actual_end_date` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived | - |
+| `db_actual_duration` | INTERVAL | yes | CloudVision derived | - |
+| `db_actual_unused_percents` | NUMERIC(12, 3) | yes | CloudVision derived | - |
+| `db_actual_percents_exceeded` | NUMERIC(12, 3) | yes | CloudVision derived | - |
+| `db_delay_duration` | INTERVAL | yes | CloudVision derived | - |
+| `db_change_type` | VARCHAR(64) | yes | CloudVision derived | - |
 | `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
 | `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
 | `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
 | `number` | VARCHAR(64) | yes | ServiceNow source field | number |
-| `state` | INTEGER | yes | ServiceNow source field | state |
-| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `short_description` | TEXT | yes | ServiceNow source field | short_description |
 | `description` | TEXT | yes | ServiceNow source field | description |
-| `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
-| `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 
 **Check constraints:**
 
-- `ck_change_request_duration_actual_non_negative`: `duration_actual_db IS NULL OR duration_actual_db >= INTERVAL '0'`
-- `ck_change_request_duration_delay_non_negative`: `duration_delay_db IS NULL OR duration_delay_db >= INTERVAL '0'`
-- `ck_change_request_exceeded_percent_non_negative`: `exceeded_percent_actual_db IS NULL OR exceeded_percent_actual_db >= 0`
-- `ck_change_request_unused_percent_non_negative`: `unused_percent_actual_db IS NULL OR unused_percent_actual_db >= 0`
+- `ck_change_request_db_duration_positive`: `db_duration IS NULL OR db_duration > INTERVAL '0'`
+- `ck_change_request_duration_actual_non_negative`: `db_actual_duration IS NULL OR db_actual_duration >= INTERVAL '0'`
+- `ck_change_request_duration_delay_non_negative`: `db_delay_duration IS NULL OR db_delay_duration >= INTERVAL '0'`
+- `ck_change_request_exceeded_percent_non_negative`: `db_actual_percents_exceeded IS NULL OR db_actual_percents_exceeded >= 0`
+- `ck_change_request_unused_percent_non_negative`: `db_actual_unused_percents IS NULL OR db_actual_unused_percents >= 0`
 
 **Indexes:**
 
 - `ix_change_request_assignment_group` on `assignment_group`
-- `ix_change_request_change_type_db` on `change_type_db`
+- `ix_change_request_db_change_type` on `db_change_type`
 - `ix_change_request_number` on `number`
 - `ix_change_request_planned_window` on `start_date`, `end_date`
-- `ix_change_request_state` on `state`
 - `ix_change_request_sys_updated_on` on `sys_updated_on`
+- `ix_change_request_u_state` on `u_state`
+- `ix_change_request_u_type` on `u_type`
 
 **Foreign keys:**
 
-- `change_type_db` -> `change_type_values.key`
+- `db_change_type` -> `change_type_values.key`
 
 ### `change_state_history`
 
@@ -244,7 +240,7 @@ Every observed state transition of a change. Makes actual start/end reconstructa
 
 **Ownership:** CloudVision lookup
 
-Allowed values for `change_type_db`, with English and Hebrew display labels.
+Allowed values for `db_change_type`, with English and Hebrew display labels.
 
 **Primary key:** `key`
 
@@ -255,6 +251,30 @@ Allowed values for `change_type_db`, with English and Hebrew display labels.
 | `display_name_he` | VARCHAR(128) | no | CloudVision lookup |
 | `active` | BOOLEAN | no | CloudVision lookup |
 | `sort_order` | INTEGER | no | CloudVision lookup |
+
+### `changeforge_cutover`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `state` | VARCHAR(16) | no | CloudVision local |
+| `cutover_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `baseline_cutoff_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `bootstrap_completed_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `started_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `completed_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+
+**Check constraints:**
+
+- `ck_changeforge_cutover_changeforge_cutover_singleton`: `id = 1`
+- `ck_changeforge_cutover_changeforge_cutover_state_allowed`: `state IN ('NOT_STARTED', 'IN_PROGRESS', 'COMPLETED')`
+- `ck_changeforge_cutover_changeforge_cutover_window_ordered`: `baseline_cutoff_at IS NULL OR cutover_at IS NULL OR baseline_cutoff_at < cutover_at`
 
 ### `conversation_group_messages`
 
@@ -448,11 +468,11 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 | `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
 | `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
 | `number` | VARCHAR(64) | yes | ServiceNow source field | number |
-| `state` | INTEGER | yes | ServiceNow source field | state |
-| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `short_description` | TEXT | yes | ServiceNow source field | short_description |
 | `description` | TEXT | yes | ServiceNow source field | description |
 | `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 
 **Indexes:**
@@ -614,11 +634,11 @@ Mirror of the ServiceNow `problem` table: reported operational problems and outa
 | `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
 | `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
 | `number` | VARCHAR(64) | yes | ServiceNow source field | number |
-| `state` | INTEGER | yes | ServiceNow source field | state |
-| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `short_description` | TEXT | yes | ServiceNow source field | short_description |
 | `description` | TEXT | yes | ServiceNow source field | description |
 | `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 
 **Indexes:**
@@ -651,11 +671,11 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 | `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
 | `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
 | `number` | VARCHAR(64) | yes | ServiceNow source field | number |
-| `state` | INTEGER | yes | ServiceNow source field | state |
-| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `short_description` | TEXT | yes | ServiceNow source field | short_description |
 | `description` | TEXT | yes | ServiceNow source field | description |
 | `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
+| `state` | INTEGER | yes | ServiceNow source field | state |
+| `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 
 **Indexes:**

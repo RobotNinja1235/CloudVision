@@ -56,6 +56,17 @@ JOB_ID = "servicenow_incremental_sync"
 EXIT_OK = 0
 EXIT_PREFLIGHT_FAILED = 4
 
+#: Why a cycle ran, carried into the service and onto every cycle-level event.
+#:
+#: Three values, because there are three ways a cycle starts and they have
+#: different expected costs. The immediate catch-up after downtime reads a
+#: window that may be hours wide; a periodic run usually reads minutes. A log
+#: that called both "manual" made a slow startup indistinguishable from a slow
+#: interval - and made every automatic run look like somebody had typed a
+#: command.
+TRIGGER_STARTUP = "startup"
+TRIGGER_INTERVAL = "interval"
+
 #: What this process is. See the matching constant in ``app.main``.
 #:
 #: This is the *only* process that synchronises ServiceNow. The API server does
@@ -65,13 +76,14 @@ SCHEDULER_ROLE = "background ServiceNow GET sync worker"
 
 
 def build_trigger(settings: Settings) -> IntervalTrigger:
-    """The recurring cadence: every ten minutes, from the end of the last run.
+    """The recurring cadence: a ten-minute interval schedule.
 
-    An *interval* trigger, not a cron one. The distinction matters: the gap is
-    measured from when the previous cycle finished, so a slow cycle delays the
-    next one instead of stacking a second cycle on top of it. Fixed wall-clock
-    slots would do the opposite, and two cycles reading the same watermark at
-    once is exactly what the global lock exists to prevent.
+    Fire times follow the schedule, not the previous run's completion. An
+    earlier version of this docstring claimed the gap was measured from when a
+    cycle finished; it is not, and the difference matters when a cycle runs
+    long. What actually prevents two cycles overlapping is ``max_instances=1``
+    on the job - APScheduler skips a fire whose predecessor is still running,
+    rather than moving the schedule.
     """
     return IntervalTrigger(minutes=settings.servicenow_sync_interval_minutes)
 
@@ -89,7 +101,7 @@ def build_scheduler(
     """
     instance = scheduler or BlockingScheduler(timezone="UTC")
     instance.add_job(
-        lambda: run_cycle(service),
+        lambda: run_cycle(service, trigger=TRIGGER_INTERVAL),
         trigger=build_trigger(settings),
         id=JOB_ID,
         name="ServiceNow incremental synchronisation",
@@ -104,27 +116,40 @@ def build_scheduler(
     return instance
 
 
-def run_cycle(service: ServiceNowSyncService) -> None:
+def run_cycle(service: ServiceNowSyncService, *, trigger: str = TRIGGER_INTERVAL) -> None:
     """One scheduled cycle.
 
     Never propagates: an exception escaping into APScheduler would be logged
     by the library but could also remove the job from the schedule, silently
     ending synchronisation. Failures are already recorded in ``sync_runs``,
     and the next cycle re-reads the same window.
+
+    ``trigger`` defaults to ``interval`` because every caller in this module is
+    the scheduler. It is passed explicitly at both call sites anyway - a
+    default that happens to be right is not the same as a statement, and the
+    startup call is the one that would be wrong.
     """
     try:
-        result = service.run_cycle()
+        result = service.run_cycle(trigger=trigger)
     except Exception as exc:  # noqa: BLE001 - the scheduler must survive anything
         logger.exception(
             "servicenow_sync_cycle_crashed",
-            extra={"component": "servicenow_sync_scheduler", "error": sanitize_message(exc)},
+            extra={
+                "component": "servicenow_sync_scheduler",
+                "trigger": trigger,
+                "error": sanitize_message(exc),
+            },
         )
         return
 
     if result.status == STATUS_ALREADY_RUNNING:
         logger.info(
             "servicenow_sync_cycle_skipped",
-            extra={"component": "servicenow_sync_scheduler", "reason": "lock_held"},
+            extra={
+                "component": "servicenow_sync_scheduler",
+                "trigger": trigger,
+                "reason": "lock_held",
+            },
         )
         return
 
@@ -132,6 +157,7 @@ def run_cycle(service: ServiceNowSyncService) -> None:
         "servicenow_sync_cycle_completed",
         extra={
             "component": "servicenow_sync_scheduler",
+            "trigger": trigger,
             "run_id": result.run_id,
             "status": result.status,
             "records_seen": result.counts.seen,
@@ -220,7 +246,11 @@ def main(argv: list[str] | None = None) -> int:
         if settings.servicenow_sync_run_on_start:
             # Catch up immediately rather than carrying the downtime gap for a
             # whole interval. Safe because the window is watermark-driven.
-            run_cycle(service)
+            #
+            # A direct call, not a job: APScheduler does not know about it, so
+            # nothing else could label it. This is the run that used to appear
+            # as "manual".
+            run_cycle(service, trigger=TRIGGER_STARTUP)
 
         logger.info(
             "servicenow_sync_scheduler_started",

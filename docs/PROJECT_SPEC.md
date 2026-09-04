@@ -67,7 +67,7 @@ No real company ServiceNow, WhatsApp, incident, request, service, customer, or o
 ### 2.6 The knowledge base is continuously mutable
 
 CloudVision's operational database is never a snapshot. Every ServiceNow
-record can change, and synchronisation runs roughly every 20 minutes, so a
+record can change, and synchronisation runs roughly every 10 minutes, so a
 change written in ServiceNow at 12:05 is in PostgreSQL by 12:25 and every
 derived view has to account for that.
 
@@ -289,14 +289,15 @@ python -m cloudvision.jobs.initial_servicenow_import --confirm
 
 ### Incremental synchronization
 
-Every 20 minutes, CloudVision must check each configured ServiceNow table for records created or updated since the previous successful synchronization watermark.
+Every 10 minutes, CloudVision must check each configured ServiceNow table for records created or updated since the previous successful synchronization watermark.
 
 > **Amended by ChangeForge (§10b).** The cadence was 30 minutes through Phase
-> 15. It is now 20, and globally rather than for Change alone: there is one
-> scheduler, one `run_cycle()` and one interval setting, so a Change-only
-> cadence would have required a second scheduler.
+> 15. It is now **10** (`SERVICENOW_SYNC_INTERVAL_MINUTES`), and globally
+> rather than for Change alone: there is one scheduler, one `run_cycle()` and
+> one interval setting, so a Change-only cadence would have required a second
+> scheduler. The read-time watermark overlap is 300 seconds.
 
-Do not rely only on "current time minus 20 minutes".
+Do not rely only on "current time minus 10 minutes".
 
 Instead, persist a per-source/per-table synchronization watermark.
 
@@ -442,12 +443,18 @@ The project description requests the following local-only fields for the change 
 
 Because the document alternates between `request_change` and `change_request`, apply these fields to the validated activity table selected during schema discovery.
 
-> **Superseded in part by ChangeForge (§10b), which is implemented.** The
-> seven names below are the pre-amendment ones and remain
-> the names in the shipped schema through Phase 15. ChangeForge renames all
-> seven to the `db_*` form and adds `db_duration`; §10b holds the rename table.
+> **Superseded by ChangeForge (§10b), which is implemented.** The seven names
+> below are the pre-amendment ones. They were the shipped schema through Phase
+> 15 and **are not columns any more**: ChangeForge renamed all seven to the
+> `db_*` form and added `db_duration`. §10b holds the rename table, and the
+> rules stated in this section below are written in the retired names - read
+> them for the reasoning, and [`operations/CHANGE_TIMING_METRICS.md`](operations/CHANGE_TIMING_METRICS.md)
+> for what actually runs. Two rules did not survive the amendment: the
+> lifecycle field is `u_state`, not `state`, and planned duration is
+> `db_duration`, not `end_date - start_date`.
 
-Canonical CloudVision names (pre-amendment):
+Canonical CloudVision names — **pre-amendment; none of these columns
+exists.** The current names are in the §10b rename table:
 
 ```text
 date_start_actual_db
@@ -1419,7 +1426,20 @@ becomes `db_duration`, decoded from the verified `u_duration` source field.
 
 ### 10.3 Grouping identity
 
-Team grouping uses `change_request.assignment_group`, the stable ServiceNow
+> **Amended by ChangeForge for Change.** `change_request.assignment_group` now
+> stores the ServiceNow reference's **display value** - "Software",
+> "Openspace" - so Change analytics group on that column and show it as it is
+> stored. There is nothing to resolve, and **no lookup through
+> `teams.servicenow_group_sys_id` happens for Change**: against display values
+> that map matches nothing, every team would resolve to "unmapped", and the
+> page would render "צוות לא ממופה" for work whose team is sitting unread in
+> the column. Only a NULL or whitespace-only value falls back to that label.
+>
+> The rest of this section describes the resolver that **Incident, Problem and
+> Request Item** still use, because those mirrors still store reference
+> identities. It is current for them and retired for Change.
+
+Team grouping for the identity-storing mirrors uses the stable ServiceNow
 reference identity - never display-name text, which is edited locally and is
 not identity. Display names are resolved after aggregation through
 `teams.servicenow_group_sys_id`. That column carries no unique constraint, so
@@ -1487,13 +1507,18 @@ capacity look smaller than it was.
 
 Because a bar chart gives no hint of that, the affected panels state it:
 "הנתונים כוללים פעילויות מתוכננות שבוטלו." A cancelled change still contributes
-nothing to execution-quality metrics, since Phase 06 gives it no timing rule and
-leaves its derived columns NULL.
+nothing to execution-quality metrics: ChangeForge gives `u_state = 4` no
+derivation rule and leaves its derived columns NULL.
+
+> **Amended by ChangeForge.** The redesigned Change dashboard's three charts
+> and both Top-10 tables are **completed-only** - `u_state = 3` in their own
+> SQL - and range on `db_actual_end_date`. The lifecycle strip is deliberately
+> exempt: counting the other statuses is its whole purpose.
 
 ### 10.4 Classification authority
 
-Dashboard change-type counts read `change_request.change_type_db`. Only an
-accepted Phase 07 classification sets that column - a below-threshold attempt
+Dashboard change-type counts read `change_request.db_change_type`. Only an
+accepted classification sets that column - a below-threshold attempt
 is recorded but never promoted - so it already is the accepted-classification
 authority and needs no confidence filtering. A NULL value is an explicit
 unclassified bucket, never merged into another type.
@@ -1610,7 +1635,7 @@ not slide.**
 
 ### Incremental synchronization
 
-ServiceNow synchronization becomes **globally every 20 minutes** for
+ServiceNow synchronization becomes **globally every 10 minutes** for
 `change_request`, `problem`, `incident` and `sc_req_item`. There is one
 scheduler, one `run_cycle()` and one interval setting, so this is a global
 change by construction rather than a Change-only cadence. Per-table watermarks,
@@ -1659,10 +1684,20 @@ under row locking, so a stale result cannot overwrite newer text.
 
 ### Change analytics
 
-Every Change endpoint excludes `state = 4` in its own SQL. A row contributes to
-a metric only when the field **that metric needs** is valid and non-NULL — an
-unrelated missing `db_*` must not remove a row from a volume or trend count.
-Planned duration requires a positive `db_duration`.
+Every Change endpoint excludes cancelled activities - `u_state = 4`, the
+custom lifecycle field, never the built-in `state` - in its own SQL. A row
+contributes to a metric only when the field **that metric needs** is valid and
+non-NULL: an unrelated missing `db_*` must not remove a row from a volume or
+trend count. Planned duration requires a positive `db_duration`.
+
+The completed-only Change endpoints go further and require `u_state = 3`
+positively, rather than inferring completion from a non-null
+`db_actual_end_date` or a past `end_date`. Those correlate with completion and
+are not it - a Change can carry an actual end and then move back out of
+Closed, and the derived value survives that by design.
+
+The team dimension is `assignment_group` as stored, which for Change is the
+display name. See §10.3.
 
 Percentages keep their wide internal numeric magnitude — an exceeded percentage
 is uncapped — and are rounded to exactly two decimals once, in canonical
@@ -2198,7 +2233,7 @@ At minimum test:
 
 - Initial one-year import.
 - Re-running initial import does not duplicate data.
-- 20-minute incremental sync (30 through Phase 15; see §10b).
+- 10-minute incremental sync (30 through Phase 15; see §10b).
 - Watermark recovery after failed run.
 - Existing record update.
 - New record insert.
@@ -2324,7 +2359,7 @@ CloudVision is considered functionally complete when:
 
 1. ServiceNow source data is mirrored read-only and synchronized reliably.
 2. Initial historical import is manual and idempotent.
-3. Incremental synchronization runs every 20 minutes without gaps.
+3. Incremental synchronization runs every 10 minutes without gaps.
 4. Derived change metrics are accurate and tested.
 5. WhatsApp exports are deduplicated and correlated to ServiceNow.
 6. DCI status is sourced from Grafana and visualized.

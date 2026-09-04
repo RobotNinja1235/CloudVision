@@ -15,10 +15,21 @@ The authoritative project documents are:
 
 ## Current implementation status
 
-**Phases 01-08 are complete. The ServiceNow mirror is imported once, kept
-current on a 30-minute schedule, carries derived actual timing, and can be
-classified through the approved AI gateway; WhatsApp exports are ingested without duplicate
-messages. No correlation and no dashboards exist yet.**
+**Phases 01-15 are complete.** The ServiceNow mirror is imported once and
+kept current on a **10-minute** schedule. Change derived values are computed by
+the ChangeForge lifecycle engine inside the sync transaction, and change
+activities can be classified through the approved AI gateway; WhatsApp exports
+are ingested without duplicate messages; the Change, Incident and Request
+dashboards are live. No correlation dashboard exists yet.
+
+**The Change contract below is ChangeForge's.** It supersedes the Phase 03-06
+Change columns entirely: the derived columns are prefixed `db_`, the lifecycle
+field is `u_state`, and the planned-duration source is `u_duration`. The
+per-phase lists further down record what each phase delivered at the time and
+are history, not current instructions - where one of them describes the Change
+contract, this section and
+[`docs/operations/SERVICENOW_INCREMENTAL_SYNC.md`](docs/operations/SERVICENOW_INCREMENTAL_SYNC.md)
+are the authority.
 
 Implemented in Phase 08:
 
@@ -50,11 +61,16 @@ Implemented in Phase 06:
 - Exact `Decimal` arithmetic with one documented rounding policy
 - Strict NULL-vs-zero semantics, and no cap on the exceeded percentage
 - Projection inside the existing sync page transaction - no second sync path
-- Local rebuild command for history recorded before the timing code existed
+
+Superseded by ChangeForge: the column names, the lifecycle source (`u_state`,
+not `state`), the planned-duration authority (`u_duration`, not
+`end_date - start_date`), and the rebuild command, which no longer exists. The
+reasoning above still holds; see "Change derived values" below for what runs
+now.
 
 Implemented in Phase 05:
 
-- Watermark-driven incremental synchronisation - never `now - 30 minutes`
+- Watermark-driven incremental synchronisation - never `now - <interval>`
 - One shared upper boundary per cycle, and a read-time overlap applied once
 - Dedicated scheduler process, never started by the FastAPI application
 - Overlap prevention in-process and across processes (advisory lock)
@@ -389,11 +405,14 @@ rather than `on_updated_sys`.
 
 | | Naming | Example |
 |---|---|---|
-| Source fact | the ServiceNow internal field name | `start_date`, `work_start`, `calendar_duration` |
-| CloudVision-derived | suffixed `_db` | `date_start_actual_db`, `duration_actual_db`, `change_type_db` |
+| Source fact | the ServiceNow internal field name | `start_date`, `end_date`, `u_state`, `u_duration` |
+| CloudVision-derived | prefixed `db_` | `db_actual_start_date`, `db_actual_duration`, `db_change_type` |
 
-No ServiceNow field ends in `_db`, so the suffix is unambiguous. Phase 03
-creates the derived columns but never populates them.
+No ServiceNow field begins with `db_`, so the prefix is unambiguous.
+
+The Change derived columns were a `_db` **suffix** before ChangeForge -
+`date_start_actual_db`, `duration_actual_db`, `change_type_db`. Those columns
+do not exist; migrations `0013`-`0016` are the record of their replacement.
 
 ### ServiceNow temporal formats
 
@@ -409,19 +428,26 @@ ingestion and stored as an `INTERVAL` so `SUM`, `AVG` and comparisons work.
 
 ### Duration semantics
 
-CloudVision's durations depend on no source duration column:
-
 ```text
-planned duration = end_date - start_date
-actual duration  = date_end_actual_db - date_start_actual_db
+planned duration = db_duration, decoded from the u_duration source field
+actual duration  = db_actual_end_date - db_actual_start_date
 ```
 
-The actual timestamps are derived, in a later phase, from observed
-Implement/Closed state transitions.
+Planned duration is **not** `end_date - start_date`. Phase 02 discovery
+resolved `planned_duration -> u_duration`, a custom `glide_duration` column on
+`change_request`, and ChangeForge made that the authority: a planned window can
+be moved without changing how long the work was planned to take, and the two
+were being conflated. A non-positive `u_duration` yields NULL rather than a
+divisor that would fabricate a percentage.
 
-`calendar_duration` is a ServiceNow source duration field, mirrored as an
-`INTERVAL`. CloudVision does not use it as its planned-duration or
-actual-duration authority.
+The actual timestamps come from the ChangeForge lifecycle engine, comparing the
+persisted old source row against the incoming one - entering `u_state = -1`
+(Implement) sets the start, entering `u_state = 3` (Closed) sets the end.
+
+`calendar_duration` is **not mirrored**. It is a different ServiceNow field,
+inherited from the parent `task` table, and it was never renamed into
+`u_duration`; the two were never one field. `work_start` and `work_end` are not
+mirrored either.
 
 ### Before deploying against the company ServiceNow instance
 
@@ -456,7 +482,7 @@ Full operational detail lives in
 
 ### Prerequisites
 
-- PostgreSQL migrated to head (`alembic current` reports `0006_calendar_duration_interval`)
+- PostgreSQL migrated to head (`alembic current` reports `0016_change_display_names`)
 - `SERVICENOW_URL`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD` in the
   repository-root `.env`
 - A resolved discovery artifact at `docs/servicenow/discovery.json`
@@ -513,21 +539,22 @@ both places would compound.
 ### What is deliberately not calculated
 
 The importer writes source facts and provenance only. It never computes
-actual start/end, durations, unused or exceeded percentages, delay, or the
-AI change type - those belong to Phases 06 and 07. Values already set in
-`*_db` columns survive a re-import untouched.
+actual start/end, durations, unused or exceeded percentages, delay, or the AI
+change type: the first two belong to the ChangeForge lifecycle engine, which
+runs inside the incremental sync, and the last to classification. Values
+already set in `db_*` columns survive a re-import untouched.
 
 ## Incremental ServiceNow synchronisation
 
-Keeps the mirror current by re-reading only what changed, every 30 minutes.
+Keeps the mirror current by re-reading only what changed, every 10 minutes.
 **Reads ServiceNow only. It never modifies ServiceNow.**
 
 Full operational detail lives in
 [`docs/operations/SERVICENOW_INCREMENTAL_SYNC.md`](docs/operations/SERVICENOW_INCREMENTAL_SYNC.md).
 
-### The window is never "now minus 30 minutes"
+### The window is never "now minus 10 minutes"
 
-The cadence is 30 minutes; the query is not. Each table resumes from its
+The cadence is 10 minutes; the query is not. Each table resumes from its
 persisted watermark:
 
 ```
@@ -609,50 +636,48 @@ credential risks locking the account. Everything else is table-specific: a
 while the others still sync. A table that does not complete keeps its previous
 watermark, so the next cycle re-reads the same window.
 
-### What is deliberately not calculated
-
-State transitions are recorded in `change_state_history`; no timing metric is
-derived from them. `date_start_actual_db`, `date_end_actual_db`,
-`duration_actual_db`, `duration_delay_db`, `unused_percent_actual_db` and
-`exceeded_percent_actual_db` belong to Phase 06 and stay NULL. Values already
-set in `*_db` columns survive a resync untouched.
-
-## Change timing metrics
-
-Derives when a change activity really ran, from the state transitions
-CloudVision observed, and compares that with its plan. Deterministic backend
-logic - no AI, no clock, no source duration column.
+### Change derived values
 
 Full operational detail lives in
 [`docs/operations/CHANGE_TIMING_METRICS.md`](docs/operations/CHANGE_TIMING_METRICS.md).
 
-### What is derived
+Change is the one dataset whose derived values are computed **during** the
+sync, in the same transaction as the source write:
 
 ```text
-date_start_actual_db   from the Implement (-1) transition
-date_end_actual_db     from the Closed (3) transition
-duration_actual_db     date_end_actual_db - date_start_actual_db
-unused_percent_actual_db     planned time not used, when it finished early
-exceeded_percent_actual_db   planned time overrun, uncapped
-duration_delay_db      how much later than end_date it finished
+db_duration                  decoded from u_duration; NULL if not positive
+db_actual_start_date         set on entering u_state -1 (Implement)
+db_actual_end_date           set on entering u_state 3 (Closed)
+db_actual_duration           db_actual_end_date - db_actual_start_date
+db_actual_unused_percents    planned time not used, when it finished early
+db_actual_percents_exceeded  planned time overrun, uncapped
+db_delay_duration            how much later than end_date it finished
 ```
 
-Planned duration is always `end_date - start_date`. `calendar_duration` is a
-ServiceNow source fact whose business semantics discovery never established,
-and `work_start` / `work_end` are independent source timestamps; none of the
-three takes part in any formula.
+The ChangeForge lifecycle engine compares the persisted **old** source row
+against the incoming **new** one. That comparison is only possible before the
+upsert overwrites the old row, which is why it cannot be a later pass -
+`sys_updated_on` says which row to inspect, never which field moved.
 
-State codes come from the verified discovery artifact, not from the code, and
-can be pinned in `config/servicenow_source_overrides.toml`. If Implement or
-Closed cannot be resolved the change table fails loudly rather than guessing.
+`change_state_history` is still recorded, for audit. It is no longer the
+authority for the timing: a table of observed transitions cannot express "the
+planner moved `start_date` yesterday", which under this contract overrides an
+observed Implement timestamp.
 
-### Nothing is inferred from the current state
+The lifecycle values are the instance's custom `u_state` (`-5, -3, -2, -1, 3,
+4`), validated at the ingestion boundary. A value outside them fails that table
+for the cycle and leaves its watermark untouched, so the window is re-read
+rather than skipped. The built-in `state` column is not read for Change at all.
 
-A change with no recorded transition keeps NULL timing, even when it is
-Closed right now. Phase 04 imported a year of history as a snapshot and
-Phase 05 records only transitions CloudVision actually watched happen, so
-deriving a close time from `sys_updated_on` would put a confident, wrong
-timestamp on most of that year.
+Incident, Problem and Request Item have no derived values; their `*_db`
+columns do not exist.
+
+### Nothing is inferred from the current state alone
+
+A change CloudVision has not seen move keeps NULL derived values, even when it
+is Closed right now. There is no old row to compare the incoming one against,
+and deriving a close time from the current `u_state` and `sys_updated_on`
+would put a confident, wrong timestamp on most of the imported year.
 
 ### NULL and zero mean different things
 
@@ -667,29 +692,22 @@ its planned end.
 
 ### When it runs
 
-Inside the existing incremental-sync page transaction, for every accepted
-change row - not only those with a new state change, because moving
-`end_date` alters the planned duration on its own. A failed projection rolls
+Inside the incremental-sync page transaction, for every accepted change row -
+not only those with a state change, because moving `u_duration` alters the
+planned duration and both percentages on its own. A failed derivation rolls
 the page back and leaves the watermark where it was.
 
-### Rebuild for pre-existing history
+### There is no rebuild command
 
-```bash
-cd backend
-python -m app.jobs.rebuild_change_timing_metrics --dry-run
-python -m app.jobs.rebuild_change_timing_metrics --confirm
-```
+`app.jobs.rebuild_change_timing_metrics` existed under the Phase 06 contract
+and was removed with it. ChangeForge derives from an old-versus-new source
+comparison, so there is nothing for a standalone pass to recompute: a rebuild
+would have only the current row to look at, which is precisely the input that
+cannot answer the question.
 
-```powershell
-cd backend
-.venv\Scripts\python -m app.jobs.rebuild_change_timing_metrics --dry-run
-.venv\Scripts\python -m app.jobs.rebuild_change_timing_metrics --confirm
-```
-
-Local PostgreSQL only: no ServiceNow request, no sync run, no watermark
-change. It uses the same calculation service as the sync, walks the table in
-bounded batches, and writes only rows whose derived values actually differ,
-so a second run reports `changed: 0`.
+Historical rows carry NULL derived values until ServiceNow updates them and a
+sync cycle observes the change. That is deliberate - the alternative is
+inventing a start time for work nobody watched happen.
 
 ## Change-type classification
 
@@ -740,18 +758,16 @@ say who owns the work rather than what it is.
 Every record is fingerprinted (SHA-256) over exactly the normalised text the
 prompt would contain. A sync that only advanced `sys_updated_on`, moved a
 planned date, changed `u_state`, reassigned the change to another group or
-recomputed a Phase 06 metric produces the same fingerprint and calls nothing.
-An edited description does. `implementation_plan` is not mirrored at all any more, and the classifier's inputs are `short_description` and `description` alone.
+recomputed a `db_*` value produces the same fingerprint and calls nothing. An
+edited title or description does.
 
-Reference columns never take part. For Incident, Problem and Request Item the
-mirror stores them as raw referenced `sys_id`s, which carry no meaning for a
-model and would make reassignment look like a change of purpose. Change stores
-`assignment_group` and `business_service` as their display values instead - the
-source realignment made them dashboard dimensions - and they still take no part
-in the fingerprint, for the same reason: reassigning a change is not a change of
-what it is about. Only a locally resolved human-readable name counts -
-today that means a team name from CloudVision's own `teams` table, and nothing
-for business service.
+The classifier's inputs are `short_description` and `description`, and nothing
+else. `implementation_plan` and the built-in `type` are not mirrored at all any
+more, so they cannot reach it. `assignment_group` and `business_service` are
+mirrored - for Change, as display names, because they are dashboard dimensions
+- and they still take no part in the prompt or the fingerprint: reassigning a
+change is not a change of what it is about. There is no team-name lookup;
+`teams.servicenow_group_sys_id` is not part of the Change contract.
 
 ### An AI outage cannot stall synchronisation
 

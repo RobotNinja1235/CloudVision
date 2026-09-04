@@ -174,10 +174,14 @@ As of the current repository state:
   contracts inside Phases 03, 04, 05, 06, 07, 10, 11 and 13, which remain
   historically FINAL. The controlled cutover was **run against development
   only, on 2026-09-02**, and reached `COMPLETED` — but final closure review
-  then found `CV-CF-CLOSE-001` and `CV-CF-CLOSE-002`, so that run is **not
-  accepted**: development is awaiting a corrective controlled rerun. No
-  production environment exists to run it against; Phase 23 is where one is
-  built. See the amendment section below.
+  then found `CV-CF-CLOSE-001` and `CV-CF-CLOSE-002`, so that run was **not
+  accepted**. Development was subsequently rebuilt clean rather than repaired:
+  the old cutover backup was deliberately **not** restored, because restoring
+  it would have carried the retired contract's data forward under the new
+  column names. No production environment exists to run any of this against;
+  Phase 23 is where one is built. See the amendment section below.
+  - Source realignment: `5bce031`, `c8908ba`, `f5c7806`.
+  - Change dashboard redesign and its analytics backend: `0861076`, `9aab8b6`.
 
 ### Phase 01–10 audit corrections
 
@@ -1112,7 +1116,13 @@ silently during implementation:
 - **Team grouping is by `assignment_group` identity**, never display-name text.
   Names are resolved after aggregation, because `teams.servicenow_group_sys_id`
   has no unique constraint and a naive join would inflate every number.
-- **A contested team mapping is reported, not resolved by tie-break.** Each
+  *(Superseded for Change by the `u_state`/`u_type` amendment below:
+  `assignment_group` now holds the display name and is grouped on as stored,
+  with no `teams` lookup. Still current for Incident, Problem and Request
+  Item.)*
+- **A contested team mapping is reported, not resolved by tie-break.**
+  *(Change no longer reaches this resolver at all; it applies to the three
+  mirrors that still store reference identities.)* Each
   group carries a four-state `mapping_status`. `mapped` means the group
   resolves to one unambiguous display name - from a single active team, or from
   several active teams that all carry the same name; it does **not** claim a
@@ -1130,7 +1140,8 @@ silently during implementation:
   "הנתונים כוללים פעילויות מתוכננות שבוטלו." *(CV-13-003)*
 - **Change type comes from `change_request.change_type_db`**, which only an
   accepted Phase 07 classification sets; NULL is an explicit unclassified
-  bucket, and rendering triggers no classification work.
+  bucket, and rendering triggers no classification work. *(The column is
+  `db_change_type` under ChangeForge; the rule is unchanged.)*
 - **Trend buckets are application-local and Sunday-aligned.** PostgreSQL's
   `date_trunc('week')` starts on Monday, which would silently disagree by one
   day with the Phase 12 `Last week` preset that produced the range.
@@ -1643,7 +1654,7 @@ of what follows is the consequence.
 |---|---|---|
 | **03** | Final Change schema: 13 retained source fields, six removals (`active`, `close_notes`, `assigned_to`, `implementation_plan`, `company`, `calendar_duration`), seven derived renames plus `db_duration`, and a shared ORM model split so `active`/`assigned_to` leave Change without leaving the other three mirrors. | Same-named columns on `incident`, `problem`, `sc_req_item`. |
 | **04** | Change historical baseline becomes a fixed one-year `sys_created_on` cutover; local out-of-baseline Changes are removed; all retained baseline `db_*` start `NULL`. | Import mechanics, provenance, other datasets' history. |
-| **05** | Global ServiceNow cadence 30 → 20 minutes for all four datasets; a Change OLD-vs-NEW derived hook is added. | One scheduler, one `run_cycle()`, per-table watermarks, fixed run upper bounds, the source-publication barrier, `SYNC_ORDER`. |
+| **05** | Global ServiceNow cadence 30 → 10 minutes for all four datasets; a Change OLD-vs-NEW derived hook is added. | One scheduler, one `run_cycle()`, per-table watermarks, fixed run upper bounds, the source-publication barrier, `SYNC_ORDER`. |
 | **06** | `change_state_history` is no longer the authority for actual timing; the ChangeForge state machine is. | The history table itself, for audit. |
 | **07** | Hebrew taxonomy replaces the English one; default and eligibility semantics; bootstrap classification reset and ineligibility; post-commit inference; atomic stale-result acceptance. | One-classifier architecture, gateway abstraction, failure-status vocabulary. |
 | **10** | Change document schema changes, semantic version bump and rebuild, controlled generation activation. | Generation/reconciliation architecture, atomic activation, other sources' documents. |

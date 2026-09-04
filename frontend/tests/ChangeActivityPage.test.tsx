@@ -376,8 +376,6 @@ describe("Change dashboard charts", () => {
     open("/statistics/changes/today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
-    // The disclosure only exists once the chart has data; before that the
-    // panel is showing its loading state.
     const toggle = await within(panel).findByRole("button", { name: "הצג נתונים" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
 
@@ -443,5 +441,136 @@ describe("Change dashboard charts", () => {
     expect(await within(panel).findByText("אין נתונים בטווח שנבחר.")).toBeVisible();
     // The distinction is the point: a 200 with no rows is not an outage.
     expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+});
+
+/**
+ * The Top-10 tables read their own endpoints.
+ *
+ * Each of these panels makes two requests: the average for the chart, and the
+ * Top-10 for the table in the disclosure beneath it. They can succeed and fail
+ * independently, and the display used to pretend otherwise - the table only
+ * ever rendered inside the chart's success branch, so a failed Top request
+ * arrived as an undefined list, became an empty array, and was shown as the
+ * sentence "no activities finished in the selected range".
+ *
+ * That is the failure worth testing: it is not a crash and not a blank screen.
+ * It is a confident, readable, wrong answer, and the only way to catch it is to
+ * fail one request while the other succeeds.
+ */
+describe("Change dashboard Top-10 tables", () => {
+  /** Serve the dashboard normally except for `broken`, which returns 500. */
+  function failOnly(broken: string) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url.includes(broken)) return jsonResponse({ detail: "boom" }, 500);
+        return jsonResponse(route(url));
+      }),
+    );
+  }
+
+  /** The expanded region, so a panel-level alert is never mistaken for this one. */
+  function disclosure(panel: HTMLElement): HTMLElement {
+    const body = panel.querySelector(".panel__disclosure-body");
+    expect(body, "the disclosure is not expanded").not.toBeNull();
+    return body as HTMLElement;
+  }
+
+  async function expand(panel: HTMLElement) {
+    const user = userEvent.setup();
+    await user.click(await within(panel).findByRole("button", { name: "הצג נתונים" }));
+  }
+
+  it("shows a failed top-delay request as an error, not as an empty table", async () => {
+    failOnly("completed/top-delay");
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    await expand(panel);
+
+    const body = disclosure(panel);
+    expect(await within(body).findByRole("alert")).toHaveTextContent(
+      "לא הצלחתי לטעון את רשימת הפעילויות",
+    );
+    // The sentence that used to be shown. It is a statement about the range,
+    // and nothing was successfully read about the range.
+    expect(within(body).queryByText("אין פעילויות שהסתיימו בטווח שנבחר.")).toBeNull();
+  });
+
+  it("shows a successful but empty top-delay result as an empty table", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/top-delay")) {
+          return jsonResponse({ ...TOP_DELAY, activities: [] });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    await expand(panel);
+
+    const body = disclosure(panel);
+    // A 200 with no rows is a real answer: the range was quiet.
+    expect(await within(body).findByText("אין פעילויות שהסתיימו בטווח שנבחר.")).toBeVisible();
+    expect(within(body).queryByRole("alert")).toBeNull();
+  });
+
+  it("shows a failed top-overrun request as an error in its own panel only", async () => {
+    failOnly("completed/top-overrun");
+    open("/statistics/changes/today");
+
+    const overrun = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    await expand(overrun);
+    expect(await within(disclosure(overrun)).findByRole("alert")).toBeVisible();
+
+    // The other panel reads a different endpoint and is unaffected. Two
+    // failures reported for one is the same class of lie as none for one.
+    const delay = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    await expand(delay);
+    expect(await within(disclosure(delay)).findByText("CHG0030162")).toBeVisible();
+    expect(within(disclosure(delay)).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a working top table usable when the chart above it fails", async () => {
+    failOnly("completed/delay-by-team");
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    // The chart says what happened to the chart.
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(
+      "לא הצלחתי לטעון את הנתונים",
+    );
+
+    await expand(panel);
+    const body = disclosure(panel);
+    // And the table, whose own request succeeded, still shows its rows rather
+    // than inheriting the chart's failure.
+    expect(await within(body).findByText("CHG0030162")).toBeVisible();
+    expect(within(body).queryByRole("alert")).toBeNull();
+  });
+
+  it("does not announce a top failure before the table is expanded", async () => {
+    failOnly("completed/top-delay");
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    // The chart itself succeeded, so the panel is drawn and carries no alert:
+    // the disclosure is still closed and its contents are not mounted.
+    const toggle = await within(panel).findByRole("button", { name: "הצג נתונים" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(panel.querySelector(".panel__disclosure-body")).toBeNull();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+
+    await expand(panel);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await within(disclosure(panel)).findByRole("alert")).toBeVisible();
   });
 });

@@ -1,7 +1,7 @@
 # Runbook: ServiceNow incremental synchronisation
 
 Keeps the PostgreSQL mirror current by re-reading only what changed in
-ServiceNow, every 30 minutes.
+ServiceNow, every 10 minutes.
 
 ```bash
 cd backend
@@ -20,13 +20,29 @@ re-reads the records whose `sys_updated_on` has advanced since the last
 successful window, upserts them into the mirror, and records any observed
 `change_request` state transition.
 
-It does **not** compute derived timing metrics. `date_start_actual_db`,
-`date_end_actual_db`, `duration_actual_db`, `duration_delay_db`,
-`unused_percent_actual_db` and `exceeded_percent_actual_db` stay NULL — Phase
-06 owns those, and this phase's job is to make the history they will be
-derived from trustworthy.
+It **does** compute the Change derived values, in the same transaction as the
+source write: `db_duration`, `db_actual_start_date`, `db_actual_end_date`,
+`db_actual_duration`, `db_actual_unused_percents`, `db_actual_percents_exceeded`
+and `db_delay_duration`.
 
-## 2. The window is never "now minus 30 minutes"
+That is a change from the Phase 06 design this runbook used to describe, where
+a separate timing pass owned those columns and the sync left them NULL. The
+ChangeForge lifecycle engine compares the persisted **old** source row against
+the incoming **new** one, and that comparison is only possible inside the page
+transaction, before the upsert overwrites the old row. A later pass would have
+nothing left to compare.
+
+`change_state_history` is still written, for audit. It is no longer the
+authority for derived timing: a table of observed transitions cannot express
+"the planner moved `start_date` yesterday", which under this contract
+overrides an observed Implement timestamp.
+
+The retired column names — `date_start_actual_db`, `date_end_actual_db`,
+`duration_actual_db`, `duration_delay_db`, `unused_percent_actual_db`,
+`exceeded_percent_actual_db`, `change_type_db` and `calendar_duration` — do not
+exist in the database. Nothing reads or writes them.
+
+## 2. The window is never "now minus 10 minutes"
 
 This is the single most important property of the design.
 
@@ -36,17 +52,17 @@ query_from     = watermark_from - SERVICENOW_SYNC_OVERLAP_SECONDS
 sync_to        = one timestamp captured once per cycle
 ```
 
-A window of `now - 30 minutes` looks equivalent and is not. If the process is
+A window of `now - 10 minutes` looks equivalent and is not. If the process is
 down for two hours, or a cycle fails, or the machine is rebooted mid-run, that
 window silently skips everything in the gap — and nothing about the next run
 looks unhealthy. The watermark window simply covers more ground instead:
 
-| Scenario | `now - 30m` window | Watermark window |
+| Scenario | `now - 10m` window | Watermark window |
 |---|---|---|
 | Normal cycle | correct | correct |
 | Process down 2 hours | **2 hours of records lost forever** | one cycle covers the whole gap |
 | Cycle fails halfway | **that window's records lost** | window re-read next cycle |
-| Cycle takes 40 minutes | **10-minute hole** | next window starts where this one ended |
+| Cycle takes 25 minutes | **15-minute hole** | next window starts where this one ended |
 
 `sync_to` is captured **once** and shared by every table in the cycle, so the
 run describes one coherent moment of the source rather than a smear across
@@ -217,6 +233,18 @@ cycle covers the whole gap.
 
 `SERVICENOW_SYNC_RUN_ON_START` (default `true`) runs one cycle immediately at
 start-up rather than waiting a full interval.
+
+The interval is **10 minutes** (`SERVICENOW_SYNC_INTERVAL_MINUTES`), on an
+APScheduler `IntervalTrigger`. Fire times follow the schedule rather than the
+previous cycle's completion: an overrunning cycle does not push the next one
+back, it causes the next fire to be **skipped** by `max_instances=1`. The
+window is watermark-driven, so a skipped fire loses nothing — the following
+cycle reads from the same stored watermark and covers both.
+
+Each cycle records why it ran, as `trigger` on its log events: `startup` for
+the run-on-start catch-up, `interval` for a scheduled fire, `manual` for
+`python -m app.jobs.servicenow_sync`. See
+[`DEVELOPMENT_PROCESSES.md`](DEVELOPMENT_PROCESSES.md).
 
 `SIGINT`/`SIGTERM` shut down with `wait=True`, letting an in-flight cycle
 finish its current page and release the lock.

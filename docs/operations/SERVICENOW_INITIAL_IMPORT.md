@@ -38,7 +38,7 @@ It does **not** keep the data current. Nothing runs on a schedule yet.
 
    ```bash
    docker compose up -d db
-   cd backend && alembic current      # expect 0006_calendar_duration_interval
+   cd backend && alembic current      # expect 0016_change_display_names
    ```
 
 2. ServiceNow credentials in the repository-root `.env`:
@@ -154,9 +154,9 @@ ORDER BY id;
 -- The handoff watermarks
 SELECT source_table, last_successful_watermark FROM sync_state;
 
--- Derived columns must still be empty after Phase 04
+-- Derived columns must still be empty after the import
 SELECT count(*) FROM change_request
-WHERE date_start_actual_db IS NOT NULL OR change_type_db IS NOT NULL;
+WHERE db_actual_start_date IS NOT NULL OR db_change_type IS NOT NULL;
 ```
 
 A healthy import has mirror counts equal to `source_records` counts per
@@ -277,11 +277,15 @@ The `1970-...` prefix on a duration is a **wire encoding, not a business
 timestamp**. `1970-01-08 06:55:44` means 7 days 6 hours 55 minutes 44 seconds.
 It is decoded on import so `SUM`, `AVG` and comparisons are correct.
 
-`change_request.calendar_duration` uses this encoding. Query it as an interval,
-and convert to numeric only for presentation:
+`change_request.u_duration` uses this encoding - it is the verified
+planned-duration source, decoded into `db_duration`. Query the interval, and
+convert to numeric only for presentation:
 
 ```sql
-SELECT EXTRACT(EPOCH FROM AVG(calendar_duration)) / 3600.0 AS avg_hours
+SELECT EXTRACT(EPOCH FROM AVG(db_duration)) / 3600.0 AS avg_planned_hours
 FROM change_request
-WHERE calendar_duration IS NOT NULL;
+WHERE db_duration IS NOT NULL;
 ```
+
+`calendar_duration` is a different, `task`-inherited field and is **not
+mirrored**; it was never renamed into `u_duration`.

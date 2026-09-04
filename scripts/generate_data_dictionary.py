@@ -71,7 +71,7 @@ PURPOSE: dict[str, str] = {
         "Kept out of the mirror so classifications can be re-run and compared."
     ),
     "change_type_values": (
-        "Allowed values for `change_type_db`, with English and Hebrew display labels."
+        "Allowed values for `db_change_type`, with English and Hebrew display labels."
     ),
     "sync_runs": "One execution of an import or synchronisation job, with its counters.",
     "sync_state": "Persisted per-source, per-table synchronisation watermark.",

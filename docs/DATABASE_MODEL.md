@@ -44,63 +44,72 @@ project set out to avoid.
 ### 1.3 Derived facts are visibly derived
 
 CloudVision-calculated columns live on `change_request` because the project
-requires them there, and every one carries the `_db` suffix:
+requires them there, and every one carries the `db_` **prefix**:
 
 ```text
-date_start_actual_db  date_end_actual_db     duration_actual_db
-unused_percent_actual_db  exceeded_percent_actual_db
-duration_delay_db     change_type_db
+db_duration           db_actual_start_date       db_actual_end_date
+db_actual_duration    db_actual_unused_percents  db_actual_percents_exceeded
+db_delay_duration     db_change_type
 ```
 
-No ServiceNow field ends in `_db`, so the suffix is an unambiguous marker. A
-test asserts both halves of that claim.
+No ServiceNow field begins with `db_`, so the prefix is an unambiguous marker.
+A test asserts both halves of that claim.
 
 This matters most where source and derived facts look alike:
 
 | Source fact | CloudVision-derived |
 |---|---|
-| `work_start`, `work_end` — ServiceNow timestamp fields | `date_start_actual_db`, `date_end_actual_db` — derived from observed state transitions |
-| `calendar_duration` — ServiceNow source duration field (`INTERVAL`) | `duration_actual_db` — derived (`INTERVAL`) |
-| `type` — ServiceNow's change type | `change_type_db` — CloudVision classification |
+| `start_date`, `end_date` — the planned window | `db_actual_start_date`, `db_actual_end_date` — when it ran |
+| `u_duration` — planned duration (`glide_duration`) | `db_duration` — the decoded `INTERVAL` CloudVision reasons with |
+| `u_type` — the instance's own activity type | `db_change_type` — CloudVision's AI classification |
+| `u_state` — the lifecycle ladder | — |
 
-> **Superseded for Change.** The table above records the pre-ChangeForge
-> contract, including its `*_db` suffix naming. Change now mirrors `u_state`
-> and `u_type` - the instance's custom fields - and its derived columns use the
-> `db_*` prefix. `work_start`, `work_end` and `calendar_duration` are no longer
-> mirrored at all, and the built-in `state`/`type` are no longer Change source
-> authorities. See the ChangeForge amendment and the source realignment in
-> [`PHASES.md`](PHASES.md). The distinction the table is making - a source fact
-> is not its derived lookalike - is unchanged, and `u_type` versus
-> `db_change_type` is now the sharpest example of it.
+> **This is the ChangeForge contract**, and it replaced a Phase 03-06 one that
+> used a `_db` **suffix** (`date_start_actual_db`, `duration_actual_db`,
+> `change_type_db`). Those columns do not exist. Change reads the instance's
+> custom `u_state` and `u_type` rather than the built-in `state` and `type`,
+> and `work_start`, `work_end` and `calendar_duration` are not mirrored at all.
+> Migrations `0013`-`0016` are the record; the amendment is in
+> [`PHASES.md`](PHASES.md).
 
-`change_type_db` is written only by an accepted CloudVision AI classification through the approved deployment-profile LLM backend, and
-`type` is never written at all. The two are not mappings of each other: see
+`db_change_type` is written only by an accepted CloudVision AI classification
+through the approved deployment-profile LLM backend. `u_type` is never
+written, and the two are not mappings of each other: there is no
+correspondence between the instance's values and the seven CloudVision
+categories in either direction. See
 [`operations/CHANGE_TYPE_CLASSIFICATION.md`](operations/CHANGE_TYPE_CLASSIFICATION.md).
 `change_classifications` keeps every attempt, including failures; the row
-flagged `is_current` is the one `change_type_db` reflects, and a partial
+flagged `is_current` is the one `db_change_type` reflects, and a partial
 unique index makes a second current row impossible.
 
 #### Duration semantics
 
-CloudVision's duration definitions are fixed and depend on **no** source
-duration column:
-
 ```text
-planned duration = end_date - start_date
-actual duration  = date_end_actual_db - date_start_actual_db
+planned duration = db_duration            (decoded from u_duration)
+actual duration  = db_actual_end_date - db_actual_start_date
 ```
 
-`date_start_actual_db` / `date_end_actual_db` are derived from the observed
-Implement (`-1`) and Closed (`3`) state transitions recorded in
-`change_state_history`. A change with no observed transition keeps NULL
-timing, even when it is currently Closed: the historical import is a snapshot,
-so inferring a close time from `sys_updated_on` would be a confident, wrong
-claim. See
+Planned duration is **not** `end_date - start_date`. Phase 02 discovery
+resolved `planned_duration -> u_duration`, a custom `glide_duration` column on
+`change_request`; ChangeForge made it the authority, because moving a planned
+window is not the same as changing how long the work was planned to take.
+
+`db_actual_start_date` / `db_actual_end_date` come from the ChangeForge
+lifecycle engine, which compares the persisted old source row against the
+incoming one — entering `u_state = -1` (Implement) sets the start, entering
+`u_state = 3` (Closed) sets the end. `change_state_history` is still recorded
+for audit but is not the authority: it cannot express a planner moving
+`start_date`, which under this contract overrides an observed Implement
+timestamp.
+
+A change CloudVision has not seen move keeps NULL derived values, even when it
+is currently Closed: the historical import is a snapshot, so inferring a close
+time from `sys_updated_on` would be a confident, wrong claim. See
 [`operations/CHANGE_TIMING_METRICS.md`](operations/CHANGE_TIMING_METRICS.md).
 
 #### Percentage precision
 
-`unused_percent_actual_db` and `exceeded_percent_actual_db` are
+`db_actual_unused_percents` and `db_actual_percents_exceeded` are
 `NUMERIC(12, 3)`. They began as `NUMERIC(7, 3)`, which caps at `9999.999` -
 about 100x the plan - and the exceeded percentage is deliberately uncapped. A
 15-minute window that actually ran two days is `19 100 %`, an ordinary
@@ -110,14 +119,16 @@ error would have aborted the page and stalled the table's watermark
 permanently. Migration `0007` widened both columns; the scale is unchanged,
 so no stored value moved.
 
-Discovery found no dedicated planned-duration column on the instance, and
-none was invented.
+Discovery **did** find a dedicated planned-duration column: `u_duration`, a
+custom `glide_duration` defined directly on `change_request`, verified against
+both `sys_dictionary` and a live sample. An earlier reading of discovery
+concluded none existed, which is why the retired contract computed a planned
+duration by subtraction instead.
 
-`calendar_duration` is a ServiceNow source duration field, mirrored as a
-source fact and stored as a real `INTERVAL`. Discovery verified that it exists
-and is of type `glide_duration`; its business semantics were not established,
-and CloudVision does not use it as its planned-duration or actual-duration
-authority. It remains an independent mirrored source fact.
+`calendar_duration` is a different field, inherited from the parent `task`
+table, whose business semantics discovery never established. It is **not
+mirrored**, and it was never renamed into `u_duration` — the two were never
+one field.
 
 ### 1.4 Identity is table-scoped
 
@@ -172,7 +183,7 @@ referenced an unmirrored row.
 erDiagram
     change_request ||--o{ change_state_history : "observed transitions"
     change_request ||--o{ change_classifications : "AI classifications"
-    change_type_values ||--o{ change_request : "change_type_db"
+    change_type_values ||--o{ change_request : "db_change_type"
     change_type_values ||--o{ change_classifications : "value"
 
     sync_runs ||--o{ sync_state : "last successful run"
@@ -206,15 +217,16 @@ erDiagram
     change_request {
         varchar sys_id PK "ServiceNow identity"
         timestamptz sys_updated_on "sync watermark, indexed"
-        integer state "raw source code"
+        integer u_state "SOURCE lifecycle, custom field"
+        integer u_type "SOURCE activity type, custom field"
         timestamptz start_date "planned start"
         timestamptz end_date "planned end"
-        varchar assignment_group "sys_user_group sys_id"
-        interval calendar_duration "SOURCE duration field"
-        timestamptz work_start "SOURCE timestamp field"
-        timestamptz date_start_actual_db "DERIVED from state transitions"
-        interval duration_actual_db "DERIVED"
-        varchar change_type_db "DERIVED, FK lookup"
+        interval u_duration "SOURCE planned duration"
+        text assignment_group "SOURCE, stored as display name"
+        interval db_duration "DERIVED from u_duration"
+        timestamptz db_actual_start_date "DERIVED old-vs-new"
+        interval db_actual_duration "DERIVED"
+        varchar db_change_type "DERIVED, FK lookup"
     }
     problem {
         varchar sys_id PK
@@ -455,19 +467,19 @@ Precision is kept to the second. Durations are never stored as float hours or
 days — numeric hours are a presentation value, computed at query time:
 
 ```sql
--- Average duration per month, as an interval
+-- Average planned duration per month, as an interval
 SELECT date_trunc('month', start_date) AS month,
-       AVG(calendar_duration)          AS avg_duration
+       AVG(db_duration)                AS avg_planned
 FROM change_request
 WHERE start_date >= :from_ts AND start_date < :to_ts
-  AND calendar_duration IS NOT NULL
+  AND db_duration IS NOT NULL
 GROUP BY 1 ORDER BY 1;
 
 -- Chart-friendly decimal hours
 SELECT date_trunc('month', start_date) AS month,
-       EXTRACT(EPOCH FROM AVG(calendar_duration)) / 3600.0 AS avg_duration_hours
+       EXTRACT(EPOCH FROM AVG(db_actual_duration)) / 3600.0 AS avg_actual_hours
 FROM change_request
-WHERE calendar_duration IS NOT NULL
+WHERE db_actual_duration IS NOT NULL
 GROUP BY 1 ORDER BY 1;
 ```
 
@@ -499,6 +511,10 @@ gives and defers the history decision.
 | `0010_conversation_occurrences` | conversation membership becomes occurrence-based; groups gain their import, gap and index span |
 | `0011_search_index` | `search_index_generations`, `search_documents`, `search_chunks` - the incremental search index (Phase 10) |
 | `0012_ai_conversations` | `ai_conversations`, `ai_messages`, `ai_message_sources` - the assistant's conversation trail and the evidence each answer cited (Phase 11) |
+| `0013_changeforge_change_contract` | the ChangeForge Change contract: `db_*` derived columns replace the `*_db` ones |
+| `0014_changeforge_source_exact` | the Change source column set reduced to what the contract actually reads |
+| `0015_change_u_state_u_type` | Change lifecycle and activity type move to the instance's custom `u_state` / `u_type` |
+| `0016_change_display_names` | `assignment_group` and `business_service` stored as display names, as `TEXT` |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.
