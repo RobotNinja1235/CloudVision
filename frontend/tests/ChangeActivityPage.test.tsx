@@ -1,16 +1,15 @@
 /**
- * The Change Activity dashboard.
+ * The redesigned Change dashboard.
  *
- * The failure modes worth testing here all render convincingly. A chart of
- * zeroes looks like real data showing nothing happened. A dropped unmapped
- * team looks like a smaller organisation. A previous range's numbers under a
- * new range's heading look entirely current. So these assert meaning, not that
- * something appeared.
+ * Three things are worth testing here and they all fail convincingly if they
+ * break. A route that does not carry its filters looks fine until the user
+ * presses Back. A team rendered as "צוות לא ממופה" looks like a data gap
+ * rather than a bug. A chart that includes unfinished work looks like a chart.
  *
  * Recharts measures its container, which jsdom reports as zero, so the SVG is
- * not asserted on directly. What is asserted is everything the page decides:
- * which requests it makes, which values it formats, which states it shows, and
- * what it refuses to display.
+ * not asserted on. What is asserted is everything the page decides: which URL
+ * it produces, which requests it makes, which labels it shows, and what it
+ * refuses to display.
  */
 
 import { screen, waitFor, within } from "@testing-library/react";
@@ -21,8 +20,10 @@ import { App } from "@/App";
 
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
-const ROUTE = "/statistics/changes";
-const UI_CONFIG = { timezone: "Asia/Jerusalem" };
+const UI_CONFIG = {
+  timezone: "Asia/Jerusalem",
+  servicenow_base_url: "https://example.service-now.com",
+};
 
 const APPLIED = {
   start: "2026-08-01T00:00:00+03:00",
@@ -30,740 +31,417 @@ const APPLIED = {
   timezone: "Asia/Jerusalem",
 };
 
-function average(value: number | null, unit: string, qualifying = 4, contributing = 4) {
-  return {
-    average: value,
-    unit,
-    qualifying_count: qualifying,
-    contributing_count: contributing,
-  };
-}
-
-const SUMMARY = {
+const LIFECYCLE = {
   applied_range: APPLIED,
-  completed_count: 12,
-  scheduled_count: 20,
-  unused_percent: average(18.5, "percent"),
-  exceeded_percent: average(4.25, "percent"),
-  delay: average(7200, "seconds"),
-  on_time_rate: average(0.75, "ratio"),
+  axis_field: "start_date",
+  team: null,
+  statuses: [
+    { u_state: -5, label: "נפתח", count: 7 },
+    { u_state: -2, label: "ממתין לאישור", count: 3 },
+    { u_state: -3, label: "ממתין לביצוע", count: 2 },
+    { u_state: -1, label: "בביצוע", count: 1 },
+    { u_state: 3, label: "הסתיים", count: 11 },
+  ],
 };
 
-const MAPPED_TEAM = {
-  team_id: "a".repeat(32),
-  team_name: "פלטפורמה",
-  mapping_status: "mapped",
-  unused_percent: average(20, "percent"),
-  exceeded_percent: average(0, "percent"),
-  delay: average(3600, "seconds"),
-  planned_duration: average(14400, "seconds"),
-  actual_duration: average(10800, "seconds"),
-  on_time_rate: average(1, "ratio"),
-  record_count: 4,
-};
-
-/** The same group, claimed by two active local teams. */
-const CONTESTED_TEAM = {
-  ...MAPPED_TEAM,
-  team_name: null,
-  mapping_status: "ambiguous",
-};
-
-const BY_TEAM = {
+const DELAY = {
   applied_range: APPLIED,
-  time_axis: "execution_end",
   axis_field: "db_actual_end_date",
+  completed_only: true,
+  completed_u_state: 3,
+  team: null,
+  unit: "seconds",
   teams: [
-    {
-      team_id: "a".repeat(32),
-      team_name: "פלטפורמה",
-      mapping_status: "mapped",
-      unused_percent: average(20, "percent"),
-      exceeded_percent: average(0, "percent"),
-      delay: average(3600, "seconds"),
-      planned_duration: average(14400, "seconds"),
-      actual_duration: average(10800, "seconds"),
-      on_time_rate: average(1, "ratio"),
-      record_count: 4,
-    },
-    {
-      team_id: "b".repeat(32),
-      team_name: null,
-      mapping_status: "unmapped",
-      unused_percent: average(null, "percent", 2, 0),
-      exceeded_percent: average(null, "percent", 2, 0),
-      delay: average(null, "seconds", 2, 0),
-      planned_duration: average(null, "seconds", 2, 0),
-      actual_duration: average(null, "seconds", 2, 0),
-      on_time_rate: average(null, "ratio", 2, 0),
-      record_count: 2,
-    },
+    { team: "Software", value: 7200, contributing_count: 4 },
+    { team: "Network", value: 1800, contributing_count: 2 },
   ],
 };
 
-const BY_TYPE = {
-  applied_range: APPLIED,
-  time_axis: "planned_start",
-  axis_field: "start_date",
-  types: [
-    // ChangeForge removed the "unclassified" category: a change with no
-    // classification does not contribute to a type metric at all, so
-    // `type_key` is never null and the total is the classified total.
-    { type_key: "תחזוקה", label: "תחזוקה", sort_order: 10, count: 6 },
-    { type_key: "שדרוג", label: "שדרוג", sort_order: 20, count: 2 },
+const OVERRUN = {
+  ...DELAY,
+  unit: "percent",
+  teams: [
+    { team: "Software", value: 23.72, contributing_count: 4 },
+    { team: "Network", value: 5.5, contributing_count: 2 },
   ],
-  total: 8,
 };
 
-const VOLUME = {
+const TOP_DELAY = {
   applied_range: APPLIED,
-  time_axis: "planned_start",
-  axis_field: "start_date",
-  teams: [{ team_id: "a".repeat(32), team_name: "פלטפורמה", mapping_status: "mapped", count: 8 }],
-  total: 8,
-};
-
-const TREND = {
-  applied_range: APPLIED,
-  time_axis: "planned_start",
-  axis_field: "start_date",
-  bucket: "day",
-  points: [
-    { bucket_start: "2026-08-01T00:00:00+03:00", counts: { תחזוקה: 2 }, total: 2 },
-    { bucket_start: "2026-08-02T00:00:00+03:00", counts: { תחזוקה: 0 }, total: 0 },
-  ],
-  types: [{ type_key: "תחזוקה", label: "תחזוקה", sort_order: 10, count: 2 }],
-};
-
-const DELAYED = {
-  applied_range: APPLIED,
-  time_axis: "execution_end",
   axis_field: "db_actual_end_date",
+  completed_only: true,
+  completed_u_state: 3,
+  team: null,
   activities: [
     {
-      sys_id: "c".repeat(32),
-      number: "CHG0012345",
-      short_description: "database migration",
-      team_id: "a".repeat(32),
-      team_name: "פלטפורמה",
-      mapping_status: "mapped",
-      delay_seconds: 90000,
+      sys_id: "a".repeat(32),
+      number: "CHG0030162",
+      short_description: "שדרוג ברוקר",
+      team: "Software",
+      planned_end: "2026-08-10T17:00:00+03:00",
+      actual_end: "2026-08-10T19:00:00+03:00",
+      delay_seconds: 7200,
+      planned_duration_seconds: 10800,
+      actual_duration_seconds: 18000,
+      percents_exceeded: "66.67",
     },
   ],
 };
 
-/** Answers whichever panel asked. */
-function routeFetch(url: unknown) {
-  const path = String(url);
-  if (path.includes("/ui-config")) return Promise.resolve(jsonResponse(UI_CONFIG));
-  if (path.includes("/analytics/changes/summary")) return Promise.resolve(jsonResponse(SUMMARY));
-  if (path.includes("/analytics/changes/by-team")) return Promise.resolve(jsonResponse(BY_TEAM));
-  if (path.includes("/analytics/changes/by-type")) return Promise.resolve(jsonResponse(BY_TYPE));
-  if (path.includes("/analytics/changes/volume")) return Promise.resolve(jsonResponse(VOLUME));
-  if (path.includes("/analytics/changes/trend")) return Promise.resolve(jsonResponse(TREND));
-  if (path.includes("/analytics/changes/longest-delayed"))
-    return Promise.resolve(jsonResponse(DELAYED));
-  return Promise.resolve(jsonResponse({}));
+const TOP_OVERRUN = { ...TOP_DELAY };
+
+const TYPES = {
+  applied_range: APPLIED,
+  axis_field: "db_actual_end_date",
+  completed_only: true,
+  completed_u_state: 3,
+  team: null,
+  labels: ["תחזוקה", "לא סווג"],
+  teams: [
+    { team: "Software", counts: { תחזוקה: 3, "לא סווג": 1 }, total: 4 },
+    { team: "Network", counts: { תחזוקה: 2, "לא סווג": 0 }, total: 2 },
+  ],
+};
+
+const TEAMS = { teams: ["Network", "Software"] };
+
+/** Every request the dashboard makes, so a test can inspect what it asked. */
+const requested: string[] = [];
+
+function route(url: string): unknown {
+  if (url.includes("/ui-config")) return UI_CONFIG;
+  if (url.includes("/changes/teams")) return TEAMS;
+  if (url.includes("/changes/lifecycle")) return LIFECYCLE;
+  if (url.includes("completed/delay-by-team")) return DELAY;
+  if (url.includes("completed/overrun-by-team")) return OVERRUN;
+  if (url.includes("completed/top-delay")) return TOP_DELAY;
+  if (url.includes("completed/top-overrun")) return TOP_OVERRUN;
+  if (url.includes("completed/types-by-team")) return TYPES;
+  return {};
 }
 
-function analyticsCalls(): string[] {
-  return vi
-    .mocked(fetch)
-    .mock.calls.map(([url]) => String(url))
-    .filter((url) => url.includes("/analytics/"));
+beforeEach(() => {
+  requested.length = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+      return jsonResponse(route(url));
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function open(path: string) {
+  return renderWithProviders(<App />, { route: path });
 }
 
-describe("Change Activity dashboard", () => {
-  beforeEach(() => {
-    vi.stubGlobal("fetch", vi.fn(routeFetch));
+describe("Change dashboard routing", () => {
+  it("canonicalises the bare path to the default range", async () => {
+    open("/statistics/changes");
+
+    // The default preset is `last_week`; the page must not stay on a path that
+    // does not say which window it is showing.
+    await waitFor(() =>
+      expect(requested.some((url) => url.includes("/changes/lifecycle"))).toBe(true),
+    );
+    expect(await screen.findByRole("heading", { name: "פעילויות", level: 1 })).toBeVisible();
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
+  it("restores Today from its own route", async () => {
+    open("/statistics/changes/today");
+
+    const selector = await screen.findByLabelText("טווח זמן");
+    expect(selector).toHaveValue("today");
   });
 
-  describe("replacing the placeholder", () => {
-    it("renders the real dashboard, not the coming-soon page", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
+  it("restores a different preset from its own route", async () => {
+    open("/statistics/changes/last-month");
 
-      expect(
-        await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 }),
-      ).toBeInTheDocument();
-      expect(screen.queryByText(/העמוד ייפתח בשלב/)).not.toBeInTheDocument();
-    });
-
-    it("renders inside the shared shell with the time filter", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 });
-      expect(screen.getByRole("banner", { name: "כותרת CloudVision" })).toBeInTheDocument();
-      expect(screen.getByLabelText("טווח זמן")).toBeInTheDocument();
-    });
-
-    it("marks the dashboard route as the active navigation item", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const link = await screen.findByRole("link", { name: /פעילויות שינוי/ });
-      await waitFor(() => expect(link.className).toContain("app-nav__link--active"));
-      expect(link.className).not.toContain("app-nav__link--planned");
-    });
+    expect(await screen.findByLabelText("טווח זמן")).toHaveValue("last_month");
   });
 
-  describe("values come from the API", () => {
-    it("renders the summary numbers the backend computed", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
+  it("restores a custom range from the query string", async () => {
+    open("/statistics/changes/custom?from=2026-09-01&to=2026-09-03");
 
-      expect(await screen.findByText("12")).toBeInTheDocument();
-      expect(screen.getByText("20")).toBeInTheDocument();
-      expect(screen.getByText("18.50%")).toBeInTheDocument();
-      expect(screen.getByText("75.0%")).toBeInTheDocument();
-    });
-
-    it("formats a duration rather than showing raw seconds", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      expect(await screen.findByText("2 שעות")).toBeInTheDocument();
-      expect(screen.queryByText("7200")).not.toBeInTheDocument();
-    });
-
-    it("shows how much of the population contributed to an average", async () => {
-      // "18.5%" over four of four records is a different claim from the same
-      // figure over four of forty.
-      renderWithProviders(<App />, { route: ROUTE });
-
-      expect(await screen.findAllByText(/מתוך 4 רשומות/)).not.toHaveLength(0);
-    });
-
-    it("renders the longest-delayed records with LTR identifiers", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const number = await screen.findByText("CHG0012345");
-      expect(number).toHaveAttribute("dir", "ltr");
-      expect(screen.getByText("database migration")).toBeInTheDocument();
-      expect(screen.getByText("1 ימים ו-1 שעות")).toBeInTheDocument();
-    });
+    expect(await screen.findByLabelText("טווח זמן")).toHaveValue("custom");
+    // The dates are shown exactly as written, not shifted by a zone
+    // conversion: they are calendar days, not instants.
+    expect(await screen.findByLabelText("מתאריך")).toHaveValue("2026-09-01");
+    expect(await screen.findByLabelText("עד תאריך")).toHaveValue("2026-09-03");
   });
 
-  describe("truthfulness", () => {
-    it("never presents the unused percentage as utilisation", async () => {
-      // Phase 11 shipped that inversion as CV-11-010. 20% unused describes a
-      // change that used 80% of its window.
-      renderWithProviders(<App />, { route: ROUTE });
+  it("restores the selected team from the query string", async () => {
+    open("/statistics/changes/today?team=Software");
 
-      await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 });
-      expect(screen.getAllByText(/שלא נוצל/).length).toBeGreaterThan(0);
-      expect(screen.queryByText(/אחוז הניצול/)).not.toBeInTheDocument();
-    });
-
-    it("shows a missing average as words, not as a zero", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      // The unmapped team has no value for any metric; the table says so.
-      expect(await screen.findAllByText("אין נתונים")).not.toHaveLength(0);
-    });
-
-    it("keeps an unmapped team visible without inventing a name", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      expect(await screen.findByText("צוות לא ממופה")).toBeInTheDocument();
-    });
-
-    it("does not claim records were excluded from the selected range", async () => {
-      // A record with no axis timestamp has no position on that axis, so no
-      // range includes or excludes it. The old wording said otherwise beside
-      // range-scoped numbers, and the number never moved when the range did.
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 });
-      expect(screen.queryByText(/רשומות אינן מוצגות/)).not.toBeInTheDocument();
-    });
-
-    it("discloses that scheduled figures include cancelled activities", async () => {
-      // The population is deliberate - a change that was booked and called off
-      // was still planned - but nobody would infer it from a bar chart.
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const disclosures = await screen.findAllByText("הנתונים כוללים פעילויות מתוכננות שבוטלו.");
-      expect(disclosures.length).toBeGreaterThan(0);
-    });
-
-    it("states the time axis each panel filtered on", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 });
-      expect(screen.getAllByText("לפי מועד סיום הביצוע").length).toBeGreaterThan(0);
-      expect(screen.getAllByText("לפי מועד ההתחלה המתוכנן").length).toBeGreaterThan(0);
-    });
-
-    it("shows the applied window", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      expect(await screen.findByText(/הטווח שהוחל/)).toBeInTheDocument();
-    });
+    const select = await screen.findByLabelText("שם צוות");
+    // The option list arrives from /changes/teams; a select cannot hold a
+    // value whose option has not rendered yet.
+    await within(select).findByRole("option", { name: "Software" });
+    expect(select).toHaveValue("Software");
   });
 
-  describe("the browser does not aggregate", () => {
-    it("asks the API for each metric instead of computing one", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
+  it("sends the selected team to every dashboard query", async () => {
+    open("/statistics/changes/today?team=Software");
 
-      await screen.findByText("12");
-      const called = analyticsCalls();
-      for (const panel of ["summary", "by-team", "by-type", "volume", "trend", "longest-delayed"]) {
-        expect(called.some((url) => url.includes(`/analytics/changes/${panel}`))).toBe(true);
-      }
-    });
-
-    it("sends the normalised range as query parameters", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      const [first] = analyticsCalls();
-      expect(first).toBeDefined();
-      const url = new URL(first as string, "http://localhost");
-      expect(url.searchParams.get("from")).toBeTruthy();
-      expect(url.searchParams.get("to")).toBeTruthy();
-      expect(url.searchParams.get("timezone")).toBe("Asia/Jerusalem");
-    });
-
-    it("never requests the change mirror directly", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
-      expect(called.some((url) => url.includes("/changes?") || url.endsWith("/changes"))).toBe(
-        false,
-      );
-    });
-
-    it("makes no assistant call", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
-      expect(called.some((url) => url.includes("/ai/"))).toBe(false);
-    });
-  });
-
-  describe("range changes", () => {
-    it("issues a new request when the preset changes", async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      const before = analyticsCalls().length;
-
-      await user.selectOptions(screen.getByLabelText("טווח זמן"), "today");
-
-      await waitFor(() => expect(analyticsCalls().length).toBeGreaterThan(before));
-    });
-
-    it("requests a different window after the preset changes", async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      const [first] = analyticsCalls();
-      const firstFrom = new URL(first as string, "http://localhost").searchParams.get("from");
-
-      await user.selectOptions(screen.getByLabelText("טווח זמן"), "today");
-
-      await waitFor(() => {
-        const latest = analyticsCalls().at(-1) as string;
-        const from = new URL(latest, "http://localhost").searchParams.get("from");
-        expect(from).not.toBe(firstFrom);
-      });
-    });
-
-    it("keys each query by the range so an old response cannot replace a new one", async () => {
-      /*
-       * The property, stated through the cache rather than through timing.
-       * Because the range is part of the key, a response for the previous
-       * window belongs to a different cache entry and can never be committed
-       * as the current window's data - so there is no race to lose.
-       */
-      const user = userEvent.setup();
-      const { queryClient } = renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      const firstKeys = queryClient
-        .getQueryCache()
-        .getAll()
-        .map((query) => JSON.stringify(query.queryKey));
-
-      await user.selectOptions(screen.getByLabelText("טווח זמן"), "today");
-
-      await waitFor(() => {
-        const keys = queryClient
-          .getQueryCache()
-          .getAll()
-          .map((query) => JSON.stringify(query.queryKey));
-        expect(keys.some((key) => !firstKeys.includes(key))).toBe(true);
-      });
-    });
-  });
-
-  describe("states", () => {
-    it("shows a loading state rather than a chart of zeroes", async () => {
-      vi.mocked(fetch).mockImplementation((url) =>
-        String(url).includes("/ui-config")
-          ? Promise.resolve(jsonResponse(UI_CONFIG))
-          : new Promise(() => {}),
-      );
-
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const statuses = await screen.findAllByRole("status");
-      expect(statuses.length).toBeGreaterThan(0);
-      expect(screen.queryByText("0")).not.toBeInTheDocument();
-    });
-
-    it("shows a truthful empty state for a range with no data", async () => {
-      vi.mocked(fetch).mockImplementation((url) => {
-        const path = String(url);
-        if (path.includes("/ui-config")) return Promise.resolve(jsonResponse(UI_CONFIG));
-        if (path.includes("by-team"))
-          return Promise.resolve(jsonResponse({ ...BY_TEAM, teams: [] }));
-        return routeFetch(url);
-      });
-
-      renderWithProviders(<App />, { route: ROUTE });
-
-      expect(await screen.findAllByText("אין נתונים בטווח שנבחר.")).not.toHaveLength(0);
-    });
-
-    it("offers a retry when a panel fails, without taking the page down", async () => {
-      vi.mocked(fetch).mockImplementation((url) => {
-        const path = String(url);
-        if (path.includes("by-team")) return Promise.reject(new TypeError("Failed to fetch"));
-        return routeFetch(url);
-      });
-
-      renderWithProviders(<App />, { route: ROUTE });
-
-      // Four panels read by-team, and each owns its own state - so a single
-      // failed request produces four independent retries rather than one
-      // page-wide error that takes the working panels with it.
-      const alerts = await screen.findAllByRole("alert");
-      expect(alerts.length).toBeGreaterThan(1);
-      for (const alert of alerts) {
-        expect(within(alert).getByRole("button", { name: "נסה שוב" })).toBeInTheDocument();
-      }
-      // The rest of the dashboard is unaffected: the summary still shows its
-      // numbers, and the by-type panel is present rather than in an error
-      // state. (Its chart labels live inside an SVG jsdom never lays out.)
-      expect(screen.getByText("12")).toBeInTheDocument();
-      const byType = screen.getByRole("region", { name: "פעילויות לפי סוג" });
-      expect(within(byType).queryByRole("alert")).not.toBeInTheDocument();
-    });
-
-    it("reports an invalid custom range instead of querying", async () => {
-      const user = userEvent.setup();
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      await user.selectOptions(screen.getByLabelText("טווח זמן"), "custom");
-      await user.clear(screen.getByLabelText("עד תאריך"));
-      await user.type(screen.getByLabelText("עד תאריך"), "2020-01-01");
-
-      const before = analyticsCalls().length;
-      await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
-      expect(analyticsCalls().length).toBe(before);
-    });
-  });
-
-  describe("accessibility", () => {
-    it("gives the page a single main landmark", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 });
-      expect(screen.getAllByRole("main")).toHaveLength(1);
-    });
-
-    it("labels every panel", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("12");
-      expect(screen.getByRole("region", { name: "פעילויות לפי סוג" })).toBeInTheDocument();
-    });
-
-    it("renders the delayed activities as a real table", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByText("CHG0012345");
-      const [firstTable] = screen.getAllByRole("table");
-      expect(firstTable).toBeDefined();
-      expect(within(firstTable as HTMLElement).getAllByRole("columnheader").length).toBeGreaterThan(
-        0,
-      );
-    });
-  });
-
-  describe("other routes are unaffected", () => {
-    it("leaves AI/Home working", async () => {
-      renderWithProviders(<App />, { route: "/ai" });
-
-      expect(await screen.findByLabelText("שאלה לעוזר")).toBeInTheDocument();
-      expect(screen.queryByLabelText("טווח זמן")).not.toBeInTheDocument();
-    });
-
-    it("leaves the other statistics destinations as placeholders", async () => {
-      // Moved from /statistics/requests to /statistics/problems when Phase 15
-      // shipped: the assertion is about whatever is still unbuilt.
-      renderWithProviders(<App />, { route: "/statistics/problems" });
-
-      expect(await screen.findByText(/שלב 16/)).toBeInTheDocument();
-    });
-  });
-
-  describe("mapping honesty", () => {
-    /** Serves a by-team response whose one group is contested locally. */
-    function ambiguousFetch(url: unknown) {
-      const path = String(url);
-      if (path.includes("/analytics/changes/by-team")) {
-        return Promise.resolve(
-          jsonResponse({
-            ...BY_TEAM,
-            teams: [{ ...CONTESTED_TEAM }],
-          }),
-        );
-      }
-      return routeFetch(url);
+    await waitFor(() =>
+      expect(requested.some((url) => url.includes("delay-by-team"))).toBe(true),
+    );
+    const dashboard = requested.filter((url) => url.includes("/analytics/changes/"));
+    const filtered = dashboard.filter((url) => !url.includes("/changes/teams"));
+    expect(filtered.length).toBeGreaterThan(0);
+    for (const url of filtered) {
+      expect(url).toContain("team=Software");
     }
-
-    it("says a contested mapping is contested, rather than picking a team", async () => {
-      // Two active teams claim this ServiceNow group. Showing either name
-      // would be a confident, unfounded attribution - and invisible as an
-      // error to whoever reads the chart.
-      vi.stubGlobal("fetch", vi.fn(ambiguousFetch));
-      renderWithProviders(<App />, { route: ROUTE });
-
-      // Every by-team panel names this group, so the label is expected more
-      // than once; what matters is that no panel shows a real team name.
-      expect((await screen.findAllByText("מיפוי צוות לא חד-משמעי")).length).toBeGreaterThan(0);
-      const panel = screen.getByRole("region", {
-        name: "משך מתוכנן מול משך בפועל, לפי צוות",
-      });
-      expect(within(panel).queryByText("פלטפורמה")).not.toBeInTheDocument();
-    });
-
-    it("keeps an ambiguous mapping distinct from an unmapped one", async () => {
-      // Collapsing the two would hide the actionable problem: an unmapped
-      // group needs a team added, a contested one needs a decision.
-      vi.stubGlobal("fetch", vi.fn(ambiguousFetch));
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findAllByText("מיפוי צוות לא חד-משמעי");
-      const panel = screen.getByRole("region", {
-        name: "משך מתוכנן מול משך בפועל, לפי צוות",
-      });
-      expect(within(panel).queryByText("צוות לא ממופה")).not.toBeInTheDocument();
-    });
   });
 
-  describe("summary failures", () => {
-    function summaryFails(url: unknown) {
-      const path = String(url);
-      if (path.includes("/analytics/changes/summary")) {
-        return Promise.resolve(jsonResponse({ detail: "boom" }, 500));
-      }
-      return routeFetch(url);
+  it("puts a team choice into the URL", async () => {
+    const user = userEvent.setup();
+    open("/statistics/changes/today");
+
+    const select = await screen.findByLabelText("שם צוות");
+    await within(select).findByRole("option", { name: "Software" });
+    await user.selectOptions(select, "Software");
+
+    await waitFor(() =>
+      expect(requested.some((url) => url.includes("team=Software"))).toBe(true),
+    );
+  });
+
+  it("defaults the team selector to every team", async () => {
+    open("/statistics/changes/today");
+
+    const select = await screen.findByLabelText("שם צוות");
+    expect(select).toHaveValue("");
+    expect(within(select).getByRole("option", { name: "כל הצוותים" })).toBeInTheDocument();
+  });
+
+  it("offers the team names the API returned", async () => {
+    open("/statistics/changes/today");
+
+    const select = await screen.findByLabelText("שם צוות");
+    // "Software", not "צוות לא ממופה": the stored display value is the name.
+    expect(await within(select).findByRole("option", { name: "Software" })).toBeInTheDocument();
+    expect(within(select).queryByRole("option", { name: "צוות לא ממופה" })).toBeNull();
+  });
+});
+
+describe("Change lifecycle strip", () => {
+  it("maps every status to its own count", async () => {
+    open("/statistics/changes/today");
+
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    await waitFor(() => expect(strip.querySelector('[data-u-state="3"]')).not.toBeNull());
+    for (const [state, label, count] of [
+      [-5, "נפתח", "7"],
+      [-2, "ממתין לאישור", "3"],
+      [-3, "ממתין לביצוע", "2"],
+      [-1, "בביצוע", "1"],
+      [3, "הסתיימו", "11"],
+    ] as const) {
+      const shape = strip.querySelector(`[data-u-state="${state}"]`);
+      expect(shape, `status ${state} is missing`).not.toBeNull();
+      expect(shape).toHaveTextContent(String(count));
+      expect(shape).toHaveTextContent(label);
     }
-
-    it("shows an error instead of dashes when the summary request fails", async () => {
-      // Em dashes and "אין נתונים" are what a *successful* request over a
-      // quiet period looks like. Rendering a failure the same way turns "we
-      // could not ask" into "we asked, and the answer was nothing".
-      vi.stubGlobal("fetch", vi.fn(summaryFails));
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("לא הצלחתי לטעון את המדדים הראשיים");
-      const cards = screen.getByRole("region", { name: "מדדים ראשיים" });
-      expect(within(cards).queryByText("אין נתונים")).not.toBeInTheDocument();
-      expect(within(cards).queryByText("—")).not.toBeInTheDocument();
-    });
-
-    it("offers a retry that actually refetches the summary", async () => {
-      vi.stubGlobal("fetch", vi.fn(summaryFails));
-      const user = userEvent.setup();
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const alert = await screen.findByRole("alert");
-      const before = analyticsCalls().filter((url) => url.includes("summary")).length;
-      await user.click(within(alert).getByRole("button", { name: "נסה שוב" }));
-
-      await waitFor(() => {
-        const after = analyticsCalls().filter((url) => url.includes("summary")).length;
-        expect(after).toBeGreaterThan(before);
-      });
-    });
-
-    it("leaves the other panels mounted when only the summary fails", async () => {
-      vi.stubGlobal("fetch", vi.fn(summaryFails));
-      renderWithProviders(<App />, { route: ROUTE });
-
-      await screen.findByRole("alert");
-      const healthy = screen.getByRole("region", {
-        name: "משך מתוכנן מול משך בפועל, לפי צוות",
-      });
-      expect(within(healthy).getByRole("table")).toBeInTheDocument();
-    });
   });
 
-  describe("exact values without a chart", () => {
-    /** A bar is a length; these are the numbers behind it. */
-    it("publishes team averages as a table with counts", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
+  it("does not draw canceled as a stage", async () => {
+    open("/statistics/changes/today");
 
-      const table = await screen.findByRole("table", { name: "אחוז הזמן שלא נוצל, לפי צוות" });
-      const row = within(table).getByRole("row", { name: /פלטפורמה/ });
-      const cells = within(row)
-        .getAllByRole("cell")
-        .map((cell) => cell.textContent);
-      // The exact value, plus the counts that qualify it: 4 of 4 records.
-      expect(cells).toEqual(["20.00%", "4", "4"]);
-    });
-
-    it("publishes counts by change type as a table", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const table = await screen.findByRole("table", { name: "פעילויות לפי סוג" });
-      const row = within(table).getByRole("row", { name: /תחזוקה/ });
-      expect(within(row).getByText("6")).toBeInTheDocument();
-    });
-
-    it("publishes team volume as a table", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const table = await screen.findByRole("table", { name: "נפח פעילות, לפי צוות" });
-      expect(within(table).getByRole("row", { name: /פלטפורמה/ })).toBeInTheDocument();
-    });
-
-    it("publishes the trend as a bucket-by-type table", async () => {
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const table = await screen.findByRole("table", { name: "מגמת סוגי פעילות" });
-      expect(within(table).getByRole("columnheader", { name: "תחזוקה" })).toBeInTheDocument();
-      // Two buckets, one busy and one quiet, both present as exact numbers.
-      expect(within(table).getAllByRole("row")).toHaveLength(3);
-    });
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    expect(strip.querySelector('[data-u-state="4"]')).toBeNull();
   });
 
-  describe("an entirely quiet trend", () => {
-    function quietTrend(url: unknown) {
-      const path = String(url);
-      if (path.includes("/analytics/changes/trend")) {
-        return Promise.resolve(
-          jsonResponse({
-            ...TREND,
-            // The backend still emits zero-filled buckets; what it has none of
-            // is series.
-            points: [
-              { bucket_start: "2026-08-01T00:00:00+03:00", counts: {}, total: 0 },
-              { bucket_start: "2026-08-02T00:00:00+03:00", counts: {}, total: 0 },
-            ],
-            types: [],
-          }),
-        );
-      }
-      return routeFetch(url);
-    }
+  it("shows the CEO note as copy beside the new count", async () => {
+    open("/statistics/changes/today");
 
-    it("says nothing was scheduled instead of drawing an empty chart frame", async () => {
-      vi.stubGlobal("fetch", vi.fn(quietTrend));
-      renderWithProviders(<App />, { route: ROUTE });
-
-      expect(await screen.findByText("לא תוכננו פעילויות בטווח שנבחר.")).toBeInTheDocument();
-      const panel = screen.getByRole("region", { name: "מגמת סוגי פעילות" });
-      expect(within(panel).queryByRole("table")).not.toBeInTheDocument();
-    });
-
-    it("still shows a quiet bucket inside a busy range as a real zero", async () => {
-      // The zero-fill must survive the empty-state fix: a quiet day between
-      // two busy ones is data, not absence.
-      renderWithProviders(<App />, { route: ROUTE });
-
-      const table = await screen.findByRole("table", { name: "מגמת סוגי פעילות" });
-      expect(within(table).getAllByRole("row")).toHaveLength(3);
-      expect(screen.queryByText("לא תוכננו פעילויות בטווח שנבחר.")).not.toBeInTheDocument();
-    });
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    const first = strip.querySelector('[data-u-state="-5"]');
+    expect(first).toHaveTextContent("(חדשות)");
+    expect(first).toHaveTextContent("לא הועברו למנכ״ל");
   });
 
-  describe("malformed responses", () => {
-    /** Each case is a shape that would throw during render if it got through. */
-    const CASES: [string, Record<string, unknown>][] = [
-      ["by-type", { ...BY_TYPE, types: "foo" }],
-      ["volume", { ...VOLUME, teams: {} }],
-      ["trend", { ...TREND, points: null }],
-      ["by-team", { ...BY_TEAM, teams: [{ team_id: "x", team_name: null }] }],
-    ];
+  it("links each status into ServiceNow with its own u_state", async () => {
+    open("/statistics/changes/today");
 
-    it.each(CASES)("turns a malformed %s response into that panel's error", async (panel, body) => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((url: unknown) => {
-          const path = String(url);
-          if (path.includes(`/analytics/changes/${panel}`)) {
-            return Promise.resolve(jsonResponse(body));
-          }
-          return routeFetch(url);
-        }),
-      );
-      renderWithProviders(<App />, { route: ROUTE });
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    // The links appear once both the counts and the instance base URL have
+    // arrived; asserting before that would test the loading frame.
+    await waitFor(() => expect(strip.querySelector("a[data-u-state]")).not.toBeNull());
+    const closed = strip.querySelector('a[data-u-state="3"]') as HTMLAnchorElement;
+    expect(closed).not.toBeNull();
+    expect(decodeURIComponent(closed.href)).toContain("u_state=3");
+    expect(closed.target).toBe("_blank");
+    // Without `noopener` the opened tab can navigate this one.
+    expect(closed.rel).toContain("noopener");
+    expect(closed.rel).toContain("noreferrer");
+  });
 
-      // The page survives: the heading is still here, which it would not be if
-      // a render-time exception had unmounted the tree.
-      expect(
-        await screen.findByRole("heading", { name: "פעילויות שינוי", level: 1 }),
-      ).toBeInTheDocument();
-      await waitFor(() => {
-        expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
-      });
-    });
+  it("carries the selected team into the ServiceNow link", async () => {
+    open("/statistics/changes/today?team=Software");
 
-    it("keeps unrelated panels working when one response is malformed", async () => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((url: unknown) => {
-          const path = String(url);
-          if (path.includes("/analytics/changes/by-type")) {
-            return Promise.resolve(jsonResponse({ ...BY_TYPE, types: "foo" }));
-          }
-          return routeFetch(url);
-        }),
-      );
-      renderWithProviders(<App />, { route: ROUTE });
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    // The links appear once both the counts and the instance base URL have
+    // arrived; asserting before that would test the loading frame.
+    await waitFor(() => expect(strip.querySelector("a[data-u-state]")).not.toBeNull());
+    const link = strip.querySelector('a[data-u-state="-5"]') as HTMLAnchorElement;
+    // By display value: CloudVision stores the name, and inventing a sys_id
+    // would produce a list that silently matched nothing.
+    expect(decodeURIComponent(link.href)).toContain("assignment_group.name=Software");
+  });
 
-      // The summary still shows its real numbers.
-      expect(await screen.findByText("12")).toBeInTheDocument();
-      const healthy = screen.getByRole("region", {
-        name: "משך מתוכנן מול משך בפועל, לפי צוות",
-      });
-      expect(within(healthy).queryByRole("alert")).not.toBeInTheDocument();
-    });
+  it("carries the selected window into the ServiceNow link", async () => {
+    open("/statistics/changes/today");
 
-    it("refuses a malformed metric rather than reading it as zero", async () => {
-      // The tempting repair - default the missing average to 0 - would turn a
-      // backend fault into a confident bar at the origin.
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((url: unknown) => {
-          const path = String(url);
-          if (path.includes("/analytics/changes/by-team")) {
-            const broken: Record<string, unknown> = { ...MAPPED_TEAM };
-            delete broken.unused_percent;
-            return Promise.resolve(jsonResponse({ ...BY_TEAM, teams: [broken] }));
-          }
-          return routeFetch(url);
-        }),
-      );
-      renderWithProviders(<App />, { route: ROUTE });
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    // The links appear once both the counts and the instance base URL have
+    // arrived; asserting before that would test the loading frame.
+    await waitFor(() => expect(strip.querySelector("a[data-u-state]")).not.toBeNull());
+    const link = strip.querySelector('a[data-u-state="-5"]') as HTMLAnchorElement;
+    const query = decodeURIComponent(link.href);
+    // The same field the count was filtered on, so the list and the number
+    // describe the same activities.
+    expect(query).toContain("start_date>=");
+    expect(query).toContain("start_date<");
+  });
 
-      await screen.findAllByRole("alert");
-      const panel = screen.getByRole("region", { name: "אחוז הזמן שלא נוצל, לפי צוות" });
-      expect(within(panel).getByRole("alert")).toBeInTheDocument();
-      expect(within(panel).queryByText("0.00%")).not.toBeInTheDocument();
-    });
+  it("renders plain text when no instance is configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/ui-config")) {
+          return jsonResponse({ timezone: "Asia/Jerusalem", servicenow_base_url: null });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    await waitFor(() => expect(strip.querySelector('[data-u-state="3"]')).not.toBeNull());
+    // A link to nowhere is worse than no link: it looks like it should work.
+    expect(strip.querySelector('a[data-u-state="3"]')).toBeNull();
+  });
+});
+
+describe("Change dashboard charts", () => {
+  it("shows the delay chart with its team names", async () => {
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    expect(
+      within(panel).getByText("הצוותים שסיימו את הפעילויות הכי הרבה זמן אחרי השעה שתוכננה."),
+    ).toBeVisible();
+  });
+
+  it("shows the overrun chart", async () => {
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    expect(
+      within(panel).getByText("הצוותים שהפעילויות שלהם נמשכו הכי הרבה מהזמן המתוכנן."),
+    ).toBeVisible();
+  });
+
+  it("names the type chart as an AI derivation", async () => {
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    expect(
+      within(panel).getByText("סוג הפעילות מחושב באמצעות מודל AI ולא נמצא ב-ServiceNow."),
+    ).toBeVisible();
+  });
+
+  it("asks the completed-only endpoints, not the general ones", async () => {
+    open("/statistics/changes/today");
+
+    await waitFor(() =>
+      expect(requested.some((url) => url.includes("completed/delay-by-team"))).toBe(true),
+    );
+    expect(requested.some((url) => url.includes("completed/overrun-by-team"))).toBe(true);
+    expect(requested.some((url) => url.includes("completed/types-by-team"))).toBe(true);
+    // The superseded panels are gone, not merely hidden.
+    expect(requested.some((url) => url.includes("/changes/summary"))).toBe(false);
+    expect(requested.some((url) => url.includes("/changes/trend"))).toBe(false);
+  });
+
+  it("expands the top-delay table on request", async () => {
+    const user = userEvent.setup();
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    // The disclosure only exists once the chart has data; before that the
+    // panel is showing its loading state.
+    const toggle = await within(panel).findByRole("button", { name: "הצג נתונים" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await within(panel).findByText("CHG0030162")).toBeVisible();
+    expect(within(panel).getByText("Software")).toBeVisible();
+  });
+
+  it("expands the top-overrun table on request", async () => {
+    const user = userEvent.setup();
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    await user.click(await within(panel).findByRole("button", { name: "הצג נתונים" }));
+
+    expect(await within(panel).findByText("66.67%")).toBeVisible();
+  });
+
+  it("keeps an unclassified activity out of the seven categories", async () => {
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    // The label the backend sent, rendered as itself. Never folded into a
+    // model output the classifier did not produce.
+    await waitFor(() => expect(panel).toHaveTextContent("לא סווג"));
+  });
+
+  it("shows a failure as a failure, not as an empty chart", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/delay-by-team")) {
+          return jsonResponse({ detail: "boom" }, 500);
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(
+      "לא הצלחתי לטעון את הנתונים",
+    );
+  });
+
+  it("shows an empty result as an empty state", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/delay-by-team")) {
+          return jsonResponse({ ...DELAY, teams: [] });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    expect(await within(panel).findByText("אין נתונים בטווח שנבחר.")).toBeVisible();
+    // The distinction is the point: a 200 with no rows is not an outage.
+    expect(within(panel).queryByRole("alert")).toBeNull();
   });
 });

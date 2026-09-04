@@ -1,7 +1,7 @@
 import type { TimePreset } from "@/types/timeRange";
 import { TIME_PRESET_LABELS, TIME_PRESETS } from "@/types/timeRange";
 
-import { useTimeRange } from "./timeRangeState";
+import { useTimeRange, type TimeRangeState } from "./timeRangeState";
 
 /**
  * The shared dashboard time filter.
@@ -13,9 +13,18 @@ import { useTimeRange } from "./timeRangeState";
  * The custom date inputs are inclusive, as a person reads a date range. The
  * conversion to an exclusive upper bound happens in the resolver, not here -
  * this component never does date arithmetic.
+ *
+ * `state` overrides where the selection is read from and written to. The
+ * Change dashboard keeps its filters in the URL, so its selector must write
+ * there; without the override it would write to the provider instead and the
+ * page's URL sync would immediately overwrite the user's choice with the one
+ * still in the address. Everything else about the control - the options, the
+ * labels, the applied-window line - stays shared, which is the point of it
+ * being one component.
  */
-export function TimeRangeSelector() {
-  const { preset, custom, range, error, timezone, setPreset, setCustom } = useTimeRange();
+export function TimeRangeSelector({ state }: { state?: TimeRangeState } = {}) {
+  const shared = useTimeRange();
+  const { preset, custom, range, error, timezone, setPreset, setCustom } = state ?? shared;
 
   return (
     <section className="time-range" aria-label="מסנן טווח זמן">

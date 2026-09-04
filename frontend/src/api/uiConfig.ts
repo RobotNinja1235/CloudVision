@@ -13,6 +13,16 @@ import { apiFetch } from "./client";
  */
 export interface UiConfig {
   timezone: string;
+  /**
+   * The ServiceNow instance's public base URL, or null when none is
+   * configured.
+   *
+   * The host and nothing else. CloudVision's ServiceNow credentials live in
+   * backend settings and are not allow-listed here; what the browser gets is
+   * an address a person could type themselves, so the dashboard can link them
+   * to a filtered list in their own session.
+   */
+  servicenow_base_url: string | null;
 }
 
 export const UI_CONFIG_QUERY_KEY = ["ui-config"] as const;
@@ -44,11 +54,29 @@ export function usableTimezone(candidate: unknown): string {
     : FALLBACK_TIMEZONE;
 }
 
+/** An absolute http(s) origin, or null. Anything else is discarded. */
+export function usableBaseUrl(candidate: unknown): string | null {
+  if (typeof candidate !== "string" || candidate === "") return null;
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchUiConfig(): Promise<UiConfig> {
   // Validated at the parsing boundary, so nothing downstream has to wonder
   // whether the zone it was handed is real.
   const raw = await apiFetch<Partial<UiConfig> | undefined>("/ui-config");
-  return { timezone: usableTimezone(raw?.timezone) };
+  return {
+    timezone: usableTimezone(raw?.timezone),
+    // Only an absolute http(s) URL is kept. The value ends up in an `href`
+    // the user clicks, and a relative or `javascript:` string there would be
+    // navigation this application did not intend - cheap to check, and the
+    // check is the only thing between the API and the address bar.
+    servicenow_base_url: usableBaseUrl(raw?.servicenow_base_url),
+  };
 }
 
 export function useUiConfig() {

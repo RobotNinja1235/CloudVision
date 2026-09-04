@@ -23,6 +23,14 @@ from app.schemas.ui_config import UiConfigResponse
 UI_CONFIG_PATH = "/api/ui-config"
 
 #: Substrings that would mean a deployment secret escaped into the browser.
+#: Fields allowed past the marker check, each for a stated reason.
+#:
+#: One entry. `servicenow_base_url` trips the `base_url` marker, which exists
+#: for `ai_llm_base_url` - an internal gateway address that must never reach a
+#: browser. The ServiceNow instance is the opposite case: it is where the user
+#: already has a session, and the dashboard links them into it.
+DELIBERATE_EXCEPTIONS = {"servicenow_base_url"}
+
 FORBIDDEN_MARKERS = (
     "password",
     "secret",
@@ -62,13 +70,50 @@ class TestResponse:
         field kept around that nothing consumes. `environment` was removed for
         exactly that reason - the frontend never rendered it.
         """
-        assert set(healthy_client.get(UI_CONFIG_PATH).json()) == {"timezone"}
+        assert set(healthy_client.get(UI_CONFIG_PATH).json()) == {
+            "timezone",
+            "servicenow_base_url",
+        }
 
 
 class TestNoSecretsEscape:
     def test_the_schema_declares_no_credential_shaped_field(self) -> None:
         for field in UiConfigResponse.model_fields:
+            if field in DELIBERATE_EXCEPTIONS:
+                continue
             assert not any(marker in field.lower() for marker in FORBIDDEN_MARKERS), field
+
+    def test_the_only_exception_is_the_public_instance_address(self) -> None:
+        """The exception list is one field, and it is checked rather than trusted.
+
+        `base_url` is a forbidden marker because of `ai_llm_base_url`: on a
+        closed network the AI gateway's address is infrastructure a browser has
+        no business knowing. The ServiceNow instance is a different kind of
+        thing - it is the site the user logs into, and the dashboard links them
+        to a filtered list in their own session there.
+
+        Narrow on purpose. A second entry here should be an argument somebody
+        has to make, not a line somebody can add.
+        """
+        assert {"servicenow_base_url"} == DELIBERATE_EXCEPTIONS
+        assert set(DELIBERATE_EXCEPTIONS) <= set(UiConfigResponse.model_fields)
+
+    def test_the_exposed_address_is_only_a_host(self) -> None:
+        """No path, no query, and above all no embedded credential.
+
+        `ServiceNowConfig` may be configured with a URL carrying any of those;
+        what reaches the browser is rebuilt from the scheme and hostname alone.
+        """
+        from app.core.config import Settings
+
+        exposed = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+            servicenow_url="https://user:secret@instance.example.com/nav_to.do?uri=x",
+        ).servicenow_public_base_url
+
+        assert exposed == "https://instance.example.com"
+        assert "secret" not in (exposed or "")
+        assert "user" not in (exposed or "")
 
     def test_the_documented_schema_declares_no_credential_shaped_property(
         self, app: FastAPI
@@ -76,6 +121,8 @@ class TestNoSecretsEscape:
         """The OpenAPI document is what a client generator reads."""
         schema = app.openapi()["components"]["schemas"]["UiConfigResponse"]
         for prop in schema.get("properties", {}):
+            if prop in DELIBERATE_EXCEPTIONS:
+                continue
             assert not any(marker in prop.lower() for marker in FORBIDDEN_MARKERS), prop
 
     def test_the_response_body_contains_no_configured_secret(
@@ -115,6 +162,8 @@ class TestNoSecretsEscape:
         # Nothing about the AI gateway, the database or the source systems -
         # all of which the operator-facing summary legitimately mentions.
         for field in UiConfigResponse.model_fields:
+            if field in DELIBERATE_EXCEPTIONS:
+                continue
             assert not field.startswith(("ai_", "database", "servicenow", "embedding"))
 
 

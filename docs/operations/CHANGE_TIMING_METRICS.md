@@ -1,5 +1,30 @@
 # Runbook: change timing metrics
 
+> ## Superseded by ChangeForge
+>
+> **This runbook describes the Phase 06 timing engine, which is no longer the
+> Change contract.** It is kept because the reasoning in it - why an actual end
+> before an actual start is NULL rather than zero, why a missing bound is not a
+> fast completion - still holds and is still what the current engine does. The
+> *names and the sources* it uses do not.
+>
+> What changed:
+>
+> | This document says | The current contract |
+> |---|---|
+> | `date_start_actual_db` | `db_actual_start_date` |
+> | `date_end_actual_db` | `db_actual_end_date` |
+> | `duration_actual_db` | `db_actual_duration` |
+> | `duration_delay_db` | `db_delay_duration` |
+> | `change_type_db` | `db_change_type` |
+> | `planned_duration = end_date - start_date` | `db_duration`, decoded from `u_duration` |
+> | `calendar_duration`, `work_start`, `work_end` | not mirrored at all |
+> | lifecycle read from `state` | lifecycle read from `u_state` |
+>
+> The authority is the ChangeForge amendment and the source realignment in
+> [`../PHASES.md`](../PHASES.md). Read this document for the *why*; read that
+> one for the field names.
+
 How CloudVision decides when a change activity really ran, and how that
 compared with its plan.
 

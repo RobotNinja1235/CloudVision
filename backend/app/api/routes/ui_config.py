@@ -34,7 +34,10 @@ def read_ui_config(settings: SettingsDep) -> UiConfigResponse:
     still render its dates correctly while the health endpoint reports a
     degraded database.
     """
-    return UiConfigResponse(timezone=settings.app_timezone)
+    return UiConfigResponse(
+        timezone=settings.app_timezone,
+        servicenow_base_url=settings.servicenow_public_base_url,
+    )
 
 
 __all__ = ["router"]

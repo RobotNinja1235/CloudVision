@@ -98,19 +98,25 @@ describe("application shell", () => {
       const user = userEvent.setup();
       renderWithProviders(<App />);
 
-      await user.click(await screen.findByRole("button", { name: /סטטיסטיקות ענן/ }));
+      await user.click(await screen.findByRole("button", { name: /סטטיסטיקות הענן/ }));
 
-      for (const label of ["פעילויות שינוי", "תקלות וקריאות", "בקשות", "בעיות"]) {
-        expect(screen.getByRole("link", { name: new RegExp(label) })).toBeInTheDocument();
+      // Scoped to the navigation landmark: the Change page's own heading is
+      // now "פעילויות" too, so a document-wide search matches twice.
+      // Exact names, not substrings: "תיאום פעילויות" contains "פעילויות",
+      // so a regex matches two different destinations.
+      const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
+      for (const label of ["פעילויות", "תקלות", "בקשות", "טיקטים"]) {
+        expect(within(nav).getByRole("link", { name: label })).toBeInTheDocument();
       }
     });
 
     it("keeps the submenu collapsed until it is opened", async () => {
       renderWithProviders(<App />);
 
-      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות ענן/ });
+      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
       expect(toggle).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByRole("link", { name: /פעילויות שינוי/ })).not.toBeInTheDocument();
+      const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
+      expect(within(nav).queryByRole("link", { name: "פעילויות" })).not.toBeInTheDocument();
     });
 
     it("opens the submenu from the keyboard", async () => {
@@ -119,12 +125,12 @@ describe("application shell", () => {
       const user = userEvent.setup();
       renderWithProviders(<App />);
 
-      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות ענן/ });
+      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
       toggle.focus();
       await user.keyboard("{Enter}");
 
       expect(toggle).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("link", { name: /פעילויות שינוי/ })).toBeInTheDocument();
+      expect(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "פעילויות" })).toBeInTheDocument();
     });
 
     it("marks the current route as active", async () => {
@@ -148,7 +154,7 @@ describe("application shell", () => {
     it("opens the submenu automatically on a deep link into it", async () => {
       renderWithProviders(<App />, { route: "/statistics/incidents" });
 
-      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות ענן/ });
+      const toggle = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
       expect(toggle).toHaveAttribute("aria-expanded", "true");
     });
   });
@@ -160,7 +166,7 @@ describe("application shell", () => {
       // demonstrated on whichever destination a later phase still owns.
       renderWithProviders(<App />, { route: "/statistics/problems" });
 
-      expect(await screen.findByRole("heading", { name: "בעיות" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "טיקטים" })).toBeInTheDocument();
       expect(screen.getByText(/שלב 16/)).toBeInTheDocument();
     });
 
@@ -170,7 +176,7 @@ describe("application shell", () => {
       // UI configuration.
       renderWithProviders(<App />, { route: "/teams" });
 
-      await screen.findByRole("heading", { name: "צוותי ענן" });
+      await screen.findByRole("heading", { name: "לצוותי הענן" });
       const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
       expect(called.every((url) => url.includes("/ui-config"))).toBe(true);
     });
@@ -255,13 +261,21 @@ describe("application shell", () => {
 
       const filter = await screen.findByLabelText("טווח זמן");
       await user.selectOptions(filter, "yesterday");
-      expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday");
+      // The Change page keeps its range in the URL, so the selection lands
+      // after a navigation rather than synchronously.
+      await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday"));
 
-      await user.click(screen.getByRole("link", { name: /תקלות וקריאות/ }));
-      expect(await screen.findByLabelText("טווח זמן")).toHaveValue("yesterday");
+      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "תקלות" }));
+      await screen.findByLabelText("טווח זמן");
+      // The Change page canonicalises a bare path to the shared selection, so
+      // the value settles a navigation later than the element appears.
+      await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday"));
 
-      await user.click(screen.getByRole("link", { name: /פעילויות שינוי/ }));
-      expect(await screen.findByLabelText("טווח זמן")).toHaveValue("yesterday");
+      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "פעילויות" }));
+      await screen.findByLabelText("טווח זמן");
+      // The Change page canonicalises a bare path to the shared selection, so
+      // the value settles a navigation later than the element appears.
+      await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday"));
     });
 
     it("keeps the selection across a page with no filter", async () => {
@@ -271,6 +285,7 @@ describe("application shell", () => {
       renderWithProviders(<App />, { route: "/statistics/changes" });
 
       await user.selectOptions(await screen.findByLabelText("טווח זמן"), "today");
+      await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("today"));
 
       await user.click(screen.getByRole("link", { name: /AI \/ בית/ }));
       await screen.findByLabelText("שאלה לעוזר");
@@ -278,8 +293,9 @@ describe("application shell", () => {
 
       // The group stays expanded once opened, so the destination is still
       // there to click - no need to reopen it.
-      await user.click(screen.getByRole("link", { name: /פעילויות שינוי/ }));
-      expect(await screen.findByLabelText("טווח זמן")).toHaveValue("today");
+      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "פעילויות" }));
+      await screen.findByLabelText("טווח זמן");
+      await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("today"));
     });
   });
 

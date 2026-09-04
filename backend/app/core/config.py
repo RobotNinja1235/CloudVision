@@ -10,6 +10,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -129,6 +130,25 @@ class Settings(BaseSettings):
     servicenow_sync_overlap_seconds: int = 300
     #: Production cadence. Tests and development may override it.
     servicenow_sync_interval_minutes: int = 10
+
+    @property
+    def servicenow_public_base_url(self) -> str | None:
+        """The instance address a person can open, or None.
+
+        Derived from the configured URL rather than stored separately, so it
+        cannot drift from the instance CloudVision actually reads. Only the
+        scheme and host survive: any path, query or embedded credential in the
+        configured value is discarded here, because a URL that reaches a
+        browser must carry nothing but the address.
+        """
+        raw = (self.servicenow_url or "").strip()
+        if not raw:
+            return None
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        if not parsed.hostname:
+            return None
+        return f"{parsed.scheme}://{parsed.hostname}"
+
     #: Run one catch-up sync when the scheduler starts, so downtime is not
     #: carried for a whole interval.
     servicenow_sync_run_on_start: bool = True

@@ -42,6 +42,13 @@ export function App() {
           />
         ))}
 
+        {/* The Change dashboard carries its selected time range in the path,
+            so a filter selection is a place: refresh, Back, Forward and a
+            pasted link all restore it without any of them being special-cased.
+            The bare path above still resolves - the page canonicalises it to
+            the default range with a replace navigation. */}
+        <Route path="/statistics/changes/:rangeSlug" element={<ChangeActivityPage />} />
+
         {/* The Phase 01 infrastructure view. Kept reachable for operators but
             deliberately outside the product navigation - it reports on the
             deployment, not on the cloud estate. */}

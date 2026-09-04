@@ -36,6 +36,13 @@ class UiConfigResponse(BaseModel):
             "can rely on it being a zone the platform knows."
         )
     )
+    servicenow_base_url: str | None = Field(
+        default=None,
+        description=(
+            "The ServiceNow instance's public base URL, so the dashboard can link a "
+            "person to a filtered list. Host only - never a credential."
+        ),
+    )
 
 
 __all__ = ["UiConfigResponse"]

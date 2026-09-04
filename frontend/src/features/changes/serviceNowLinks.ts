@@ -1,0 +1,72 @@
+/**
+ * Links into the ServiceNow list view, matching what CloudVision counted.
+ *
+ * These are navigation for a person, not an integration. CloudVision never
+ * writes to ServiceNow; a link the user clicks opens in their own session,
+ * under their own permissions, and carries no credential of ours. The base URL
+ * comes from `/api/ui-config`, which allow-lists the public host and nothing
+ * else.
+ *
+ * The query is built to mirror the CloudVision predicate it sits beside, so a
+ * count and the list behind it describe the same activities:
+ *
+ * - the clicked `u_state`;
+ * - `assignment_group` by *display value*, because that is what CloudVision
+ *   stores - there is no sys_id to filter by and inventing one would produce a
+ *   list that silently matched nothing;
+ * - the same date window, on the same field the count used.
+ */
+
+/** The list view CloudVision links into. */
+const CHANGE_TABLE = "change_request";
+
+export interface ServiceNowLinkOptions {
+  baseUrl: string | null;
+  uState: number;
+  team: string | null;
+  /** The window CloudVision counted, as local calendar dates. */
+  from: string;
+  to: string;
+  /** The field the window applies to, matching the CloudVision predicate. */
+  dateField: string;
+}
+
+/**
+ * A ServiceNow encoded query.
+ *
+ * `^` joins conditions. A reference field compared with a plain `=` expects a
+ * sys_id, so the team uses the dotted form `assignment_group.name`, which
+ * compares against the referenced record's name - the value CloudVision
+ * actually holds.
+ *
+ * Dates use `>=` and `<`, the same half-open bracket the CloudVision range
+ * uses, so a record on the boundary is counted once and appears in one list.
+ */
+export function buildEncodedQuery(options: Omit<ServiceNowLinkOptions, "baseUrl">): string {
+  const { uState, team, from, to, dateField } = options;
+  const conditions = [`u_state=${uState}`];
+
+  if (team) {
+    conditions.push(`assignment_group.name=${team}`);
+  }
+  if (from) conditions.push(`${dateField}>=${from}`);
+  if (to) conditions.push(`${dateField}<${to}`);
+
+  return conditions.join("^");
+}
+
+/**
+ * The full list URL, or null when no instance is configured.
+ *
+ * Null rather than a guessed host: a link to nowhere is worse than no link,
+ * because it looks like it should work.
+ */
+export function buildServiceNowListUrl(options: ServiceNowLinkOptions): string | null {
+  const { baseUrl } = options;
+  if (!baseUrl) return null;
+
+  const query = buildEncodedQuery(options);
+  // `encodeURIComponent` on the whole query: it contains `^`, `=` and spaces
+  // from team names, all of which need escaping inside a query parameter.
+  return `${baseUrl.replace(/\/$/, "")}/${CHANGE_TABLE}_list.do?sysparm_query=${encodeURIComponent(query)}`;
+}

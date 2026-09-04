@@ -20,12 +20,24 @@ import { NAV_ROUTES } from "@/navigation/routes";
  *
  * **The submenu is a disclosure, not a hover menu.** Hover menus are
  * unreachable by keyboard and awkward on touch. This is a button that toggles,
- * with `aria-expanded`, and it opens itself when a child route is active so a
+ * with `aria-expanded`, and it starts open when a child route is active so a
  * deep link does not land the visitor in a collapsed group.
+ *
+ * *Starts* open - it is not held open. The two facts are separate: which route
+ * is active, and whether the user wants the list showing. Deriving the second
+ * from the first made the toggle inert on exactly the pages it matters on,
+ * because a user standing on a child route could press the button and watch
+ * nothing happen. The route still drives the initial value and the active
+ * styling; only the user drives the disclosure after that.
  */
 
 function isGroupActive(group: NavRoute, pathname: string): boolean {
-  return (group.children ?? []).some((child) => child.path === pathname);
+  // `startsWith`, because the Change dashboard now carries its filter state in
+  // the path - `/statistics/changes/today` is the same destination as
+  // `/statistics/changes`, and the group must stay highlighted on both.
+  return (group.children ?? []).some(
+    (child) => pathname === child.path || pathname.startsWith(`${child.path}/`),
+  );
 }
 
 function itemClass(isActive: boolean, implemented: boolean): string {
@@ -43,8 +55,10 @@ function NavItem({ route }: { route: NavRoute }) {
     <NavLink
       to={route.path}
       className={({ isActive }) => itemClass(isActive, route.implemented)}
-      // `end` keeps a parent path from staying highlighted on a child route.
-      end
+      // Not `end`: the Change dashboard's range lives in the path, so
+      // `/statistics/changes/today` must keep its nav item highlighted. The
+      // paths here are siblings rather than nested, so prefix matching cannot
+      // highlight two of them at once.
     >
       {route.label}
       {route.implemented ? null : (
@@ -59,8 +73,10 @@ function NavItem({ route }: { route: NavRoute }) {
 function NavGroup({ group }: { group: NavRoute }) {
   const { pathname } = useLocation();
   const activeChild = isGroupActive(group, pathname);
+  // Seeded from the route, then owned by the user. `open || activeChild` held
+  // it open forever on a child page: the click flipped the state and the
+  // disjunction immediately overrode it.
   const [open, setOpen] = useState(activeChild);
-  const expanded = open || activeChild;
   const panelId = `nav-group-${group.path.replace(/\W+/g, "-")}`;
 
   return (
@@ -70,16 +86,16 @@ function NavGroup({ group }: { group: NavRoute }) {
         className={`app-nav__link app-nav__group-toggle${
           activeChild ? " app-nav__link--active" : ""
         }`}
-        aria-expanded={expanded}
+        aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((current) => !current)}
       >
         {group.label}
         <span className="app-nav__chevron" aria-hidden="true">
-          {expanded ? "▾" : "◂"}
+          {open ? "▾" : "◂"}
         </span>
       </button>
-      <ul id={panelId} className="app-nav__submenu" hidden={!expanded}>
+      <ul id={panelId} className="app-nav__submenu" hidden={!open}>
         {(group.children ?? []).map((child) => (
           <li key={child.path} className="app-nav__item">
             <NavItem route={child} />

@@ -261,7 +261,7 @@ curl http://localhost:8000/api/sync/servicenow/status
   "source": "servicenow",
   "generated_at": "2026-08-19T12:31:04.812Z",
   "overall": "ok",
-  "interval_minutes": 30,
+  "interval_minutes": 10,
   "overlap_seconds": 300,
   "delayed_after_minutes": 45,
   "stale_after_minutes": 90,

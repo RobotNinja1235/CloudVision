@@ -47,7 +47,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
   },
   {
     path: "/statistics",
-    label: "סטטיסטיקות ענן",
+    label: "סטטיסטיקות הענן",
     name: "Cloud Statistics",
     implemented: false,
     phase: 13,
@@ -55,7 +55,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
     children: [
       {
         path: "/statistics/changes",
-        label: "פעילויות שינוי",
+        label: "פעילויות",
         name: "Change Activity Dashboard",
         implemented: true,
         phase: 13,
@@ -63,7 +63,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
       },
       {
         path: "/statistics/incidents",
-        label: "תקלות וקריאות",
+        label: "תקלות",
         name: "Ticket / Incident Dashboard",
         implemented: true,
         phase: 14,
@@ -79,7 +79,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
       },
       {
         path: "/statistics/problems",
-        label: "בעיות",
+        label: "טיקטים",
         name: "Problem Dashboard",
         implemented: false,
         phase: 16,
@@ -115,7 +115,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
   },
   {
     path: "/teams",
-    label: "צוותי ענן",
+    label: "לצוותי הענן",
     name: "Cloud Teams",
     implemented: false,
     phase: 21,

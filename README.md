@@ -741,7 +741,7 @@ Every record is fingerprinted (SHA-256) over exactly the normalised text the
 prompt would contain. A sync that only advanced `sys_updated_on`, moved a
 planned date, changed `u_state`, reassigned the change to another group or
 recomputed a Phase 06 metric produces the same fingerprint and calls nothing.
-An edited description or implementation plan does.
+An edited description does. `implementation_plan` is not mirrored at all any more, and the classifier's inputs are `short_description` and `description` alone.
 
 Reference columns never take part. For Incident, Problem and Request Item the
 mirror stores them as raw referenced `sys_id`s, which carry no meaning for a
