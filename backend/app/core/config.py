@@ -17,12 +17,15 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.ai_policy import (
+    ASSISTANT_ENDPOINT_SETTING,
+    CLASSIFIER_ENDPOINT_SETTING,
+    LLM_ENDPOINT_SETTING,
     AIDataPolicy,
     AIPolicyError,
     DeploymentProfile,
     sanitise_endpoint,
+    validate_ai_endpoint,
     validate_embedding_endpoint,
-    validate_llm_endpoint,
 )
 from app.services.ai.embedding_types import BACKEND_DISABLED
 from app.services.search.embedding import FAKE_BACKEND
@@ -284,6 +287,22 @@ class Settings(BaseSettings):
     #: the code that has to connect with it.
     ai_llm_base_url: str | None = Field(default=None, repr=False, exclude=True)
     ai_llm_api_key: SecretStr | None = None
+    #: Per-capability endpoints. The assistant and the classifier are two
+    #: different jobs with different latency and cost profiles, and in a local
+    #: deployment they are routinely two different processes - a chat model
+    #: beside a smaller classification model, or one of them remote while the
+    #: other runs on the machine. One shared URL forced them together.
+    #:
+    #: Each falls back to ``AI_LLM_BASE_URL`` when unset, so an existing
+    #: configuration keeps working unchanged and a deployment that genuinely
+    #: has one gateway still configures one variable.
+    #:
+    #: Excluded from repr and dumps for the same reason the shared one is: the
+    #: path can carry a deployment key.
+    ai_assistant_base_url: str | None = Field(default=None, repr=False, exclude=True)
+    ai_assistant_api_key: SecretStr | None = None
+    ai_classifier_base_url: str | None = Field(default=None, repr=False, exclude=True)
+    ai_classifier_api_key: SecretStr | None = None
     #: Model aliases stay configuration. Business logic must never branch on
     #: a vendor or an alias; Phase 25 validates the real ones.
     ai_classifier_model: str | None = None
@@ -352,9 +371,45 @@ class Settings(BaseSettings):
         )
 
     @property
+    def assistant_gateway_base_url(self) -> str | None:
+        """Where assistant completions go: its own endpoint, else the shared one."""
+        return self.ai_assistant_base_url or self.ai_llm_base_url
+
+    @property
+    def assistant_gateway_api_key(self) -> SecretStr | None:
+        """The assistant's own key, else the shared one.
+
+        Resolved beside the URL rather than independently. A per-capability
+        endpoint with the shared endpoint's key would send one service's
+        credential to another, which is worse than sending none.
+        """
+        return self.ai_assistant_api_key or (
+            self.ai_llm_api_key if self.ai_assistant_base_url is None else None
+        )
+
+    @property
+    def classifier_gateway_base_url(self) -> str | None:
+        """The same question for the classifier."""
+        return self.ai_classifier_base_url or self.ai_llm_base_url
+
+    @property
+    def classifier_gateway_api_key(self) -> SecretStr | None:
+        return self.ai_classifier_api_key or (
+            self.ai_llm_api_key if self.ai_classifier_base_url is None else None
+        )
+
+    @property
     def ai_llm_is_configured(self) -> bool:
-        """Whether a gateway endpoint exists. Says nothing about reachability."""
-        return bool(self.ai_llm_base_url)
+        """Whether *any* gateway endpoint exists. Says nothing about reachability.
+
+        Any, not the shared one: since the assistant and the classifier may
+        each name their own, a deployment can be fully configured with
+        ``AI_LLM_BASE_URL`` empty. Reading this as "the shared variable is
+        set" would report such a deployment as having no AI at all.
+        """
+        return bool(
+            self.ai_llm_base_url or self.ai_assistant_base_url or self.ai_classifier_base_url
+        )
 
     @property
     def ai_assistant_is_configured(self) -> bool:
@@ -365,12 +420,12 @@ class Settings(BaseSettings):
         URL alone would send an operator looking for a network fault that is
         really an empty variable.
         """
-        return self.ai_llm_is_configured and bool(self.ai_assistant_model)
+        return bool(self.assistant_gateway_base_url) and bool(self.ai_assistant_model)
 
     @property
     def ai_classifier_is_configured(self) -> bool:
-        """The same question for the classifier's own alias."""
-        return self.ai_llm_is_configured and bool(self.ai_classifier_model)
+        """The same question for the classifier's own endpoint and alias."""
+        return bool(self.classifier_gateway_base_url) and bool(self.ai_classifier_model)
 
     @property
     def embedding_is_configured(self) -> bool:
@@ -408,6 +463,35 @@ class Settings(BaseSettings):
             and self.ai_llm_is_configured
         )
 
+    @field_validator(
+        "ai_llm_api_key",
+        "ai_assistant_api_key",
+        "ai_classifier_api_key",
+        "embedding_api_key",
+        mode="after",
+    )
+    @classmethod
+    def _blank_secret_is_no_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        """An empty key setting means no key, not an empty one.
+
+        `.env` files are written from a template, so `EMBEDDING_API_KEY=` with
+        nothing after it is the *normal* shape for a service that needs no
+        credential - and pydantic reads it as `SecretStr("")`, which is not
+        `None`. Every consumer then built the header `Authorization: Bearer `,
+        with a trailing space and no value.
+
+        That is not merely useless: it is an illegal header value, and h11
+        rejects the request before it leaves the process. The failure surfaces
+        as `LocalProtocolError` - a transport error naming nothing an operator
+        could connect to an empty line in their configuration.
+
+        Normalised here rather than in each client, so the four call sites
+        cannot disagree about what an empty string means.
+        """
+        if value is None:
+            return None
+        return value if value.get_secret_value().strip() else None
+
     @field_validator("embedding_dimension")
     @classmethod
     def _dimension_must_be_positive(cls, value: int | None) -> int | None:
@@ -444,25 +528,35 @@ class Settings(BaseSettings):
     def _ai_endpoint_is_permitted(self) -> Settings:
         """Refuse an endpoint this profile does not allow, at start-up.
 
+        Every configured endpoint, not only the shared one: a per-capability
+        URL that skipped this would be an approval bypass with a new name.
+
         Pure: no DNS, no socket, no model listing. Discovering that an
         endpoint was never approved on the first classification request would
         mean discovering it after the first record had already been sent.
         """
-        if not self.ai_llm_base_url:
-            return self
-        try:
-            validate_llm_endpoint(
-                self.ai_llm_base_url,
-                profile=self.deployment_profile,
-                allow_external_dev=self.ai_allow_external_dev,
-                data_policy=self.ai_data_policy,
-                internal_allowlist=self.ai_internal_host_list,
-            )
-        except AIPolicyError as exc:
-            # Re-raised as ValueError so pydantic reports it as ordinary
-            # settings validation - and the message never carries the URL's
-            # credentials, because the policy strips them.
-            raise ValueError(str(exc)) from None
+        for base_url, setting_name in (
+            (self.ai_llm_base_url, LLM_ENDPOINT_SETTING),
+            (self.ai_assistant_base_url, ASSISTANT_ENDPOINT_SETTING),
+            (self.ai_classifier_base_url, CLASSIFIER_ENDPOINT_SETTING),
+        ):
+            if not base_url:
+                continue
+            try:
+                validate_ai_endpoint(
+                    base_url,
+                    profile=self.deployment_profile,
+                    allow_external_dev=self.ai_allow_external_dev,
+                    data_policy=self.ai_data_policy,
+                    internal_allowlist=self.ai_internal_host_list,
+                    setting_name=setting_name,
+                )
+            except AIPolicyError as exc:
+                # Re-raised as ValueError so pydantic reports it as ordinary
+                # settings validation - and the message never carries the URL's
+                # credentials, because the policy strips them. It does name the
+                # variable to fix, which is why each is validated separately.
+                raise ValueError(str(exc)) from None
         return self
 
     grafana_url: str | None = None
@@ -546,6 +640,10 @@ class Settings(BaseSettings):
             "ai_llm_gateway_type": self.ai_llm_gateway_type,
             "ai_llm_configured": self.ai_llm_is_configured,
             "ai_llm_endpoint": sanitise_endpoint(self.ai_llm_base_url) or "",
+            # Reported separately because they can differ, and an operator
+            # reading one endpoint would otherwise assume it was both.
+            "ai_assistant_endpoint": sanitise_endpoint(self.assistant_gateway_base_url) or "",
+            "ai_classifier_endpoint": sanitise_endpoint(self.classifier_gateway_base_url) or "",
             "ai_allow_external_dev": self.ai_allow_external_dev,
             "ai_data_policy": self.ai_data_policy.value,
             "embedding_backend": self.embedding_backend,

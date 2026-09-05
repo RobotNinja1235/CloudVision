@@ -14,7 +14,7 @@ curl http://localhost:8000/api/ai/readiness   # what is missing, by component
 
 | | What it does | Configured by |
 |---|---|---|
-| **LLM gateway** | phrases the answer from retrieved evidence | `AI_LLM_*` |
+| **LLM gateway** | phrases the answer from retrieved evidence | `AI_ASSISTANT_*` / `AI_CLASSIFIER_*`, falling back to `AI_LLM_*` |
 | **Embedding backend** | turns text into vectors, so records can be found at all | `EMBEDDING_*` |
 
 Separate transports, separate credentials, separate lifecycles. In the intended
@@ -41,7 +41,7 @@ check pointed at it.
 
 | Reason code | What it means | What to do |
 |---|---|---|
-| `llm_not_configured` | `AI_LLM_BASE_URL` is empty | set the gateway endpoint |
+| `llm_not_configured` | the assistant has no endpoint — neither `AI_ASSISTANT_BASE_URL` nor `AI_LLM_BASE_URL` | set one of them |
 | `assistant_model_not_configured` | endpoint set, `AI_ASSISTANT_MODEL` empty | set the model alias |
 | `embedding_not_configured` | `EMBEDDING_BACKEND=disabled` | choose a backend |
 | `embedding_backend_not_production_ready` | `deterministic-fake` is selected | switch to a real model, then rebuild the index |
@@ -121,18 +121,37 @@ pass and the rollback candidate.
 
 ## 6. Configuring the gateway
 
+Two roles, and they may be two gateways. The assistant is interactive and
+latency-bound; the classifier runs inside a synchronisation page and is
+throughput-bound, and a local deployment routinely serves them from different
+processes.
+
 ```dotenv
 AI_LLM_GATEWAY_TYPE=litellm
-AI_LLM_BASE_URL=<the gateway>
-AI_LLM_API_KEY=<only if the gateway requires one>
-AI_ASSISTANT_MODEL=<the model that phrases answers>
-AI_CLASSIFIER_MODEL=<the model that classifies changes>
+
+AI_ASSISTANT_BASE_URL=<the gateway that phrases answers>
+AI_ASSISTANT_MODEL=<its model>
+AI_ASSISTANT_API_KEY=<only if it requires one>
+
+AI_CLASSIFIER_BASE_URL=<the gateway that classifies changes>
+AI_CLASSIFIER_MODEL=<its model>
+AI_CLASSIFIER_API_KEY=<only if it requires one>
 ```
 
-Two aliases because they are two roles, and in the intended company deployment
-two different models. One being configured says nothing about the other:
-readiness reports the assistant's, and the classifier simply does not run
-without its own.
+`AI_LLM_BASE_URL` and `AI_LLM_API_KEY` remain as the shared fallback, for a
+deployment where the two really are one gateway. A per-capability endpoint
+always wins.
+
+**A key is resolved beside its URL, never independently.** A role that names its
+own endpoint and no key of its own sends *no* credential rather than the shared
+gateway's — sending one service's key to another is worse than sending none, and
+it fails as a 401 rather than as a missing header, which is much harder to read.
+
+One being configured says nothing about the other: readiness reports the
+assistant's, and the classifier simply does not run without its own.
+
+Every configured endpoint faces the same host policy, and the error names the
+variable to fix rather than the shared one.
 
 Under `DEPLOYMENT_PROFILE=development`, a loopback endpoint needs no further
 consent. An external one needs `AI_ALLOW_EXTERNAL_DEV=true` **and**

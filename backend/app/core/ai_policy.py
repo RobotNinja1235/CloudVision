@@ -89,8 +89,23 @@ class AIDataPolicy(StrEnum):
 #: interpolating a URL component into an error an operator would paste
 #: somewhere. Two capabilities, one rule; not two rules.
 LLM_ENDPOINT_SETTING = "AI_LLM_BASE_URL"
+#: The assistant and the classifier may each name their own endpoint. They are
+#: different capabilities with different cost and latency profiles, and in a
+#: local development deployment they are routinely different processes - so the
+#: shared ``AI_LLM_BASE_URL`` became the fallback rather than the only answer.
+#: Same rule for all three: one question, "may this host receive company
+#: operational content", answered in one place.
+ASSISTANT_ENDPOINT_SETTING = "AI_ASSISTANT_BASE_URL"
+CLASSIFIER_ENDPOINT_SETTING = "AI_CLASSIFIER_BASE_URL"
 EMBEDDING_ENDPOINT_SETTING = "EMBEDDING_BASE_URL"
-_ENDPOINT_SETTINGS = frozenset({LLM_ENDPOINT_SETTING, EMBEDDING_ENDPOINT_SETTING})
+_ENDPOINT_SETTINGS = frozenset(
+    {
+        LLM_ENDPOINT_SETTING,
+        ASSISTANT_ENDPOINT_SETTING,
+        CLASSIFIER_ENDPOINT_SETTING,
+        EMBEDDING_ENDPOINT_SETTING,
+    }
+)
 
 
 class AIPolicyError(ValueError):
@@ -391,6 +406,8 @@ def sanitise_endpoint(base_url: str | None) -> str | None:
 
 
 __all__ = [
+    "ASSISTANT_ENDPOINT_SETTING",
+    "CLASSIFIER_ENDPOINT_SETTING",
     "EMBEDDING_ENDPOINT_SETTING",
     "LLM_ENDPOINT_SETTING",
     "LOOPBACK_HOSTS",

@@ -521,6 +521,11 @@ class TestRepositoryExposure:
             "EMBEDDING_DIMENSION",
             "EMBEDDING_BATCH_SIZE",
             "EMBEDDING_TIMEOUT_SECONDS",
+            # Per-capability gateway endpoints, each with its own credential.
+            "AI_ASSISTANT_BASE_URL",
+            "AI_ASSISTANT_API_KEY",
+            "AI_CLASSIFIER_BASE_URL",
+            "AI_CLASSIFIER_API_KEY",
         ):
             assert f"\n{name}=" in content, f"{name} missing from .env.example"
 

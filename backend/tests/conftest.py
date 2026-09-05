@@ -2,6 +2,13 @@
 
 Unit tests never touch a real database: the engine is created lazily, so a
 syntactically valid DSN is enough to import and exercise the application.
+
+They also never read the developer's `.env`. `Settings` loads one by design -
+that is how the application is configured - but a test that inherits it asserts
+against whatever the person running it happens to have configured locally. The
+suite passed for a long time only because nobody's `.env` held any AI
+configuration; the day one did, twenty-one tests failed on values they had
+never set and could not see.
 """
 
 from __future__ import annotations
@@ -26,6 +33,20 @@ from app.api.deps import get_database_status  # noqa: E402
 from app.core.config import Settings, get_settings, reset_settings_cache  # noqa: E402
 from app.db.health import DatabaseStatus  # noqa: E402
 from app.main import create_app  # noqa: E402
+
+
+def pytest_configure() -> None:
+    """Cut the `.env` files out of `Settings` for the whole session.
+
+    Done once, at configure time, rather than per test: `model_config` is class
+    state, and a fixture that restored it between tests would leave a window
+    where an import-time `Settings()` saw the real files.
+
+    OS environment variables still apply - that is how the integration DSN
+    arrives - so this removes exactly one source of hidden input: the file on
+    this machine.
+    """
+    Settings.model_config["env_file"] = ()
 
 
 @pytest.fixture(autouse=True)

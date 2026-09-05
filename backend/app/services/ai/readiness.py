@@ -148,7 +148,10 @@ class AIReadiness:
 
 
 def _llm(settings: Settings) -> ComponentReadiness:
-    if not settings.ai_llm_is_configured:
+    # The *assistant's* endpoint, which may be its own or the shared fallback.
+    # Asking whether any gateway exists would report ready on a deployment
+    # that had configured only the classifier's.
+    if not settings.assistant_gateway_base_url:
         return ComponentReadiness(
             name="llm",
             state=STATE_NOT_CONFIGURED,
