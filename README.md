@@ -716,6 +716,9 @@ a **local** model. Off by default; everything else works unchanged without it.
 
 Full operational detail lives in
 [`docs/operations/CHANGE_TYPE_CLASSIFICATION.md`](docs/operations/CHANGE_TYPE_CLASSIFICATION.md).
+Turning the AI assistant on - the gateway, the embedding backend, the readiness
+endpoint and what each reason code means - is
+[`docs/operations/AI_ASSISTANT.md`](docs/operations/AI_ASSISTANT.md).
 
 ### Local AI only
 

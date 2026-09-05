@@ -294,6 +294,83 @@ class TestEntityResolutionRefusesToGuess:
         assert not resolution.resolved
         assert resolution.needs_clarification
 
+    def test_a_change_team_resolves_without_any_catalogue_row(self, clean_teams: Session) -> None:
+        """The bug this replaces, stated as the behaviour that fixes it.
+
+        Under the ChangeForge contract `change_request.assignment_group` holds
+        the reference's display value, and `teams` is empty in a deployment
+        nobody has populated. Resolving only through the catalogue answered
+        every team question with "לא מצאתי צוות בשם 'Software'" - a false
+        statement about a value sitting in the column.
+        """
+        db = clean_teams
+        change = add_change(db, "c" * 32, number="CHG0100001")
+        change.assignment_group = "Software"
+        db.commit()
+
+        resolution = entities.resolve_team(db, "Software")
+
+        assert resolution.resolved
+        # The name, because that is what the Change column is compared against.
+        assert "Software" in resolution.identities
+        assert not resolution.needs_clarification
+
+    def test_a_change_team_is_found_inside_a_hebrew_question(self, clean_teams: Session) -> None:
+        db = clean_teams
+        change = add_change(db, "d" * 32, number="CHG0100002")
+        change.assignment_group = "Software"
+        db.commit()
+
+        found = entities.team_mentions(db, "תן לי סיכום של הפעילויות של צוות Software.")
+
+        assert [resolution.identities for resolution in found] == [("Software",)]
+
+    def test_a_team_in_both_places_carries_both_spellings(self, clean_teams: Session) -> None:
+        """Two mirrors store two different things for one team.
+
+        Change holds the name; incident, problem and request item hold the
+        `sys_id`. Both are returned, and that is safe rather than sloppy: the
+        filter compares them with `IN` against whichever table the question
+        targets, and a 32-character identity never equals a team name.
+        """
+        db = clean_teams
+        db.add(Team(team_key="software", display_name="Software", servicenow_group_sys_id=TEAM_A))
+        change = add_change(db, "e" * 32, number="CHG0100003")
+        change.assignment_group = "Software"
+        db.commit()
+
+        resolution = entities.resolve_team(db, "Software")
+
+        assert set(resolution.identities) == {"Software", TEAM_A}
+
+    def test_an_unknown_team_still_asks(self, clean_teams: Session) -> None:
+        """The Change column is a catalogue, not a licence to match loosely."""
+        db = clean_teams
+        change = add_change(db, "f" * 32, number="CHG0100004")
+        change.assignment_group = "Software"
+        db.commit()
+
+        resolution = entities.resolve_team(db, "צוות שלא קיים")
+
+        assert not resolution.resolved
+        assert resolution.needs_clarification
+
+    def test_two_change_teams_sharing_a_fragment_ask_rather_than_pick(
+        self, clean_teams: Session
+    ) -> None:
+        db = clean_teams
+        for index, name in enumerate(("Software Core", "Software Edge")):
+            change = add_change(db, chr(ord("g") + index) * 32, number=f"CHG010001{index}")
+            change.assignment_group = name
+        db.commit()
+
+        resolution = entities.resolve_team(db, "Software")
+
+        # Two candidates is a real ambiguity. Choosing one would answer about
+        # the wrong team with full confidence and correct-looking sources.
+        assert not resolution.resolved
+        assert resolution.needs_clarification
+
     def test_services_and_customers_say_the_mapping_is_missing(self, clean_teams: Session) -> None:
         db = clean_teams
         """Honest about the limit rather than silently returning no records.

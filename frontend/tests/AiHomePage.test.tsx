@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AiHomePage } from "@/pages/AiHomePage";
-import type { ChatResponse } from "@/types/assistant";
+import type { AIReadiness, ChatResponse } from "@/types/assistant";
 
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
@@ -48,6 +48,53 @@ const structuredSource = {
   time_range: { label: "החודש", start: null, end: null, axis: "created" },
 };
 
+function readinessResponse(overrides: Partial<AIReadiness> = {}): AIReadiness {
+  return {
+    assistant_ready: true,
+    database: "ok",
+    reasons: [],
+    components: [
+      { name: "llm", state: "ready" },
+      { name: "embedding", state: "ready" },
+      { name: "rag_index", state: "ready" },
+    ],
+    ...overrides,
+  };
+}
+
+/**
+ * The page asks two endpoints, and only one of them is the conversation.
+ *
+ * These helpers exist so a test can keep asserting about *chat* - how many
+ * questions were sent, what the second one carried - without the readiness
+ * request shifting every index by one. Counting raw `fetch` calls would make
+ * every one of those assertions depend on a request that has nothing to do
+ * with what is being tested.
+ */
+function chatCalls() {
+  return vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/ai/chat"));
+}
+
+/** Route readiness away from the chat answers, which may be a queue. */
+function stubChat(
+  answers: [Response | Error, ...(Response | Error)[]],
+  readiness = readinessResponse(),
+) {
+  const queue = [...answers];
+  vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL): Promise<Response> => {
+    if (String(input).includes("/ai/readiness")) {
+      return jsonResponse(readiness);
+    }
+    // The last answer repeats, so a test that stubs one response can send as
+    // many questions as it likes without the queue running dry.
+    const next = queue.length > 1 ? queue.shift()! : queue[0]!;
+    if (next instanceof Error) {
+      throw next;
+    }
+    return next;
+  });
+}
+
 async function ask(question: string) {
   const user = userEvent.setup();
   await user.type(screen.getByLabelText("שאלה לעוזר"), question);
@@ -78,13 +125,15 @@ describe("AI/Home", () => {
       renderWithProviders(<AiHomePage />);
 
       expect(screen.getByText(/שאל שאלה על הנתונים של CloudVision/)).toBeInTheDocument();
-      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+      // No *question* is sent. The page does ask for readiness on open, which
+      // is what lets it explain itself before anyone types anything.
+      expect(chatCalls()).toHaveLength(0);
     });
   });
 
   describe("asking a question", () => {
     it("shows the question immediately and the answer when it arrives", async () => {
-      vi.mocked(fetch).mockResolvedValue(jsonResponse(chatResponse()));
+      stubChat([jsonResponse(chatResponse())]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
@@ -94,13 +143,13 @@ describe("AI/Home", () => {
     });
 
     it("posts the question to the chat endpoint", async () => {
-      vi.mocked(fetch).mockResolvedValue(jsonResponse(chatResponse()));
+      stubChat([jsonResponse(chatResponse())]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
 
-      await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
-      const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+      await waitFor(() => expect(chatCalls()).toHaveLength(1));
+      const [url, init] = chatCalls()[0]!;
       expect(String(url)).toMatch(/\/api\/ai\/chat$/);
       expect(init?.method).toBe("POST");
       expect(JSON.parse(String(init?.body))).toMatchObject({
@@ -118,7 +167,7 @@ describe("AI/Home", () => {
     });
 
     it("clears the composer after sending", async () => {
-      vi.mocked(fetch).mockResolvedValue(jsonResponse(chatResponse()));
+      stubChat([jsonResponse(chatResponse())]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
@@ -134,7 +183,7 @@ describe("AI/Home", () => {
     });
 
     it("sends on Enter and adds a line on Shift+Enter", async () => {
-      vi.mocked(fetch).mockResolvedValue(jsonResponse(chatResponse()));
+      stubChat([jsonResponse(chatResponse())]);
       const user = userEvent.setup();
 
       renderWithProviders(<AiHomePage />);
@@ -142,18 +191,16 @@ describe("AI/Home", () => {
 
       await user.type(input, "שורה אחת{Shift>}{Enter}{/Shift}שורה שנייה");
       expect(input).toHaveValue("שורה אחת\nשורה שנייה");
-      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+      expect(chatCalls()).toHaveLength(0);
 
       await user.type(input, "{Enter}");
-      await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(chatCalls()).toHaveLength(1));
     });
   });
 
   describe("evidence", () => {
     it("renders a source card for a retrieved record", async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] })),
-      );
+      stubChat([jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] }))]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0012345?");
@@ -164,9 +211,7 @@ describe("AI/Home", () => {
     });
 
     it("keeps a record number readable inside the Hebrew line", async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] })),
-      );
+      stubChat([jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] }))]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0012345?");
@@ -178,9 +223,7 @@ describe("AI/Home", () => {
     });
 
     it("hides source detail until it is asked for", async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] })),
-      );
+      stubChat([jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] }))]);
 
       renderWithProviders(<AiHomePage />);
       const user = await ask("מה קרה ב-CHG0012345?");
@@ -194,9 +237,7 @@ describe("AI/Home", () => {
     });
 
     it("presents a computed number as a database result", async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        jsonResponse(chatResponse({ route: "structured", sources: [structuredSource] })),
-      );
+      stubChat([jsonResponse(chatResponse({ route: "structured", sources: [structuredSource] }))]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
@@ -206,7 +247,7 @@ describe("AI/Home", () => {
     });
 
     it("labels which subsystem answered", async () => {
-      vi.mocked(fetch).mockResolvedValue(jsonResponse(chatResponse({ route: "structured" })));
+      stubChat([jsonResponse(chatResponse({ route: "structured" }))]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
@@ -217,7 +258,7 @@ describe("AI/Home", () => {
 
   describe("outcome states", () => {
     it("marks an answer CloudVision could not support", async () => {
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         jsonResponse(
           chatResponse({
             answer: "אין ל-CloudVision מידע שעונה על השאלה.",
@@ -227,7 +268,7 @@ describe("AI/Home", () => {
             insufficient_evidence: true,
           }),
         ),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה בתקלות האחרונות?");
@@ -244,7 +285,7 @@ describe("AI/Home", () => {
        * found nothing, when in fact nothing was searched, is a false statement
        * about their data and points them at the wrong problem.
        */
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         jsonResponse(
           chatResponse({
             answer: "החיפוש הסמנטי אינו זמין כרגע.",
@@ -253,7 +294,7 @@ describe("AI/Home", () => {
             insufficient_evidence: true,
           }),
         ),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה בשינויים האחרונים?");
@@ -265,7 +306,7 @@ describe("AI/Home", () => {
     });
 
     it("shows a partial hybrid answer as partial, not as a failure", async () => {
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         jsonResponse(
           chatResponse({
             answer: "שלושה שינויים.",
@@ -275,7 +316,7 @@ describe("AI/Home", () => {
             insufficient_evidence: false,
           }),
         ),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים עשה צוות פלטפורמה ומה קרה בהם?");
@@ -287,7 +328,7 @@ describe("AI/Home", () => {
     });
 
     it("says a named record does not exist rather than showing another", async () => {
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         jsonResponse(
           chatResponse({
             answer: "לא מצאתי את CHG0099999 בנתונים הקיימים.",
@@ -297,7 +338,7 @@ describe("AI/Home", () => {
             insufficient_evidence: true,
           }),
         ),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0099999?");
@@ -307,7 +348,7 @@ describe("AI/Home", () => {
     });
 
     it("reports an unusable model reply without showing it", async () => {
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         jsonResponse(
           chatResponse({
             answer: "קיבלתי תשובה לא תקינה משירות ה-AI.",
@@ -317,7 +358,7 @@ describe("AI/Home", () => {
             insufficient_evidence: true,
           }),
         ),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה בשינויים האחרונים?");
@@ -331,7 +372,7 @@ describe("AI/Home", () => {
        * is authoritative and complete, so the turn must not be dressed up as
        * a failure - no warning, and the structured evidence still shown.
        */
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         jsonResponse(
           chatResponse({
             answer: "כמות השינויים: 17",
@@ -341,7 +382,7 @@ describe("AI/Home", () => {
             insufficient_evidence: false,
           }),
         ),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו היום?");
@@ -352,9 +393,7 @@ describe("AI/Home", () => {
     });
 
     it("shows no notice at all on a fully grounded answer", async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        jsonResponse(chatResponse({ status: "answered", sources: [recordSource] })),
-      );
+      stubChat([jsonResponse(chatResponse({ status: "answered", sources: [recordSource] }))]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0012345?");
@@ -366,7 +405,7 @@ describe("AI/Home", () => {
 
   describe("failure", () => {
     it("keeps the question and offers a retry when the request fails", async () => {
-      vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
+      stubChat([new TypeError("Failed to fetch")]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
@@ -379,12 +418,12 @@ describe("AI/Home", () => {
     it("treats an unreadable success body as a failure rather than crashing", async () => {
       // A 2xx whose body is not JSON parses to nothing. That has to land on
       // the error path, not in the success handler with undefined in hand.
-      vi.mocked(fetch).mockResolvedValue(
+      stubChat([
         new Response("not json at all", {
           status: 200,
           headers: { "Content-Type": "text/plain" },
         }),
-      );
+      ]);
 
       renderWithProviders(<AiHomePage />);
       await ask("כמה שינויים היו החודש?");
@@ -393,12 +432,12 @@ describe("AI/Home", () => {
     });
 
     it("answers the retried question without duplicating it", async () => {
-      vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      stubChat([new TypeError("Failed to fetch")]);
 
       renderWithProviders(<AiHomePage />);
       const user = await ask("כמה שינויים היו החודש?");
 
-      vi.mocked(fetch).mockResolvedValue(jsonResponse(chatResponse()));
+      stubChat([jsonResponse(chatResponse())]);
       await user.click(await screen.findByRole("button", { name: "נסה שוב" }));
 
       expect(await screen.findByText("היו ארבעה שינויים החודש.")).toBeInTheDocument();
@@ -409,13 +448,10 @@ describe("AI/Home", () => {
 
   describe("follow-up", () => {
     it("continues the same conversation on the next question", async () => {
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(
-          jsonResponse(chatResponse({ conversation_id: 42, answer: "תשובה ראשונה" })),
-        )
-        .mockResolvedValueOnce(
-          jsonResponse(chatResponse({ conversation_id: 42, answer: "תשובה שנייה" })),
-        );
+      stubChat([
+        jsonResponse(chatResponse({ conversation_id: 42, answer: "תשובה ראשונה" })),
+        jsonResponse(chatResponse({ conversation_id: 42, answer: "תשובה שנייה" })),
+      ]);
 
       renderWithProviders(<AiHomePage />);
       const user = await ask("מה קרה ב-CHG0012345?");
@@ -425,9 +461,9 @@ describe("AI/Home", () => {
       await user.click(screen.getByRole("button", { name: "שלח" }));
       await screen.findByText("תשובה שנייה");
 
-      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
-      const first = JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]?.body));
-      const second = JSON.parse(String(vi.mocked(fetch).mock.calls[1]![1]?.body));
+      expect(chatCalls()).toHaveLength(2);
+      const first = JSON.parse(String(chatCalls()[0]![1]?.body));
+      const second = JSON.parse(String(chatCalls()[1]![1]?.body));
 
       // The first turn opens the conversation; the second must join it, or
       // every question would be read with no idea what "שלו" referred to.
@@ -436,9 +472,10 @@ describe("AI/Home", () => {
     });
 
     it("keeps both turns on screen", async () => {
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(jsonResponse(chatResponse({ answer: "תשובה ראשונה" })))
-        .mockResolvedValueOnce(jsonResponse(chatResponse({ answer: "תשובה שנייה" })));
+      stubChat([
+        jsonResponse(chatResponse({ answer: "תשובה ראשונה" })),
+        jsonResponse(chatResponse({ answer: "תשובה שנייה" })),
+      ]);
 
       renderWithProviders(<AiHomePage />);
       const user = await ask("שאלה ראשונה");
@@ -450,6 +487,99 @@ describe("AI/Home", () => {
       expect(await screen.findByText("תשובה שנייה")).toBeInTheDocument();
       expect(screen.getByText("תשובה ראשונה")).toBeInTheDocument();
       expect(screen.getByText("שאלה ראשונה")).toBeInTheDocument();
+    });
+  });
+
+  describe("readiness", () => {
+    /**
+     * The page used to look completely healthy until the first question came
+     * back "שירות ה-AI אינו זמין כרגע" - one sentence covering four unrelated
+     * situations. These tests are about telling them apart, before anyone
+     * asks anything.
+     */
+
+    function open(readiness: Partial<AIReadiness>) {
+      stubChat([jsonResponse(chatResponse())], readinessResponse(readiness));
+      renderWithProviders(<AiHomePage />);
+    }
+
+    it("says nothing at all when everything is ready", async () => {
+      open({});
+
+      await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
+      // A banner that appeared when there was nothing to report would be
+      // trained-away noise by the second demo.
+      expect(screen.queryByLabelText("מצב שירותי ה-AI")).not.toBeInTheDocument();
+    });
+
+    it("explains a missing gateway before a question is asked", async () => {
+      open({
+        assistant_ready: false,
+        reasons: ["llm_not_configured"],
+        components: [{ name: "llm", state: "not_configured", reason: "llm_not_configured" }],
+      });
+
+      const banner = await screen.findByLabelText("מצב שירותי ה-AI");
+      expect(within(banner).getByText(/לא הוגדר שירות מודל שפה/)).toBeInTheDocument();
+      // The code is shown beside the sentence: an operator greps for it.
+      expect(within(banner).getByText("llm_not_configured")).toBeInTheDocument();
+    });
+
+    it("distinguishes a missing index from a missing model", async () => {
+      open({
+        assistant_ready: false,
+        reasons: ["rag_index_unavailable"],
+        components: [{ name: "rag_index", state: "unavailable", reason: "rag_index_unavailable" }],
+      });
+
+      const banner = await screen.findByLabelText("מצב שירותי ה-AI");
+      expect(within(banner).getByText(/לא נבנה אינדקס חיפוש/)).toBeInTheDocument();
+      expect(within(banner).queryByText(/לא הוגדר שירות מודל שפה/)).not.toBeInTheDocument();
+    });
+
+    it("warns that the deterministic backend is not semantic", async () => {
+      open({
+        assistant_ready: true,
+        reasons: ["embedding_backend_not_production_ready"],
+        components: [{ name: "embedding", state: "degraded" }],
+      });
+
+      const banner = await screen.findByLabelText("מצב שירותי ה-AI");
+      // Ready, and still worth saying: the answers will be grounded in
+      // records retrieved in an order that means nothing.
+      expect(within(banner).getByText(/העוזר פעיל, אך באיכות מופחתת/)).toBeInTheDocument();
+      expect(within(banner).getByText(/אינו סמנטי/)).toBeInTheDocument();
+    });
+
+    it("never blocks the composer on readiness", async () => {
+      open({ assistant_ready: false, reasons: ["llm_not_configured"] });
+
+      await screen.findByLabelText("מצב שירותי ה-AI");
+      // Structured questions are still answered from PostgreSQL with no model
+      // involved, so disabling input would remove a working half of the page.
+      const input = screen.getByLabelText("שאלה לעוזר");
+      expect(input).toBeEnabled();
+
+      await userEvent.setup().type(input, "כמה שינויים היו החודש?");
+
+      // Send is gated on there being something to send, and on nothing else.
+      expect(screen.getByRole("button", { name: "שלח" })).toBeEnabled();
+    });
+
+    it("says nothing when the readiness call itself fails", async () => {
+      vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/ai/readiness")) {
+          throw new TypeError("Failed to fetch");
+        }
+        return jsonResponse(chatResponse());
+      });
+      renderWithProviders(<AiHomePage />);
+
+      await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
+      // The one component whose job is to render when something else is
+      // wrong must never be the thing that breaks the page.
+      expect(screen.queryByLabelText("מצב שירותי ה-AI")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("שאלה לעוזר")).toBeEnabled();
     });
   });
 });

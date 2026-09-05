@@ -1,4 +1,5 @@
 import { AssistantChat } from "@/features/ai/AssistantChat";
+import { ReadinessBanner } from "@/features/ai/ReadinessBanner";
 
 /**
  * AI/Home - the assistant page.
@@ -18,6 +19,9 @@ export function AiHomePage() {
         <h1 className="page__title">CloudVision</h1>
         <p className="page__subtitle">שאל על הסביבה שלך. התשובות מבוססות על הנתונים הקיימים.</p>
       </header>
+      {/* Above the conversation, because the answer to "why did it say that"
+          has to arrive before the answer that prompts the question. */}
+      <ReadinessBanner />
       <AssistantChat />
     </main>
   );

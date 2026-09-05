@@ -1,10 +1,16 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import type { ChatRequest, ChatResponse, ConversationResponse } from "@/types/assistant";
+import type {
+  AIReadiness,
+  ChatRequest,
+  ChatResponse,
+  ConversationResponse,
+} from "@/types/assistant";
 
 import { ApiError, apiFetch } from "./client";
 
 export const CONVERSATION_QUERY_KEY = "ai-conversation";
+export const READINESS_QUERY_KEY = "ai-readiness";
 
 /**
  * Ask one question.
@@ -51,5 +57,27 @@ export function useConversation(conversationId: number | null) {
     queryFn: () => fetchConversation(conversationId as number),
     enabled: conversationId !== null,
     staleTime: 30_000,
+  });
+}
+
+/**
+ * Whether the assistant can answer, and what is standing in the way.
+ *
+ * Fetched once when the page opens rather than polled. The backend contacts
+ * nothing to answer it, so this is cheap - but readiness changes when someone
+ * edits configuration and restarts a process, which is not a thing that
+ * happens while a user watches, and a poll would be motion with no news.
+ *
+ * A failure to fetch is deliberately *not* treated as "not ready". The chat
+ * endpoint is what decides whether a question can be answered; a readiness
+ * call that could not complete says nothing about that, and blocking the
+ * composer on it would break the page over its own diagnostic.
+ */
+export function useAIReadiness() {
+  return useQuery({
+    queryKey: [READINESS_QUERY_KEY],
+    queryFn: () => apiFetch<AIReadiness>("/ai/readiness"),
+    staleTime: 60_000,
+    retry: false,
   });
 }

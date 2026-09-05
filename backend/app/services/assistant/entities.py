@@ -4,9 +4,23 @@ ServiceNow reference columns hold sys_ids. A question says "צוות הפלטפ�
 Bridging those two is only legitimate where CloudVision actually holds the
 mapping, and this module is deliberately blunt about where it does not.
 
-**Teams can be resolved.** Phase 21's ``teams`` table carries ``display_name``
-beside ``servicenow_group_sys_id``, so a name maps to a group identity - when
-the row exists, and when exactly one row matches.
+**Teams can be resolved, from two places, because the mirror is not uniform.**
+
+``change_request.assignment_group`` holds the reference's *display value* under
+the ChangeForge contract - "Software", "Openspace" - so a Change team resolves
+to its own name and needs no catalogue at all. ``incident``, ``problem`` and
+``sc_req_item`` still store the referenced ``sys_id``, and for those Phase 21's
+``teams`` table carries ``display_name`` beside ``servicenow_group_sys_id``.
+
+Both forms are returned together, and that is safe rather than sloppy: the
+filter compares them against whichever table the question targets with ``IN``,
+and a 32-character ``sys_id`` never equals a team name. The form that does not
+belong to the target table simply matches nothing.
+
+Resolving only through ``teams`` was the bug this replaces. Against a Change
+mirror holding display names it matched nothing, so every question about a team
+was answered "לא מצאתי צוות בשם 'Software'" - a false statement about data
+sitting in the column, and one a reader has no way to see through.
 
 **Services and customers cannot.** ``business_service`` and ``company`` are
 reference sys_ids on the mirror, and nothing local maps a display name to them.
@@ -30,6 +44,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.organization import Team
+from app.models.servicenow import ChangeRequest
 
 
 @dataclass(frozen=True)
@@ -53,8 +68,24 @@ class Resolution:
         return bool(self.clarification)
 
 
+def change_team_names(session: Session) -> tuple[str, ...]:
+    """The team names the Change mirror actually holds.
+
+    Read from the column rather than from a catalogue, because under the
+    ChangeForge contract the column *is* the catalogue: it stores the
+    reference's display value, and a team with work in the window is a team a
+    question can name whether or not anybody created a ``teams`` row for it.
+    """
+    rows = session.execute(
+        select(ChangeRequest.assignment_group)
+        .where(ChangeRequest.assignment_group.isnot(None))
+        .distinct()
+    ).scalars()
+    return tuple(sorted({str(name).strip() for name in rows if str(name).strip()}))
+
+
 def resolve_team(session: Session, term: str) -> Resolution:
-    """A team name to its ServiceNow group identity.
+    """A team name to whatever the mirror stores for that team.
 
     Case-insensitive exact match first. If that finds nothing, a contains match
     - people say "פלטפורמה" for "צוות פלטפורמה" - but only when it is
@@ -64,6 +95,15 @@ def resolve_team(session: Session, term: str) -> Resolution:
     cleaned = term.strip()
     if not cleaned:
         return Resolution()
+
+    # The Change mirror first: it needs no catalogue, and it is the dataset
+    # most questions are about.
+    stored = [name for name in change_team_names(session) if name.lower() == cleaned.lower()]
+    if not stored:
+        contains = [name for name in change_team_names(session) if cleaned.lower() in name.lower()]
+        # Only when unambiguous. Two candidates is a real ambiguity, and
+        # picking one would answer about the wrong team with full confidence.
+        stored = contains if len(contains) == 1 else []
 
     exact = (
         session.execute(
@@ -77,9 +117,13 @@ def resolve_team(session: Session, term: str) -> Resolution:
         .all()
     )
     if len(exact) == 1:
-        return Resolution(identities=(exact[0],))
+        return Resolution(identities=(*stored, exact[0]))
     if len(exact) > 1:
         return Resolution(clarification=f"יש כמה צוותים בשם '{cleaned}'. לאיזה מהם התכוונת?")
+    if stored:
+        # Known to the Change mirror and absent from the catalogue. That is the
+        # normal state under this contract, not a partial answer.
+        return Resolution(identities=tuple(stored))
 
     partial = session.execute(
         select(Team.display_name, Team.servicenow_group_sys_id).where(
@@ -129,6 +173,14 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     for name, identity in rows:
         by_name.setdefault(str(name).lower(), []).append(identity)
 
+    # The Change mirror's own names join the same catalogue. A team appearing
+    # in both contributes its name *and* its identity, so one question can be
+    # answered about either kind of table without the caller choosing first.
+    for name in change_team_names(session):
+        candidates = by_name.setdefault(name.lower(), [])
+        if name not in candidates:
+            candidates.append(name)
+
     found: list[Resolution] = []
     remaining = lowered
     for name in sorted(by_name, key=len, reverse=True):
@@ -136,12 +188,16 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
             continue
         remaining = remaining.replace(name, " " * len(name))
         identities = by_name[name]
-        if len(identities) > 1:
+        # More than one *catalogue* row is an ambiguity. A name sitting beside
+        # its own identity is not: they are two spellings of one team, and
+        # both are needed because the two mirrors store different ones.
+        catalogue_rows = [value for value in identities if value != name]
+        if len(catalogue_rows) > 1:
             found.append(
                 Resolution(clarification=f"יש כמה צוותים בשם '{name}'. לאיזה מהם התכוונת?")
             )
         else:
-            found.append(Resolution(identities=(identities[0],)))
+            found.append(Resolution(identities=tuple(identities)))
     return tuple(found)
 
 
@@ -173,6 +229,7 @@ def resolve_customer(session: Session, term: str) -> Resolution:
 
 __all__ = [
     "Resolution",
+    "change_team_names",
     "resolve_customer",
     "resolve_service",
     "resolve_team",

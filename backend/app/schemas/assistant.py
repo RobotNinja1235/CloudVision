@@ -134,8 +134,35 @@ class ConversationResponse(BaseModel):
     messages: list[ConversationMessage] = Field(default_factory=list)
 
 
+class ComponentReadinessResponse(BaseModel):
+    """One AI component's state, and the reason code behind it.
+
+    `detail` carries only non-secret configuration a reader needs to confirm
+    the right thing is wired up: a model alias, a backend name, a generation
+    id. No endpoint appears in it, in any form - not the URL, not a host, not
+    a sanitised prefix. The API is unauthenticated, and what a diagnostic may
+    say is deliberately narrower than what it knows.
+    """
+
+    name: str
+    state: Literal["ready", "degraded", "not_configured", "unavailable"]
+    reason: str | None = None
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class AIReadinessResponse(BaseModel):
+    """Whether the assistant can answer, and what is standing in the way."""
+
+    assistant_ready: bool
+    database: Literal["ok", "unavailable"]
+    reasons: list[str] = Field(default_factory=list)
+    components: list[ComponentReadinessResponse] = Field(default_factory=list)
+
+
 __all__ = [
+    "AIReadinessResponse",
     "ChatRequest",
+    "ComponentReadinessResponse",
     "ChatResponse",
     "ConversationMessage",
     "ConversationResponse",

@@ -24,6 +24,8 @@ from app.core.ai_policy import (
     validate_embedding_endpoint,
     validate_llm_endpoint,
 )
+from app.services.ai.embedding_types import BACKEND_DISABLED
+from app.services.search.embedding import FAKE_BACKEND
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
@@ -316,7 +318,7 @@ class Settings(BaseSettings):
     #: Which embedding implementation to build, or "disabled" - the default,
     #: and never an error. Ingestion, synchronisation and the dashboards do
     #: not need vectors.
-    embedding_backend: str = "disabled"
+    embedding_backend: str = BACKEND_DISABLED
     embedding_model: str | None = None
     #: Excluded from repr and dumps for the same reason the gateway URL is: a
     #: base URL can carry a deployment key in its path.
@@ -324,7 +326,24 @@ class Settings(BaseSettings):
     #: The vector width, when a deployment already knows it. Never a guess and
     #: never a default: the company model's width is settled in Phase 25, and
     #: a wrong constant here would silently define an incomparable space.
+    #:
+    #: For the HTTP backend this is a *cross-check*, not a substitute for
+    #: asking. The service is the authority on how wide its vectors are; a
+    #: configured value that disagrees is a configuration error worth failing
+    #: on rather than a value to prefer.
     embedding_dimension: int | None = None
+    #: The embedding service's credential, when it needs one. Separate from
+    #: ``AI_LLM_API_KEY`` because the two are separate capabilities that may be
+    #: separate deployments - a local embedding model beside a company gateway
+    #: is the expected shape, and sharing one key setting would force them
+    #: together.
+    embedding_api_key: SecretStr | None = None
+    #: How many texts go in one embedding request.
+    embedding_batch_size: int = Field(default=16, ge=1, le=256)
+    #: How long one embedding request may take. Separate from the gateway's:
+    #: an indexing batch and a chat completion have different shapes, and a
+    #: query embedding sits in the latency path of every semantic question.
+    embedding_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
 
     @property
     def ai_internal_host_list(self) -> tuple[str, ...]:
@@ -336,6 +355,39 @@ class Settings(BaseSettings):
     def ai_llm_is_configured(self) -> bool:
         """Whether a gateway endpoint exists. Says nothing about reachability."""
         return bool(self.ai_llm_base_url)
+
+    @property
+    def ai_assistant_is_configured(self) -> bool:
+        """Whether the assistant has both an endpoint and a model to call.
+
+        Both, because either alone is unusable: the factory returns ``None``
+        without a model alias, and a UI that reported "configured" from the
+        URL alone would send an operator looking for a network fault that is
+        really an empty variable.
+        """
+        return self.ai_llm_is_configured and bool(self.ai_assistant_model)
+
+    @property
+    def ai_classifier_is_configured(self) -> bool:
+        """The same question for the classifier's own alias."""
+        return self.ai_llm_is_configured and bool(self.ai_classifier_model)
+
+    @property
+    def embedding_is_configured(self) -> bool:
+        """Whether any embedding backend is selected. Quality is a separate question."""
+        return self.embedding_backend != BACKEND_DISABLED
+
+    @property
+    def embedding_is_semantic(self) -> bool:
+        """Whether the selected backend produces vectors that mean anything.
+
+        The deterministic backend is a real backend and a perfectly good one
+        for testing the index plumbing. It ranks nothing, so a deployment
+        running it has search that returns rows in an order no reader would
+        call relevance - and an operator deserves to be told that in those
+        terms rather than seeing a green light.
+        """
+        return self.embedding_is_configured and self.embedding_backend != FAKE_BACKEND
 
     @property
     def ai_may_send_company_data(self) -> bool:

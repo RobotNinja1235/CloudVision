@@ -137,3 +137,33 @@ export interface ChatTurn {
 export function isStructuredSource(source: AssistantSource): boolean {
   return source.evidence_type === EVIDENCE_STRUCTURED;
 }
+
+/**
+ * Readiness, reported per component rather than as one flag.
+ *
+ * The page needs to tell four situations apart that used to render as the
+ * same sentence: nobody configured a gateway, no index was ever built, the
+ * index belongs to a different embedding model, and the search backend is a
+ * hash function that ranks nothing. Only the first is fixed by starting a
+ * service.
+ *
+ * `degraded` is the one worth explaining: the component works, and its output
+ * is not fit for the purpose. The deterministic embedding backend answers
+ * every call and orders results meaninglessly, so a page that showed it as
+ * ready would be agreeing with retrieval that is not retrieval.
+ */
+export type ReadinessState = "ready" | "degraded" | "not_configured" | "unavailable";
+
+export interface ComponentReadiness {
+  name: string;
+  state: ReadinessState;
+  reason?: string | null;
+  detail?: Record<string, unknown>;
+}
+
+export interface AIReadiness {
+  assistant_ready: boolean;
+  database: "ok" | "unavailable";
+  reasons: string[];
+  components: ComponentReadiness[];
+}

@@ -1122,3 +1122,95 @@ body {
   border-radius: 0.15rem;
   display: inline-block;
 }
+
+/* --- AI readiness -------------------------------------------------------
+   The banner exists so a blocked assistant explains itself before someone
+   asks a question. It is styled as a notice rather than an error: a
+   deployment with no gateway configured is not broken, it is unfinished, and
+   red would say the wrong thing about it. */
+
+.ai-readiness {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+  margin-bottom: 1rem;
+  background-color: var(--color-warn-surface);
+  border-color: var(--color-warn);
+  color: var(--color-text);
+}
+
+.ai-readiness--degraded {
+  background-color: var(--color-surface);
+  border-color: var(--color-border);
+}
+
+.ai-readiness__headline {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+}
+
+.ai-readiness__reasons,
+.ai-readiness__components {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai-readiness__reason {
+  margin: 0.2rem 0;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.ai-readiness__code {
+  /* Latin, inside a right-to-left sentence. Without an explicit direction the
+     bidirectional algorithm reorders the underscores around it. */
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-block;
+  margin-inline-start: 0.4rem;
+  font-size: 0.78rem;
+  opacity: 0.8;
+}
+
+.ai-readiness__components {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.ai-readiness__chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.8rem;
+  background-color: var(--color-surface);
+}
+
+.ai-readiness__chip-name {
+  font-weight: 600;
+}
+
+.ai-readiness__chip-state {
+  color: var(--color-text-muted);
+}
+
+.ai-readiness__chip--ready {
+  border-color: var(--color-ok);
+  color: var(--color-ok);
+}
+
+.ai-readiness__chip--degraded {
+  border-color: var(--color-warn);
+  color: var(--color-warn);
+}
+
+.ai-readiness__chip--not_configured,
+.ai-readiness__chip--unavailable {
+  border-color: var(--color-error);
+  color: var(--color-error);
+}

@@ -513,8 +513,23 @@ class TestRepositoryExposure:
             "EMBEDDING_BACKEND",
             "EMBEDDING_MODEL",
             "EMBEDDING_BASE_URL",
+            # The real embedding backend's own transport settings. Separate
+            # from the gateway's because they are a separate deployment: a
+            # local embedding model beside a company gateway is the expected
+            # shape, and one shared key setting would force them together.
+            "EMBEDDING_API_KEY",
+            "EMBEDDING_DIMENSION",
+            "EMBEDDING_BATCH_SIZE",
+            "EMBEDDING_TIMEOUT_SECONDS",
         ):
             assert f"\n{name}=" in content, f"{name} missing from .env.example"
+
+    def test_the_embedding_key_is_a_placeholder(self) -> None:
+        """A committed template must never carry a credential."""
+        from app.core.config import REPO_ROOT
+
+        lines = (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+        assert "EMBEDDING_API_KEY=" in lines
 
 
 class TestPolicyAndProfileAreOrthogonal:

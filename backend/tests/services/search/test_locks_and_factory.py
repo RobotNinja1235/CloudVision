@@ -9,6 +9,10 @@ from app.services.ai.embedding_types import BACKEND_DISABLED
 from app.services.search.embedding import FAKE_BACKEND, DeterministicFakeEmbeddingBackend
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import build_embedding_backend, require_embedding_backend
+from app.services.search.http_embedding import (
+    HTTP_BACKEND,
+    OpenAICompatibleEmbeddingBackend,
+)
 from app.services.search.locks import SEARCH_LOCK_KEYS
 from app.services.sync.locking import (
     SERVICENOW_SYNC_LOCK_KEY,
@@ -87,8 +91,58 @@ class TestBackendFactory:
             )
 
     def test_an_unimplemented_backend_says_so_plainly(self) -> None:
-        with pytest.raises(EmbeddingBackendError, match="Phase 25"):
-            build_embedding_backend(settings(embedding_backend="e5-http"))
+        with pytest.raises(EmbeddingBackendError) as error:
+            build_embedding_backend(settings(embedding_backend="something-else"))
+
+        # It names what *is* supported. A refusal that only says no leaves an
+        # operator guessing at the spelling.
+        assert HTTP_BACKEND in str(error.value)
+        assert FAKE_BACKEND in str(error.value)
+
+    def test_the_http_backend_is_built_when_configured(self) -> None:
+        """The real one: an OpenAI-shaped embeddings service.
+
+        Constructing it contacts nothing - the identity probe happens on first
+        use - so this is a configuration test, not a network one.
+        """
+        backend = build_embedding_backend(
+            settings(
+                embedding_backend=HTTP_BACKEND,
+                embedding_base_url="http://127.0.0.1:8080",
+                embedding_model="e5-local",
+            )
+        )
+        assert isinstance(backend, OpenAICompatibleEmbeddingBackend)
+        assert backend.backend_type == HTTP_BACKEND
+        assert backend.model_id == "e5-local"
+
+    def test_the_http_backend_needs_an_endpoint(self) -> None:
+        """There is no default, and inventing one would send operational text
+        somewhere nobody approved."""
+        with pytest.raises(EmbeddingBackendError, match="EMBEDDING_BASE_URL"):
+            build_embedding_backend(
+                settings(embedding_backend=HTTP_BACKEND, embedding_model="e5-local")
+            )
+
+    def test_the_http_backend_needs_a_model(self) -> None:
+        """The model is part of the index's compatibility identity."""
+        with pytest.raises(EmbeddingBackendError, match="EMBEDDING_MODEL"):
+            build_embedding_backend(
+                settings(
+                    embedding_backend=HTTP_BACKEND,
+                    embedding_base_url="http://127.0.0.1:8080",
+                )
+            )
+
+    def test_only_the_http_backend_is_semantic(self) -> None:
+        """ "A backend exists" and "search works" are different questions."""
+        assert not settings(embedding_backend=BACKEND_DISABLED).embedding_is_semantic
+        assert not settings(embedding_backend=FAKE_BACKEND).embedding_is_semantic
+        assert settings(
+            embedding_backend=HTTP_BACKEND,
+            embedding_base_url="http://127.0.0.1:8080",
+            embedding_model="e5-local",
+        ).embedding_is_semantic
 
     def test_the_jobs_refuse_to_run_without_a_backend(self) -> None:
         with pytest.raises(EmbeddingBackendError, match="No embedding backend"):

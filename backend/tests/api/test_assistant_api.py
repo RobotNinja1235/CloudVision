@@ -50,6 +50,9 @@ FORBIDDEN_FIELD_MARKERS = (
 )
 
 
+READINESS_PATH = "/api/ai/readiness"
+
+
 class TestSurface:
     def test_both_endpoints_are_registered(self, app: FastAPI) -> None:
         paths = app.openapi()["paths"]
@@ -72,9 +75,20 @@ class TestSurface:
         """Deliberately absent, and absent in a way a test will notice."""
         assert "/api/ai/conversations" not in app.openapi()["paths"]
 
-    def test_the_ai_surface_is_exactly_these_two_routes(self, app: FastAPI) -> None:
+    def test_the_ai_surface_is_exactly_these_three_routes(self, app: FastAPI) -> None:
+        """Small, and small in a way a test notices when it stops being.
+
+        Readiness joined chat and conversation because "AI unavailable" was
+        the only thing the page could say, and it covers four unrelated
+        situations. It is a GET that reads configuration and one table, writes
+        nothing and contacts nothing - the same shape as the two it sits
+        beside. A fourth route still fails this.
+        """
         ai_paths = {path for path in app.openapi()["paths"] if path.startswith("/api/ai")}
-        assert ai_paths == {CHAT_PATH, CONVERSATION_PATH}
+        assert ai_paths == {CHAT_PATH, CONVERSATION_PATH, READINESS_PATH}
+
+    def test_readiness_is_reachable_only_by_get(self, app: FastAPI) -> None:
+        assert set(app.openapi()["paths"][READINESS_PATH]) == {"get"}
 
 
 class TestRequestValidation:

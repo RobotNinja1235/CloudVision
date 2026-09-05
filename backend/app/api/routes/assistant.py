@@ -15,16 +15,19 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, status
 
-from app.api.deps import SessionDep, SettingsDep
+from app.api.deps import DatabaseStatusDep, SessionDep, SettingsDep
 from app.db.session import get_session_factory
 from app.schemas.assistant import (
+    AIReadinessResponse,
     ChatRequest,
     ChatResponse,
+    ComponentReadinessResponse,
     ConversationMessage,
     ConversationResponse,
     ModelProvenance,
     TimingsMs,
 )
+from app.services.ai import readiness
 from app.services.ai.factory import build_assistant_gateway
 from app.services.assistant import conversations
 from app.services.assistant.service import AssistantService
@@ -95,6 +98,49 @@ def conversation(conversation_id: int, session: SessionDep) -> ConversationRespo
     return ConversationResponse(
         conversation_id=conversation_id,
         messages=[ConversationMessage(**message) for message in messages],  # type: ignore[arg-type]
+    )
+
+
+@router.get(
+    "/readiness",
+    response_model=AIReadinessResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Whether the AI assistant can answer, and what is standing in the way",
+)
+def ai_readiness(
+    session: SessionDep,
+    settings: SettingsDep,
+    database_status: DatabaseStatusDep,
+) -> AIReadinessResponse:
+    """Report AI readiness without contacting anything.
+
+    Always ``200``, including when nothing is ready. "The AI is not
+    configured" is a true and useful answer, and returning 503 for it would
+    make a correctly configured deployment with search switched off look
+    broken to every uptime check pointed at this path.
+
+    Nothing here calls a gateway or embeds anything, so a UI may poll it and a
+    dead endpoint can never make the page that reports the outage slow.
+    """
+    if database_status != "ok":
+        # Readiness reads the active generation from PostgreSQL. Without it
+        # the index question is unanswerable, and guessing "unavailable" would
+        # send an operator to rebuild an index that may be perfectly fine.
+        return AIReadinessResponse(
+            assistant_ready=False,
+            database="unavailable",
+            reasons=[readiness.REASON_DATABASE_UNAVAILABLE],
+            components=[],
+        )
+
+    state = readiness.evaluate(session, settings)
+    return AIReadinessResponse(
+        assistant_ready=state.assistant_ready,
+        database="ok",
+        reasons=list(state.reasons),
+        components=[
+            ComponentReadinessResponse(**component.as_dict()) for component in state.components
+        ],
     )
 
 

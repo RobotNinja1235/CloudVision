@@ -31,6 +31,7 @@ from app.services.assistant.plans import QuestionPlan, RecordRef
 from app.services.assistant.structured_queries import eligible_identities
 from app.services.search import retrieval
 from app.services.search.exceptions import (
+    EmbeddingBackendError,
     IncompatibleGenerationError,
     NoActiveGenerationError,
 )
@@ -132,6 +133,16 @@ def retrieve(
         # or activation churned through every retry. Both mean "cannot answer
         # semantically right now" and neither means "nothing matched".
         return RetrievalOutcome(results=[], unavailable_reason="incompatible_generation")
+    except EmbeddingBackendError:
+        # A real embedding backend is a network call, and a network call can
+        # fail. It fails here rather than at import: the backend is asked for
+        # its dimension to prove compatibility, and that is the first thing
+        # that touches the service.
+        #
+        # Reported as unavailable, never as absence of evidence. The message
+        # carries nothing from the exception - an embedding base URL can hold
+        # a deployment key in its path, and this string reaches an operator log.
+        return RetrievalOutcome(results=[], unavailable_reason="embedding_backend_unavailable")
     return RetrievalOutcome(results=results)
 
 
