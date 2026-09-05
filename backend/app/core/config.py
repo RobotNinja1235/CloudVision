@@ -23,6 +23,7 @@ from app.core.ai_policy import (
     AIDataPolicy,
     AIPolicyError,
     DeploymentProfile,
+    may_send_synthetic_development_content,
     sanitise_endpoint,
     validate_ai_endpoint,
     validate_embedding_endpoint,
@@ -311,6 +312,20 @@ class Settings(BaseSettings):
     #: unusable until this is switched on deliberately.
     ai_allow_external_dev: bool = False
     ai_data_policy: AIDataPolicy = AIDataPolicy.SYNTHETIC_ONLY
+    #: A statement that this development deployment's records are invented.
+    #:
+    #: Not a permission and not a mode: it is an assertion about the *data*,
+    #: made by the person who put it there, and it is worth nothing on its own.
+    #: It only has an effect under ``DEPLOYMENT_PROFILE=development``, under
+    #: ``AI_DATA_POLICY=synthetic_only``, and for an endpoint on loopback -
+    #: see :func:`~app.core.ai_policy.may_send_synthetic_development_content`.
+    #:
+    #: Defaults to ``False`` because the alternative is a system that assumes
+    #: data is fake until told otherwise, and the cost of being wrong about
+    #: that is a customer's change description leaving the machine. Nothing
+    #: infers it: no heuristic about row counts, record number ranges or
+    #: hostnames may stand in for somebody saying so.
+    ai_development_data_is_synthetic: bool = False
     #: Comma separated. An entry is an exact host, or a suffix rule written
     #: with a leading dot so it can only match at a label boundary.
     ai_internal_host_allowlist: str = ""
@@ -462,6 +477,33 @@ class Settings(BaseSettings):
             and self.deployment_profile is DeploymentProfile.COMPANY
             and self.ai_llm_is_configured
         )
+
+    def ai_may_send_content_to(self, base_url: str | None) -> bool:
+        """Whether CloudVision's own records may be sent to this endpoint.
+
+        Two independent ways to be true, and they never overlap: the company
+        path, where a company deployment declares real content permitted; and
+        the synthetic development path, where a development deployment states
+        its records are invented and the endpoint is on loopback.
+
+        Takes the endpoint rather than reading one, because the assistant and
+        the classifier may have different endpoints and this question has a
+        different answer for each. A property that read the shared setting
+        would answer about a gateway the caller was not using.
+        """
+        if self.ai_may_send_company_data:
+            return True
+        return may_send_synthetic_development_content(
+            profile=self.deployment_profile,
+            data_policy=self.ai_data_policy,
+            declared_synthetic=self.ai_development_data_is_synthetic,
+            base_url=base_url,
+        )
+
+    @property
+    def ai_classifier_may_send_content(self) -> bool:
+        """The same question, for the endpoint the classifier actually uses."""
+        return self.ai_may_send_content_to(self.classifier_gateway_base_url)
 
     @field_validator(
         "ai_llm_api_key",
@@ -646,6 +688,11 @@ class Settings(BaseSettings):
             "ai_classifier_endpoint": sanitise_endpoint(self.classifier_gateway_base_url) or "",
             "ai_allow_external_dev": self.ai_allow_external_dev,
             "ai_data_policy": self.ai_data_policy.value,
+            # A declaration, not a secret. An operator reading a startup
+            # summary needs to see that it is on, because it is the difference
+            # between "the classifier is off" and "the classifier is running
+            # against records somebody said were invented".
+            "ai_development_data_is_synthetic": self.ai_development_data_is_synthetic,
             "embedding_backend": self.embedding_backend,
         }
 

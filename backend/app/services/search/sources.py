@@ -47,6 +47,7 @@ from app.models.servicenow import (
     RequestItem,
 )
 from app.models.whatsapp import ConversationGroup, ConversationGroupMessage, WhatsAppMessage
+from app.services.changeforge.classification import has_pending_default_classification
 from app.services.search.builders import (
     SERVICENOW_BUILDERS,
     SOURCE_SERVICENOW,
@@ -237,7 +238,9 @@ def current_classification_revision() -> Any:
     )
 
 
-def _build_servicenow(table: str, row: Any, revision: int | None) -> SearchableDocument:
+def _build_servicenow(
+    table: str, row: Any, revision: int | None, is_default: bool = False
+) -> SearchableDocument:
     """Build one document, handing the change builder what only it needs.
 
     Explicit rather than uniform: ``change_request`` is the only mirror whose
@@ -245,16 +248,31 @@ def _build_servicenow(table: str, row: Any, revision: int | None) -> SearchableD
     should not acquire a Phase 07 dependency they do not have.
     """
     if table == CHANGE_TABLE:
-        return build_change_document(row, classification_revision=revision)
+        return build_change_document(
+            row, classification_revision=revision, classification_is_default=is_default
+        )
     return SERVICENOW_BUILDERS[table](row)
 
 
-def _servicenow_rows(session: Session, table: str, statement: Any) -> list[tuple[Any, int | None]]:
-    """Mirror rows with their current classification revision where one applies."""
+def _servicenow_rows(
+    session: Session, table: str, statement: Any
+) -> list[tuple[Any, int | None, bool]]:
+    """Mirror rows with their classification provenance where one applies.
+
+    Two facts, and they answer different questions. The revision is the
+    freshness signal - the id of the accepted classification this document was
+    built from. The placeholder flag is a *presentation* question: whether the
+    value in ``db_change_type`` is the ChangeForge default rather than
+    something a model chose. A row can have neither, which means only that
+    nothing is known either way.
+    """
     if table != CHANGE_TABLE:
-        return [(row, None) for row in session.execute(statement).scalars().all()]
-    statement = statement.add_columns(current_classification_revision().label("revision"))
-    return [(row[0], row[1]) for row in session.execute(statement).all()]
+        return [(row, None, False) for row in session.execute(statement).scalars().all()]
+    statement = statement.add_columns(
+        current_classification_revision().label("revision"),
+        has_pending_default_classification().label("is_default"),
+    )
+    return [(row[0], row[1], bool(row[2])) for row in session.execute(statement).all()]
 
 
 def load_servicenow_page(
@@ -291,8 +309,8 @@ def load_servicenow_page(
     if after is not None:
         statement = statement.where(model.sys_id > after)
     return [
-        _build_servicenow(table, row, revision)
-        for row, revision in _servicenow_rows(session, table, statement)
+        _build_servicenow(table, row, revision, is_default)
+        for row, revision, is_default in _servicenow_rows(session, table, statement)
     ]
 
 
@@ -305,8 +323,8 @@ def load_servicenow_documents(
     model = SERVICENOW_MODELS[table]
     statement = select(model).where(model.sys_id.in_(sys_ids))
     return [
-        _build_servicenow(table, row, revision)
-        for row, revision in _servicenow_rows(session, table, statement)
+        _build_servicenow(table, row, revision, is_default)
+        for row, revision, is_default in _servicenow_rows(session, table, statement)
     ]
 
 

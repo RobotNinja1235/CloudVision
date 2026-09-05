@@ -526,6 +526,10 @@ class TestRepositoryExposure:
             "AI_ASSISTANT_API_KEY",
             "AI_CLASSIFIER_BASE_URL",
             "AI_CLASSIFIER_API_KEY",
+            # The synthetic-data declaration. Documented because an operator
+            # who cannot find it will reach for the data policy instead, and
+            # that is the change this exists to make unnecessary.
+            "AI_DEVELOPMENT_DATA_IS_SYNTHETIC",
         ):
             assert f"\n{name}=" in content, f"{name} missing from .env.example"
 

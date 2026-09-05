@@ -207,7 +207,15 @@ class TestTheEndpoint:
         monkeypatch.setattr(readiness, "active_generation", lambda _session: None)
         body = self.client(settings()).get("/api/ai/readiness").json()
 
-        assert {c["name"] for c in body["components"]} == {"llm", "embedding", "rag_index"}
+        assert {c["name"] for c in body["components"]} == {
+            "llm",
+            "embedding",
+            "rag_index",
+            # Reported because it fails separately: its own endpoint, its own
+            # model, and one condition the assistant does not have - whether
+            # record text may be sent to that endpoint at all.
+            "classifier",
+        }
 
     def test_an_unavailable_database_is_reported_as_itself(
         self, monkeypatch: pytest.MonkeyPatch

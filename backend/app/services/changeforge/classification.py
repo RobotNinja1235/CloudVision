@@ -40,7 +40,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, case, exists, null, select, update
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -67,6 +67,51 @@ CURRENT_STATUSES: tuple[str, ...] = (
     CLASSIFICATION_STATUS_ACCEPTED,
     CLASSIFICATION_STATUS_PENDING_DEFAULT,
 )
+
+
+def has_pending_default_classification() -> ColumnElement[bool]:
+    """Whether this Change's current classification is the placeholder.
+
+    ``pending_default`` is written the moment a Change becomes eligible,
+    before any model is called, and it is *current* - that is what makes
+    eligibility durable across a restart. So it is the one status that puts a
+    real-looking value in ``db_change_type`` with nothing behind it.
+    """
+    classification = ChangeClassification.__table__
+    return exists().where(
+        classification.c.change_sys_id == ChangeRequest.__table__.c.sys_id,
+        classification.c.classification_type == CLASSIFICATION_TYPE_CHANGE_TYPE,
+        classification.c.is_current,
+        classification.c.status == CLASSIFICATION_STATUS_PENDING_DEFAULT,
+    )
+
+
+def model_change_type() -> ColumnElement[str | None]:
+    """``db_change_type``, NULL where provenance says no model chose it.
+
+    The single expression every read-side surface uses, because they must
+    agree. Reading the column directly cannot be trusted for presentation: the
+    ChangeForge cutover writes ``תחזוקה`` into it the moment a Change becomes
+    eligible, so a corpus nobody has classified reads as one that is entirely
+    maintenance work.
+
+    Deliberately narrow. It suppresses the value **only** when a current
+    ``pending_default`` row says the value is a placeholder - not whenever an
+    ``accepted`` row happens to be absent. Those are different claims: the
+    first is provenance stating there is no conclusion, the second is merely
+    the absence of provenance, and treating "we cannot tell" as "no model
+    chose it" would quietly hide classifications that predate this trail.
+
+    That default stays exactly where it is in the column. A NULL there cannot
+    express "eligible but not yet classified", and the distinction is what
+    stops a bootstrap-only Change being swept into reclassification. What
+    changes is only how it is *presented*: NULL here means "provenance says
+    nothing chose this", which every consumer already renders as unclassified.
+
+    A `CASE` over an `EXISTS` rather than a join, so it drops into an existing
+    `SELECT` or `WHERE` without changing the shape of the query around it.
+    """
+    return case((has_pending_default_classification(), null()), else_=ChangeRequest.db_change_type)
 
 
 def text_hash(short_description: str | None, description: str | None) -> str:
@@ -310,6 +355,8 @@ def accept_result(
 
 
 __all__ = [
+    "has_pending_default_classification",
+    "model_change_type",
     "CURRENT_STATUSES",
     "REASON_INVALID_LABEL",
     "REASON_MAINTENANCE",

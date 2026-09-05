@@ -159,6 +159,63 @@ consent. An external one needs `AI_ALLOW_EXTERNAL_DEV=true` **and**
 Under `company`, the endpoint must be https and its host must appear in
 `AI_INTERNAL_HOST_ALLOWLIST`; there is no allow-all fallback.
 
+## 6a. Classifying development demo data
+
+The classifier asks a question the assistant does not: *may this record's text
+be sent to that endpoint at all?* Under `DEPLOYMENT_PROFILE=development` with
+`AI_DATA_POLICY=synthetic_only` the answer is normally no - and it should be,
+because nothing distinguishes a laptop holding invented demo records from one
+holding real customer change descriptions.
+
+Nothing except somebody saying so:
+
+```dotenv
+AI_DEVELOPMENT_DATA_IS_SYNTHETIC=true
+```
+
+It is a statement about the **data**, not a permission for an endpoint, and it
+is worth nothing on its own. All four of these must hold:
+
+| Condition | Why it is not redundant |
+|---|---|
+| `DEPLOYMENT_PROFILE=development` | a company mirror holds company data, whatever a file says |
+| `AI_DATA_POLICY=synthetic_only` | this narrows that declaration to one endpoint; it never widens `company_internal_allowed` |
+| the flag is `true` | somebody stated it. Nothing infers it - no heuristic about row counts or record numbers stands in for a person |
+| the classifier endpoint is **loopback** | the content does not leave the machine |
+
+Loopback is parsed, never pattern-matched: `https://127.0.0.1.attacker.example`
+is not loopback, and an endpoint that cannot be parsed is not loopback either.
+A private LAN address is not loopback - that is somebody else's computer.
+
+The flag defaults to `false`, and readiness reports the classifier separately
+from the assistant: `classifier_content_forbidden_by_data_policy` means
+configured, reachable, and refusing - not missing.
+
+Classification is enrichment, so a blocked classifier never makes
+`assistant_ready` false. A Change with no derived type is still retrievable,
+describable and countable.
+
+## 6b. `pending_default` is not a classification
+
+The ChangeForge cutover writes `תחזוקה` into `db_change_type` the moment a
+Change becomes eligible, with a current classification row whose status is
+`pending_default`. That default is load-bearing - a NULL column cannot express
+"eligible but not yet classified" - but it is **not** something a model chose.
+
+Every read-side surface therefore reads `model_change_type()` rather than the
+column: the type dashboard, the assistant's structured filters and groupings,
+and the Change search document. A `pending_default` appears as `לא סווג`, and
+is neither embedded as searchable text nor offered as filterable metadata - so
+the assistant cannot retrieve it as evidence or cite it as a conclusion.
+
+The rule is narrow on purpose. It suppresses the value only when provenance
+says it is a placeholder, never merely because an `accepted` row is absent:
+those are different claims, and treating "we cannot tell" as "no model chose
+it" would hide real classifications that predate the trail.
+
+Once the classifier runs and a result is accepted, the value is presented
+normally, everywhere, with no further action.
+
 ## 7. What the assistant will and will not say
 
 The answer comes from retrieved CloudVision evidence, and the prompt is short

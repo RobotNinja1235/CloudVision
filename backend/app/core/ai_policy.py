@@ -377,6 +377,76 @@ def _validate_development(
         )
 
 
+def endpoint_is_loopback(base_url: str | None) -> bool:
+    """Whether this endpoint is unambiguously on this machine.
+
+    Parsed, never pattern-matched: ``https://127.0.0.1.attacker.example`` is
+    not loopback, and a substring test would say it was. An endpoint that
+    cannot be parsed is not loopback either - the answer to "is this safe" is
+    never "we could not tell".
+    """
+    if not base_url:
+        return False
+    try:
+        parsed = _parse_endpoint(base_url, LLM_ENDPOINT_SETTING)
+    except AIPolicyError:
+        return False
+    return is_loopback(parsed.hostname or "")
+
+
+def may_send_synthetic_development_content(
+    *,
+    profile: DeploymentProfile,
+    data_policy: AIDataPolicy,
+    declared_synthetic: bool,
+    base_url: str | None,
+) -> bool:
+    """Whether declared-synthetic development content may go to this endpoint.
+
+    A narrow exception to one rule, and it is worth being precise about which.
+    The endpoint policy above already decided *where* CloudVision may send
+    text. This decides *what*, for the one case the two rules together made
+    impossible: a development machine holding invented records, running a model
+    on loopback, wanting to exercise the real classification path.
+
+    Before this, that case was indistinguishable from a laptop holding real
+    customer change descriptions - so it was refused, which was right, and it
+    left the only way forward being to declare the data policy something it was
+    not.
+
+    Four conditions, and every one of them is required:
+
+    ``profile is DEVELOPMENT``
+        A company deployment holds company data. Nothing here may relax that,
+        and no declaration in a file changes what a production mirror contains.
+
+    ``data_policy is SYNTHETIC_ONLY``
+        The deployment already says it sends invented content only. This
+        exception *narrows* that statement to a specific endpoint; it cannot
+        be reached from ``company_internal_allowed``, where the question does
+        not arise.
+
+    ``declared_synthetic``
+        Someone stated it, in configuration, deliberately. It defaults to
+        false, and inference is not available: no heuristic about row counts,
+        record numbers or hostnames may stand in for a person saying so.
+
+    ``base_url`` is loopback
+        The content does not leave the machine. Not "an approved host", not
+        "a private address" - loopback, parsed. Everything else is a network
+        this rule was not written for.
+
+    Fail-closed by construction: every argument must be affirmatively right,
+    and the default value of the one that is configuration is ``False``.
+    """
+    return (
+        profile is DeploymentProfile.DEVELOPMENT
+        and data_policy is AIDataPolicy.SYNTHETIC_ONLY
+        and declared_synthetic
+        and endpoint_is_loopback(base_url)
+    )
+
+
 def sanitise_endpoint(base_url: str | None) -> str | None:
     """Scheme and host only, for diagnostics.
 
@@ -414,8 +484,10 @@ __all__ = [
     "AIDataPolicy",
     "AIPolicyError",
     "DeploymentProfile",
+    "endpoint_is_loopback",
     "host_matches",
     "is_loopback",
+    "may_send_synthetic_development_content",
     "normalise_host",
     "sanitise_endpoint",
     "validate_ai_endpoint",
