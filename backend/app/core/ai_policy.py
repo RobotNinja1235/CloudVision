@@ -1,23 +1,32 @@
-"""Where CloudVision is allowed to send text for inference.
+"""Which AI endpoints a deployment may be configured with.
 
-This is a security boundary expressed as configuration, not a convenience
-flag. The same codebase runs on a laptop with internet access and inside a
-closed company network, and the difference between them decides whether a
-customer's change description may leave the building.
+Endpoint validation, and nothing else. It runs while settings load and answers
+one question - *is this a URL this profile is willing to talk to* - so a
+misconfigured endpoint is refused at start-up rather than discovered on the
+first request.
 
 Two profiles, two different questions:
 
 ``development``
-    May an external gateway be used at all? Only on explicit opt-in, and only
-    under a synthetic-only data policy. Setting a URL is never enough.
+    May an external gateway be used at all? Only on explicit opt-in:
+    ``AI_ALLOW_EXTERNAL_DEV``. Typing a URL is not the same as intending to
+    leave the machine, and that is the whole of the rule.
 
 ``company``
-    Is this host one of the approved internal ones? Answered from a
-    configured allowlist and nothing else.
+    Is this host one of the approved internal ones? Answered from a configured
+    allowlist and nothing else, over https.
 
-``AI_DATA_POLICY`` is a separate question - *what* may be sent, not *where* -
-and the two are never used as proxies for each other. A company deployment
-running a synthetic smoke test is an ordinary thing to want.
+**Nothing here reasons about content.** ``AI_DATA_POLICY`` and
+``AI_DEVELOPMENT_DATA_IS_SYNTHETIC`` are declarations a deployment makes about
+its own records; Phase 15.1 removed the rules that let them decide whether the
+assistant, the classifier or the embedding backend could run. An earlier
+version of this module refused an external development endpoint unless the data
+policy said ``synthetic_only``, which turned a statement about data into a
+startup-time permission for a URL - and blocked a correctly configured runtime
+over what its records happened to contain.
+
+:class:`AIDataPolicy` survives because the value is still read, logged and
+shown in the startup summary. It governs nothing.
 
 Three things this module deliberately does **not** do:
 
@@ -61,17 +70,18 @@ class DeploymentProfile(StrEnum):
 
 
 class AIDataPolicy(StrEnum):
-    """What kind of content may be sent to whichever gateway is configured.
+    """What a deployment declares about the records it holds.
 
-    Orthogonal to :class:`DeploymentProfile`, which answers *where* CloudVision
-    runs and which endpoints are permitted. Conflating the two would be a
-    mistake in both directions: it would stop a company deployment running a
-    synthetic smoke test, and it would turn a data declaration into a
-    guess about which ``.env`` file somebody copied.
+    **A declaration, not a control.** Since Phase 15.1 nothing consults it to
+    decide whether an AI capability may run or whether a request may be made:
+    that is settled by which endpoints and models are configured. The value is
+    still read, logged and reported, because knowing what a deployment believes
+    it holds is useful when reading its logs.
 
-    The two combine, they do not substitute. Real operational content may be
-    sent only when this says ``company_internal_allowed`` *and* the profile is
-    ``company`` *and* the endpoint passed the company host policy.
+    It remains orthogonal to :class:`DeploymentProfile`, which answers *where*
+    CloudVision runs and which endpoints are permitted. The two were briefly
+    combined into a runtime permission, and that combination is what Phase 15.1
+    removed.
     """
 
     #: Test fixtures and invented records only. Always valid, in either
@@ -85,9 +95,9 @@ class AIDataPolicy(StrEnum):
 
 #: The settings this policy can be asked about. Named rather than free
 #: text: the name is concatenated into operator-facing messages, and those
-#: messages have to stay constants - a Codex review already caught one
-#: interpolating a URL component into an error an operator would paste
-#: somewhere. Two capabilities, one rule; not two rules.
+#: messages have to stay constants - a review already caught one interpolating
+#: a URL component into an error an operator would paste somewhere. Several
+#: capabilities, one endpoint rule; not one rule each.
 LLM_ENDPOINT_SETTING = "AI_LLM_BASE_URL"
 #: The assistant and the classifier may each name their own endpoint. They are
 #: different capabilities with different cost and latency profiles, and in a
@@ -109,7 +119,7 @@ _ENDPOINT_SETTINGS = frozenset(
 
 
 class AIPolicyError(ValueError):
-    """The configured AI endpoint is not permitted under this profile.
+    """The configured AI endpoint is not one this profile may be pointed at.
 
     A ``ValueError`` so pydantic surfaces it as ordinary settings validation:
     the process refuses to start rather than starting with an endpoint nobody
@@ -234,10 +244,10 @@ def validate_ai_endpoint(
 ) -> None:
     """Decide whether this endpoint may be configured at all.
 
-    One rule for both AI capabilities. The LLM gateway and the embedding
-    backend are separate transports with separate lifecycles, but "which hosts
-    may receive company operational content" is the same question for both,
-    and answering it twice is how the two answers eventually diverge.
+    One rule for every AI capability. The gateways and the embedding backend
+    are separate transports with separate lifecycles, but "which hosts may this
+    deployment be pointed at" is the same question for all of them, and
+    answering it several times is how the answers eventually diverge.
 
     ``setting_name`` only decides which variable the message tells the operator
     to fix. It is restricted to names this module knows, because the value is
@@ -295,10 +305,10 @@ def validate_embedding_endpoint(
 ) -> None:
     """The embedding backend endpoint, under the same rule.
 
-    Embedding inputs are the searchable text of real changes, incidents and
-    conversations - the same operational content the classifier sends, in
-    larger volume. There is no reading under which it deserves a weaker host
-    policy than the gateway.
+    A separate transport, and not a reason for a separate host rule: an
+    endpoint one capability may be configured with is one the others may be
+    configured with too, and a second rule here would be a second thing to
+    keep in step.
     """
     validate_ai_endpoint(
         base_url,
@@ -316,11 +326,10 @@ def _validate_company(
     internal_allowlist: tuple[str, ...],
     setting_name: str,
 ) -> None:
-    # The data policy is deliberately not consulted here. Either value is
-    # valid in company mode: `synthetic_only` is exactly what a smoke test
-    # inside the company network should declare, and refusing it would be
-    # using a data declaration to guess where an `.env` file came from. The
-    # endpoint policy below is what actually catches a misplaced config.
+    # The data policy is not consulted here, and since Phase 15.1 it is not
+    # consulted anywhere: it describes a deployment's records rather than
+    # permitting an endpoint. What follows is the whole company rule - an
+    # allowlisted host, over https.
     if not internal_allowlist:
         # No permissive fallback. An empty allowlist in company mode means
         # nobody has said which endpoint is approved, and "allow everything"
@@ -333,20 +342,19 @@ def _validate_company(
         )
     if scheme != "https":
         # No loopback exemption. An allowlisted host is necessary but does not
-        # waive the scheme: operational content and a bearer token travelling
-        # in clear text are just as readable to anything sharing the host as
-        # they would be on the wire. If an internal plaintext endpoint ever
-        # has to be approved, that is a deliberate exception mechanism to
-        # design - not a side effect of the address happening to be local.
+        # waive the scheme: record text and a bearer token travelling in clear
+        # text are just as readable to anything sharing the host as they would
+        # be on the wire. If an internal plaintext endpoint ever has to be
+        # approved, that is a deliberate exception mechanism to design - not a
+        # side effect of the address happening to be local.
         raise AIPolicyError(
             f"{setting_name} must use https in company mode. Loopback is not an implicit exception."
         )
     if not host_matches(host, internal_allowlist):
         raise AIPolicyError(
             f"{setting_name} host is not in AI_INTERNAL_HOST_ALLOWLIST. Company "
-            "mode sends operational content only to approved internal "
-            "endpoints, and approval is configured identity - never a guess "
-            "from DNS."
+            "mode may be pointed only at approved internal endpoints, and "
+            "approval is configured identity - never a guess from DNS."
         )
 
 

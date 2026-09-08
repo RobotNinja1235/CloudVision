@@ -154,10 +154,12 @@ Every configured endpoint faces the same host policy, and the error names the
 variable to fix rather than the shared one.
 
 Under `DEPLOYMENT_PROFILE=development`, a loopback endpoint needs no further
-consent. An external one needs `AI_ALLOW_EXTERNAL_DEV=true` **and**
-`AI_DATA_POLICY=synthetic_only` — setting a URL is never consent by itself.
-Under `company`, the endpoint must be https and its host must appear in
-`AI_INTERNAL_HOST_ALLOWLIST`; there is no allow-all fallback.
+consent. An external one needs `AI_ALLOW_EXTERNAL_DEV=true` — setting a URL is
+never consent by itself. It needs nothing else: `AI_DATA_POLICY` used to be
+required to say `synthetic_only` here, and Phase 15.1 removed that, because it
+made a statement about the *data* into a startup-time permission for an
+*endpoint*. Under `company`, the endpoint must be https and its host must
+appear in `AI_INTERNAL_HOST_ALLOWLIST`; there is no allow-all fallback.
 
 ## 6a. Content policy does not gate the AI runtime
 

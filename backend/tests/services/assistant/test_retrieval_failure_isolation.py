@@ -37,7 +37,11 @@ class Backend:
 
 
 def plan() -> QuestionPlan:
-    return QuestionPlan(route=Route.SEMANTIC, normalized_question="מה קרה השבוע?")
+    return QuestionPlan(
+        route=Route.SEMANTIC,
+        question="מה קרה השבוע?",
+        normalized_question="מה קרה השבוע?",
+    )
 
 
 def raising(error: Exception):

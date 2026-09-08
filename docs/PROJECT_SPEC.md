@@ -223,12 +223,13 @@ Application startup and the base health endpoint must not perform model inferenc
 
 The deployment profile is a security boundary, not just a convenience flag: company mode must reject accidental configuration of public/external AI endpoints.
 
-The data policy is a separate security axis from the deployment profile:
+The data policy is a declaration about a deployment, not an authorization axis:
 
-- `development` + an external/public LLM gateway requires explicit opt-in and `AI_DATA_POLICY=synthetic_only`.
-- Real company operational data must never be sent through an external development gateway.
-- Company operational data may be sent to an AI backend only when the application is running in the `company` profile, the configured gateway has passed the approved internal-host policy, and the centralized company-data permission is enabled (`company_internal_allowed` in the current configuration contract).
-- Phase-specific consumers must use the centralized policy decision rather than reimplementing endpoint/data-policy authorization locally.
+- `development` + an external/public LLM gateway requires explicit opt-in — `AI_ALLOW_EXTERNAL_DEV=true`, and nothing further. Setting a URL is never consent by itself.
+- `AI_DATA_POLICY` and `AI_DEVELOPMENT_DATA_IS_SYNTHETIC` state what a deployment believes its records contain. They are read, logged and reported; since Phase 15.1 no runtime path consults either to decide whether an AI capability may run or whether a request may be made.
+- Pointing a development deployment at an external gateway and then loading it with real company records is a mistake for an operator to avoid. CloudVision states that expectation and does not enforce it from a settings field — a declaration about data cannot decide whether an endpoint is reachable.
+- Which endpoints a deployment may be pointed at is decided by the deployment profile alone: under `development`, loopback or an allowlisted host, or an external host once opted in; under `company`, an allowlisted host over https, with no allow-all fallback.
+- Phase-specific consumers must use the centralized endpoint decision rather than reimplementing endpoint authorization locally.
 
 ---
 

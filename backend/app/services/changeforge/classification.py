@@ -40,7 +40,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, exists, func, select, update
+from sqlalchemy import ColumnElement, exists, select, update
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -57,6 +57,7 @@ from app.services.change_classification.taxonomy import (
     DEFAULT_CHANGE_TYPE_VALUE,
 )
 from app.services.change_classification.types import ClassificationInput
+from app.services.changeforge.change_type import effective_change_type
 from app.services.changeforge.cutover import writes_permitted
 
 logger = get_logger(__name__)
@@ -90,33 +91,6 @@ def has_pending_default_classification() -> ColumnElement[bool]:
         classification.c.is_current,
         classification.c.status == CLASSIFICATION_STATUS_PENDING_DEFAULT,
     )
-
-
-def effective_change_type() -> ColumnElement[str]:
-    """The category to show, which is always one of the seven.
-
-    The single expression every read-side surface uses, because they must
-    agree. A Change is shown as ``תחזוקה`` unless a model chose something
-    else - covering the ChangeForge placeholder, a record no classifier has
-    reached, and one whose every attempt was rejected. There is no
-    "unclassified" category on any CloudVision surface: an operator asking
-    which activities are maintenance wants a usable answer, and a bucket that
-    means "we do not know" is not one they can act on.
-
-    ``COALESCE`` over ``db_change_type`` rather than a join on status,
-    because the column already carries the right value in every case. The
-    cutover writes ``תחזוקה`` into a newly eligible Change; an accepted result
-    overwrites it; a rejected attempt leaves it alone. The only gap is a NULL,
-    which this fills.
-
-    **Provenance is untouched.** ``change_classifications`` still records
-    whether that ``תחזוקה`` was a model's conclusion or a default -
-    :func:`has_pending_default_classification` reads exactly that - and
-    nothing here rewrites history to make the effective value true. What
-    changed in Phase 15.1 is only which of the two questions the product
-    asks: "what category is this" rather than "did a model say so".
-    """
-    return func.coalesce(ChangeRequest.db_change_type, DEFAULT_CHANGE_TYPE_VALUE)
 
 
 def text_hash(short_description: str | None, description: str | None) -> str:
@@ -360,6 +334,8 @@ def accept_result(
 
 
 __all__ = [
+    # Re-exported so existing callers keep one import site. The rule itself
+    # lives in `change_type`, which owns both shapes of it.
     "effective_change_type",
     "has_pending_default_classification",
     "CURRENT_STATUSES",

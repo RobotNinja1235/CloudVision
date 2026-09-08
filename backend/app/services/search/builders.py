@@ -26,13 +26,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from app.models.change_analysis import DEFAULT_CHANGE_TYPE
 from app.models.servicenow import (
     CHANGE_TABLE,
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
 )
+from app.services.changeforge.change_type import effective_change_type_of
 from app.services.search.documents import FIELD_SEPARATOR, SearchableDocument, build_text
 
 SOURCE_SERVICENOW = "servicenow"
@@ -133,9 +133,11 @@ def build_change_document(
     actually needs, and a name in the embedded text would match fuzzily against
     every other team's documents. Readable and filterable, not searched.
     """
-    # The same coalesce the dashboard and the structured queries apply, so
-    # the three cannot disagree about what an activity is.
-    change_type = row.db_change_type or DEFAULT_CHANGE_TYPE
+    # The one canonical rule, shared with the dashboard and the assistant's
+    # structured half. A second copy of the fallback used to live here and
+    # agreed with them by coincidence rather than by construction - and
+    # neither copy checked that the stored value was a category at all.
+    change_type = effective_change_type_of(row.db_change_type)
     text = build_text(
         [
             ("Change", row.number),

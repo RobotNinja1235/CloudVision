@@ -117,7 +117,11 @@ def retrieve(
     top_k: int = DEFAULT_TOP_K,
 ) -> RetrievalOutcome:
     """Search the active generation within the population this plan allows."""
-    query = plan.semantic_query or plan.normalized_question
+    # The question as typed. `semantic_query` is only set when the plan
+    # genuinely wants to search for something other than the question; falling
+    # back to the normalized copy would embed a reflowed version of the user's
+    # words, which is not what they asked.
+    query = plan.semantic_query or plan.question
     try:
         results = retrieval.search(
             session_factory,

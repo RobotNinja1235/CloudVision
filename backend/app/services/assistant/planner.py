@@ -128,9 +128,12 @@ def _tables_named(question: str) -> tuple[str, ...]:
     return tuple(named)
 
 
-def _clarify(question: str, ask: str) -> QuestionPlan:
+def _clarify(question: str, normalized: str, ask: str) -> QuestionPlan:
     return QuestionPlan(
-        route=Route.CLARIFICATION, normalized_question=question, clarification_question=ask
+        route=Route.CLARIFICATION,
+        question=question,
+        normalized_question=normalized,
+        clarification_question=ask,
     )
 
 
@@ -229,13 +232,21 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
 
 
 def plan(session: Session, question: str, context: PlanningContext) -> QuestionPlan:
-    """The validated decision about this turn."""
+    """The validated decision about this turn.
+
+    ``question`` is carried through untouched and ends up on the plan. Only
+    ``normalized`` - the whitespace-collapsed copy - is used for the matching
+    and routing decisions below, because those compare against fixed phrases
+    and a question typed across two lines should route the same way as one
+    typed on a single line.
+    """
     normalized = " ".join(question.split())
     inherited = context.inherited
     refers_back, needs_context = _references_earlier(normalized)
 
     if needs_context and inherited.is_empty:
         return _clarify(
+            question,
             normalized,
             "לא הצלחתי להבין למה ההתייחסות מכוונת. אפשר לנסח את השאלה במלואה?",
         )
@@ -250,6 +261,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         named = tuple(number for _, number in found.numbers) or found.sys_ids
         return QuestionPlan(
             route=Route.SEMANTIC,
+            question=question,
             normalized_question=normalized,
             unresolved_records=named,
         )
@@ -257,7 +269,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     # -- 2. entity terms -----------------------------------------------------
     filters, clarification = _resolve_entities(session, normalized)
     if clarification:
-        return _clarify(normalized, clarification)
+        return _clarify(question, normalized, clarification)
 
     # -- 3. table ------------------------------------------------------------
     named_tables = _tables_named(normalized)
@@ -271,7 +283,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     # -- 4. structured meaning ----------------------------------------------
     structured, clarification = _structured_request(normalized, table)
     if clarification:
-        return _clarify(normalized, clarification)
+        return _clarify(question, normalized, clarification)
 
     # -- 5. structured filters the question stated ---------------------------
     #
@@ -288,6 +300,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         change_types = vocabulary.change_types(normalized)
         if change_types and table != CHANGE_TABLE:
             return _clarify(
+                question,
                 normalized,
                 "סיווג סוג הוא מאפיין של שינויים בלבד. אפשר לשאול את אותה שאלה על שינויים?",
             )
@@ -296,6 +309,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
             # instance. Mapping those words onto another table's codes by
             # analogy would be a guess wearing a number.
             return _clarify(
+                question,
                 normalized,
                 "אני יודע לסנן לפי סטטוס על שינויים בלבד. אפשר לנסח את השאלה על שינויים?",
             )
@@ -308,6 +322,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     axis = stated_axis or TimeAxis.CREATED
     if not supports_axis(table, axis):
         return _clarify(
+            question,
             normalized,
             f"אין לטבלה הזו ציר זמן מסוג '{axis}', ולכן לא אענה עליה עם עמודה אחרת.",
         )
@@ -338,8 +353,8 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     if effective_exact and structured is None:
         return QuestionPlan(
             route=Route.SEMANTIC,
+            question=question,
             normalized_question=normalized,
-            semantic_query=normalized,
             source_tables=tuple({ref.table for ref in effective_exact}),
             exact_records=effective_exact,
             time_range=None,
@@ -366,8 +381,8 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
 
     return QuestionPlan(
         route=route,
+        question=question,
         normalized_question=normalized,
-        semantic_query=normalized,
         source_tables=(table,) if route is not Route.STRUCTURED else (),
         exact_records=effective_exact,
         time_range=window,

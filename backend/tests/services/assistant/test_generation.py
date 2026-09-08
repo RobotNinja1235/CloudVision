@@ -57,9 +57,11 @@ class StubGateway:
 
 
 def _plan(route: Route = Route.SEMANTIC, **kwargs: object) -> QuestionPlan:
+    asked = str(kwargs.pop("question", "מה קרה?"))
     return QuestionPlan(
         route=route,
-        normalized_question=str(kwargs.pop("question", "מה קרה?")),
+        question=asked,
+        normalized_question=" ".join(asked.split()),
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -276,6 +278,7 @@ class TestClarification:
         gateway = StubGateway()
         plan = QuestionPlan(
             route=Route.CLARIFICATION,
+            question="מה עשה צוות אחסון?",
             normalized_question="מה עשה צוות אחסון?",
             clarification_question="לאיזה צוות אחסון התכוונת?",
         )

@@ -356,10 +356,33 @@ class ConversationContext:
 
 @dataclass(frozen=True)
 class QuestionPlan:
-    """The validated decision about one turn."""
+    """The validated decision about one turn.
+
+    Two forms of the question, deliberately not one field.
+
+    ``question`` is exactly what the caller supplied - every space, every
+    newline, every character. It is what gets embedded, what the model is
+    asked about, and what is stored as the user's turn.
+
+    ``normalized_question`` is that text with runs of whitespace collapsed,
+    and it exists for deterministic planner work only: matching a team name,
+    spotting a record number, deciding a route. Collapsing whitespace makes
+    those comparisons stable, and it is the wrong thing to send anywhere else.
+
+    One field served both until Phase 15.1's remediation, so a question typed
+    across two lines reached the embedding model and the prompt reflowed. The
+    text was still readable and the answer still plausible, which is exactly
+    why nothing caught it: the retrieval query was no longer the question.
+    """
 
     route: Route
+    #: What the user typed. Never rewritten.
+    question: str
+    #: Whitespace-collapsed, for parsing and routing only.
     normalized_question: str
+    #: A deliberately *different* query, when the plan has one. Empty means
+    #: "search for the question itself", and the caller falls back to
+    #: ``question`` - not to the normalized form.
     semantic_query: str = ""
     source_tables: tuple[str, ...] = ()
     exact_records: tuple[RecordRef, ...] = ()

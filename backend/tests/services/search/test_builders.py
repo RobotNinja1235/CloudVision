@@ -14,7 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.models.change_analysis import DEFAULT_CHANGE_TYPE
 from app.models.servicenow import CHANGE_TABLE, INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE
+from app.services.changeforge.change_type import USABLE_CHANGE_TYPES
 from app.services.search.builders import (
     SERVICENOW_BUILDERS,
     SERVICENOW_DOCUMENT_VERSIONS,
@@ -38,7 +40,7 @@ def change_row(**overrides: object) -> SimpleNamespace:
         "description": "Move the primary to the new cluster.",
         "implementation_plan": "Drain traffic, promote replica, verify.",
         "close_notes": "Completed with no incidents.",
-        "db_change_type": "migration",
+        "db_change_type": "מיגרציה",
         # The instance's own lifecycle and activity type. Not `state`/`type`:
         # Change no longer has either, and a fixture that still supplied them
         # would keep passing while the builder read nothing.
@@ -124,7 +126,7 @@ class TestFieldSelection:
         assert "CHG0031234" in text
         assert "Migrate the payments database" in text
         assert "Move the primary to the new cluster." in text
-        assert "migration" in text
+        assert "מיגרציה" in text
 
     def test_the_removed_change_fields_are_not_in_the_document(self) -> None:
         """ChangeForge stopped mirroring them, so they cannot be indexed.
@@ -163,10 +165,10 @@ class TestFieldSelection:
         document that folded them together would answer a question about the
         instance's activity type with an AI classification.
         """
-        document = build_change_document(change_row(u_type=1, db_change_type="migration"))
+        document = build_change_document(change_row(u_type=1, db_change_type="מיגרציה"))
 
         assert document.metadata["u_type"] == 1
-        assert document.metadata["change_type"] == "migration"
+        assert document.metadata["change_type"] == "מיגרציה"
 
     def test_the_team_and_service_are_readable_names_in_metadata(self) -> None:
         """Stored as display values, so a filter names a team a person
@@ -312,3 +314,62 @@ class TestConversationDocuments:
         document = self.build(messages=[])
         assert document.text == ""
         assert document.chunks() == ("",)
+
+
+class TestTheEffectiveCategoryIsCanonical:
+    """The document reads the same rule as the dashboard and the filters.
+
+    A second `or DEFAULT_CHANGE_TYPE` lived here until the Phase 15.1
+    remediation. It agreed with the query-side rule by coincidence rather than
+    by construction, and neither copy checked that the stored value was a
+    category at all - so a retired ASCII key or an import's stray padding
+    would have been embedded as a searchable classification.
+    """
+
+    @pytest.mark.parametrize(
+        "stored",
+        [None, "", "   ", "migration", "Maintenance", "nonsense"],
+    )
+    def test_an_unusable_value_falls_back(self, stored: str | None) -> None:
+        document = build_change_document(change_row(db_change_type=stored))
+
+        assert document.metadata["change_type"] == DEFAULT_CHANGE_TYPE
+        assert f"Change type: {DEFAULT_CHANGE_TYPE}" in document.text
+
+    @pytest.mark.parametrize("stored", sorted(USABLE_CHANGE_TYPES))
+    def test_every_real_category_survives(self, stored: str) -> None:
+        document = build_change_document(change_row(db_change_type=stored))
+
+        assert document.metadata["change_type"] == stored
+
+    def test_padding_is_stripped_rather_than_embedded(self) -> None:
+        """An invisible difference in a document hash is the worst kind."""
+        document = build_change_document(change_row(db_change_type="  שדרוג  "))
+
+        assert document.metadata["change_type"] == "שדרוג"
+        assert "Change type: שדרוג" in document.text
+
+    def test_the_builder_holds_no_fallback_of_its_own(self) -> None:
+        """One rule, in one module, read by everyone.
+
+        Checked by what the module *imports* rather than by searching its
+        prose: the default constant is the raw material of a second copy, and
+        a builder that reaches for it is writing one.
+        """
+        import ast
+        from pathlib import Path
+
+        from app.core.config import BACKEND_DIR
+
+        tree = ast.parse(
+            Path(BACKEND_DIR / "app/services/search/builders.py").read_text(encoding="utf-8")
+        )
+        imported = {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert "effective_change_type_of" in imported
+        assert "DEFAULT_CHANGE_TYPE" not in imported

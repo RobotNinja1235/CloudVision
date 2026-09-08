@@ -63,6 +63,7 @@ def _hybrid_plan(
 ) -> QuestionPlan:
     return QuestionPlan(
         route=Route.HYBRID,
+        question="מה קרה בשינויים האלה?",
         normalized_question="מה קרה בשינויים האלה?",
         semantic_query="database migration",
         source_tables=("change_request",),
@@ -452,6 +453,7 @@ class TestExactRecordsAreNotWindowed:
 
         plan = QuestionPlan(
             route=Route.SEMANTIC,
+            question="מה קרה ב-CHGddddddd?",
             normalized_question="מה קרה ב-CHGddddddd?",
             semantic_query="database migration",
             source_tables=("change_request",),

@@ -202,6 +202,7 @@ class AssistantService:
                 # something other than what was asked.
                 plan = QuestionPlan(
                     route=Route.CLARIFICATION,
+                    question=plan.question,
                     normalized_question=plan.normalized_question,
                     clarification_question=(
                         f"לא הצלחתי לפרש את השאלה על הנתונים הקיימים. ({exc}) אפשר לנסח אותה אחרת?"
@@ -270,7 +271,7 @@ class AssistantService:
             model_id = None
         else:
             try:
-                generated = generate(self._gateway, plan.normalized_question, package, plan)
+                generated = generate(self._gateway, plan.question, package, plan)
                 answer = generated.answer
                 cited = generated.cited_evidence_ids
                 model_id = generated.model_id or None
