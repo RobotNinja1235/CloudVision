@@ -189,6 +189,7 @@ class TestCompanyModeIsUnchanged:
 ACTIVE_SOURCES: tuple[str, ...] = (
     ".env.example",
     "README.md",
+    "docs/PHASES.md",
     "docs/PROJECT_SPEC.md",
     "docs/architecture/AI_DEPLOYMENT_PROFILES.md",
     "docs/operations/AI_ASSISTANT.md",
@@ -205,7 +206,14 @@ DECLARATION = re.compile(
     # The same rule, written out. `.env.example` and the classifier runbook
     # both stated it in English, and a guard that only knew the settings
     # spelling would have passed the sentence the review actually found.
-    r"|\bsynthetic data\b|\bsynthetic[- ]only\b|\breal operational content\b",
+    r"|\breal operational content\b"
+    # ...and the same declaration named in prose rather than by its value.
+    # "synthetic/test-only policy" is the settings value written out, and a
+    # guard that knew only the underscored spelling read straight past it in
+    # a list of testing requirements. The noun matters: "this dataset is
+    # synthetic" is a fact about records, not a name for the setting.
+    r"|\bsynthetic[\s/-]*(?:test[\s/-]*)?only\b"
+    r"|\bsynthetic\b[\w/-]*[\s-]*(?:policy|data|records?|content|classification)\b",
     re.IGNORECASE,
 )
 
@@ -213,7 +221,10 @@ DECLARATION = re.compile(
 REQUIREMENT = re.compile(
     r"\b(?:requires?|required|requirement|prerequisite|mandatory|needs?|needed"
     r"|must (?:say|be|have|also)|(?:has|have|had) to (?:say|be)"
-    r"|only (?:under|with|when|if|on|once|after))\b",
+    # A bare "only" is a requirement when it lands beside a declaration and
+    # an endpoint: "may be used for synthetic/test data only" restricts just as
+    # firmly as "requires", and reads as a description while doing it.
+    r"|only (?:under|with|when|if|on|once|after|for)|\bonly\b)",
     re.IGNORECASE,
 )
 
@@ -263,7 +274,7 @@ HISTORY = re.compile(
     r"\bused to\b|\bno longer\b|\bremoved\b|\bretired\b|\bpreviously\b"
     r"|\bformerly\b|\bearlier version\b|\bhistoric\w*|\bonce\b"
     r"|\buntil Phase\b|\bbefore Phase\b|Phase 15\.1 removed|\bstopped\b"
-    r"|\bbriefly\b|\bused to say\b",
+    r"|\bbriefly\b|\bused to say\b|\bsupersed\w*|\bnon-binding\b",
     re.IGNORECASE,
 )
 
@@ -290,6 +301,12 @@ REFUSAL_SCOPE = re.compile(r"AI_ALLOW_EXTERNAL_DEV|\bcompany\b|\bopt-in\b", re.I
 #: and reading each sentence alone would miss exactly that shape.
 CONTEXT = 2
 
+#: How far forward to look for a disclaimer. A record of a retired rule states
+#: the rule and *then* marks it - "...synthetic/test-only policy. *(Superseded
+#: by Phase 15.1: ...)*" - which is the only honest way to keep a history
+#: readable. One statement, because the marker always follows immediately.
+AHEAD = 1
+
 
 def blocks(text: str) -> list[list[str]]:
     """Break a document into paragraphs, and those into statements.
@@ -300,9 +317,15 @@ def blocks(text: str) -> list[list[str]]:
     comment markers are stripped so a commented paragraph reads as a paragraph.
     Paragraph boundaries are kept because a claim's halves may share a
     paragraph but never share a document.
+
+    Fenced blocks and diagram lines are the exception: their lines are not a
+    paragraph, and joining them produces sentences nobody wrote. A profile
+    diagram reading "gateway: explicit opt-in only" then "data policy:
+    declared" would otherwise unwrap into a claim about the two together.
     """
     units: list[str] = []
     buffer: list[str] = []
+    fenced = False
 
     def flush() -> None:
         if buffer:
@@ -312,9 +335,19 @@ def blocks(text: str) -> list[list[str]]:
     for raw in text.splitlines():
         line = re.sub(r"^\s*#\s?", "", raw) if raw.lstrip().startswith("#") else raw
         stripped = line.strip()
+        if stripped.startswith("```"):
+            flush()
+            fenced = not fenced
+            units.append("")
+            continue
         if not stripped:
             flush()
             units.append("")
+            continue
+        if fenced or stripped[0] in "\u251c\u2514\u2502\u2500\u250c\u2510\u2518":
+            # One line, one statement, still in this block's group.
+            flush()
+            units.append(stripped)
             continue
         if stripped.startswith("|"):
             # A run of table rows is one group. A row says "refused" and the
@@ -323,7 +356,7 @@ def blocks(text: str) -> list[list[str]]:
             flush()
             units.append(stripped)
             continue
-        if stripped[0] in "-*=" or stripped.startswith("```"):
+        if stripped[0] in "-*=":
             flush()
             units.append(stripped)
             units.append("")
@@ -379,7 +412,7 @@ def stale_claims(text: str) -> list[str]:
                 continue
             if not any(SUBJECT.search(part) for part in context):
                 continue
-            if _excused(context):
+            if _excused(group[max(0, index - CONTEXT) : index + 1 + AHEAD]):
                 continue
             found.append(statement)
     return found
@@ -398,7 +431,8 @@ def categorical_refusals(text: str) -> list[str]:
                 continue
             if REFUSAL_SCOPE.search(statement):
                 continue
-            if any(HISTORY.search(part) for part in group[max(0, index - CONTEXT) : index + 1]):
+            window = group[max(0, index - CONTEXT) : index + 1 + AHEAD]
+            if any(HISTORY.search(part) for part in window):
                 continue
             found.append(statement)
     return found
@@ -448,6 +482,24 @@ class TestTheGuardCatchesTheRealThing:
         # The same claim written out, which is how two of the files said it.
         "Development uses the external test gateway, and synthetic data only is "
         "required for that endpoint.",
+        # The exact line the acceptance review found, in a list of testing
+        # requirements - where a rule is at its most terse and its least
+        # obviously a rule.
+        "Development external LiteLLM requires explicit opt-in and synthetic/test-only policy.",
+        # ...and the ways the same requirement could come back worded.
+        "An external development gateway requires a synthetic-only policy.",
+        "Development external AI needs a synthetic/test policy.",
+        "A synthetic data policy is required for external development.",
+        "External development requires synthetic/test-only data.",
+        "AI_DATA_POLICY is required together with the external opt-in.",
+        "An external compatibility gateway may be used for synthetic/test data only.",
+        "An external test gateway may be used, but only with synthetic/test data.",
+        # A diagram states rules too, one edge at a time.
+        "\u2514\u2500 only with synthetic/test data MAY reach an external gateway.",
+        "development: an external gateway MAY be used \u2502 only on explicit "
+        "opt-in \u2502 only with synthetic/test data",
+        "external gateway: explicit opt-in only. data policy: synthetic/test "
+        "only when that gateway is used",
     ]
 
     @pytest.mark.parametrize("claim", CAUGHT)
@@ -503,6 +555,9 @@ class TestTheGuardIsLoadBearingInEveryFile:
         "backend/app/core/ai_policy.py": (
             "    May an external gateway be used? Only under a synthetic_only data policy."
         ),
+        "docs/PHASES.md": (
+            "- Development external AI requires explicit opt-in and a synthetic/test-only policy."
+        ),
     }
 
     @pytest.mark.parametrize("source", ACTIVE_SOURCES)
@@ -543,6 +598,15 @@ class TestTheGuardLeavesTrueStatementsAlone:
         "`DEPLOYMENT_PROFILE` and `AI_DATA_POLICY` answer different questions, and "
         "only one of them is answered by refusing something.",
         "Anything else is allowed, whatever the data policy says.",
+        # Descriptive language about the records themselves, which a document
+        # must stay free to use.
+        "This dataset is synthetic.",
+        "Synthetic/test data is used in development.",
+        "AI_DATA_POLICY documents the intended data classification.",
+        "The development database holds synthetic records, and says so.",
+        "Development external AI endpoints require explicit AI_ALLOW_EXTERNAL_DEV "
+        "opt-in; AI_DATA_POLICY and AI_DEVELOPMENT_DATA_IS_SYNTHETIC are "
+        "declarations only and are not runtime permission conditions.",
     ]
 
     @pytest.mark.parametrize("statement", ALLOWED)

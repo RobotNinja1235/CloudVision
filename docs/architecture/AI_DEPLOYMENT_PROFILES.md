@@ -18,8 +18,7 @@ that matters:
 development
 ├─ regular network
 ├─ an external LiteLLM-compatible test gateway MAY be used
-├─ only on explicit opt-in
-└─ only with synthetic/test data
+└─ only on explicit opt-in
 
 company
 ├─ closed network

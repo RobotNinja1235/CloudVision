@@ -275,7 +275,7 @@ Add environment-aware AI configuration without performing inference yet.
 - `DEPLOYMENT_PROFILE` with at least `development` and `company`.
 - Separate LLM-gateway configuration from embedding-backend configuration.
 - LiteLLM-compatible LLM gateway contract.
-- Development profile may use an explicitly enabled external LiteLLM-compatible endpoint for synthetic/test data only.
+- Development profile may use an explicitly enabled external LiteLLM-compatible endpoint for synthetic/test data only. *(Superseded by Phase 15.1: `AI_ALLOW_EXTERNAL_DEV` is the whole of the opt-in. `AI_DATA_POLICY` and `AI_DEVELOPMENT_DATA_IS_SYNTHETIC` are declarations about a deployment's records and are consulted by no runtime path.)*
 - Company profile permits only approved internal AI endpoints and must be able to operate without public internet.
 - External development AI access is disabled by default and requires explicit opt-in.
 - AI gateway credentials remain environment/secrets only.
@@ -299,7 +299,7 @@ The LLM gateway and embedding backend are different capabilities. In the intende
 
 - Development and company profiles validate deterministically.
 - Company profile rejects accidental public/external AI endpoints.
-- Development external AI requires explicit opt-in and a synthetic/test-only policy.
+- Development external AI requires explicit opt-in and a synthetic/test-only policy. *(Superseded by Phase 15.1: `AI_ALLOW_EXTERNAL_DEV` is the whole of the opt-in. `AI_DATA_POLICY` and `AI_DEVELOPMENT_DATA_IS_SYNTHETIC` are declarations about a deployment's records and are consulted by no runtime path.)*
 - No AI network request occurs during settings import, application startup, or `/api/health`.
 - Existing ServiceNow GET-only protections are unchanged; AI gateway POST semantics must never weaken or broaden ServiceNow permissions.
 - Existing Phase 01–09 regressions remain green.
@@ -535,7 +535,7 @@ Adapt the existing Phase 07 classifier to the shared LiteLLM-compatible gateway 
 
 - Replace the runtime assumption "model must be local/private on the same environment" with "model must be reachable through an approved deployment-profile AI gateway".
 - Reuse the shared LLM gateway configuration from the Phase 01 amendment.
-- Development may use the external development LiteLLM gateway only with synthetic/test data.
+- Development may use the external development LiteLLM gateway only with synthetic/test data. *(Superseded by Phase 15.1: `AI_ALLOW_EXTERNAL_DEV` is the whole of the opt-in. `AI_DATA_POLICY` and `AI_DEVELOPMENT_DATA_IS_SYNTHETIC` are declarations about a deployment's records and are consulted by no runtime path.)*
 - Company profile uses the internal company LiteLLM gateway.
 - Keep classifier failures isolated from ServiceNow synchronization.
 - Preserve structured output validation, prompt-injection boundaries, model/prompt/input fingerprints, and reclassification policy.

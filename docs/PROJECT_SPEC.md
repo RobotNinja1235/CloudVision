@@ -57,7 +57,7 @@ The final production system must use only company-approved AI services and local
 
 CloudVision has two deployment profiles:
 
-- `development`: may use an explicitly enabled external LiteLLM-compatible test gateway on the regular network, but only with synthetic/test data. External AI is disabled by default.
+- `development`: may use an external LiteLLM-compatible test gateway on the regular network, but only when explicitly enabled. External AI is disabled by default. The gateway is intended for synthetic/test data; that intent is documented, and is not a condition the configuration enforces.
 - `company`: uses only approved internal AI endpoints and local company dependencies, with no public-internet requirement.
 
 Production answers must not use public web knowledge unless a future explicit feature explicitly changes that policy.
@@ -148,7 +148,7 @@ Preferred abstractions:
 
 Deployment intent:
 
-- Development: an explicitly enabled LiteLLM-compatible external compatibility gateway may be used for synthetic/test data only.
+- Development: an explicitly enabled LiteLLM-compatible external compatibility gateway may be used. It is intended for synthetic/test data, which `AI_DATA_POLICY` declares and does not enforce.
 - Company: LLM traffic goes through the internal company LiteLLM service (`models.ai-services.company-name` as the current deployment target; the exact production URL is validated in Phase 25).
 - Company text embeddings are planned to use the locally available `Multilingual-e5-Large-Instruct` backend.
 - Intended company LLM roles are `qwen3.6-27B-FP8` for change classification and `OpenAI gpt-oss--120b` for the main assistant/reasoning path, subject to actual LiteLLM model-alias validation in Phase 25.
@@ -629,7 +629,7 @@ It should be able to answer questions such as:
 
 Production answers must be grounded only in indexed company sources and generated through approved company-internal AI services.
 
-During development, an external LiteLLM-compatible gateway may be used only when explicitly enabled and only with synthetic/test data. The development gateway exists to validate CloudVision's API contract and workflow, not to process company data.
+During development, an external LiteLLM-compatible gateway may be used only when explicitly enabled. The development gateway exists to validate CloudVision's API contract and workflow, not to process company data — an expectation CloudVision states rather than one it enforces from a data declaration.
 
 The assistant should explicitly distinguish:
 
@@ -2300,7 +2300,7 @@ At minimum test:
 - No-evidence question returns no invented operational fact or fabricated source.
 - Citation/provenance to internal source records; unknown model-produced evidence IDs are not accepted.
 - Structured aggregate provenance is distinguishable from record/chunk citations.
-- Development external LiteLLM requires explicit opt-in and synthetic/test-only policy.
+- Development external AI endpoints require explicit AI_ALLOW_EXTERNAL_DEV opt-in; AI_DATA_POLICY and AI_DEVELOPMENT_DATA_IS_SYNTHETIC are declarations only and are not runtime permission conditions.
 - Company deployment profile rejects public/external AI endpoints.
 - LLM gateway failure does not break deterministic dashboards/synchronization/index state.
 - Embedding backend provenance and incompatible-vector-space protection.
