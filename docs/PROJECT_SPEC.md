@@ -207,7 +207,7 @@ The AI integration must be configuration-driven rather than environment-specific
 ```text
 development
 ├─ external LiteLLM-compatible gateway: explicit opt-in only
-├─ data policy: synthetic/test only when that external gateway is used
+├─ data policy: declared, never a permission
 └─ embedding backend: development/test implementation
 
 company

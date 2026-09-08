@@ -335,7 +335,7 @@ LLMGateway  (LiteLLM-compatible)    <- shared with every LLM consumer
 configured classifier model alias
 ```
 
-**Development** — the external test gateway, synthetic data only:
+**Development** — an external test gateway, reachable because the opt-in says so:
 
 ```dotenv
 DEPLOYMENT_PROFILE=development
@@ -348,7 +348,7 @@ AI_DATA_POLICY=synthetic_only
 CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
 ```
 
-**Company** — the approved internal gateway, real operational content:
+**Company** — the approved internal gateway:
 
 ```dotenv
 DEPLOYMENT_PROFILE=company
@@ -360,6 +360,14 @@ AI_INTERNAL_HOST_ALLOWLIST=<approved host>
 AI_DATA_POLICY=company_internal_allowed
 CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
 ```
+
+`AI_DATA_POLICY` appears in both blocks as a **declaration**, not a
+permission. `AI_ALLOW_EXTERNAL_DEV=true` is what makes the development endpoint
+usable; `synthetic_only` neither grants nor withholds it, and since Phase 15.1
+no runtime path consults it or `AI_DEVELOPMENT_DATA_IS_SYNTHETIC` before
+classifying. The classifier sends the same two fields whatever either
+declaration says. Company mode ignores the opt-in flag entirely: there the
+endpoint must be https with an allowlisted host, and that is unchanged.
 
 The model alias is configuration. `qwen3.6-27B-FP8` is the *intended* company
 classifier and is validated against the real gateway in Phase 25; no business

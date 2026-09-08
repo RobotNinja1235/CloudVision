@@ -88,8 +88,9 @@ class AIDataPolicy(StrEnum):
     #: profile - a company deployment may legitimately run a synthetic
     #: smoke test against its internal gateway.
     SYNTHETIC_ONLY = "synthetic_only"
-    #: Real company operational content is permitted. Necessary but not
-    #: sufficient: the profile and the endpoint decide the rest.
+    #: This deployment says it holds real company operational content. Also
+    #: always valid, in either profile: like the value above it describes
+    #: records, and on its own it permits and refuses nothing.
     COMPANY_INTERNAL_ALLOWED = "company_internal_allowed"
 
 

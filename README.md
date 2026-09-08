@@ -50,7 +50,7 @@ Implemented in Phase 07:
 - Prompt-injection boundary, with fence tokens neutralised inside content
 - Confidence threshold; a weak answer never overwrites a good label
 - Full attempt provenance, including failures, with one current value
-- Endpoint policy refusing any public inference service
+- Endpoint policy settled at start-up, with an explicit opt-in for a non-local endpoint
 - Local backfill command with dry-run and forced reclassification
 
 Implemented in Phase 06:
@@ -733,12 +733,24 @@ AI_DATA_POLICY=synthetic_only
 CHANGE_CLASSIFICATION_MIN_CONFIDENCE=0.70
 ```
 
-The endpoint must be loopback, RFC1918, or an approved internal host; a public
-inference service is refused when the client is built, not when the first
-record is sent. The target network has no internet access, and a change
-description is customer data. The client speaks the OpenAI-compatible
-`/v1/chat/completions` shape that Ollama, llama.cpp and vLLM all provide, so
-no vendor SDK is involved and no model is ever downloaded by the tests.
+Under `development` the endpoint must be loopback or a host named in
+`AI_INTERNAL_HOST_ALLOWLIST`. Anything else is refused while settings load —
+when the client is built, not when the first record is sent — unless
+`AI_ALLOW_EXTERNAL_DEV=true` says out loud that leaving the machine is
+intended. That flag is the whole of the rule: `AI_DATA_POLICY` is a
+declaration about records and does not authorise or refuse a URL. There is no
+private-address rule and no DNS lookup either, deliberately — an address that
+resolves privately today is not an approval, and trust that depends on where
+the process happens to be running is not trust.
+
+Under `company` the endpoint must be https with an allowlisted host, and there
+is no allow-all fallback. That is the case the product is built for: the
+target network has no internet access, and a change description is customer
+data.
+
+The client speaks the OpenAI-compatible `/v1/chat/completions` shape that
+Ollama, llama.cpp and vLLM all provide, so no vendor SDK is involved and no
+model is ever downloaded by the tests.
 
 ### A closed vocabulary
 

@@ -5,15 +5,25 @@ runtime gate on the classifier, and a startup rule refusing an external
 development endpoint unless the declaration said `synthetic_only`. Both blocked
 a correctly configured runtime over what its records were said to contain.
 
-Both were also documented, in a runbook an operator reads and in the module's
-own docstrings, and that documentation outlived the code. So these tests hold
-two things at once: that the behaviour is gone, and that the prose describing
-it is gone too. A stale sentence in a runbook is not cosmetic - it is the
-version of the rule a person will actually follow.
+Both were also documented - in a runbook an operator reads, in the `.env`
+comments they copy, in the README, and in the module's own docstrings - and
+that documentation outlived the code. So these tests hold two things at once:
+that the behaviour is gone, and that the prose describing it is gone too. A
+stale sentence in a runbook is not cosmetic; it is the version of the rule a
+person will actually follow.
+
+The prose half is a *claim guard*, not a list of forbidden sentences. It reads
+every active operator-facing file, breaks it into statements, and looks for the
+shape the removed rules take: a declaration standing next to a permission verb
+and a runtime thing for it to decide. Statements that deny the rule, or report
+its history, are allowed - that is how a document explains what changed. The
+guard is itself tested, on samples that must be caught and samples that must
+not, so it can be trusted to be neither brittle nor decorative.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -100,11 +110,30 @@ class TestTheExternalOptInStandsAlone:
 
         assert loaded.assistant_gateway_base_url == REMOTE
 
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_the_opt_in_is_sufficient_whatever_the_synthetic_declaration(
+        self, declared: bool
+    ) -> None:
+        """The second declaration, held to the same standard as the first."""
+        loaded = configured(
+            ai_assistant_base_url=REMOTE,
+            ai_allow_external_dev=True,
+            ai_development_data_is_synthetic=declared,
+        )
+
+        assert loaded.assistant_gateway_base_url == REMOTE
+
     @pytest.mark.parametrize("policy", POLICIES)
     def test_the_opt_in_is_still_necessary(self, policy: str) -> None:
         """Its own purpose survives: a URL is not an intention."""
         with pytest.raises(ValueError, match="host is external"):
             configured(ai_assistant_base_url=REMOTE, ai_data_policy=policy)
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_no_declaration_can_stand_in_for_the_opt_in(self, declared: bool) -> None:
+        """Declaring synthetic data does not open the endpoint either."""
+        with pytest.raises(ValueError, match="host is external"):
+            configured(ai_assistant_base_url=REMOTE, ai_development_data_is_synthetic=declared)
 
     def test_the_refusal_names_the_opt_in_and_not_the_data_policy(self) -> None:
         """An operator must be sent to the variable that actually decides."""
@@ -149,36 +178,414 @@ class TestCompanyModeIsUnchanged:
         assert capabilities(loaded)["classifier"] is True
 
 
-class TestTheProseMatchesTheCode:
-    """The stale sentence is the version a person actually follows."""
+# ---------------------------------------------------------------------------
+# The claim guard
+# ---------------------------------------------------------------------------
 
-    def runbook(self) -> str:
-        return (REPO_ROOT / "docs/operations/AI_ASSISTANT.md").read_text(encoding="utf-8")
+#: Every active file that states this contract to an operator. Historical
+#: records under `docs/phases/` are deliberately absent: they describe what a
+#: phase did at the time it did it, and rewriting them to match today would
+#: destroy the record rather than correct it.
+ACTIVE_SOURCES: tuple[str, ...] = (
+    ".env.example",
+    "README.md",
+    "docs/PROJECT_SPEC.md",
+    "docs/architecture/AI_DEPLOYMENT_PROFILES.md",
+    "docs/operations/AI_ASSISTANT.md",
+    "docs/operations/CHANGE_TYPE_CLASSIFICATION.md",
+    "backend/app/core/ai_policy.py",
+)
+
+#: Naming a declaration - the variable, one of its values, or the English for
+#: either.
+DECLARATION = re.compile(
+    r"AI_DATA_POLICY|AI_DEVELOPMENT_DATA_IS_SYNTHETIC|synthetic_only"
+    r"|company_internal_allowed|data policy|data declaration"
+    r"|synthetic declaration|content policy|content permission"
+    # The same rule, written out. `.env.example` and the classifier runbook
+    # both stated it in English, and a guard that only knew the settings
+    # spelling would have passed the sentence the review actually found.
+    r"|\bsynthetic data\b|\bsynthetic[- ]only\b|\breal operational content\b",
+    re.IGNORECASE,
+)
+
+#: Saying something is needed before something else may happen.
+REQUIREMENT = re.compile(
+    r"\b(?:requires?|required|requirement|prerequisite|mandatory|needs?|needed"
+    r"|must (?:say|be|have|also)|(?:has|have|had) to (?:say|be)"
+    r"|only (?:under|with|when|if|on|once|after))\b",
+    re.IGNORECASE,
+)
+
+#: Saying something decides an outcome.
+DECISION = re.compile(
+    r"\b(?:permit\w*|permission\w*|authoris\w+|authoriz\w+|grants?|granted"
+    r"|allows?|allowed|refus\w+|reject\w+|block\w+|forbid\w+|gates?|gated"
+    r"|governs?|governed|decides?|decided|controls?|enables?|disables?"
+    r"|combines?|combined|substitutes?)\b",
+    re.IGNORECASE,
+)
+
+#: What the decision would be *about*. A declaration sitting beside a
+#: permission verb is only a claim about the runtime if a runtime thing is
+#: named; "answers a different question" is prose, not a rule.
+SUBJECT = re.compile(
+    r"\b(?:external|public|endpoint|gateway|url|model|inference|runtime"
+    r"|request|assistant|classifier|embedding|capability|capabilities"
+    r"|profile)\b",
+    re.IGNORECASE,
+)
+
+#: A statement carrying one of these is denying the rule rather than stating
+#: it. "gates nothing", "neither grants nor refuses", "allowed, whatever the
+#: data policy says" - all describe the contract correctly.
+DISCLAIMER = re.compile(
+    r"\bnot\b|n't\b|\bnever\b|\bneither\b|\bnor\b|\bnothing\b|\bno\b"
+    r"|\bcannot\b|\bwithout\b|\bwhatever\b|\bwhichever\b|\bregardless\b"
+    r"|\beither value\b|\bboth values\b|declarat\w+|\bdescriptive\b",
+    re.IGNORECASE,
+)
+
+#: The same, for a table row. A row is a condition and its outcome, so a bare
+#: "not" or "no" belongs to the condition - `AI_DATA_POLICY not synthetic_only
+#: | refused` is the rule, written out - and only the emphatic denials can be
+#: read as disowning it.
+TERSE_DISCLAIMER = re.compile(
+    r"\bnever\b|\bneither\b|\bnor\b|\bnothing\b|\bcannot\b|\bwhatever\b"
+    r"|\bwhichever\b|\bregardless\b|declarat\w+|\bdescriptive\b",
+    re.IGNORECASE,
+)
+
+#: A statement carrying one of these - or immediately following one that does
+#: - is reporting what the rule used to be. Documents have to be able to say
+#: what changed, or an operator reading an old `.env` cannot tell why.
+HISTORY = re.compile(
+    r"\bused to\b|\bno longer\b|\bremoved\b|\bretired\b|\bpreviously\b"
+    r"|\bformerly\b|\bearlier version\b|\bhistoric\w*|\bonce\b"
+    r"|\buntil Phase\b|\bbefore Phase\b|Phase 15\.1 removed|\bstopped\b"
+    r"|\bbriefly\b|\bused to say\b",
+    re.IGNORECASE,
+)
+
+#: Refusing an external or public endpoint outright.
+CATEGORICAL_REFUSAL = re.compile(
+    r"\b(?:public|external)\b[^.;:]{0,40}?"
+    r"\b(?:inference|endpoint|gateway|model|service|AI)\b"
+    r"[^.;:]{0,80}?\b(?:refus\w+|reject\w+|forbid\w+|never|not permitted"
+    r"|not allowed|impossible)\b"
+    r"|\b(?:refus\w+|reject\w+|forbid\w+|never)\b[^.;:]{0,60}?"
+    r"\b(?:public|external)\b[^.;:]{0,40}?"
+    r"\b(?:inference|endpoint|gateway|model|service|AI)\b",
+    re.IGNORECASE,
+)
+
+#: What makes such a refusal true rather than stale: it is scoped to company
+#: mode, or it names the opt-in that lifts it.
+REFUSAL_SCOPE = re.compile(r"AI_ALLOW_EXTERNAL_DEV|\bcompany\b|\bopt-in\b", re.IGNORECASE)
+
+
+#: How far back a claim's own subject may sit. A value list writes the
+#: declaration on one line and the rule on the next - "synthetic_only:
+#: invented records only. Required for any external development gateway." -
+#: and reading each sentence alone would miss exactly that shape.
+CONTEXT = 2
+
+
+def blocks(text: str) -> list[list[str]]:
+    """Break a document into paragraphs, and those into statements.
+
+    Prose is unwrapped first, because these files wrap at eighty columns and a
+    rule split across two lines is still one rule. Table rows, list items and
+    headings stay whole - they are already one statement each - and `.env`
+    comment markers are stripped so a commented paragraph reads as a paragraph.
+    Paragraph boundaries are kept because a claim's halves may share a
+    paragraph but never share a document.
+    """
+    units: list[str] = []
+    buffer: list[str] = []
+
+    def flush() -> None:
+        if buffer:
+            units.append(" ".join(buffer))
+            buffer.clear()
+
+    for raw in text.splitlines():
+        line = re.sub(r"^\s*#\s?", "", raw) if raw.lstrip().startswith("#") else raw
+        stripped = line.strip()
+        if not stripped:
+            flush()
+            units.append("")
+            continue
+        if stripped.startswith("|"):
+            # A run of table rows is one group. A row says "refused" and the
+            # header says what is being refused, so reading a row alone would
+            # miss the claim the table is making.
+            flush()
+            units.append(stripped)
+            continue
+        if stripped[0] in "-*=" or stripped.startswith("```"):
+            flush()
+            units.append(stripped)
+            units.append("")
+            continue
+        buffer.append(stripped)
+    flush()
+
+    grouped: list[list[str]] = []
+    current: list[str] = []
+    for unit in units:
+        if not unit:
+            if current:
+                grouped.append(current)
+                current = []
+            continue
+        current.extend(part for part in re.split(r"(?<=[.;:?!])\s+", unit) if part.strip())
+    if current:
+        grouped.append(current)
+    return grouped
+
+
+def statements(text: str) -> list[str]:
+    """Every statement, paragraph boundaries discarded."""
+    return [statement for group in blocks(text) for statement in group]
+
+
+def _disclaims(statement: str) -> bool:
+    """Does this statement disown the rule it is standing next to?"""
+    terse = statement.lstrip().startswith("|")
+    return bool((TERSE_DISCLAIMER if terse else DISCLAIMER).search(statement))
+
+
+def _excused(context: list[str]) -> bool:
+    """Is this claim denied by its own wording, or marked as history?"""
+    return any(_disclaims(part) or HISTORY.search(part) for part in context)
+
+
+def stale_claims(text: str) -> list[str]:
+    """Statements asserting that a declaration decides a runtime outcome.
+
+    The permission verb has to be in the statement itself; what it is about -
+    the declaration, and the endpoint or capability being decided - may have
+    been named a sentence or two earlier in the same paragraph, or in the
+    header row above a table.
+    """
+    found: list[str] = []
+    for group in blocks(text):
+        for index, statement in enumerate(group):
+            if not (REQUIREMENT.search(statement) or DECISION.search(statement)):
+                continue
+            context = group[max(0, index - CONTEXT) : index + 1]
+            if not any(DECLARATION.search(part) for part in context):
+                continue
+            if not any(SUBJECT.search(part) for part in context):
+                continue
+            if _excused(context):
+                continue
+            found.append(statement)
+    return found
+
+
+def categorical_refusals(text: str) -> list[str]:
+    """Statements refusing external inference without saying under what.
+
+    History is excused here too, and only history: "never permitted" is a
+    refusal, not a denial of one, so the disclaimer words must not apply.
+    """
+    found: list[str] = []
+    for group in blocks(text):
+        for index, statement in enumerate(group):
+            if not CATEGORICAL_REFUSAL.search(statement):
+                continue
+            if REFUSAL_SCOPE.search(statement):
+                continue
+            if any(HISTORY.search(part) for part in group[max(0, index - CONTEXT) : index + 1]):
+                continue
+            found.append(statement)
+    return found
+
+
+def read(relative: str) -> str:
+    return (REPO_ROOT / relative).read_text(encoding="utf-8")
+
+
+class TestNoActiveDocumentClaimsADataGate:
+    """The finding, generalised: no operator-facing file may state the rule."""
+
+    @pytest.mark.parametrize("source", ACTIVE_SOURCES)
+    def test_no_declaration_is_documented_as_deciding_anything(self, source: str) -> None:
+        claims = stale_claims(read(source))
+
+        assert claims == [], f"{source} states a removed rule:\n  " + "\n  ".join(claims)
+
+    @pytest.mark.parametrize("source", ACTIVE_SOURCES)
+    def test_no_external_endpoint_is_refused_out_of_hand(self, source: str) -> None:
+        """True only in company mode, or without the opt-in. Never flatly."""
+        refusals = categorical_refusals(read(source))
+
+        assert refusals == [], f"{source} refuses too broadly:\n  " + "\n  ".join(refusals)
+
+
+class TestTheGuardCatchesTheRealThing:
+    """A guard nobody has seen fail is a guard nobody should trust.
+
+    These are the claims the review found, in the words it found them in and in
+    a few it did not, so the guard is known to be load-bearing rather than
+    merely green.
+    """
+
+    CAUGHT = [
+        "An external one needs `AI_ALLOW_EXTERNAL_DEV=true` **and** "
+        "`AI_DATA_POLICY=synthetic_only`.",
+        "synthetic_only: invented records only. Required for any external development gateway.",
+        "`development` + an external LLM gateway requires explicit opt-in and "
+        "`AI_DATA_POLICY=synthetic_only`.",
+        "The data policy and the deployment profile combine to decide whether the "
+        "classifier may send a request.",
+        "AI_DEVELOPMENT_DATA_IS_SYNTHETIC must be true before the assistant will answer.",
+        "company_internal_allowed permits real operational content to reach the configured model.",
+        "Development uses the external test gateway, and synthetic_only is mandatory "
+        "for that endpoint.",
+        # The same claim written out, which is how two of the files said it.
+        "Development uses the external test gateway, and synthetic data only is "
+        "required for that endpoint.",
+    ]
+
+    @pytest.mark.parametrize("claim", CAUGHT)
+    def test_a_reintroduced_rule_is_caught(self, claim: str) -> None:
+        assert stale_claims(claim) != []
+
+    REFUSALS = [
+        "Endpoint policy refusing any public inference service.",
+        "A public inference service is refused when the client is built.",
+        "An external AI endpoint is never permitted.",
+    ]
+
+    @pytest.mark.parametrize("refusal", REFUSALS)
+    def test_a_categorical_refusal_is_caught(self, refusal: str) -> None:
+        assert categorical_refusals(refusal) != []
+
+
+class TestTheGuardIsLoadBearingInEveryFile:
+    """The samples above are strings. These are the files themselves.
+
+    A guard can pass its own unit tests and still miss the shape a particular
+    document writes the rule in - a value list in `.env.example`, a table row
+    in the architecture note, an enum comment in the module. So each file gets
+    its own regression put back, in that file's own idiom, and has to notice.
+    """
+
+    #: What the review actually found, restored to the file it was found in.
+    REGRESSIONS: dict[str, str] = {
+        ".env.example": (
+            "# synthetic_only            invented/test records only. Required for any\n"
+            "#                           external development gateway."
+        ),
+        "README.md": (
+            "The endpoint must be loopback, RFC1918, or an approved internal host; "
+            "a public inference service is refused when the client is built."
+        ),
+        "docs/PROJECT_SPEC.md": (
+            "- `development` + an external gateway requires explicit opt-in and "
+            "`AI_DATA_POLICY=synthetic_only`."
+        ),
+        "docs/architecture/AI_DEPLOYMENT_PROFILES.md": (
+            "| Endpoint | Result |\n|---|---|\n"
+            "| anything else, opt-in, `AI_DATA_POLICY` not `synthetic_only` | **refused** |"
+        ),
+        "docs/operations/AI_ASSISTANT.md": (
+            "An external one needs `AI_ALLOW_EXTERNAL_DEV=true` and "
+            "`AI_DATA_POLICY=synthetic_only`."
+        ),
+        "docs/operations/CHANGE_TYPE_CLASSIFICATION.md": (
+            "**Development** - the external test gateway, synthetic data only, "
+            "which that endpoint requires:"
+        ),
+        "backend/app/core/ai_policy.py": (
+            "    May an external gateway be used? Only under a synthetic_only data policy."
+        ),
+    }
+
+    @pytest.mark.parametrize("source", ACTIVE_SOURCES)
+    def test_the_file_would_notice_its_own_rule_coming_back(self, source: str) -> None:
+        clean = read(source)
+        assert stale_claims(clean) == []
+        assert categorical_refusals(clean) == []
+
+        restored = f"{clean}\n\n{self.REGRESSIONS[source]}\n"
+
+        assert stale_claims(restored) or categorical_refusals(restored), (
+            f"{source} could have the rule put back without the guard noticing"
+        )
+
+
+class TestTheGuardLeavesTrueStatementsAlone:
+    """The other half. A guard that bans accurate prose is worse than none.
+
+    Everything here is language the contract *wants* a document to be able to
+    use: the declarations exist, they are named, their values are explained,
+    company mode still restricts endpoints, and the opt-in is still required.
+    """
+
+    ALLOWED = [
+        "`AI_DATA_POLICY` is declarative metadata and grants no runtime permission.",
+        "`AI_DEVELOPMENT_DATA_IS_SYNTHETIC` records what this deployment believes it "
+        "holds, and gates nothing.",
+        "The development data is synthetic.",
+        "An external development endpoint requires `AI_ALLOW_EXTERNAL_DEV=true`.",
+        "Setting a URL is not consent: the external opt-in must be switched on deliberately.",
+        "Under `company` the endpoint must be https and its host must appear in "
+        "`AI_INTERNAL_HOST_ALLOWLIST`.",
+        "There is no allow-all fallback in company mode.",
+        "`AI_DATA_POLICY` used to be required to say `synthetic_only` before an "
+        "external endpoint could be configured, and Phase 15.1 removed that.",
+        "synthetic_only: this deployment says it holds invented records. Valid in either profile.",
+        "The company profile rejects an accidental public AI endpoint.",
+        "`DEPLOYMENT_PROFILE` and `AI_DATA_POLICY` answer different questions, and "
+        "only one of them is answered by refusing something.",
+        "Anything else is allowed, whatever the data policy says.",
+    ]
+
+    @pytest.mark.parametrize("statement", ALLOWED)
+    def test_accurate_language_is_not_flagged(self, statement: str) -> None:
+        assert stale_claims(statement) == []
+        assert categorical_refusals(statement) == []
+
+
+class TestTheDocumentsStillExplainTheContract:
+    """Silence would also pass the guard above. It should not pass this one."""
+
+    NAMING_THE_POLICY = (
+        ".env.example",
+        "docs/PROJECT_SPEC.md",
+        "docs/architecture/AI_DEPLOYMENT_PROFILES.md",
+        "docs/operations/AI_ASSISTANT.md",
+        "docs/operations/CHANGE_TYPE_CLASSIFICATION.md",
+    )
+
+    STATING_THE_RULE = (*NAMING_THE_POLICY, "README.md")
+
+    @pytest.mark.parametrize("source", NAMING_THE_POLICY)
+    def test_a_file_naming_the_data_policy_says_it_is_a_declaration(self, source: str) -> None:
+        text = read(source)
+        assert "AI_DATA_POLICY" in text, "the sample no longer names it"
+
+        lowered = text.lower()
+        assert any(
+            phrase in lowered
+            for phrase in ("declarat", "descriptive", "gates nothing", "governs nothing")
+        ), f"{source} names AI_DATA_POLICY without saying it decides nothing"
+
+    @pytest.mark.parametrize("source", STATING_THE_RULE)
+    def test_the_external_opt_in_is_named_where_the_rule_is_stated(self, source: str) -> None:
+        """The variable that does decide has to be the one an operator sees."""
+        assert "AI_ALLOW_EXTERNAL_DEV" in read(source)
+
+
+class TestTheProseMatchesTheCode:
+    """A few claims worth naming exactly, because they are exactly wrong."""
 
     def policy_module(self) -> str:
         return Path(BACKEND_DIR / "app/core/ai_policy.py").read_text(encoding="utf-8")
-
-    def profiles(self) -> str:
-        return (REPO_ROOT / "docs/architecture/AI_DEPLOYMENT_PROFILES.md").read_text(
-            encoding="utf-8"
-        )
-
-    def spec(self) -> str:
-        return (REPO_ROOT / "docs/PROJECT_SPEC.md").read_text(encoding="utf-8")
-
-    def test_the_runbook_no_longer_pairs_the_opt_in_with_the_data_policy(self) -> None:
-        text = self.runbook()
-
-        assert "`AI_ALLOW_EXTERNAL_DEV=true` **and**" not in text
-        assert "`AI_DATA_POLICY=synthetic_only` — setting a URL" not in text
-
-    def test_the_runbook_still_documents_the_opt_in(self) -> None:
-        assert "AI_ALLOW_EXTERNAL_DEV=true" in self.runbook()
-
-    def test_the_runbook_says_the_declarations_gate_nothing(self) -> None:
-        text = self.runbook()
-
-        assert "gate nothing" in text or "govern nothing" in text
 
     def test_the_policy_module_describes_endpoint_validation(self) -> None:
         """Its docstring used to open by describing content permission."""
@@ -193,30 +600,28 @@ class TestTheProseMatchesTheCode:
         assert "may receive company operational content" not in text
         assert "sends operational content only to approved" not in text
 
-    def test_the_architecture_note_no_longer_refuses_on_the_data_policy(self) -> None:
-        """Its development table listed the removed refusal as a row."""
-        text = self.profiles()
+    def test_no_active_document_names_the_property_that_was_renamed(self) -> None:
+        """`ai_may_send_company_data` was renamed when it stopped deciding.
 
-        assert "`AI_DATA_POLICY≠synthetic_only` | **refused**" not in text
-        assert "AI_ALLOW_EXTERNAL_DEV=true` | allowed" in text
+        A document naming it is describing a gate that no longer has a name,
+        which the claim guard above cannot see.
+        """
+        naming = [source for source in ACTIVE_SOURCES if "ai_may_send_company_data" in read(source)]
 
-    def test_the_architecture_note_names_the_property_that_exists(self) -> None:
-        """`ai_may_send_company_data` was renamed when it stopped deciding."""
-        text = self.profiles()
-
-        assert "ai_may_send_company_data" not in text
-        assert "ai_declares_company_data" in text
-
-    def test_the_spec_does_not_call_the_data_policy_an_authorization_axis(self) -> None:
-        """The top-level contract is the version an auditor reads first."""
-        text = self.spec()
-
-        assert "requires explicit opt-in and `AI_DATA_POLICY=synthetic_only`" not in text
-        assert "the centralized company-data permission is enabled" not in text
+        assert naming == []
 
     def test_the_renamed_property_is_the_one_the_code_has(self) -> None:
-        """Guards the docs above against being right about a wrong name."""
+        """Guards the documents against being right about a wrong name."""
         config = Path(BACKEND_DIR / "app/core/config.py").read_text(encoding="utf-8")
 
         assert "def ai_declares_company_data" in config
         assert "def ai_may_send_company_data" not in config
+
+    def test_the_readme_no_longer_invents_a_private_address_rule(self) -> None:
+        """It claimed an RFC1918 allowance the endpoint policy never had.
+
+        `ai_policy` refuses to resolve a hostname at all, deliberately, so a
+        private address is not a category it is able to recognise.
+        """
+        assert "RFC1918" not in read("README.md")
+        assert "rfc1918" not in self.policy_module().lower()
