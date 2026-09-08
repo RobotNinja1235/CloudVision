@@ -68,7 +68,7 @@ export function IncidentsPage() {
     return (
       <main className="page-frame dashboard" aria-labelledby="incidents-title">
         <h1 id="incidents-title" className="page-frame__title">
-          תקלות
+          טיקטים
         </h1>
         <p className="panel__state panel__state--error" role="alert">
           {rangeError}
@@ -106,7 +106,7 @@ export function IncidentsPage() {
     <main className="page-frame dashboard" aria-labelledby="incidents-title">
       <header className="dashboard__header">
         <h1 id="incidents-title" className="page-frame__title">
-          תקלות
+          טיקטים
         </h1>
         <p className="dashboard__range">{range ? `הטווח שהוחל: ${range.label}` : ""}</p>
       </header>

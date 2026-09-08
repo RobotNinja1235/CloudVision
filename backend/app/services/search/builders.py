@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from app.models.change_analysis import DEFAULT_CHANGE_TYPE
 from app.models.servicenow import (
     CHANGE_TABLE,
     INCIDENT_TABLE,
@@ -57,7 +58,7 @@ AUTHORED_KIND = "authored"
 #: enumeration - which is a wrong answer, not a stale one. A version this
 #: builder no longer produces must not be silently mixed into a generation
 #: alongside one it does.
-CHANGE_DOCUMENT_VERSION = "search-change-v4"
+CHANGE_DOCUMENT_VERSION = "search-change-v5"
 INCIDENT_DOCUMENT_VERSION = "search-incident-v1"
 PROBLEM_DOCUMENT_VERSION = "search-problem-v1"
 REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v1"
@@ -83,10 +84,7 @@ CLASSIFICATION_REVISION_KEY = "classification_revision"
 
 
 def build_change_document(
-    row: Any,
-    *,
-    classification_revision: int | None = None,
-    classification_is_default: bool = False,
+    row: Any, *, classification_revision: int | None = None
 ) -> SearchableDocument:
     """`change_request` - the priority source for operational search.
 
@@ -96,22 +94,18 @@ def build_change_document(
     reclassification changes the hash and earns a re-embed, which is correct -
     the searchable meaning really did change.
 
-    **Except when provenance says nothing chose it.**
-    ``classification_is_default`` marks a Change carrying the ChangeForge
-    `pending_default` - the value `תחזוקה` written into the column the moment
-    the Change became eligible, before any inference happened. Embedding that
-    reads as a conclusion: the text says "Change type: תחזוקה", the assistant
-    retrieves it as evidence, and cites it as CloudVision's classification of
-    work no model has ever looked at.
+    The *effective* category, matching the dashboard and the assistant's
+    filters: an activity nothing has classified reads as `תחזוקה`, which is
+    what the product shows for it everywhere else. A document that omitted the
+    line would make the corpus disagree with the chart, and a question about
+    maintenance activities would retrieve a different set than a count of them
+    returned.
 
-    Absent rather than labelled. There is no honest phrase for "the column
-    holds a placeholder"; it is simply not something the document knows, and a
-    document that omits it is exactly right.
-
-    Only the placeholder is suppressed. A Change whose type carries no
-    provenance at all is left alone: the absence of a trail is not a statement
-    that no model ran, and treating it as one would drop real classifications
-    out of the searchable text.
+    Phase 15.1 settled that. An earlier version suppressed the line for a
+    `pending_default`, on the reasoning that a placeholder is not a
+    conclusion - true, and answered instead by provenance in
+    ``change_classifications``, which the document does not carry and does not
+    need to.
 
     `implementation_plan` and `close_notes` are gone: the ChangeForge amendment
     stopped mirroring them, so they cannot be in a document. That changes every
@@ -139,9 +133,9 @@ def build_change_document(
     actually needs, and a name in the embedded text would match fuzzily against
     every other team's documents. Readable and filterable, not searched.
     """
-    # A `pending_default` contributes neither searchable text nor filterable
-    # metadata; anything else the column holds is kept as it is.
-    change_type = None if classification_is_default else row.db_change_type
+    # The same coalesce the dashboard and the structured queries apply, so
+    # the three cannot disagree about what an activity is.
+    change_type = row.db_change_type or DEFAULT_CHANGE_TYPE
     text = build_text(
         [
             ("Change", row.number),
@@ -165,9 +159,8 @@ def build_change_document(
             #: different dimensions and a question about one is not a question
             #: about the other.
             "u_type": row.u_type,
-            #: Absent for a `pending_default`, for the same reason it is
-            #: absent from the text: a filter that matched it would return
-            #: unclassified Changes as maintenance.
+            #: The effective category, never null. A metadata filter here
+            #: and a `WHERE` on the mirror answer the same question.
             "change_type": change_type,
             #: Display values, so a filter reads as a person would write it.
             "assignment_group": row.assignment_group,
@@ -218,7 +211,13 @@ def build_incident_document(row: Any) -> SearchableDocument:
 
 
 def build_problem_document(row: Any) -> SearchableDocument:
-    """`problem` - reported operational problems and outages."""
+    """`problem` - the cloud company's own internal faults.
+
+    A cloud service that is misbehaving, a DCI link, a server or a component -
+    CloudVision's own operational problems, not a customer's. A customer's
+    report is an `incident`, and the two are separate datasets answering
+    separate questions.
+    """
     text = build_text(
         [
             ("Problem", row.number),

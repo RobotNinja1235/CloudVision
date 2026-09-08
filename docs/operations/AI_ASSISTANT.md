@@ -159,62 +159,63 @@ consent. An external one needs `AI_ALLOW_EXTERNAL_DEV=true` **and**
 Under `company`, the endpoint must be https and its host must appear in
 `AI_INTERNAL_HOST_ALLOWLIST`; there is no allow-all fallback.
 
-## 6a. Classifying development demo data
+## 6a. Content policy does not gate the AI runtime
 
-The classifier asks a question the assistant does not: *may this record's text
-be sent to that endpoint at all?* Under `DEPLOYMENT_PROFILE=development` with
-`AI_DATA_POLICY=synthetic_only` the answer is normally no - and it should be,
-because nothing distinguishes a laptop holding invented demo records from one
-holding real customer change descriptions.
+CloudVision briefly refused to classify a development deployment's records
+unless it declared them invented and pointed at loopback. **Phase 15.1 removed
+that**, for two reasons.
 
-Nothing except somebody saying so:
+It blocked a correctly configured runtime over what its records were said to
+contain - a model, an endpoint and a corpus, with a flag about the corpus
+standing between them. And it bound exactly one of three capabilities: the
+assistant already sent the same `short_description` and `description` to the
+same service as retrieved evidence, and the embedding backend sent the entire
+corpus, neither of them checked. A rule one path enforces and two ignore is not
+a boundary.
 
-```dotenv
-AI_DEVELOPMENT_DATA_IS_SYNTHETIC=true
-```
+What decides whether a capability runs is now only this: **is an endpoint
+configured, and is a model named**. Which content may go where is settled when
+the endpoint is chosen, not re-litigated per record at runtime.
 
-It is a statement about the **data**, not a permission for an endpoint, and it
-is worth nothing on its own. All four of these must hold:
+`AI_DATA_POLICY` and `AI_DEVELOPMENT_DATA_IS_SYNTHETIC` remain as
+**declarations**. They record what a deployment believes it holds, they appear
+in the startup summary, and they gate nothing. Existing `.env` files keep
+loading unchanged.
 
-| Condition | Why it is not redundant |
-|---|---|
-| `DEPLOYMENT_PROFILE=development` | a company mirror holds company data, whatever a file says |
-| `AI_DATA_POLICY=synthetic_only` | this narrows that declaration to one endpoint; it never widens `company_internal_allowed` |
-| the flag is `true` | somebody stated it. Nothing infers it - no heuristic about row counts or record numbers stands in for a person |
-| the classifier endpoint is **loopback** | the content does not leave the machine |
+What did **not** change:
 
-Loopback is parsed, never pattern-matched: `https://127.0.0.1.attacker.example`
-is not loopback, and an endpoint that cannot be parsed is not loopback either.
-A private LAN address is not loopback - that is somebody else's computer.
+- an external endpoint still needs `AI_ALLOW_EXTERNAL_DEV=true`. A URL is not
+  an intention, and that is this flag's remaining purpose - it guards against
+  an accidental endpoint, never against content;
+- company mode still requires https and an allowlisted host;
+- credentials still may not ride in a URL;
+- an empty `*_API_KEY=` still means no key, not an empty one.
 
-The flag defaults to `false`, and readiness reports the classifier separately
-from the assistant: `classifier_content_forbidden_by_data_policy` means
-configured, reachable, and refusing - not missing.
-
-Classification is enrichment, so a blocked classifier never makes
-`assistant_ready` false. A Change with no derived type is still retrievable,
-describable and countable.
-
-## 6b. `pending_default` is not a classification
+## 6b. Every Change has a category
 
 The ChangeForge cutover writes `תחזוקה` into `db_change_type` the moment a
 Change becomes eligible, with a current classification row whose status is
 `pending_default`. That default is load-bearing - a NULL column cannot express
-"eligible but not yet classified" - but it is **not** something a model chose.
+"eligible but not yet classified".
 
-Every read-side surface therefore reads `model_change_type()` rather than the
-column: the type dashboard, the assistant's structured filters and groupings,
-and the Change search document. A `pending_default` appears as `לא סווג`, and
-is neither embedded as searchable text nor offered as filterable metadata - so
-the assistant cannot retrieve it as evidence or cite it as a conclusion.
+**Phase 15.1 made it the effective category.** An activity nothing has
+classified reads as `תחזוקה`, and so does one whose every attempt was
+rejected. There is no `לא סווג` bucket on any surface: an operator asking which
+activities are maintenance wants a usable number for every team, and a bucket
+meaning "we do not know" is not one they can act on.
 
-The rule is narrow on purpose. It suppresses the value only when provenance
-says it is a placeholder, never merely because an `accepted` row is absent:
-those are different claims, and treating "we cannot tell" as "no model chose
-it" would hide real classifications that predate the trail.
+One expression, `effective_change_type()`, answers for all three surfaces - the
+type dashboard, the assistant's structured filters and groupings, and the
+Change search document - so a count, a breakdown and a semantic search of the
+same word describe the same population. Before this, each decided separately
+and they could disagree.
 
-Once the classifier runs and a result is accepted, the value is presented
-normally, everywhere, with no further action.
+**Provenance is untouched.** `change_classifications` still records whether a
+given `תחזוקה` was a model's conclusion or a default;
+`has_pending_default_classification()` reads exactly that. Nothing rewrites
+history to make the effective value true. The product now asks "what category
+is this activity", and provenance answers the different question of "did a
+model say so".
 
 ## 7. What the assistant will and will not say
 
@@ -257,9 +258,11 @@ seven Hebrew categories. See
 Worth knowing when reading a Change dashboard: a Change can carry
 `db_change_type` without any model having run. The ChangeForge cutover writes a
 `pending_default` classification so that "eligible but not yet classified" is
-distinguishable from "never activated", and that default is `תחזוקה`. A type
-chart where every team is entirely `תחזוקה` is showing that default, not a
-model's conclusion. Running the classifier replaces it:
+distinguishable from "never activated", and that default is `תחזוקה`. Since
+Phase 15.1 that value is shown as the activity's category rather than hidden -
+see §6b - so a chart where every team is entirely `תחזוקה` may be reporting a
+corpus nobody has classified yet. The distinction is in
+`change_classifications`, not in the chart. Running the classifier fills it in:
 
 ```bash
 cd backend

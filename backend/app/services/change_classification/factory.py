@@ -45,22 +45,21 @@ def build_classification_model(
 
 
 def build_classification_service(
-    settings: Settings,
-    *,
-    synthetic_data_only: bool = False,
-    transport: httpx.BaseTransport | None = None,
+    settings: Settings, *, transport: httpx.BaseTransport | None = None
 ) -> ChangeClassificationService | None:
-    """The classification service, or None when it may not run.
+    """The classification service, or None when none is configured.
 
-    ``synthetic_data_only`` is the caller's statement about what it will send.
-    It defaults to ``False``, meaning *real operational content*, because that
-    is what the synchronisation path and the backfill both handle - and a
-    default that assumes the safe case would be the wrong way round.
+    ``None`` means exactly one thing now: no gateway endpoint, or no classifier
+    model alias. Both are ordinary states - CloudVision's ingestion,
+    synchronisation and dashboards never need a model.
 
-    A caller that will only ever send invented records - a smoke test against
-    a development gateway - passes ``True`` and skips the permission check.
-    Nothing in the runtime does; it exists so a deliberate test does not need
-    to weaken configuration to run.
+    Until Phase 15.1 this also refused on a *content* rule: a development
+    deployment declaring `synthetic_only` could not classify unless it also
+    declared its data invented and pointed at loopback. That blocked a
+    correctly configured runtime over what the records contained, and it
+    applied to the classifier alone - the assistant and the embedding backend
+    were sending the same text to the same service throughout. Which content
+    may go where is a deployment decision, made when the endpoint is chosen.
     """
     verify_taxonomy_matches_lookup()
 
@@ -75,33 +74,6 @@ def build_classification_service(
         )
         return None
 
-    if not synthetic_data_only and not settings.ai_classifier_may_send_content:
-        # An approved endpoint is not the same as permission to send this
-        # content to it. A development gateway declared `synthetic_only` is
-        # correctly configured *and* must never receive a real change
-        # description. Refusing here rather than at the request keeps the two
-        # questions - where may we send, and what may we send - separate, and
-        # answered by the one place that owns each.
-        #
-        # Asked of the *classifier's* endpoint rather than a shared one: the
-        # two roles may point at different services, and the synthetic
-        # development exception is loopback-only, so answering about another
-        # endpoint would answer the wrong question.
-        logger.warning(
-            "change_classification_disabled",
-            extra={
-                "component": "change_classification",
-                "reason": "data_policy_forbids_operational_content",
-                "deployment_profile": settings.deployment_profile.value,
-                "ai_data_policy": settings.ai_data_policy.value,
-                # The declaration's state, because "nobody declared the data
-                # synthetic" and "declared, but the endpoint is not loopback"
-                # are different problems with different remedies.
-                "development_data_declared_synthetic": settings.ai_development_data_is_synthetic,
-            },
-        )
-        return None
-
     logger.info(
         "change_classification_enabled",
         extra={
@@ -112,14 +84,6 @@ def build_classification_service(
             "gateway_type": settings.ai_llm_gateway_type,
             "deployment_profile": settings.deployment_profile.value,
             "min_confidence": str(settings.change_classification_min_confidence),
-            # Which rule permitted the content. Reading this after a demo, an
-            # operator should be able to tell that it ran under the synthetic
-            # declaration rather than under a company approval.
-            "content_permitted_by": (
-                "company_internal_allowed"
-                if settings.ai_may_send_company_data
-                else "synthetic_development_loopback"
-            ),
         },
     )
     return ChangeClassificationService(

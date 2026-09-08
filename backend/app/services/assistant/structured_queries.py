@@ -53,7 +53,7 @@ from app.services.assistant.plans import (
     TimeAxis,
     TimeRange,
 )
-from app.services.changeforge.classification import model_change_type
+from app.services.changeforge.classification import effective_change_type
 from app.services.search.sources import SERVICENOW_MODELS
 
 
@@ -135,14 +135,14 @@ _DIMENSION_COLUMNS: dict[GroupDimension, str] = {
 def _column(table: str, name: str) -> Any:
     """The column a dimension groups on.
 
-    ``db_change_type`` is the one dimension that is not read as itself. A
-    `pending_default` row carries `תחזוקה` before any model has run, so
-    grouping on the raw column would report the unclassified backlog as a
-    category. `model_change_type()` is NULL for those, and every caller
-    already renders NULL as unclassified.
+    ``db_change_type`` is the one dimension that is not read as itself: it
+    can be NULL, and the product has no "unclassified" category.
+    `effective_change_type()` coalesces to `תחזוקה`, so a grouping here agrees
+    with the dashboard and with the Change search document rather than
+    inventing a bucket only this path would show.
     """
     if table == CHANGE_TABLE and name == "db_change_type":
-        return model_change_type()
+        return effective_change_type()
     model = SERVICENOW_MODELS[table]
     column = getattr(model, name, None)
     if column is None:
@@ -220,11 +220,10 @@ def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | Non
     if filters.change_types:
         if table != CHANGE_TABLE:
             raise UnsupportedQueryError("only changes carry a classification")
-        # `model_change_type()`, not the column: a `pending_default` holds
-        # `תחזוקה` before any model has run, and counting those as maintenance
-        # would answer "how many maintenance changes" with the size of the
-        # unclassified backlog.
-        clauses.append(model_change_type().in_(list(filters.change_types)))
+        # The effective category, so a filter agrees with the chart and with
+        # the search document. An activity nothing has classified counts as
+        # `תחזוקה`, which is the answer the product gives everywhere else.
+        clauses.append(effective_change_type().in_(list(filters.change_types)))
     if time_range is not None:
         column = _time_column(table, time_range.axis)
         clauses.append(column >= time_range.start)

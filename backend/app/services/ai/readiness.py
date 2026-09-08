@@ -26,11 +26,8 @@ act on:
 
 ``classifier``
     A separate capability from the assistant, and reported separately because
-    it fails separately: it has its own endpoint, its own model alias, and one
-    condition the assistant does not have - permission to send record text to
-    that endpoint at all. A deployment can have a perfectly working assistant
-    and a classifier that is refusing every record, and one line saying "AI is
-    ready" would cover both.
+    it fails separately: its own endpoint and its own model alias, either of
+    which can be missing while the assistant is perfectly configured.
 
 ``rag_index``
     Is there an active generation, and was it built by the backend that is
@@ -82,11 +79,6 @@ REASON_RAG_INDEX_INCOMPATIBLE = "rag_index_incompatible"
 REASON_DATABASE_UNAVAILABLE = "database_unavailable"
 REASON_CLASSIFIER_NOT_CONFIGURED = "classifier_not_configured"
 REASON_CLASSIFIER_MODEL_NOT_CONFIGURED = "classifier_model_not_configured"
-#: The classifier is configured and refuses to send anything. Named for the
-#: rule rather than the remedy: the remedy is either declaring the development
-#: data synthetic or moving to a company profile, and which of those is right
-#: is not a decision a reason code should appear to make.
-REASON_CLASSIFIER_CONTENT_FORBIDDEN = "classifier_content_forbidden_by_data_policy"
 
 #: The states one component can be in.
 #:
@@ -222,34 +214,13 @@ def _classifier(settings: Settings) -> ComponentReadiness:
             state=STATE_NOT_CONFIGURED,
             reason=REASON_CLASSIFIER_MODEL_NOT_CONFIGURED,
         )
-    if not settings.ai_classifier_may_send_content:
-        # Configured, reachable in principle, and forbidden to send anything.
-        # `unavailable` rather than `not_configured`: nothing is missing, a
-        # rule is being enforced, and an operator told "not configured" would
-        # go looking for an empty variable that is already set.
-        return ComponentReadiness(
-            name="classifier",
-            state=STATE_UNAVAILABLE,
-            reason=REASON_CLASSIFIER_CONTENT_FORBIDDEN,
-            detail={
-                "deployment_profile": settings.deployment_profile.value,
-                "data_policy": settings.ai_data_policy.value,
-                "development_data_declared_synthetic": (settings.ai_development_data_is_synthetic),
-            },
-        )
+    # Configured endpoint, configured model: it can run. There is no content
+    # verdict here any more - Phase 15.1 removed the rule that let a data
+    # declaration report a working classifier as unavailable.
     return ComponentReadiness(
         name="classifier",
         state=STATE_READY,
-        detail={
-            "classifier_model": settings.ai_classifier_model,
-            # Which rule permitted the content, so "ready" is not read as
-            # "this deployment may send anything anywhere".
-            "content_permitted_by": (
-                "company_internal_allowed"
-                if settings.ai_may_send_company_data
-                else "synthetic_development_loopback"
-            ),
-        },
+        detail={"classifier_model": settings.ai_classifier_model},
     )
 
 
@@ -365,7 +336,6 @@ def evaluate(session: Session, settings: Settings) -> AIReadiness:
 
 __all__ = [
     "REASON_ASSISTANT_MODEL_NOT_CONFIGURED",
-    "REASON_CLASSIFIER_CONTENT_FORBIDDEN",
     "REASON_CLASSIFIER_MODEL_NOT_CONFIGURED",
     "REASON_CLASSIFIER_NOT_CONFIGURED",
     "REASON_DATABASE_UNAVAILABLE",

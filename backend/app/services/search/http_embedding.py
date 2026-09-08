@@ -44,6 +44,7 @@ from pydantic import SecretStr
 from app.core.logging import get_logger
 from app.services.ai.embedding_types import EmbeddingResult
 from app.services.search.exceptions import EmbeddingBackendError
+from app.services.search.query_semantics import QueryEmbeddingMixin
 
 logger = get_logger(__name__)
 
@@ -68,7 +69,7 @@ DEFAULT_BATCH_SIZE = 16
 _PROBE_TEXT = "cloudvision embedding probe"
 
 
-class OpenAICompatibleEmbeddingBackend:
+class OpenAICompatibleEmbeddingBackend(QueryEmbeddingMixin):
     """Embeddings from an OpenAI-shaped HTTP service.
 
     The identity - backend type, model, version, dimension - is resolved once

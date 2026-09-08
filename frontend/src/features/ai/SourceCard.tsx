@@ -24,8 +24,8 @@ const ROLE_LABELS: Record<string, string> = {
 
 const TABLE_LABELS: Record<string, string> = {
   change_request: "שינוי",
-  incident: "תקלה",
-  problem: "בעיה",
+  incident: "טיקט",
+  problem: "תקלה",
   sc_req_item: "בקשה",
 };
 

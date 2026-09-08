@@ -90,7 +90,7 @@ export function AssistantChat() {
       <div className="chat__transcript" aria-live="polite">
         {empty ? (
           <p className="chat__empty">
-            שאל שאלה על הנתונים של CloudVision — שינויים, תקלות, בקשות וצוותים.
+            שאל שאלה על הנתונים של CloudVision — פעילויות, תקלות, טיקטים, בקשות וצוותים.
           </p>
         ) : null}
 

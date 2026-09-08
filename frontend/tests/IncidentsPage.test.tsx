@@ -173,7 +173,7 @@ describe("Incident dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
 
       expect(
-        await screen.findByRole("heading", { name: "תקלות", level: 1 }),
+        await screen.findByRole("heading", { name: "טיקטים", level: 1 }),
       ).toBeInTheDocument();
       expect(screen.queryByText(/העמוד ייפתח בשלב/)).not.toBeInTheDocument();
     });
@@ -181,7 +181,7 @@ describe("Incident dashboard", () => {
     it("renders inside the shared shell with the time filter", async () => {
       renderWithProviders(<App />, { route: ROUTE });
 
-      await screen.findByRole("heading", { name: "תקלות", level: 1 });
+      await screen.findByRole("heading", { name: "טיקטים", level: 1 });
       expect(screen.getByRole("region", { name: "מסנן טווח זמן" })).toBeInTheDocument();
     });
 
@@ -625,7 +625,7 @@ describe("Incident dashboard", () => {
       // The page survives: the heading is still here, which it would not be if
       // a render-time exception had unmounted the tree.
       expect(
-        await screen.findByRole("heading", { name: "תקלות", level: 1 }),
+        await screen.findByRole("heading", { name: "טיקטים", level: 1 }),
       ).toBeInTheDocument();
       await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
     });
@@ -836,7 +836,7 @@ describe("Incident dashboard", () => {
       // The page survives, and the bad panel errors rather than rendering.
       expect(
         await screen.findByRole("heading", {
-          name: "תקלות",
+          name: "טיקטים",
           level: 1,
         }),
       ).toBeInTheDocument();

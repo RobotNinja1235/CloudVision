@@ -22,6 +22,10 @@ from collections.abc import Sequence
 
 from app.services.ai.embedding_types import EmbeddingBackend, EmbeddingResult
 from app.services.search.exceptions import EmbeddingContractError
+from app.services.search.query_semantics import (
+    RETRIEVAL_SEMANTICS_VERSION,
+    QueryEmbeddingMixin,
+)
 
 #: What the deterministic test backend calls itself.
 FAKE_BACKEND = "deterministic-fake"
@@ -32,7 +36,7 @@ FAKE_BACKEND = "deterministic-fake"
 FAKE_DIMENSION = 16
 
 
-class DeterministicFakeEmbeddingBackend:
+class DeterministicFakeEmbeddingBackend(QueryEmbeddingMixin):
     """Vectors from a hash. Reproducible, and meaningless on purpose.
 
     Same text always yields the same vector, which is what lets a test assert
@@ -110,10 +114,19 @@ def compatibility_key(backend: EmbeddingBackend, document_version: str, chunk_ve
 
     Everything that changes what a vector *means* belongs here: which
     implementation produced it, which model, which build of that model, how
-    wide it is, and how the text it saw was constructed and split. Two
-    generations sharing this string hold comparable vectors. Two that differ
-    in any part do not, and must never be compared - a similarity score across
-    two embedding spaces is a plausible number with no meaning behind it.
+    wide it is, how the text it saw was constructed and split, and **how a
+    query is phrased against it**. Two generations sharing this string hold
+    comparable vectors. Two that differ in any part do not, and must never be
+    compared - a similarity score across two embedding spaces is a plausible
+    number with no meaning behind it.
+
+    The retrieval-semantics component is the one that is easy to leave out,
+    and the one whose absence is hardest to see. A generation built while
+    queries were sent raw is not answering the same question as one built
+    while they carry an instruction - yet the backend, the model, the width,
+    the document text and the chunking rules are identical on both sides of
+    that change. Without it, altering the query contract would silently
+    repurpose every stored vector.
 
     Encoded as JSON rather than joined with a delimiter. A delimiter-joined
     key has to render a missing model version as *something*, and whatever
@@ -134,6 +147,7 @@ def compatibility_key(backend: EmbeddingBackend, document_version: str, chunk_ve
             backend.dimension,
             document_version,
             chunk_version,
+            RETRIEVAL_SEMANTICS_VERSION,
         ],
         separators=(",", ":"),
         ensure_ascii=False,

@@ -46,7 +46,7 @@ export function Composer({ onSend, busy }: { onSend: (message: string) => void; 
         value={value}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={handleKeyDown}
-        placeholder="שאל על השינויים, התקלות והבקשות שלך…"
+        placeholder="שאל על הפעילויות, התקלות, הטיקטים והבקשות שלך…"
         rows={2}
         disabled={busy}
       />

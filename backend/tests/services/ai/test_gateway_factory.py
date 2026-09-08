@@ -67,14 +67,21 @@ class TestPolicyDecidesBeforeConstruction:
         with pytest.raises(ValidationError, match="AI_ALLOW_EXTERNAL_DEV"):
             settings(ai_llm_base_url=EXTERNAL_URL, ai_classifier_model=MODEL)
 
-    def test_a_development_external_endpoint_needs_synthetic_only(self) -> None:
-        with pytest.raises(ValidationError, match="synthetic_only"):
-            settings(
-                ai_llm_base_url=EXTERNAL_URL,
-                ai_classifier_model=MODEL,
-                ai_allow_external_dev=True,
-                ai_data_policy="company_internal_allowed",
-            )
+    def test_a_development_external_endpoint_needs_only_the_opt_in(self) -> None:
+        """The data policy stopped gating the endpoint in Phase 15.1.
+
+        Requiring `synthetic_only` here made a statement about the data into a
+        startup-time permission for a URL, and refused a correctly configured
+        runtime over what its records held.
+        """
+        loaded = settings(
+            ai_llm_base_url=EXTERNAL_URL,
+            ai_classifier_model=MODEL,
+            ai_allow_external_dev=True,
+            ai_data_policy="company_internal_allowed",
+        )
+
+        assert loaded.ai_llm_base_url == EXTERNAL_URL
 
     def test_a_development_external_endpoint_builds_when_policy_allows(self) -> None:
         loaded = settings(
@@ -129,40 +136,21 @@ class TestNoGatewayIsAnOrdinaryState:
         assert service is not None
 
 
-class TestCompanyDataPermissionIsCentralised:
-    """Phase 07 consults the shared property; it does not recompute it."""
+class TestConfigurationDecidesWhetherTheClassifierRuns:
+    """Phase 15.1: an endpoint and a model, and nothing else.
 
-    def test_the_three_way_permission_lives_in_settings(self) -> None:
-        loaded = company()
+    This block used to hold the content-permission rule - a development
+    gateway declared `synthetic_only` could be built but not *used*, because
+    the service refused to hand it a real change description. That rule is
+    gone. It blocked a correctly configured runtime over what its records
+    contained, and it bound only the classifier: the assistant sent the same
+    two fields to the same service as retrieved evidence, and the embedding
+    backend sent the whole corpus, neither of them checked.
 
-        assert loaded.ai_may_send_company_data is True
+    What survives is the part that was always about configuration.
+    """
 
-    def test_a_synthetic_only_company_deployment_withholds_permission(self) -> None:
-        loaded = company(ai_data_policy="synthetic_only")
-
-        # Still a perfectly valid deployment - a smoke test inside the company
-        # network - but not one that may be handed real operational content.
-        assert loaded.ai_may_send_company_data is False
-        assert build_classifier_gateway(loaded) is not None
-
-    def test_a_development_deployment_never_gets_the_permission(self) -> None:
-        loaded = settings(
-            ai_llm_base_url=EXTERNAL_URL,
-            ai_classifier_model="dev-model-alias",
-            ai_allow_external_dev=True,
-        )
-
-        assert loaded.ai_may_send_company_data is False
-
-    def test_the_sync_path_is_disabled_without_the_permission(self) -> None:
-        """The hole the first Codex review found.
-
-        An approved endpoint is not permission to send *this content* to it.
-        A development gateway declared `synthetic_only` is correctly
-        configured and must never receive a real change description - but
-        nothing stopped the synchronisation path handing it one, because the
-        permission was computed and never consulted.
-        """
+    def test_an_endpoint_and_a_model_are_enough(self) -> None:
         loaded = settings(
             ai_llm_base_url=EXTERNAL_URL,
             ai_classifier_model="dev-model-alias",
@@ -170,59 +158,48 @@ class TestCompanyDataPermissionIsCentralised:
             ai_data_policy="synthetic_only",
         )
 
-        # The gateway is buildable - the endpoint is approved.
         assert build_classifier_gateway(loaded) is not None
-        # The service the sync path uses is not.
-        assert build_classification_service(loaded) is None
+        assert build_classification_service(loaded) is not None
 
-    def test_a_synthetic_only_company_deployment_is_also_refused(self) -> None:
-        # Same rule, other profile: the declaration is what decides.
-        loaded = company(ai_data_policy="synthetic_only")
-
-        assert build_classifier_gateway(loaded) is not None
-        assert build_classification_service(loaded) is None
-
-    def test_a_permitted_company_deployment_builds_the_service(self) -> None:
+    def test_a_company_deployment_builds_the_service(self) -> None:
         assert build_classification_service(company()) is not None
 
-    def test_a_caller_may_declare_it_sends_only_synthetic_data(self) -> None:
-        """The deliberate escape hatch, and its default.
+    def test_a_synthetic_only_company_deployment_also_builds_it(self) -> None:
+        """The declaration describes the data; it does not withhold a model."""
+        loaded = company(ai_data_policy="synthetic_only")
 
-        A smoke test against a development gateway states what it will send.
-        Nothing in the runtime passes this - the sync path and the backfill
-        both handle real records, which is why the default is the strict one.
-        """
-        loaded = settings(
-            ai_llm_base_url=EXTERNAL_URL,
-            ai_classifier_model="dev-model-alias",
-            ai_allow_external_dev=True,
-            ai_data_policy="synthetic_only",
-        )
+        assert build_classifier_gateway(loaded) is not None
+        assert build_classification_service(loaded) is not None
 
-        assert build_classification_service(loaded, synthetic_data_only=True) is not None
+    def test_no_model_alias_means_no_service(self) -> None:
+        """One of the two remaining reasons to return None."""
+        loaded = settings(ai_llm_base_url=LOCAL_URL)
+
         assert build_classification_service(loaded) is None
 
-    def test_every_runtime_caller_uses_the_strict_default(self) -> None:
-        """No production path may opt out of the permission check.
+    def test_no_endpoint_means_no_service(self) -> None:
+        """And the other. Both are ordinary states, not failures."""
+        assert build_classification_service(settings(ai_classifier_model="alias")) is None
 
-        Only the factory that defines the parameter may mention it. A job or a
-        service passing it would be choosing to send real records to an
-        endpoint approved only for invented ones.
+    def test_the_removed_permission_is_not_reimplemented_anywhere(self) -> None:
+        """A rule deleted in one place and re-derived in another is not deleted.
+
+        `synthetic_data_only` was the parameter the content check hung from,
+        and nothing may reintroduce it - a caller passing it would be
+        reasoning about content permission that the runtime no longer has.
         """
         from pathlib import Path as _Path
 
         from app.core.config import BACKEND_DIR
 
-        definition = BACKEND_DIR / "app/services/change_classification/factory.py"
         offenders = [
             f"{path.relative_to(BACKEND_DIR)}:{number}"
             for path in _Path(BACKEND_DIR / "app").rglob("*.py")
-            if path != definition
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-            if "synthetic_data_only" in line
+            if "synthetic_data_only" in line or "ai_classifier_may_send_content" in line
         ]
 
-        assert offenders == [], f"a runtime caller bypasses the data policy: {offenders}"
+        assert offenders == [], f"the removed content rule is back: {offenders}"
 
     def test_the_classifier_package_does_not_reimplement_the_rule(self) -> None:
         """Three conditions in one place, not three places.
@@ -249,15 +226,16 @@ class TestCompanyDataPermissionIsCentralised:
 
         assert offenders == [], f"deployment policy duplicated in {offenders}"
 
-    def test_the_classifier_consults_the_centralized_permission(self) -> None:
-        """The other half: forbidding duplication is not the same as using it."""
+    def test_the_classifier_holds_no_content_rule_of_its_own(self) -> None:
+        """The other half: nothing re-derives what was centrally removed."""
         from app.core.config import BACKEND_DIR
 
         source = (BACKEND_DIR / "app/services/change_classification/factory.py").read_text(
             encoding="utf-8"
         )
 
-        assert "ai_may_send_company_data" in source
+        assert "ai_may_send_company_data" not in source
+        assert "COMPANY_INTERNAL_ALLOWED" not in source
 
 
 class TestSecretsStayOut:

@@ -23,7 +23,6 @@ from app.core.ai_policy import (
     AIDataPolicy,
     AIPolicyError,
     DeploymentProfile,
-    may_send_synthetic_development_content,
     sanitise_endpoint,
     validate_ai_endpoint,
     validate_embedding_endpoint,
@@ -311,20 +310,19 @@ class Settings(BaseSettings):
     #: Setting a URL is not consent. An external development gateway is
     #: unusable until this is switched on deliberately.
     ai_allow_external_dev: bool = False
+    #: **Declarative only since Phase 15.1.** It records what a deployment
+    #: believes it holds, and it no longer blocks anything: the AI runtime is
+    #: governed by which endpoints are configured, not by a claim about the
+    #: records. Kept so existing `.env` files keep loading and so a reader can
+    #: still see what a deployment declared.
     ai_data_policy: AIDataPolicy = AIDataPolicy.SYNTHETIC_ONLY
-    #: A statement that this development deployment's records are invented.
+    #: **Declarative only since Phase 15.1**, for the same reason.
     #:
-    #: Not a permission and not a mode: it is an assertion about the *data*,
-    #: made by the person who put it there, and it is worth nothing on its own.
-    #: It only has an effect under ``DEPLOYMENT_PROFILE=development``, under
-    #: ``AI_DATA_POLICY=synthetic_only``, and for an endpoint on loopback -
-    #: see :func:`~app.core.ai_policy.may_send_synthetic_development_content`.
-    #:
-    #: Defaults to ``False`` because the alternative is a system that assumes
-    #: data is fake until told otherwise, and the cost of being wrong about
-    #: that is a customer's change description leaving the machine. Nothing
-    #: infers it: no heuristic about row counts, record number ranges or
-    #: hostnames may stand in for somebody saying so.
+    #: It briefly gated the classifier - development plus `synthetic_only` plus
+    #: this flag plus a loopback endpoint. That rule blocked the configured
+    #: runtime on this machine, where every record is deliberate demo data, and
+    #: made the classifier the one capability that refused content the
+    #: assistant and the embedder were already sending to the same service.
     ai_development_data_is_synthetic: bool = False
     #: Comma separated. An entry is an exact host, or a suffix rule written
     #: with a leading dot so it can only match at a label boundary.
@@ -460,50 +458,19 @@ class Settings(BaseSettings):
         return self.embedding_is_configured and self.embedding_backend != FAKE_BACKEND
 
     @property
-    def ai_may_send_company_data(self) -> bool:
-        """Whether real operational content may go to the configured gateway.
+    def ai_declares_company_data(self) -> bool:
+        """What this deployment says it holds. Governs nothing.
 
-        A conjunction, not a single flag: the data policy must permit it, the
-        profile must be ``company``, and a gateway must actually be
-        configured - which means it has already passed the company host
-        policy, since validation refuses anything else.
-
-        Answered here so Phase 07 and Phase 11 ask one place rather than each
-        re-deriving it. A rule enforced in three services is a rule that will
-        eventually be enforced in two.
+        Retained as a readable declaration - a company profile that has
+        declared real content permitted is worth seeing in a startup summary -
+        and deliberately consulted by no runtime path. Phase 15.1 removed the
+        content gate it used to feed; whether a capability may run is decided
+        by whether its endpoint and model are configured.
         """
         return (
             self.ai_data_policy is AIDataPolicy.COMPANY_INTERNAL_ALLOWED
             and self.deployment_profile is DeploymentProfile.COMPANY
-            and self.ai_llm_is_configured
         )
-
-    def ai_may_send_content_to(self, base_url: str | None) -> bool:
-        """Whether CloudVision's own records may be sent to this endpoint.
-
-        Two independent ways to be true, and they never overlap: the company
-        path, where a company deployment declares real content permitted; and
-        the synthetic development path, where a development deployment states
-        its records are invented and the endpoint is on loopback.
-
-        Takes the endpoint rather than reading one, because the assistant and
-        the classifier may have different endpoints and this question has a
-        different answer for each. A property that read the shared setting
-        would answer about a gateway the caller was not using.
-        """
-        if self.ai_may_send_company_data:
-            return True
-        return may_send_synthetic_development_content(
-            profile=self.deployment_profile,
-            data_policy=self.ai_data_policy,
-            declared_synthetic=self.ai_development_data_is_synthetic,
-            base_url=base_url,
-        )
-
-    @property
-    def ai_classifier_may_send_content(self) -> bool:
-        """The same question, for the endpoint the classifier actually uses."""
-        return self.ai_may_send_content_to(self.classifier_gateway_base_url)
 
     @field_validator(
         "ai_llm_api_key",
@@ -688,10 +655,9 @@ class Settings(BaseSettings):
             "ai_classifier_endpoint": sanitise_endpoint(self.classifier_gateway_base_url) or "",
             "ai_allow_external_dev": self.ai_allow_external_dev,
             "ai_data_policy": self.ai_data_policy.value,
-            # A declaration, not a secret. An operator reading a startup
-            # summary needs to see that it is on, because it is the difference
-            # between "the classifier is off" and "the classifier is running
-            # against records somebody said were invented".
+            # Declarations, not controls. Worth showing so an operator can
+            # see what the deployment believes it holds; neither decides
+            # whether any AI capability runs.
             "ai_development_data_is_synthetic": self.ai_development_data_is_synthetic,
             "embedding_backend": self.embedding_backend,
         }

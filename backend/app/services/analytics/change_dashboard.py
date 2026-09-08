@@ -47,7 +47,7 @@ from app.models.servicenow import (
     ChangeRequest,
 )
 from app.schemas.time_range import TimeRange
-from app.services.changeforge.classification import model_change_type
+from app.services.changeforge.classification import effective_change_type
 
 #: The axis these charts filter on: when the activity finished.
 EXECUTION_AXIS = ChangeRequest.db_actual_end_date
@@ -291,14 +291,14 @@ def types_by_team(
     instance's own activity type - and answering a question about one with the
     other's data would be wrong in a way no reader could detect.
 
-    And only where a model actually chose it. The ChangeForge cutover writes
-    ``תחזוקה`` into ``db_change_type`` the moment a Change becomes eligible,
-    before any inference has happened, so reading the column directly drew a
-    chart of one enormous maintenance bar and called it an AI classification.
-    ``model_change_type()`` returns NULL for those, and NULL already has a
-    correct rendering here.
+    Every activity has a category. ``effective_change_type()`` falls back to
+    ``תחזוקה`` for anything a model has not classified, so the chart has no
+    "unclassified" bucket: an operator reading a type breakdown wants a
+    number they can act on for every team, and a bucket meaning "we do not
+    know" is not one. Whether a given ``תחזוקה`` was chosen or defaulted is a
+    provenance question, answered in ``change_classifications``.
     """
-    change_type = model_change_type()
+    change_type = effective_change_type()
     statement: Select[Any] = (
         select(
             ChangeRequest.assignment_group,
@@ -312,20 +312,15 @@ def types_by_team(
     by_team: dict[str, dict[str, int]] = {}
     labels: list[str] = []
     for row in session.execute(statement).all():
-        # NULL stays visibly unclassified - including a `pending_default`,
-        # which arrives here as NULL. Assigning it to a category would claim
-        # the classifier produced an answer it never produced.
-        label = row.db_change_type or UNCLASSIFIED_LABEL
+        # Never None: the expression coalesces to the default category, so
+        # every completed activity lands in one of the seven.
+        label = row.db_change_type
         if label not in labels:
             labels.append(label)
         bucket = by_team.setdefault(_team_label(row.assignment_group), {})
         bucket[label] = bucket.get(label, 0) + int(row.count)
 
-    ordered = sorted(label for label in labels if label != UNCLASSIFIED_LABEL)
-    if UNCLASSIFIED_LABEL in labels:
-        # Last, so the seven real categories read together and the absence of a
-        # category is visibly not one of them.
-        ordered.append(UNCLASSIFIED_LABEL)
+    ordered = sorted(labels)
 
     teams = [
         {

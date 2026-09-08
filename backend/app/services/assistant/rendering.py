@@ -37,8 +37,8 @@ from app.services.assistant.structured_queries import StructuredFact
 
 TABLE_NOUNS: dict[str, str] = {
     CHANGE_TABLE: "שינויים",
-    INCIDENT_TABLE: "תקלות",
-    PROBLEM_TABLE: "בעיות",
+    INCIDENT_TABLE: "טיקטים",
+    PROBLEM_TABLE: "תקלות",
     REQUEST_ITEM_TABLE: "בקשות",
 }
 

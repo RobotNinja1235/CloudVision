@@ -702,7 +702,7 @@ describe("Request dashboard", () => {
     it("leaves the Incident dashboard working", async () => {
       renderWithProviders(<App />, { route: "/statistics/incidents" });
       expect(
-        await screen.findByRole("heading", { name: "תקלות", level: 1 }),
+        await screen.findByRole("heading", { name: "טיקטים", level: 1 }),
       ).toBeInTheDocument();
     });
 

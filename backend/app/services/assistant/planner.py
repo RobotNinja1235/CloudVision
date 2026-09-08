@@ -59,8 +59,14 @@ _NARRATIVE = ("מה קרה", "מה השתנה", "what happened", "what changed",
 #: Words naming a table, so a question can be scoped without a model call.
 _TABLE_WORDS: dict[str, tuple[str, ...]] = {
     CHANGE_TABLE: ("שינוי", "שינויים", "פעילות", "פעילויות", "change", "changes"),
-    "incident": ("תקלה", "תקלות", "אירוע", "אירועים", "incident", "incidents"),
-    "problem": ("בעיה", "בעיות", "problem", "problems"),
+    # `incident` is a customer's ticket; `problem` is an internal fault of the
+    # cloud company's own. These were the wrong way round: a question about
+    # תקלות - the word an operator uses for a broken service - was routed to
+    # the customer ticket table, and answered confidently from the wrong
+    # dataset. The physical ServiceNow tables are unchanged; only the product
+    # meaning is.
+    "incident": ("טיקט", "טיקטים", "פנייה", "פניות", "ticket", "tickets", "incident", "incidents"),
+    "problem": ("תקלה", "תקלות", "בעיה", "בעיות", "problem", "problems"),
     "sc_req_item": ("בקשה", "בקשות", "request", "requests"),
 }
 

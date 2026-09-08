@@ -143,12 +143,17 @@ def embed_query(
 ) -> tuple[float, ...]:
     """Embed one query string under the resolved generation's contract.
 
+    ``embed_query``, not ``embed``: the model is asymmetric, and a question
+    carries a retrieval instruction that a stored passage must not. The
+    instruction is applied inside the backend seam and never reaches the
+    caller's ``text``, which is still the user's own words.
+
     Called with **no database session open**. The embedding backend is the
     slowest thing in a query, and holding a read transaction across it would
     pin a connection for the duration of every search.
     """
     try:
-        result = backend.embed([text])
+        result = backend.embed_query(text)
     except EmbeddingBackendError:
         raise
     except Exception as exc:  # noqa: BLE001

@@ -53,7 +53,17 @@ class TestCount:
         assert "0" in render_fact(_fact(StructuredOperation.COUNT_RECORDS, 0))
 
     def test_the_table_is_named_in_hebrew(self) -> None:
-        assert "תקלות" in render_fact(_fact(StructuredOperation.COUNT_RECORDS, 3, table="incident"))
+        """`incident` is a customer ticket; `problem` is an internal fault.
+
+        The two labels were swapped, so a count over customer tickets was
+        rendered as תקלות - the word an operator uses for a broken service -
+        and read as an answer about the other dataset entirely.
+        """
+        ticket = _fact(StructuredOperation.COUNT_RECORDS, 3, table="incident")
+        internal = _fact(StructuredOperation.COUNT_RECORDS, 3, table="problem")
+
+        assert "טיקטים" in render_fact(ticket)
+        assert "תקלות" in render_fact(internal)
 
 
 class TestAverage:

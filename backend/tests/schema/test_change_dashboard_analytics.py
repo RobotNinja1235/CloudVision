@@ -214,17 +214,24 @@ class TestCompletedOnly:
         # One completed activity, not the six Software rows in the fixture.
         assert software["total"] == 1
 
-    def test_an_unclassified_completed_activity_is_not_given_a_category(
+    def test_an_unclassified_completed_activity_falls_back_to_the_default(
         self, db: Session, seeded: None
     ) -> None:
-        """The NULL-classification row is completed and must be visible - but
-        as unclassified, never as one of the seven."""
+        """Phase 15.1: every activity carries one of the seven categories.
+
+        The NULL-classification row is completed and must be visible. It used
+        to appear as `לא סווג`, a bucket an operator could not act on; it now
+        reads as `תחזוקה`, the same fallback the assistant's filters and the
+        search corpus apply. Which of those `תחזוקה` values a model actually
+        chose is a provenance question, answered in `change_classifications`.
+        """
+        from app.models.change_analysis import DEFAULT_CHANGE_TYPE
+
         labels, teams = change_dashboard.types_by_team(db, RANGE)
         unassigned = next(row for row in teams if row["team"] == "צוות לא ממופה")
 
-        assert change_dashboard.UNCLASSIFIED_LABEL in labels
-        assert unassigned["counts"][change_dashboard.UNCLASSIFIED_LABEL] == 1
-        assert labels[-1] == change_dashboard.UNCLASSIFIED_LABEL, "kept last, after the real ones"
+        assert change_dashboard.UNCLASSIFIED_LABEL not in labels
+        assert unassigned["counts"][DEFAULT_CHANGE_TYPE] == 1
 
 
 class TestTheFiltersCombine:

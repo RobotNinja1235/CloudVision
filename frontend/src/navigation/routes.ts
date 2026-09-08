@@ -63,8 +63,11 @@ export const NAV_ROUTES: readonly NavRoute[] = [
       },
       {
         path: "/statistics/incidents",
-        label: "תקלות",
-        name: "Ticket / Incident Dashboard",
+        // `incident` is a customer's ticket. The label said תקלות, which is
+        // the word for an internal fault - and the page next to it, over the
+        // table that actually holds those, said טיקטים.
+        label: "טיקטים",
+        name: "Customer Ticket Dashboard",
         implemented: true,
         phase: 14,
         usesTimeFilter: true,
@@ -79,8 +82,8 @@ export const NAV_ROUTES: readonly NavRoute[] = [
       },
       {
         path: "/statistics/problems",
-        label: "טיקטים",
-        name: "Problem Dashboard",
+        label: "תקלות",
+        name: "Internal Problem Dashboard",
         implemented: false,
         phase: 16,
         usesTimeFilter: true,

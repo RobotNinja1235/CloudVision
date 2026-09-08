@@ -88,7 +88,11 @@ class EmbeddingBackend(Protocol):
         ...
 
     def embed(self, texts: Sequence[str]) -> EmbeddingResult:
-        """Embed a batch, in order.
+        """Embed a batch of **passages**, in order.
+
+        Document text, as it will be stored and searched. Never a question -
+        see :meth:`embed_query`, which is a different contract against an
+        asymmetric model.
 
         Raises
         :class:`~app.services.search.exceptions.EmbeddingBackendError` for a
@@ -96,6 +100,19 @@ class EmbeddingBackend(Protocol):
         validate - a wrong count or a mixed dimension is a contract violation,
         not an outage, and merging the two would file a working backend under
         the same counter as a dead one.
+        """
+        ...
+
+    def embed_query(self, text: str) -> EmbeddingResult:
+        """Embed one retrieval question.
+
+        Separate from :meth:`embed` because an instruct-tuned model treats the
+        two sides differently, and a single method could not express that. The
+        formatting lives in one place -
+        :mod:`app.services.search.query_semantics` - and is part of the
+        generation's compatibility identity, so a change to it invalidates
+        indexes built under the old contract instead of quietly altering what
+        a similarity score means.
         """
         ...
 

@@ -166,7 +166,7 @@ describe("application shell", () => {
       // demonstrated on whichever destination a later phase still owns.
       renderWithProviders(<App />, { route: "/statistics/problems" });
 
-      expect(await screen.findByRole("heading", { name: "טיקטים" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "תקלות" })).toBeInTheDocument();
       expect(screen.getByText(/שלב 16/)).toBeInTheDocument();
     });
 
@@ -265,7 +265,7 @@ describe("application shell", () => {
       // after a navigation rather than synchronously.
       await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday"));
 
-      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "תקלות" }));
+      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "טיקטים" }));
       await screen.findByLabelText("טווח זמן");
       // The Change page canonicalises a bare path to the shared selection, so
       // the value settles a navigation later than the element appears.

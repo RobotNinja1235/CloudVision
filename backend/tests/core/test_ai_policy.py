@@ -109,16 +109,22 @@ class TestDevelopmentPolicy:
 
         assert "AI_ALLOW_EXTERNAL_DEV" in message
 
-    def test_an_external_endpoint_with_opt_in_but_wrong_data_policy_is_refused(
-        self,
-    ) -> None:
-        message = rejects(
+    def test_the_opt_in_alone_accepts_an_external_endpoint(self) -> None:
+        """The data policy stopped gating this in Phase 15.1.
+
+        It used to also demand `synthetic_only`, which turned a statement
+        about the *data* into a startup-time permission for an *endpoint* -
+        and refused a correctly configured runtime over what its records
+        contained. The opt-in keeps its own purpose: a URL is not an
+        intention, so an external host still has to be chosen deliberately.
+        """
+        loaded = settings(
             ai_llm_base_url=EXTERNAL_URL,
             ai_allow_external_dev=True,
             ai_data_policy="company_internal_allowed",
         )
 
-        assert "synthetic_only" in message
+        assert loaded.ai_llm_base_url == EXTERNAL_URL
 
     def test_an_external_endpoint_with_opt_in_and_synthetic_policy_is_accepted(
         self,
@@ -561,18 +567,20 @@ class TestPolicyAndProfileAreOrthogonal:
 
         assert loaded.ai_data_policy is AIDataPolicy.COMPANY_INTERNAL_ALLOWED
 
-    def test_development_external_endpoint_with_company_data_allowed_is_refused(
+    def test_development_external_endpoint_is_decided_by_the_opt_in_alone(
         self,
     ) -> None:
-        # 3. The combination that would send real operational content to a
-        # public gateway. Opt-in does not buy it.
-        message = rejects(
+        # 3. Orthogonality, in its Phase 15.1 form. The profile and the data
+        # policy no longer combine to accept or refuse an endpoint: the
+        # profile decides which hosts are permitted, and the data policy
+        # describes the deployment without gating it.
+        loaded = settings(
             ai_llm_base_url=EXTERNAL_URL,
             ai_allow_external_dev=True,
             ai_data_policy="company_internal_allowed",
         )
 
-        assert "synthetic_only" in message
+        assert loaded.ai_llm_base_url == EXTERNAL_URL
 
     def test_development_external_endpoint_with_opt_in_and_synthetic_only_is_accepted(
         self,
@@ -613,37 +621,47 @@ class TestPolicyAndProfileAreOrthogonal:
         assert "not in AI_INTERNAL_HOST_ALLOWLIST" in message
 
 
-class TestCompanyDataPermission:
-    """The conjunction that actually authorises real operational content."""
+class TestCompanyDataDeclaration:
+    """What a deployment says it holds. Since Phase 15.1 it governs nothing.
 
-    def test_all_three_conditions_together_permit_it(self) -> None:
+    The property survives as a readable declaration - a company deployment
+    that has declared real content permitted is worth seeing in a startup
+    summary - and no runtime path consults it. Whether a capability runs is
+    decided by whether its endpoint and model are configured.
+    """
+
+    def test_a_company_deployment_can_declare_it(self) -> None:
         loaded = company(ai_llm_base_url=COMPANY_URL, ai_data_policy="company_internal_allowed")
 
-        assert loaded.ai_may_send_company_data is True
+        assert loaded.ai_declares_company_data is True
 
-    def test_a_synthetic_only_policy_withholds_it(self) -> None:
+    def test_a_synthetic_only_policy_declares_otherwise(self) -> None:
         assert (
             company(
                 ai_llm_base_url=COMPANY_URL, ai_data_policy="synthetic_only"
-            ).ai_may_send_company_data
+            ).ai_declares_company_data
             is False
         )
 
-    def test_the_development_profile_withholds_it(self) -> None:
-        # Even against a local model, and even with the permissive policy:
-        # real operational content is a company-profile decision.
+    def test_the_development_profile_declares_otherwise(self) -> None:
         loaded = settings(ai_llm_base_url=LOCAL_URL, ai_data_policy="company_internal_allowed")
 
-        assert loaded.ai_may_send_company_data is False
+        assert loaded.ai_declares_company_data is False
 
-    def test_no_configured_gateway_withholds_it(self) -> None:
+    def test_it_is_a_declaration_rather_than_a_gate(self) -> None:
+        """It no longer depends on a gateway being configured.
+
+        It used to, because it authorised sending to one. It describes the
+        deployment now, and a deployment describes itself whether or not a
+        model happens to be wired up.
+        """
         loaded = settings(
             deployment_profile="company",
             ai_internal_host_allowlist=COMPANY_HOST,
             ai_data_policy="company_internal_allowed",
         )
 
-        assert loaded.ai_may_send_company_data is False
+        assert loaded.ai_declares_company_data is True
 
 
 class TestCompanyRequiresHttps:

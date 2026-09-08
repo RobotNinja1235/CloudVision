@@ -91,9 +91,13 @@ class TestCounting:
         assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
 
     def test_a_count_scopes_to_the_table_the_question_named(self, db: Session) -> None:
-        result = _plan(db, "כמה תקלות היו?")
-        assert result.structured_request is not None
-        assert result.structured_request.table == "incident"
+        """`טיקטים` is a customer ticket; `תקלות` is an internal fault.
+
+        The two were routed the wrong way round, so a question about broken
+        services was counted over the customer ticket table.
+        """
+        assert _plan(db, "כמה טיקטים היו?").structured_request.table == "incident"  # type: ignore[union-attr]
+        assert _plan(db, "כמה תקלות היו?").structured_request.table == "problem"  # type: ignore[union-attr]
 
 
 class TestAverages:
@@ -166,13 +170,13 @@ class TestGrouping:
             ("כמה שינויים לפי סוג?", GroupDimension.CHANGE_TYPE),
             ("כמה שינויים לפי סטטוס?", GroupDimension.STATE),
             ("כמה שינויים לפי מצב?", GroupDimension.STATE),
-            # Priority is an incident column; change_request has none.
-            ("כמה תקלות לפי עדיפות?", GroupDimension.PRIORITY),
+            # Priority is a customer-ticket column; change_request has none.
+            ("כמה טיקטים לפי עדיפות?", GroupDimension.PRIORITY),
             ("כמה שינויים לפי שירות?", GroupDimension.SERVICE),
-            # Customer is a real dimension - on incidents and request items.
-            # ChangeForge dropped `company` from change_request, so a Change
-            # customer question is now a clarification, not a grouping.
-            ("כמה תקלות לפי לקוח?", GroupDimension.CUSTOMER),
+            # Customer is a real dimension - on customer tickets and request
+            # items. ChangeForge dropped `company` from change_request, so a
+            # Change customer question is a clarification, not a grouping.
+            ("כמה טיקטים לפי לקוח?", GroupDimension.CUSTOMER),
             ("how many changes by team?", GroupDimension.TEAM),
             ("how many changes by state?", GroupDimension.STATE),
         ],

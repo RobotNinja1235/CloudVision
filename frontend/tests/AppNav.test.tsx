@@ -111,7 +111,9 @@ describe("Navigation labels", () => {
     renderWithProviders(<App />, { route: "/statistics/changes/today" });
 
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
-    for (const label of ["סטטיסטיקות הענן", "פעילויות", "תקלות", "טיקטים", "לצוותי הענן"]) {
+    // `incident` is a customer ticket and `problem` is an internal fault;
+    // the two labels were on the wrong destinations until Phase 15.1.
+    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "תקלות", "לצוותי הענן"]) {
       expect(within(nav).getByText(label)).toBeVisible();
     }
   });

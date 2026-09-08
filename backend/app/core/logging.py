@@ -102,19 +102,104 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str, ensure_ascii=False)
 
 
+#: Fields dropped from the human-readable line.
+#:
+#: Not from the JSON: a log processor wants them on every record. A person
+#: reading a terminal does not - `environment` and `service` are the same on
+#: every line of a process, and `request_id` is already in the prefix. Between
+#: them they were roughly seventy characters of noise per line, in front of the
+#: three or four fields that said what actually happened.
+_HUMAN_SUPPRESSED_FIELDS = frozenset({"environment", "service", "request_id"})
+
+#: The order operational fields read in, when present.
+#:
+#: Alphabetical ordering put `component` after `cycle_id` and `elapsed_ms`
+#: after `datasets`, so the eye had to search every line for the same fact.
+#: This is roughly the order a person asks the questions: who, doing what, to
+#: which table, with what outcome, at what size, taking how long.
+_HUMAN_FIELD_ORDER: tuple[str, ...] = (
+    "component",
+    "operation",
+    "trigger",
+    "run_id",
+    "cycle_id",
+    "generation_id",
+    "sn_table",
+    "table",
+    "source_table",
+    "http_method",
+    "http_path",
+    "http_status",
+    "status",
+    "mode",
+    "reason",
+    "records_seen",
+    "records_fetched",
+    "records_returned",
+    "records_processed",
+    "records_inserted",
+    "records_updated",
+    "records_unchanged",
+    "records_changed",
+    "records_stale",
+    "records_seen_total",
+    "tables_succeeded",
+    "tables_failed",
+    "transitions",
+    "scanned",
+    "indexed",
+    "embedded",
+    "chunks_written",
+    "duration_ms",
+    "elapsed_ms",
+    "fetch_elapsed_ms",
+    "processing_elapsed_ms",
+    "total_elapsed_ms",
+)
+
+_HUMAN_FIELD_RANK = {name: index for index, name in enumerate(_HUMAN_FIELD_ORDER)}
+
+
+def _human_field_order(name: str) -> tuple[int, str]:
+    """Known operational fields first, in their documented order; rest sorted."""
+    return (_HUMAN_FIELD_RANK.get(name, len(_HUMAN_FIELD_ORDER)), name)
+
+
 class HumanFormatter(logging.Formatter):
-    """Readable single-line format for local development."""
+    """Readable single-line format for local development.
+
+    The same records as the JSON formatter, arranged for a person: a short
+    correlation id, the component rather than the dotted module path, and the
+    operational fields in a fixed order rather than alphabetically. Nothing is
+    invented and nothing is summarised - only the constants are dropped, and
+    they are still in the JSON.
+    """
 
     def format(self, record: logging.LogRecord) -> str:
         timestamp = datetime.fromtimestamp(record.created, tz=UTC).isoformat(
             timespec="milliseconds"
         )
-        request_id = getattr(record, "request_id", None)
-        prefix = f"{timestamp} {record.levelname:<8} {record.name}"
-        if request_id:
-            prefix = f"{prefix} [{request_id}]"
         extras = _record_extras(record)
-        suffix = " ".join(f"{key}={value}" for key, value in sorted(extras.items()))
+
+        # The component says which part of CloudVision spoke. The logger name
+        # is the module path, which is longer and less useful once a component
+        # is present - and when it is absent the module path is exactly right.
+        origin = extras.get("component") or record.name
+        prefix = f"{timestamp} {record.levelname:<7} {origin}"
+
+        request_id = getattr(record, "request_id", None)
+        if request_id:
+            # Enough to correlate a handful of concurrent requests by eye; the
+            # full id is in the JSON and in the response header.
+            prefix = f"{prefix} [{str(request_id)[:8]}]"
+
+        visible = {
+            key: value
+            for key, value in extras.items()
+            if key not in _HUMAN_SUPPRESSED_FIELDS and key != "component"
+        }
+        ordered = sorted(visible.items(), key=lambda item: _human_field_order(item[0]))
+        suffix = " ".join(f"{key}={value}" for key, value in ordered)
         line = f"{prefix} - {record.getMessage()}"
         if suffix:
             line = f"{line} | {suffix}"
