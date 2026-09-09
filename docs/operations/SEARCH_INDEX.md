@@ -176,10 +176,38 @@ beside the profile that already describes it is a worse index, not a better one.
 
 So the sync page does two extra things when it writes service rows. Inside the
 page transaction it advances the revision of every company document those
-services appear in - the profile itself, and the customer systems whose
-documents render the service's *name*. After the commit it refreshes those
-documents. A dead embedding backend costs freshness and nothing else, because
-the revision is already committed.
+services appear in; after the commit it refreshes them. A dead embedding backend
+costs freshness and nothing else, because the revision is already committed.
+
+"Every company document those services appear in" is wider than the profile
+itself, and each part of it was found the hard way:
+
+- the service's own profile;
+- the documents of the customer systems that consume it, which render its name;
+- **the profiles of the services on either end of a dependency edge with it** -
+  a profile lists what it depends on and what depends on it, by name, so
+  renaming a service changes both of its neighbours' text.
+
+The dependency hop stops at one, because a profile names its immediate
+neighbours and says nothing about theirs.
+
+### Targeted and full refresh produce the same text
+
+A post-edit refresh rebuilds a handful of documents; a reconciliation pass
+rebuilds them all. For one document and one database state the two produce
+identical text, and that is a property the code has to maintain rather than one
+it gets for free.
+
+It was briefly broken: the dependency-name lookup was built from the subset
+being rebuilt, so a targeted refresh could write `Depends on: 9f2c…` where a
+full pass wrote `Depends on: Redis`. Both were the same document at the same
+revision, so the equal-revision rule refused the correction and whichever
+landed first stayed. Migration `0022` advanced every dependency-connected
+profile's revision once so the corrected text could be published.
+
+If you ever see a raw identifier where a service name belongs, that is the
+signature of this class of bug, and the fix is never to relax the ordering
+rule.
 
 ### The knowledge corpora are rebuilt, not queried for candidates
 

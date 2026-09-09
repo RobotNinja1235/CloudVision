@@ -16,9 +16,9 @@ not a proof.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.knowledge import (
@@ -48,32 +48,47 @@ def load_service_profile_documents(
 ) -> list[SearchableDocument]:
     """One document per mirrored service, with everything hanging off it.
 
-    Five queries, whatever the catalogue's size.
+    A bounded number of queries, whatever the catalogue's size.
 
-    ``service_ids`` narrows which services get documents, for the refresh that
-    follows a company-knowledge edit: a new dependency edge changes two service
-    profiles and nothing else, and rebuilding the whole catalogue to discover
-    that would make every save cost the corpus. The four relation queries still
-    read whole tables - they are four statements either way, and adding
-    predicates to them would buy nothing on a catalogue this size while giving
-    the filtered and unfiltered paths different shapes.
+    ``service_ids`` narrows **which documents come back** - the refresh that
+    follows an edit rebuilds a handful of profiles rather than the corpus. It
+    must never narrow the reference data used to *render* them, and getting
+    that wrong is not a cosmetic bug.
+
+    A service profile renders the names of the services it depends on and of
+    those that depend on it. An earlier version built that name lookup from the
+    selected subset alone, so a dependency outside the subset rendered as a raw
+    ``sys_id`` in targeted mode and as a name in full mode. The same document at
+    the same authoritative revision then had two possible texts - and the
+    publication rule, correctly refusing equal-revision content changes, would
+    pin whichever landed first. A targeted refresh could therefore write
+    ``Depends on: 9f2c...`` and make it permanent.
+
+    So the endpoints of every dependency edge touching a target are resolved
+    explicitly, in one extra batched query, whether or not they are themselves
+    being rebuilt. Targeted and full materialisation of one identity are then
+    the same text by construction rather than by coincidence.
     """
+    targets = None if service_ids is None else list(service_ids)
     statement = select(CmdbCiService).order_by(CmdbCiService.sys_id)
-    if service_ids is not None:
-        if not service_ids:
+    if targets is not None:
+        if not targets:
             return []
-        statement = statement.where(CmdbCiService.sys_id.in_(list(service_ids)))
+        statement = statement.where(CmdbCiService.sys_id.in_(targets))
     services = session.execute(statement).scalars().all()
     if not services:
         return []
 
-    knowledge = {
-        row.service_id: row
-        for row in session.execute(select(CloudServiceKnowledge)).scalars().all()
-    }
+    target_ids = [service.sys_id for service in services]
 
-    consumers: defaultdict[str, list[tuple[str, str, str | None]]] = defaultdict(list)
-    rows = session.execute(
+    knowledge_statement = select(CloudServiceKnowledge)
+    if targets is not None:
+        knowledge_statement = knowledge_statement.where(
+            CloudServiceKnowledge.service_id.in_(target_ids)
+        )
+    knowledge = {row.service_id: row for row in session.execute(knowledge_statement).scalars()}
+
+    consumer_statement = (
         select(
             CustomerSystemService.service_id,
             Customer.name,
@@ -83,20 +98,38 @@ def load_service_profile_documents(
         .join(CustomerSystem, CustomerSystem.id == CustomerSystemService.system_id)
         .join(Customer, Customer.id == CustomerSystem.customer_id)
         .order_by(Customer.name, CustomerSystem.name)
-    ).all()
-    for service_id, customer_name, system_name, note in rows:
+    )
+    if targets is not None:
+        consumer_statement = consumer_statement.where(
+            CustomerSystemService.service_id.in_(target_ids)
+        )
+    consumers: defaultdict[str, list[tuple[str, str, str | None]]] = defaultdict(list)
+    for service_id, customer_name, system_name, note in session.execute(consumer_statement).all():
         consumers[service_id].append((customer_name, system_name, note))
 
+    dependency_statement = select(
+        CloudServiceDependency.dependent_service_id,
+        CloudServiceDependency.required_service_id,
+        CloudServiceDependency.description,
+    ).order_by(CloudServiceDependency.id)
+    if targets is not None:
+        # Both directions: an edge is relevant to a target whether the target
+        # needs the other service or is needed by it.
+        dependency_statement = dependency_statement.where(
+            or_(
+                CloudServiceDependency.dependent_service_id.in_(target_ids),
+                CloudServiceDependency.required_service_id.in_(target_ids),
+            )
+        )
+    dependency = session.execute(dependency_statement).all()
+
+    names = service_display_names(
+        session,
+        services,
+        referenced={endpoint for row in dependency for endpoint in (row[0], row[1])},
+    )
     requires: defaultdict[str, list[tuple[str, str | None]]] = defaultdict(list)
     required_by: defaultdict[str, list[str]] = defaultdict(list)
-    dependency = session.execute(
-        select(
-            CloudServiceDependency.dependent_service_id,
-            CloudServiceDependency.required_service_id,
-            CloudServiceDependency.description,
-        ).order_by(CloudServiceDependency.id)
-    ).all()
-    names = {service.sys_id: (service.name or service.sys_id) for service in services}
     for dependent_id, required_id, description in dependency:
         requires[dependent_id].append((names.get(required_id, required_id), description))
         required_by[required_id].append(names.get(dependent_id, dependent_id))
@@ -111,6 +144,39 @@ def load_service_profile_documents(
         )
         for service in services
     ]
+
+
+def service_display_names(
+    session: Session,
+    loaded: Sequence[CmdbCiService],
+    *,
+    referenced: Iterable[str],
+) -> dict[str, str]:
+    """How each service is named in another service's document.
+
+    ``loaded`` are the services already in hand; ``referenced`` are the
+    endpoints of the dependency edges being rendered, which may point at
+    services outside the target subset. Those are fetched in one batched
+    statement - never one query per edge, and never the whole catalogue.
+
+    A service that is genuinely absent from ``cmdb_ci_service`` is left out, so
+    the caller's ``names.get(id, id)`` falls back to the identity. That is the
+    deliberate broken-reference behaviour: the foreign key makes it
+    unreachable in practice, and if a migration edge case ever produced one, a
+    stable identity is better than an invented name. What matters is that the
+    fallback now depends on the *data* rather than on which subset was asked
+    for, so it reads the same in both modes.
+    """
+    names = {service.sys_id: (service.name or service.sys_id) for service in loaded}
+    missing = sorted(set(referenced) - set(names))
+    if missing:
+        for sys_id, name in session.execute(
+            select(CmdbCiService.sys_id, CmdbCiService.name).where(
+                CmdbCiService.sys_id.in_(missing)
+            )
+        ).all():
+            names[sys_id] = name or sys_id
+    return names
 
 
 def load_customer_documents(

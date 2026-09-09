@@ -920,6 +920,50 @@ silent.
 **No content lives here.** Identities and counters. Nothing a reader could
 mistake for a fact about the cloud.
 
+#### The closure, and where it stops
+
+A service profile renders three kinds of borrowed text, so a change to one row
+can move several documents:
+
+| A change to | Also changes |
+|---|---|
+| a service's source facts | its own profile; the profiles of the services on either end of a dependency edge with it; the documents of the customer systems that consume it, and those systems' customers |
+| a customer | its own document; its systems' documents; the profiles of the services those systems consume |
+| a customer system | its own document; its customer's document; the profiles of the services it consumes |
+| a usage link | the system's document; the service's profile; the customer's document |
+| a dependency edge | both endpoints' profiles |
+| a service knowledge profile | that service's profile |
+
+The dependency traversal is **one hop, in both directions, from the services
+whose own facts changed** - and it stops there because that is what the builder
+renders. A profile names its immediate neighbours and says nothing about
+theirs, so pulling in dependencies-of-dependencies would mark documents whose
+text cannot have moved. A service reached through a *system* is not traversed
+either: its consumer list changed, not its name, and a neighbour renders only
+the name.
+
+One function, `resolve_company_closure`, answers this for both the revision
+advance and the refresh target, so the set marked changed and the set rebuilt
+cannot drift apart.
+
+#### Targeted and full materialisation are one text
+
+`load_service_profile_documents` takes an optional subset. The subset decides
+**which documents come back** and never how they read.
+
+That distinction was not always enforced, and the failure was instructive. The
+dependency-name lookup was built from the subset being rebuilt, so a dependency
+endpoint outside it rendered as a raw `sys_id` in targeted mode and as a name in
+full mode - two texts for one document, at one authoritative revision, because
+nothing in the database had changed. The ordering rule then refused whichever
+correction arrived second, making the wrong text permanent.
+
+The endpoints of every dependency edge touching a target are now resolved
+explicitly, in one batched statement, whether or not they are themselves being
+rebuilt. Migration `0022` advanced the revision of every dependency-connected
+profile once, so any document already written with a raw `sys_id` became owed
+and was republished with the canonical text.
+
 ---
 
 ## 5. Schema drift before production deployment

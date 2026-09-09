@@ -39,10 +39,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.models.knowledge import CustomerSystem, CustomerSystemService
+from app.models.knowledge import (
+    CloudServiceDependency,
+    CustomerSystem,
+    CustomerSystemService,
+)
 from app.models.search import SearchDocument
 from app.services.search import company_revision
 from app.services.search.company_revision import CompanyKey
@@ -90,27 +94,41 @@ def resolve_company_closure(
 ) -> set[CompanyKey]:
     """Every company document identity one edit can change.
 
-    The closure is the whole point, because the row an operator edited is
-    rarely the only document that quotes it, and the direction of each edge has
-    to be walked in both directions.
+        The closure is the whole point, because the row an operator edited is
+        rarely the only document that quotes it, and the direction of each edge has
+        to be walked in both directions.
 
-    A customer's name appears in its own document, in each of its systems'
-    documents, and in the "used by customer systems" line of every service those
-    systems consume. A system appears in its customer's document and in each
-    service it uses. **And a service's own name appears in the "uses cloud
-    services" line of every system that consumes it** - which is the edge a
-    ServiceNow rename travels along, and the one whose absence let a renamed
-    service go on being listed under its old name in every consuming system's
-    document.
+        A customer's name appears in its own document, in each of its systems'
+        documents, and in the "used by customer systems" line of every service those
+        systems consume. A system appears in its customer's document and in each
+        service it uses. **And a service's own name appears in the "uses cloud
+        services" line of every system that consumes it** - which is the edge a
+        ServiceNow rename travels along, and the one whose absence let a renamed
+        service go on being listed under its old name in every consuming system's
+        document.
 
-    Read from the graph rather than from a fan-out map maintained by hand: the
-    relationships are already in the database, and a second copy of them in
-    application code would be the thing that goes stale.
+    **And a service's name appears in the profile of every service on the other
+        end of a dependency edge**, in both directions: the profile of a service
+        lists what it depends on *and* what depends on it, by name. Renaming a
+        service therefore changes up to three kinds of document, and the dependency
+        one was the last to be noticed - a renamed service went on being listed
+        under its old name in its neighbours' profiles, at a revision that never
+        advanced, which the equal-revision rule then correctly refused to correct.
 
-    Both the revision bump and the refresh target use this, so the set that is
-    marked changed and the set that is rebuilt cannot drift apart.
+        The traversal is one hop and stops there, because that is what the builder
+        renders. A profile names its immediate neighbours and says nothing about
+        theirs, so pulling in dependencies-of-dependencies would mark documents
+        whose text cannot have moved.
+
+        Read from the graph rather than from a fan-out map maintained by hand: the
+        relationships are already in the database, and a second copy of them in
+        application code would be the thing that goes stale.
+
+        Both the revision bump and the refresh target use this, so the set that is
+        marked changed and the set that is rebuilt cannot drift apart.
     """
-    services = set(service_ids)
+    seeds = set(service_ids)
+    services = set(seeds)
     customers = set(customer_ids)
     systems = set(system_ids)
 
@@ -144,11 +162,49 @@ def resolve_company_closure(
             if service_id is not None:
                 services.add(service_id)
 
+    # Dependency neighbours of the *seeds* only, and deliberately not of the
+    # services reached through systems above. A service reached that way had
+    # its consumer list change, not its name, and a neighbour's profile renders
+    # only the name - so there is nothing there for the neighbour to re-render.
+    services |= dependency_neighbours(session, seeds)
+
     return {
         *((SERVICE_PROFILE_TABLE, identity) for identity in services),
         *((CUSTOMER_TABLE, str(identity)) for identity in customers),
         *((CUSTOMER_SYSTEM_TABLE, str(identity)) for identity in systems),
     }
+
+
+def dependency_neighbours(session: Session, service_ids: Iterable[str]) -> set[str]:
+    """Services whose profile renders one of these services by name.
+
+    Both directions in one statement, because both are rendered: a profile
+    lists the services it requires and the services that require it. If B is
+    renamed, every A that depends on B shows the new name under "depends on",
+    and every C that B depends on shows it under "required by".
+
+    The services themselves are excluded from the result - the caller already
+    has them - so this returns strictly the neighbours.
+    """
+    seeds = set(service_ids)
+    if not seeds:
+        return set()
+
+    neighbours: set[str] = set()
+    for dependent_id, required_id in session.execute(
+        select(
+            CloudServiceDependency.dependent_service_id,
+            CloudServiceDependency.required_service_id,
+        ).where(
+            or_(
+                CloudServiceDependency.dependent_service_id.in_(seeds),
+                CloudServiceDependency.required_service_id.in_(seeds),
+            )
+        )
+    ).all():
+        neighbours.add(dependent_id)
+        neighbours.add(required_id)
+    return neighbours - seeds
 
 
 def affected_company_documents(
@@ -263,6 +319,7 @@ def knowledge_tables(documents: Sequence[SearchableDocument]) -> set[str]:
 __all__ = [
     "KNOWLEDGE_SOURCE_KINDS",
     "affected_company_documents",
+    "dependency_neighbours",
     "resolve_company_closure",
     "knowledge_documents",
     "knowledge_tables",

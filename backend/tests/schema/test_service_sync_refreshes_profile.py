@@ -473,3 +473,175 @@ class TestTheHistoricalImportMarksTheCatalogueToo:
         with session_factory() as session:
             assert session.get(CmdbCiService, PG).name == "PostgreSQL (imported)"
             assert company_revision.current(session)[(SERVICE_PROFILE_TABLE, PG)] > before
+
+
+REDIS = "r" * 32
+SSO = "s" * 32
+
+
+@pytest.fixture
+def dependency_graph(session_factory: sessionmaker[Session], graph: dict[str, int]) -> None:
+    """SSO depends on PostgreSQL, which depends on Redis.
+
+    Laid on top of the consuming system, so PostgreSQL now has a dependency in
+    each direction. A rename arriving from ServiceNow has to reach three
+    profiles: its own, the one that depends on it, and the one it depends on.
+    """
+    from app.models.knowledge import CloudServiceDependency
+
+    with session_factory() as session:
+        session.add_all(
+            [
+                CmdbCiService(sys_id=REDIS, sys_updated_on=WATERMARK, name="Redis"),
+                CmdbCiService(sys_id=SSO, sys_updated_on=WATERMARK, name="SSO"),
+            ]
+        )
+        session.flush()
+        session.add_all(
+            [
+                CloudServiceDependency(dependent_service_id=SSO, required_service_id=PG),
+                CloudServiceDependency(dependent_service_id=PG, required_service_id=REDIS),
+            ]
+        )
+        publication.record(session, publication.closure(session, service_ids=[PG, REDIS, SSO]))
+        session.commit()
+
+
+class TestARenameReachesDependencyConnectedProfiles:
+    """CV-15.5-003, driven end to end through the normal sync path."""
+
+    def test_cmdb_service_rename_advances_dependent_profile_revision(
+        self,
+        session_factory: sessionmaker[Session],
+        live_schema: Any,
+        schema_engine: Engine,
+        dependency_graph: None,
+    ) -> None:
+        """SSO depends on PostgreSQL, so SSO's profile renders its name."""
+        with session_factory() as session:
+            before = company_revision.current(session)[(SERVICE_PROFILE_TABLE, SSO)]
+
+        instance = ServiceInstance([service_row("PostgreSQL (managed)", updated=SYNC_TO)])
+        run_sync(
+            sync_service(instance, session_factory, live_schema, engine=schema_engine, search=None),
+            session_factory,
+        )
+
+        with session_factory() as session:
+            assert company_revision.current(session)[(SERVICE_PROFILE_TABLE, SSO)] > before
+
+    def test_cmdb_service_rename_advances_reverse_dependency_profile_revision(
+        self,
+        session_factory: sessionmaker[Session],
+        live_schema: Any,
+        schema_engine: Engine,
+        dependency_graph: None,
+    ) -> None:
+        """PostgreSQL depends on Redis, so Redis lists it as a dependent."""
+        with session_factory() as session:
+            before = company_revision.current(session)[(SERVICE_PROFILE_TABLE, REDIS)]
+
+        instance = ServiceInstance([service_row("PostgreSQL (managed)", updated=SYNC_TO)])
+        run_sync(
+            sync_service(instance, session_factory, live_schema, engine=schema_engine, search=None),
+            session_factory,
+        )
+
+        with session_factory() as session:
+            assert company_revision.current(session)[(SERVICE_PROFILE_TABLE, REDIS)] > before
+
+    def test_the_new_name_is_published_to_every_connected_profile(
+        self,
+        session_factory: sessionmaker[Session],
+        live_schema: Any,
+        schema_engine: Engine,
+        dependency_graph: None,
+    ) -> None:
+        backend = DeterministicFakeEmbeddingBackend()
+        generation_id = build_index(session_factory, backend)
+        search = SearchIndexService(session_factory, backend, engine=schema_engine)
+
+        instance = ServiceInstance([service_row("PostgreSQL (managed)", updated=SYNC_TO)])
+        run_sync(
+            sync_service(
+                instance, session_factory, live_schema, engine=schema_engine, search=search
+            ),
+            session_factory,
+        )
+
+        with session_factory() as session:
+            for identity in (PG, SSO, REDIS):
+                document = session.execute(
+                    select(SearchDocument).where(
+                        SearchDocument.generation_id == generation_id,
+                        SearchDocument.source_table == SERVICE_PROFILE_TABLE,
+                        SearchDocument.source_identity == identity,
+                    )
+                ).scalar_one()
+                assert "PostgreSQL (managed)" in chunk_text(session, document.id)
+
+    def test_cmdb_dependency_refresh_survives_missing_post_commit_hook(
+        self,
+        session_factory: sessionmaker[Session],
+        live_schema: Any,
+        schema_engine: Engine,
+        dependency_graph: None,
+    ) -> None:
+        """No search service at all, then a fresh one reconciles it."""
+        backend = DeterministicFakeEmbeddingBackend()
+        generation_id = build_index(session_factory, backend)
+
+        instance = ServiceInstance([service_row("PostgreSQL (managed)", updated=SYNC_TO)])
+        run_sync(
+            sync_service(instance, session_factory, live_schema, engine=schema_engine, search=None),
+            session_factory,
+        )
+
+        with session_factory() as session:
+            assert outstanding_knowledge(session, generation_id).get(SERVICE_PROFILE_TABLE) == 3
+
+        restarted = sessionmaker(bind=schema_engine, expire_on_commit=False)
+        SearchIndexService(
+            restarted, DeterministicFakeEmbeddingBackend(), engine=schema_engine
+        ).reconcile()
+
+        with restarted() as session:
+            assert outstanding_knowledge(session, generation_id) == {}
+            for identity in (PG, SSO, REDIS):
+                document = session.execute(
+                    select(SearchDocument).where(
+                        SearchDocument.generation_id == generation_id,
+                        SearchDocument.source_table == SERVICE_PROFILE_TABLE,
+                        SearchDocument.source_identity == identity,
+                    )
+                ).scalar_one()
+                assert "PostgreSQL (managed)" in chunk_text(session, document.id)
+
+    def test_repeated_reconciliation_reaches_zero_outstanding(
+        self,
+        session_factory: sessionmaker[Session],
+        live_schema: Any,
+        schema_engine: Engine,
+        dependency_graph: None,
+    ) -> None:
+        """Convergent, then idempotent: the second pass pays nothing."""
+        backend = DeterministicFakeEmbeddingBackend()
+        generation_id = build_index(session_factory, backend)
+
+        instance = ServiceInstance([service_row("PostgreSQL (managed)", updated=SYNC_TO)])
+        run_sync(
+            sync_service(instance, session_factory, live_schema, engine=schema_engine, search=None),
+            session_factory,
+        )
+
+        indexing = SearchIndexService(session_factory, backend, engine=schema_engine)
+        indexing.reconcile()
+        calls = backend.calls
+
+        second = indexing.reconcile()
+
+        assert second.counters.embedded == 0
+        assert second.counters.superseded == 0
+        assert backend.calls == calls
+        with session_factory() as session:
+            assert outstanding_knowledge(session, generation_id) == {}
