@@ -40,6 +40,11 @@ from app.services.search.documents import FIELD_SEPARATOR, SearchableDocument, b
 SOURCE_COMPANY_KNOWLEDGE = "company_knowledge"
 SOURCE_GENERAL_KNOWLEDGE = "general_knowledge"
 
+#: The two kinds together, for the places that treat the knowledge corpora
+#: as one thing: reconciliation retires against both, and both are rebuilt
+#: rather than queried for candidates.
+KNOWLEDGE_SOURCE_KINDS: tuple[str, ...] = (SOURCE_COMPANY_KNOWLEDGE, SOURCE_GENERAL_KNOWLEDGE)
+
 #: Logical tables inside the company-knowledge corpus. Not physical tables: a
 #: service profile is assembled from five of them, and the document's identity
 #: is the service it describes.

@@ -17,6 +17,7 @@ because it asks about index state rather than about what happened recently.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,11 +43,17 @@ from app.services.search.freshness import (
     whatsapp_candidates,
 )
 from app.services.search.indexing import DocumentIndexer, IndexCounters
+from app.services.search.knowledge_refresh import (
+    affected_company_documents,
+    live_knowledge_keys,
+    outstanding_knowledge,
+)
 from app.services.search.locks import DEFAULT_BARRIER_WAIT_SECONDS
 from app.services.search.reconciliation import (
     DEFAULT_PAGE_SIZE,
     ReconciliationCounters,
     reconcile,
+    retirement_barrier,
 )
 from app.services.search.sources import current_whatsapp_boundary, load_servicenow_documents
 
@@ -206,6 +213,56 @@ class SearchIndexService:
             documents = load_servicenow_documents(session, source_table, sys_ids)
         return self._indexer.index(generation, documents)
 
+    def refresh_company_knowledge(
+        self,
+        *,
+        service_ids: Sequence[str] = (),
+        customer_ids: Sequence[int] = (),
+        system_ids: Sequence[int] = (),
+    ) -> IndexCounters:
+        """Re-index the documents one company-knowledge edit changed.
+
+        Called after the operator's transaction has committed, never inside it.
+        That ordering is the whole contract: an embedding backend that is down
+        must not be able to roll back a knowledge profile somebody just spent
+        twenty minutes writing. The worst this can do is leave index work
+        owed, and owed work is what the forward pass exists to find.
+
+        The affected set is resolved through the graph rather than guessed -
+        renaming a customer changes every service profile that lists one of its
+        systems - and it is a handful of documents, not the corpus.
+        """
+        with self._session_factory() as session:
+            generation = self.require_active(session)
+            documents = affected_company_documents(
+                session,
+                service_ids=service_ids,
+                customer_ids=customer_ids,
+                system_ids=system_ids,
+            )
+        if not documents:
+            return IndexCounters()
+        return self._indexer.index(generation, documents)
+
+    def retire_company_knowledge(self) -> int:
+        """Retire knowledge representations whose source is gone.
+
+        Deletion is the one company-knowledge edit a forward refresh cannot
+        express: there is no document to rebuild, only one that should stop
+        answering. Runs under the same exclusive barrier as any other
+        retirement, and re-checks eligibility inside the UPDATE.
+        """
+        with retirement_barrier(self._indexer), self._session_factory() as session:
+            generation = self.require_active(session)
+            retired = repository.retire_vanished_knowledge(
+                session,
+                generation.id,
+                sorted(live_knowledge_keys(session)),
+                authority=self._indexer.authority,
+            )
+            session.commit()
+        return retired
+
     # -- internals ----------------------------------------------------------
 
     def _pending_work(self, session: Session, generation: SearchIndexGeneration) -> dict[str, int]:
@@ -218,6 +275,12 @@ class SearchIndexService:
         pending["whatsapp"] = count_candidates(
             session, whatsapp_candidates(generation.id, boundary)
         )
+        # Knowledge work is counted by building the documents and asking the
+        # ordinary freshness rule. A count derived from timestamps would report
+        # zero for the two cases this corpus actually hits - a deleted row and
+        # a builder change - and a dry run that under-reports is worse than one
+        # that costs a few queries. Nothing is embedded to answer it.
+        pending.update(outstanding_knowledge(session, generation.id))
         return {table: count for table, count in pending.items() if count}
 
 

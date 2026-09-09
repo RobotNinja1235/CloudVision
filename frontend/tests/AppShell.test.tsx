@@ -178,9 +178,14 @@ describe("application shell", () => {
       // A placeholder that called an API would be the first step towards a
       // dashboard that looks built. The only permitted call is the shell's own
       // UI configuration.
-      renderWithProviders(<App />, { route: "/teams" });
+      //
+      // Demonstrated on Big Project since Phase 15.5: Cloud Teams used to be
+      // the example here, and it now has a real knowledge-management section
+      // that legitimately fetches. The rule has not changed - the destination
+      // that illustrates it has.
+      renderWithProviders(<App />, { route: "/big-project" });
 
-      await screen.findByRole("heading", { name: "לצוותי הענן" });
+      await screen.findByRole("heading", { name: "הפרויקט הגדול" });
       const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
       expect(called.every((url) => url.includes("/ui-config"))).toBe(true);
     });

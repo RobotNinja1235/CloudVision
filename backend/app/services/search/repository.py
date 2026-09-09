@@ -32,6 +32,7 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -46,6 +47,7 @@ from app.services.search.builders import (
 )
 from app.services.search.documents import SearchableDocument
 from app.services.search.exceptions import GenerationStateError
+from app.services.search.knowledge_builders import KNOWLEDGE_SOURCE_KINDS
 
 #: The identity a generation holds at most one representation of.
 DocumentKey = tuple[str, str, str]
@@ -748,6 +750,44 @@ def retire_orphaned_conversations(
     ]
     if eligible_keys is not None:
         conditions.append(SearchDocument.source_identity.notin_(eligible_keys))
+    return _retire(session, authority, *conditions)
+
+
+def retire_vanished_knowledge(
+    session: Session,
+    generation_id: int,
+    live_keys: Sequence[tuple[str, str]],
+    *,
+    authority: WriteAuthority,
+) -> int:
+    """Retire knowledge representations whose source no longer exists.
+
+    The knowledge corpora have no mirror table to correlate against - a service
+    profile is assembled from five tables and a customer document exists only
+    while the customer has systems - so eligibility arrives as the set of
+    identities the loaders would produce right now, and anything outside it is
+    retired.
+
+    This is the direction a timestamp can never cover. Deleting a customer,
+    removing the last system under it, retiring a reference page: each of those
+    removes a row, so nothing's ``updated_at`` moves and no forward candidate
+    query has anything to find. Without this the generation would keep
+    answering from a document about something the operator deleted.
+
+    An empty ``live_keys`` retires every knowledge representation, and that is
+    the correct reading rather than a guard worth adding: no company knowledge
+    and no imported library means nothing knowledge-shaped should be answering.
+    """
+    conditions: list[Any] = [
+        SearchDocument.generation_id == generation_id,
+        SearchDocument.source_kind.in_(KNOWLEDGE_SOURCE_KINDS),
+    ]
+    if live_keys:
+        conditions.append(
+            tuple_(SearchDocument.source_table, SearchDocument.source_identity).notin_(
+                list(live_keys)
+            )
+        )
     return _retire(session, authority, *conditions)
 
 

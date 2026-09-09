@@ -37,6 +37,7 @@ from app.services.search.authority import WriteAuthority
 from app.services.search.exceptions import SearchIndexError
 from app.services.search.freshness import servicenow_candidates, whatsapp_candidates
 from app.services.search.indexing import DocumentIndexer, IndexCounters
+from app.services.search.knowledge_refresh import knowledge_documents, live_knowledge_keys
 from app.services.search.locks import writer_barrier
 from app.services.search.sources import (
     SERVICENOW_MODELS,
@@ -112,7 +113,7 @@ def reconcile(
         # ones out for the duration. The statements below still re-check
         # eligibility themselves - the barrier narrows the window, the
         # predicate closes it.
-        with _retirement_barrier(indexer), session_factory() as session:
+        with retirement_barrier(indexer), session_factory() as session:
             counters.retired, counters.orphaned_tables = _reverse(
                 session, generation, whatsapp_boundary, authority=indexer.authority
             )
@@ -121,7 +122,7 @@ def reconcile(
 
 
 @contextmanager
-def _retirement_barrier(indexer: DocumentIndexer) -> Iterator[None]:
+def retirement_barrier(indexer: DocumentIndexer) -> Iterator[None]:
     engine = indexer.engine
     if engine is None:
         yield
@@ -209,6 +210,23 @@ def _forward(
                 if page:
                     totals.merge(indexer.index(generation, page))
 
+    # The knowledge corpora are rebuilt whole rather than queried for
+    # candidates. They are a service catalogue and a curated library - tens to
+    # hundreds of documents against the mirror's hundreds of thousands - so
+    # building them all is a handful of queries, and the freshness rule still
+    # discards the unchanged ones without embedding anything.
+    #
+    # The size is the lesser reason. A candidate query over timestamps cannot
+    # see the changes that matter most here: removing a service from a system,
+    # deleting a customer, retiring a reference page. Each of those deletes a
+    # row, so no surviving `updated_at` moves and the query reports nothing
+    # owed while a service profile goes on listing a consumer that is gone.
+    # Rebuilding notices it because the document itself is different.
+    with session_factory() as read:
+        knowledge = knowledge_documents(read)
+    for start in range(0, len(knowledge), page_size):
+        totals.merge(indexer.index(generation, knowledge[start : start + page_size]))
+
     return totals
 
 
@@ -253,6 +271,18 @@ def _reverse(
         session,
         generation.id,
         eligible_conversation_keys(whatsapp_boundary),
+        authority=authority,
+    )
+
+    # The only direction that can remove a knowledge document. Eligibility is
+    # the set of identities the loaders produce right now, because there is no
+    # mirror row to correlate against: a customer document exists only while
+    # the customer has systems, and a reference document only while its version
+    # is current.
+    retired += repository.retire_vanished_knowledge(
+        session,
+        generation.id,
+        sorted(live_knowledge_keys(session)),
         authority=authority,
     )
 

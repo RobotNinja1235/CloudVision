@@ -43,12 +43,27 @@ from app.services.search.knowledge_builders import (
 )
 
 
-def load_service_profile_documents(session: Session) -> list[SearchableDocument]:
+def load_service_profile_documents(
+    session: Session, *, service_ids: Sequence[str] | None = None
+) -> list[SearchableDocument]:
     """One document per mirrored service, with everything hanging off it.
 
     Five queries, whatever the catalogue's size.
+
+    ``service_ids`` narrows which services get documents, for the refresh that
+    follows a company-knowledge edit: a new dependency edge changes two service
+    profiles and nothing else, and rebuilding the whole catalogue to discover
+    that would make every save cost the corpus. The four relation queries still
+    read whole tables - they are four statements either way, and adding
+    predicates to them would buy nothing on a catalogue this size while giving
+    the filtered and unfiltered paths different shapes.
     """
-    services = session.execute(select(CmdbCiService).order_by(CmdbCiService.sys_id)).scalars().all()
+    statement = select(CmdbCiService).order_by(CmdbCiService.sys_id)
+    if service_ids is not None:
+        if not service_ids:
+            return []
+        statement = statement.where(CmdbCiService.sys_id.in_(list(service_ids)))
+    services = session.execute(statement).scalars().all()
     if not services:
         return []
 
@@ -98,9 +113,16 @@ def load_service_profile_documents(session: Session) -> list[SearchableDocument]
     ]
 
 
-def load_customer_documents(session: Session) -> list[SearchableDocument]:
+def load_customer_documents(
+    session: Session, *, customer_ids: Sequence[int] | None = None
+) -> list[SearchableDocument]:
     """One document per customer that actually has systems."""
-    customers = session.execute(select(Customer).order_by(Customer.id)).scalars().all()
+    statement = select(Customer).order_by(Customer.id)
+    if customer_ids is not None:
+        if not customer_ids:
+            return []
+        statement = statement.where(Customer.id.in_(list(customer_ids)))
+    customers = session.execute(statement).scalars().all()
     if not customers:
         return []
 
@@ -120,13 +142,20 @@ def load_customer_documents(session: Session) -> list[SearchableDocument]:
     return [document for document in documents if document is not None]
 
 
-def load_customer_system_documents(session: Session) -> list[SearchableDocument]:
+def load_customer_system_documents(
+    session: Session, *, system_ids: Sequence[int] | None = None
+) -> list[SearchableDocument]:
     """One document per customer system, with the services it consumes."""
-    rows = session.execute(
+    statement = (
         select(CustomerSystem, Customer.name)
         .join(Customer, Customer.id == CustomerSystem.customer_id)
         .order_by(CustomerSystem.id)
-    ).all()
+    )
+    if system_ids is not None:
+        if not system_ids:
+            return []
+        statement = statement.where(CustomerSystem.id.in_(list(system_ids)))
+    rows = session.execute(statement).all()
     if not rows:
         return []
 
@@ -161,22 +190,25 @@ def load_company_knowledge_documents(session: Session) -> list[SearchableDocumen
     ]
 
 
-def load_general_knowledge_documents(session: Session) -> list[SearchableDocument]:
+def load_general_knowledge_documents(
+    session: Session, *, canonical_keys: Sequence[str] | None = None
+) -> list[SearchableDocument]:
     """The current version of every imported reference document.
 
     Superseded and retired versions are deliberately absent: the index reflects
     what the library says now, and an answer citing a page that was replaced
     last month would be quoting something the operator has already corrected.
     """
-    documents = (
-        session.execute(
-            select(KnowledgeDocument)
-            .where(KnowledgeDocument.is_current.is_(True))
-            .order_by(KnowledgeDocument.canonical_key)
-        )
-        .scalars()
-        .all()
+    statement = (
+        select(KnowledgeDocument)
+        .where(KnowledgeDocument.is_current.is_(True))
+        .order_by(KnowledgeDocument.canonical_key)
     )
+    if canonical_keys is not None:
+        if not canonical_keys:
+            return []
+        statement = statement.where(KnowledgeDocument.canonical_key.in_(list(canonical_keys)))
+    documents = session.execute(statement).scalars().all()
     return [build_general_knowledge_document(document) for document in documents]
 
 

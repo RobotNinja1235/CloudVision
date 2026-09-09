@@ -7,6 +7,7 @@ import { AiHomePage } from "@/pages/AiHomePage";
 import { IncidentsPage } from "@/pages/IncidentsPage";
 import { RequestsPage } from "@/pages/RequestsPage";
 import { ChangeActivityPage } from "@/pages/ChangeActivityPage";
+import { CloudTeamsPage } from "@/pages/CloudTeamsPage";
 import { ComingSoonPage } from "@/pages/ComingSoonPage";
 import { HomePage } from "@/pages/HomePage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
@@ -24,6 +25,7 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/statistics/changes": <ChangeActivityPage />,
   "/statistics/incidents": <IncidentsPage />,
   "/statistics/requests": <RequestsPage />,
+  "/teams": <CloudTeamsPage />,
 };
 
 export function App() {

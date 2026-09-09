@@ -120,6 +120,45 @@ Watch two counters. `skipped_unchanged` should be large. `embedded` rising to
 match `scanned` means the hash has stopped discriminating and every cycle is
 paying for the model.
 
+### The knowledge corpora are rebuilt, not queried for candidates
+
+Company knowledge and general reference work differently from the mirror, and
+deliberately. Every knowledge document is rebuilt on each pass and compared by
+hash; there is no candidate query over timestamps.
+
+Two reasons, and the second is the one that matters.
+
+The corpus is small - a service catalogue and a curated library, tens to
+hundreds of documents against the mirror's hundreds of thousands - so building
+them all is a handful of queries and some string joining. The hash still gates
+every embedding call, so an unchanged corpus costs no model time.
+
+More importantly, **a timestamp cannot see the changes that matter most here**.
+Removing a service from a system, deleting a customer, retiring a reference
+page: each of those deletes a row, so no surviving `updated_at` moves. A
+candidate query would report nothing owed while a service profile went on
+listing a consumer that no longer exists. Rebuilding notices it, because the
+document itself is different.
+
+The reverse pass covers the other half. A knowledge representation whose source
+is gone has nothing to rebuild - only something that should stop answering - so
+reconciliation retires anything outside the set of identities the loaders
+produce right now.
+
+### After a knowledge edit in the UI
+
+Saving in the Phase 15.5 knowledge-management section refreshes only the
+documents that edit touched, resolved through the graph: renaming a customer
+rebuilds its own document, its systems' documents, and every service profile
+that lists one of those systems. It is not a rebuild, and it is not the whole
+corpus.
+
+That refresh runs **after** the save has committed, never inside it. An
+embedding backend that is down therefore leaves index work owed rather than
+rolling back a knowledge profile somebody just wrote. Owed work is exactly what
+the pass above finds, so a failed refresh, a killed process and a restarted
+machine all resolve the same way - by running a refresh.
+
 ---
 
 ## 3. Commands

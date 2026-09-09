@@ -124,10 +124,18 @@ export const NAV_ROUTES: readonly NavRoute[] = [
     usesTimeFilter: true,
   },
   {
+    /*
+     * Real since Phase 15.5, which gave the page its first working content:
+     * knowledge management. `phase` still reads 21 because that is the phase
+     * that owns team and organisation management itself - people, roles,
+     * rosters - which is not built. The page says so above the section, which
+     * is the right place for that caveat: the destination works, and marking
+     * it unbuilt would hide a section people are meant to use.
+     */
     path: "/teams",
     label: "לצוותי הענן",
     name: "Cloud Teams",
-    implemented: false,
+    implemented: true,
     phase: 21,
     usesTimeFilter: false,
   },

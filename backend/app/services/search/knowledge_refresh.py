@@ -1,0 +1,198 @@
+"""Keeping the knowledge corpora current between full rebuilds.
+
+Phase 15.4 could assume the knowledge corpus only changed when somebody ran a
+job. Phase 15.5 gives operators a form, so it changes whenever one of them
+presses save - and the index has to follow without a rebuild and without the
+save waiting on an embedding call.
+
+Two mechanisms, and the second is what makes the first safe to fail.
+
+**Targeted refresh**, after the authoritative write has committed. An edit
+touches a small, knowable set of documents - :func:`affected_company_documents`
+resolves it - and only those are rebuilt. Nothing here runs inside the caller's
+transaction, so a model outage cannot roll back a save.
+
+**Whole-corpus reconciliation**, on the ordinary refresh pass. Every knowledge
+document is rebuilt and compared by hash. That sounds wasteful next to the
+ServiceNow candidate queries, and it is the right shape here for two reasons.
+
+The corpus is a service catalogue and a curated library - tens to hundreds of
+documents, not the mirror's hundreds of thousands - so building them all is a
+handful of queries and some string joining, and the existing hash comparison
+still gates every embedding call.
+
+More importantly, a timestamp query cannot see the changes that matter most.
+Removing a service from a system, deleting a customer, retiring a reference
+page: each of those *deletes a row*, and no surviving row's ``updated_at``
+moves. A candidate query built on timestamps would report nothing owed while a
+service profile went on listing a consumer that no longer exists. Rebuilding
+and comparing hashes notices it because the document itself is different.
+
+That is also what makes the whole thing restart-safe. Nothing is queued in
+memory and nothing is owed to a process: the outstanding work is a function of
+what is in the database right now, so a refresh that never ran, a hook that
+failed and a machine that was rebooted are all the same situation, and the next
+pass resolves all three identically.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.knowledge import CustomerSystem, CustomerSystemService
+from app.models.search import SearchDocument
+from app.services.search.documents import SearchableDocument
+from app.services.search.freshness import IndexAction, decide
+from app.services.search.knowledge_builders import KNOWLEDGE_SOURCE_KINDS
+from app.services.search.knowledge_sources import (
+    load_customer_documents,
+    load_customer_system_documents,
+    load_general_knowledge_documents,
+    load_service_profile_documents,
+)
+from app.services.search.repository import DOC_CURRENT
+
+
+def knowledge_documents(session: Session) -> list[SearchableDocument]:
+    """Every knowledge document the corpus should currently hold."""
+    return [
+        *load_service_profile_documents(session),
+        *load_customer_documents(session),
+        *load_customer_system_documents(session),
+        *load_general_knowledge_documents(session),
+    ]
+
+
+def affected_company_documents(
+    session: Session,
+    *,
+    service_ids: Iterable[str] = (),
+    customer_ids: Iterable[int] = (),
+    system_ids: Iterable[int] = (),
+) -> list[SearchableDocument]:
+    """The documents one edit changed, resolved through the graph.
+
+    The closure is the whole point, because the entity an operator edited is
+    rarely the only document that quotes it.
+
+    A customer's name appears in its own document, in each of its systems'
+    documents, and in the "used by customer systems" line of every service
+    those systems consume. A system appears in its customer's document and in
+    each service it uses. Linking a system to a service changes the system's
+    document and that service's profile. Refreshing only the row that was
+    written would leave a renamed customer visible under its old name in every
+    service profile until the next full pass.
+
+    Resolved by reading the graph rather than by a fan-out table maintained by
+    hand: the relationships are already in the database, and a second copy of
+    them in application code would be the thing that goes stale.
+    """
+    services = set(service_ids)
+    customers = set(customer_ids)
+    systems = set(system_ids)
+
+    if customers:
+        systems.update(
+            session.execute(
+                select(CustomerSystem.id).where(CustomerSystem.customer_id.in_(customers))
+            )
+            .scalars()
+            .all()
+        )
+
+    if systems:
+        rows = session.execute(
+            select(CustomerSystem.customer_id, CustomerSystemService.service_id)
+            .outerjoin(CustomerSystemService, CustomerSystemService.system_id == CustomerSystem.id)
+            .where(CustomerSystem.id.in_(systems))
+        ).all()
+        for customer_id, service_id in rows:
+            customers.add(customer_id)
+            if service_id is not None:
+                services.add(service_id)
+
+    documents: list[SearchableDocument] = []
+    if services:
+        documents += load_service_profile_documents(session, service_ids=sorted(services))
+    if customers:
+        documents += load_customer_documents(session, customer_ids=sorted(customers))
+    if systems:
+        documents += load_customer_system_documents(session, system_ids=sorted(systems))
+    return documents
+
+
+def stored_knowledge(session: Session, generation_id: int) -> dict[tuple[str, str], SearchDocument]:
+    """Every knowledge representation this generation holds, by identity."""
+    rows = (
+        session.execute(
+            select(SearchDocument).where(
+                SearchDocument.generation_id == generation_id,
+                SearchDocument.source_kind.in_(KNOWLEDGE_SOURCE_KINDS),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {(row.source_table, row.source_identity): row for row in rows}
+
+
+def outstanding_knowledge(session: Session, generation_id: int) -> dict[str, int]:
+    """How much knowledge work is owed, per logical table.
+
+    Answered by building the documents and asking the ordinary freshness rule,
+    which is the only way to get a truthful number: the cases this corpus
+    actually hits are deletions and text changes under an unchanged timestamp,
+    and a count derived from timestamps would report zero for both. Nothing is
+    embedded to answer it - :func:`decide` compares hashes.
+    """
+    stored = stored_knowledge(session, generation_id)
+    documents = knowledge_documents(session)
+    owed: dict[str, int] = {}
+
+    for document in documents:
+        key = (document.source_table, document.source_identity)
+        if decide(document, stored.get(key)).action is not IndexAction.SKIP:
+            owed[document.source_table] = owed.get(document.source_table, 0) + 1
+
+    # Representations whose source is gone owe work too - retirement. Counting
+    # only the forward direction would report "nothing to do" for a generation
+    # still answering with a customer somebody deleted.
+    live = {(document.source_table, document.source_identity) for document in documents}
+    for (table, identity), row in stored.items():
+        if (table, identity) not in live and row.status == DOC_CURRENT:
+            owed[table] = owed.get(table, 0) + 1
+
+    return owed
+
+
+def live_knowledge_keys(session: Session) -> set[tuple[str, str]]:
+    """``(source_table, source_identity)`` of everything that should be indexed.
+
+    What reverse reconciliation retires against. A customer whose last system
+    was removed, a reference document a pack retired, a service deleted from
+    the catalogue: none of them raise an event, and all of them are simply
+    absent from this set.
+    """
+    return {
+        (document.source_table, document.source_identity)
+        for document in knowledge_documents(session)
+    }
+
+
+def knowledge_tables(documents: Sequence[SearchableDocument]) -> set[str]:
+    """The logical tables a document set spans. Used for log lines."""
+    return {document.source_table for document in documents}
+
+
+__all__ = [
+    "KNOWLEDGE_SOURCE_KINDS",
+    "affected_company_documents",
+    "knowledge_documents",
+    "knowledge_tables",
+    "live_knowledge_keys",
+    "outstanding_knowledge",
+    "stored_knowledge",
+]
