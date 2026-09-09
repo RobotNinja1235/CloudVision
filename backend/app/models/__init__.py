@@ -45,6 +45,7 @@ from app.models.knowledge import (
     CustomerSystem,
     CustomerSystemService,
 )
+from app.models.offline_knowledge import KnowledgeDocument, KnowledgeImport
 from app.models.organization import (
     OrgRelationship,
     OrgUnit,
@@ -122,6 +123,8 @@ __all__ = [
     "Customer",
     "CustomerSystem",
     "CustomerSystemService",
+    "KnowledgeDocument",
+    "KnowledgeImport",
     "Person",
     "Problem",
     "RequestItem",

@@ -30,6 +30,18 @@ from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
 
 pytestmark = pytest.mark.integration
 
+#: Semantic versions this build does not use, for the bump scenarios below.
+#:
+#: Derived from the live constants rather than written as the next literal in
+#: the sequence. These tests are about what happens when parsing or fingerprint
+#: semantics *move*, and naming the destination whatsapp-parser-v2 meant that
+#: the moment the parser actually reached v2 - Phase 15.4, where stripping the
+#: edit marker changed canonicalisation - every one of these scenarios quietly
+#: became reprocessing under the version already in use, and stopped testing
+#: the thing it was written for. A derivation cannot go stale that way.
+NEXT_PARSER_VERSION = f"{PARSER_VERSION}-next"
+NEXT_FINGERPRINT_VERSION = f"{FINGERPRINT_VERSION}-next"
+
 JERUSALEM = "Asia/Jerusalem"
 
 M1 = "13/08/2026, 09:00 - Alice: starting the upgrade"
@@ -289,7 +301,7 @@ class TestExactFileIdentity:
         path = write_export(export_dir, "chat.txt", [M1, M2])
         ingest(session_factory, path)
 
-        second = ingest(session_factory, path, parser_version="whatsapp-parser-v2")
+        second = ingest(session_factory, path, parser_version=NEXT_PARSER_VERSION)
 
         assert second.already_imported is False
         assert second.succeeded
@@ -305,7 +317,7 @@ class TestExactFileIdentity:
     ) -> None:
         path = write_export(export_dir, "chat.txt", [M1])
         first = ingest(session_factory, path)
-        ingest(session_factory, path, parser_version="whatsapp-parser-v2")
+        ingest(session_factory, path, parser_version=NEXT_PARSER_VERSION)
 
         with session_factory() as session:
             found = repository.find_imports_for_content(session, first.export.sha256)
@@ -687,7 +699,7 @@ class TestIsolation:
 
         metadata = imports(db)[0].metadata
         assert metadata["parser_version"] == PARSER_VERSION
-        assert metadata["fingerprint_version"] == "whatsapp-message-v1"
+        assert metadata["fingerprint_version"] == FINGERPRINT_VERSION
         assert metadata["date_order"] == "DMY"
         assert metadata["export_timezone"] == JERUSALEM
         assert metadata["logical_messages"] == 1
@@ -760,8 +772,8 @@ class TestIngestionSemanticsContract:
         sha = "a" * 64
         identities = {
             repository.build_source_identifier(sha, parser, fingerprint)
-            for parser in ("whatsapp-parser-v1", "whatsapp-parser-v2")
-            for fingerprint in ("whatsapp-message-v1", "whatsapp-message-v2")
+            for parser in ("parser-a", "parser-b")
+            for fingerprint in ("fingerprint-a", "fingerprint-b")
         }
         assert len(identities) == 4
 
@@ -812,7 +824,7 @@ class TestIngestionSemanticsContract:
         path = write_export(export_dir, "chat.txt", [M1, M2])
         ingest(session_factory, path)
 
-        reprocessed = ingest(session_factory, path, parser_version="whatsapp-parser-v2")
+        reprocessed = ingest(session_factory, path, parser_version=NEXT_PARSER_VERSION)
 
         assert reprocessed.already_imported is False
         assert reprocessed.succeeded
@@ -840,7 +852,7 @@ class TestIngestionSemanticsContract:
                 session,
                 first.export.sha256,
                 parser_version=PARSER_VERSION,
-                fingerprint_version="whatsapp-message-v2",
+                fingerprint_version=NEXT_FINGERPRINT_VERSION,
             )
         # No import exists under the new scheme, so it is eligible.
         assert blocked is None
@@ -859,7 +871,7 @@ class TestIngestionSemanticsContract:
             ingest(
                 session_factory,
                 write_export(export_dir, "b.txt", [M1, M2, M4]),
-                fingerprint_version="whatsapp-message-v2",
+                fingerprint_version=NEXT_FINGERPRINT_VERSION,
             )
 
         # Nothing was added to the mixture.
@@ -880,12 +892,12 @@ class TestIngestionSemanticsContract:
             ingest(
                 session_factory,
                 write_export(export_dir, "b.txt", [M1, M4]),
-                fingerprint_version="whatsapp-message-v2",
+                fingerprint_version=NEXT_FINGERPRINT_VERSION,
             )
 
         message = str(caught.value)
         assert FINGERPRINT_VERSION in message
-        assert "whatsapp-message-v2" in message
+        assert NEXT_FINGERPRINT_VERSION in message
         assert "--allow-fingerprint-migration" in message
         assert "Reconcile" in message
 
@@ -898,7 +910,7 @@ class TestIngestionSemanticsContract:
         migrated = ingest(
             session_factory,
             write_export(export_dir, "b.txt", [M1, M4]),
-            fingerprint_version="whatsapp-message-v2",
+            fingerprint_version=NEXT_FINGERPRINT_VERSION,
             allow_fingerprint_migration=True,
         )
 
@@ -909,7 +921,7 @@ class TestIngestionSemanticsContract:
                 text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
             )
         }
-        assert stored == {FINGERPRINT_VERSION, "whatsapp-message-v2"}
+        assert stored == {FINGERPRINT_VERSION, NEXT_FINGERPRINT_VERSION}
 
     def test_the_mixture_is_reportable_afterwards(
         self, session_factory: sessionmaker[Session], export_dir: Path
@@ -919,14 +931,14 @@ class TestIngestionSemanticsContract:
         ingest(
             session_factory,
             write_export(export_dir, "b.txt", [M1, M4]),
-            fingerprint_version="whatsapp-message-v2",
+            fingerprint_version=NEXT_FINGERPRINT_VERSION,
             allow_fingerprint_migration=True,
         )
 
         with session_factory() as session:
             assert repository.distinct_fingerprint_versions(session) == {
                 FINGERPRINT_VERSION,
-                "whatsapp-message-v2",
+                NEXT_FINGERPRINT_VERSION,
             }
 
     def test_a_fresh_database_never_trips_the_gate(
@@ -936,7 +948,7 @@ class TestIngestionSemanticsContract:
         result = ingest(
             session_factory,
             write_export(export_dir, "chat.txt", [M1]),
-            fingerprint_version="whatsapp-message-v2",
+            fingerprint_version=NEXT_FINGERPRINT_VERSION,
         )
         assert result.succeeded
 
@@ -950,7 +962,7 @@ class TestIngestionSemanticsContract:
         preview = ingest(
             session_factory,
             write_export(export_dir, "b.txt", [M1, M4]),
-            fingerprint_version="whatsapp-message-v2",
+            fingerprint_version=NEXT_FINGERPRINT_VERSION,
             dry_run=True,
         )
 
@@ -963,15 +975,15 @@ class TestIngestionSemanticsContract:
         ingest(
             session_factory,
             write_export(export_dir, "chat.txt", [M1]),
-            parser_version="whatsapp-parser-v2",
-            fingerprint_version="whatsapp-message-v2",
+            parser_version=NEXT_PARSER_VERSION,
+            fingerprint_version=NEXT_FINGERPRINT_VERSION,
         )
 
         metadata = imports(db)[0].metadata
-        assert metadata["parser_version"] == "whatsapp-parser-v2"
-        assert metadata["fingerprint_version"] == "whatsapp-message-v2"
+        assert metadata["parser_version"] == NEXT_PARSER_VERSION
+        assert metadata["fingerprint_version"] == NEXT_FINGERPRINT_VERSION
         # And the rows carry the scheme that produced their identity.
         stored = db.execute(
             text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
         ).scalar_one()
-        assert stored == "whatsapp-message-v2"
+        assert stored == NEXT_FINGERPRINT_VERSION

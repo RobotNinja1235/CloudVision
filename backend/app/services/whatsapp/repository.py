@@ -271,7 +271,11 @@ def build_message_row(
         "sender_normalized": sender_normalized,
         "message_text": parsed.body,
         "normalized_text": body_normalized,
-        "metadata": {},
+        # What the export's own markers said. Both are facts about the message
+        # rather than interpretations of it: one says WhatsApp reported an
+        # edit, the other says the body opened with the NOC attribution line.
+        # Neither is derived from who sent it.
+        "metadata": {"edited": parsed.edited, "noc_origin": parsed.noc_origin},
     }
 
 

@@ -19,6 +19,7 @@ For the design reasoning behind these tables see
 | CloudVision correlation | Inferred relationships between sources. |
 | CloudVision local | Data CloudVision owns outright, such as the org chart. |
 | CloudVision metadata | Import and synchronisation bookkeeping. |
+| Offline knowledge | General reference material about technologies, carried in from a prepared local pack. Explains how something works; never states what this company runs. |
 
 Columns ending in `_db` are **always** CloudVision-derived, never source facts.
 
@@ -680,6 +681,95 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 - `ix_incident_state` on `state`
 - `ix_incident_sys_updated_on` on `sys_updated_on`
 
+### `knowledge_documents`
+
+**Ownership:** Offline knowledge
+
+One version of one general-reference document, carried in from a local pack. `canonical_key` identifies the document across versions; a partial unique index guarantees at most one version per key has `is_current`. Superseded and retired versions keep their rows, because an answer that cited one has to stay checkable. This is reference material about technologies - never a fact about this deployment.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | Offline knowledge |
+| `canonical_key` | VARCHAR(256) | no | Offline knowledge |
+| `version` | INTEGER | no | Offline knowledge |
+| `title` | VARCHAR(512) | no | Offline knowledge |
+| `topic` | VARCHAR(128) | yes | Offline knowledge |
+| `technology` | VARCHAR(128) | yes | Offline knowledge |
+| `body` | TEXT | no | Offline knowledge |
+| `content_hash` | VARCHAR(64) | no | Offline knowledge |
+| `source_type` | VARCHAR(32) | no | Offline knowledge |
+| `source_title` | VARCHAR(512) | yes | Offline knowledge |
+| `source_reference` | TEXT | yes | Offline knowledge |
+| `author` | VARCHAR(256) | yes | Offline knowledge |
+| `organization` | VARCHAR(256) | yes | Offline knowledge |
+| `license` | VARCHAR(128) | yes | Offline knowledge |
+| `license_note` | TEXT | yes | Offline knowledge |
+| `prepared_at` | DATE | yes | Offline knowledge |
+| `is_current` | BOOLEAN | no | Offline knowledge |
+| `superseded_at` | TIMESTAMP WITH TIME ZONE | yes | Offline knowledge |
+| `retired_at` | TIMESTAMP WITH TIME ZONE | yes | Offline knowledge |
+| `import_id` | BIGINT | no | Offline knowledge |
+| `metadata` | JSONB | no | Offline knowledge |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | Offline knowledge |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | Offline knowledge |
+
+**Unique constraints:**
+
+- `uq_knowledge_documents_version` on `canonical_key`, `version`
+
+**Check constraints:**
+
+- `ck_knowledge_documents_ck_knowledge_documents_source_type`: `source_type IN ('general_knowledge')`
+- `ck_knowledge_documents_ck_knowledge_documents_version_positive`: `version >= 1`
+
+**Indexes:**
+
+- `ix_knowledge_documents_import` on `import_id`
+- `ix_knowledge_documents_technology` on `technology`
+- `uq_knowledge_documents_current` on `canonical_key` (unique)
+
+**Foreign keys:**
+
+- `import_id` -> `knowledge_imports.id`
+
+### `knowledge_imports`
+
+**Ownership:** CloudVision metadata
+
+One run of `python -m app.jobs.knowledge_import`, successful or not. `manifest_hash` is what makes re-importing the same pack a no-op, and a failed row is what explains why documents an operator expected are absent.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `pack_id` | VARCHAR(128) | no | CloudVision metadata |
+| `pack_version` | VARCHAR(64) | no | CloudVision metadata |
+| `manifest_hash` | VARCHAR(64) | no | CloudVision metadata |
+| `status` | VARCHAR(16) | no | CloudVision metadata |
+| `prepared_at` | DATE | yes | CloudVision metadata |
+| `imported_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `documents_seen` | INTEGER | no | CloudVision metadata |
+| `documents_added` | INTEGER | no | CloudVision metadata |
+| `documents_superseded` | INTEGER | no | CloudVision metadata |
+| `documents_unchanged` | INTEGER | no | CloudVision metadata |
+| `documents_retired` | INTEGER | no | CloudVision metadata |
+| `error_summary` | TEXT | yes | CloudVision metadata |
+| `metadata` | JSONB | no | CloudVision metadata |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+
+**Check constraints:**
+
+- `ck_knowledge_imports_ck_knowledge_imports_status`: `status IN ('running', 'succeeded', 'failed')`
+
+**Indexes:**
+
+- `ix_knowledge_imports_pack` on `pack_id`, `pack_version`
+- `ix_knowledge_imports_status` on `status`
+
 ### `message_record_links`
 
 **Ownership:** CloudVision correlation
@@ -944,7 +1034,7 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 
 **Check constraints:**
 
-- `ck_search_documents_source_kind_allowed`: `source_kind IN ('servicenow', 'whatsapp')`
+- `ck_search_documents_source_kind_allowed`: `source_kind IN ('servicenow', 'whatsapp', 'company_knowledge', 'general_knowledge')`
 - `ck_search_documents_status_allowed`: `status IN ('pending', 'current', 'failed', 'stale')`
 
 **Indexes:**

@@ -60,6 +60,11 @@ OWNERSHIP: dict[str, str] = {
     "dci_sites": "Grafana source (local model)",
     "dci_links": "Grafana source (local model)",
     "dci_observations": "Grafana source (local model)",
+    # Carried in from a prepared pack rather than observed here. Kept in its own
+    # ownership class because the distinction between "what this company runs"
+    # and "how the technology works" is the point of the whole subsystem.
+    "knowledge_imports": "CloudVision metadata",
+    "knowledge_documents": "Offline knowledge",
 }
 
 PURPOSE: dict[str, str] = {
@@ -132,6 +137,19 @@ PURPOSE: dict[str, str] = {
     "dci_sites": "A data centre.",
     "dci_links": "One DCI circuit between two sites.",
     "dci_observations": "A timestamped status reading for one link.",
+    "knowledge_imports": (
+        "One run of `python -m app.jobs.knowledge_import`, successful or not. "
+        "`manifest_hash` is what makes re-importing the same pack a no-op, and a "
+        "failed row is what explains why documents an operator expected are absent."
+    ),
+    "knowledge_documents": (
+        "One version of one general-reference document, carried in from a local "
+        "pack. `canonical_key` identifies the document across versions; a partial "
+        "unique index guarantees at most one version per key has `is_current`. "
+        "Superseded and retired versions keep their rows, because an answer that "
+        "cited one has to stay checkable. This is reference material about "
+        "technologies - never a fact about this deployment."
+    ),
 }
 
 
@@ -177,6 +195,11 @@ def render() -> str:
         "| CloudVision correlation | Inferred relationships between sources. |",
         "| CloudVision local | Data CloudVision owns outright, such as the org chart. |",
         "| CloudVision metadata | Import and synchronisation bookkeeping. |",
+        (
+            "| Offline knowledge | General reference material about technologies, "
+            "carried in from a prepared local pack. Explains how something works; "
+            "never states what this company runs. |"
+        ),
         "",
         "Columns ending in `_db` are **always** CloudVision-derived, never source facts.",
         "",

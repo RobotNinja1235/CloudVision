@@ -68,7 +68,21 @@ DOCUMENT_STATUSES: tuple[str, ...] = ("pending", "current", "failed", "stale")
 
 #: Which producer a document came from. ServiceNow identity is table-scoped;
 #: WhatsApp identity is a Phase 09 projection.
-SOURCE_KINDS: tuple[str, ...] = ("servicenow", "whatsapp")
+#: What kind of knowledge a document carries.
+#:
+#: Four, and the split that matters is the last two. `company_knowledge` is what
+#: this company knows about its own cloud - which team runs a service, which
+#: customers depend on it. `general_knowledge` is what is true of a technology
+#: anywhere. An assistant answering a question about this deployment must be
+#: able to show which of the two it stood on, and a reader must be able to see
+#: it; a corpus that could not tell them apart would let a reference page about
+#: PostgreSQL answer "who owns PostgreSQL here".
+SOURCE_KINDS: tuple[str, ...] = (
+    "servicenow",
+    "whatsapp",
+    "company_knowledge",
+    "general_knowledge",
+)
 
 
 class SearchIndexGeneration(Base, TimestampMixin):

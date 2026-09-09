@@ -14,11 +14,18 @@ from enum import StrEnum
 #: when header handling, continuation rules or authored/system detection
 #: change meaning, so an old import stays explainable by the version it was
 #: made under rather than being silently reinterpreted.
-PARSER_VERSION = "whatsapp-parser-v1"
+PARSER_VERSION = "whatsapp-parser-v2"
 
 #: Version of the canonical message fingerprint. Bumping it changes logical
 #: identity for every message, so it is a deliberate, documented act.
-FINGERPRINT_VERSION = "whatsapp-message-v1"
+#:
+#: ``v2``: the export's own "this message was edited" marker is removed before
+#: the body is canonicalised. It is an artefact WhatsApp appends, not something
+#: anybody typed, and leaving it in made the same message fingerprint
+#: differently depending on whether it happened to be edited after the previous
+#: export was taken - which is precisely the duplicate the fingerprint exists
+#: to prevent.
+FINGERPRINT_VERSION = "whatsapp-message-v2"
 
 
 class WhatsAppMessageKind(StrEnum):
@@ -47,6 +54,22 @@ class ParsedWhatsAppMessage:
     kind: WhatsAppMessageKind
     sender_raw: str | None
     body: str
+    #: The export said this message had been edited. Recorded because it is
+    #: true and worth knowing; the marker itself is stripped from the body.
+    #:
+    #: What is deliberately *not* recorded is any guess about what the message
+    #: said before. WhatsApp exports only the current text, so an earlier
+    #: version is unknowable, and a field implying otherwise would invite a
+    #: reader to believe CloudVision had seen it.
+    edited: bool = False
+    #: The body opened with the export's NOC attribution line.
+    #:
+    #: This is a *textual* marker, and it is the only thing that establishes NOC
+    #: origin. Sender identity does not: in this deployment one person relays
+    #: everything, so treating a name as authority would mark the whole export
+    #: as official - or, in a differently staffed group, mark genuine NOC
+    #: updates as ordinary chatter.
+    noc_origin: bool = False
 
     @property
     def is_authored(self) -> bool:

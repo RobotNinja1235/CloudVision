@@ -72,6 +72,13 @@ from app.services.search.freshness import (
     whatsapp_candidates,
 )
 from app.services.search.indexing import DocumentIndexer, IndexCounters
+from app.services.search.knowledge_sources import (
+    count_company_knowledge,
+    count_general_knowledge,
+    knowledge_missing,
+    load_company_knowledge_documents,
+    load_general_knowledge_documents,
+)
 from app.services.search.locks import (
     DEFAULT_BARRIER_WAIT_SECONDS,
     SEARCH_ACTIVATION_LOCK_KEY,
@@ -223,6 +230,12 @@ def verify_completeness(
         count = count_candidates(session, servicenow_candidates(generation.id, table))
         if count:
             missing[table] = count
+
+    # The knowledge corpora, asked the same question: which documents does
+    # this generation still owe work for. Merged into the same `missing` map so
+    # an incomplete company profile fails a build exactly as loudly as a
+    # missing Change.
+    missing.update(knowledge_missing(session, generation.id))
 
     unrepresentable = 0
     whatsapp = boundary.whatsapp
@@ -709,6 +722,17 @@ class GenerationBuilder:
                 if page:
                     outcome.counters.merge(self._indexer.index(generation, page))
 
+        # Company knowledge, then general reference. Both are read whole
+        # rather than paged: a service catalogue and a curated library are
+        # bounded by how much somebody wrote, while the mirrors grow with
+        # every operational event, which is what paging is for.
+        for loader in (load_company_knowledge_documents, load_general_knowledge_documents):
+            with self._session_factory() as session:
+                generation = _require(session, generation_id)
+                documents = loader(session)
+            if documents:
+                outcome.counters.merge(self._indexer.index(generation, documents))
+
         # Reverse reconciliation inside the generation's own scope. A build
         # can produce orphans of its own: the WhatsApp selection can move
         # between the boundary capture and the end of a long build, and a
@@ -790,6 +814,13 @@ class GenerationBuilder:
                 ).scalar_one()
                 counters.scanned += count
                 counters.indexed += count
+
+            # The knowledge corpora are read whole, so their expected size is a
+            # count rather than a page walk.
+            knowledge = count_company_knowledge(session) + count_general_knowledge(session)
+            counters.scanned += knowledge
+            counters.indexed += knowledge
+
             if boundary.whatsapp is not None:
                 count = session.execute(
                     select(func.count())

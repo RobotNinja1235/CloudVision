@@ -876,6 +876,35 @@ deliberate reprocessing; a *fingerprint* bump additionally requires
 `--allow-fingerprint-migration`, because two identity schemes in one table mean
 the same message can exist twice and every message count doubles.
 
+### Two markers the export writes about itself
+
+WhatsApp appends `<This message was edited>` to a message that was edited. The
+marker is removed before the body is fingerprinted, and the fact that an edit
+happened is kept on the message.
+
+Stripping it is not cosmetic. An export taken before an edit and one taken
+after carry the same message; leaving the marker in would fingerprint them
+differently and produce exactly the duplicate the fingerprint exists to
+prevent. That change to canonical identity is why `fingerprint_version` is
+`whatsapp-message-v2`.
+
+What the message said *before* the edit is not stored, because the export does
+not contain it. Nothing is reconstructed and no field implies otherwise.
+
+`צוות NOC כתבו:` at the start of a message marks an official NOC update, and it
+is the **only** thing that does. Sender identity establishes nothing: one
+person relays everything in this deployment, so treating a name as authority
+would mark the entire export official. A message quoting the phrase mid-text is
+not an NOC update either — the marker is anchored to the start of the message.
+
+### WhatsApp never overrides ServiceNow
+
+Chatter about a change is evidence, not the lifecycle. A message saying an
+activity was approved for 12:00 does not set a state, a planned start or an
+actual end. The ingestion path writes `whatsapp_messages` and
+`whatsapp_message_occurrences` and has no reference to any ServiceNow mirror at
+all, which is what makes the rule structural rather than a convention.
+
 ### Configuration is explicit
 
 ```dotenv
@@ -996,6 +1025,87 @@ preserves anybody else's; a link left with no evidence is deleted.
 rebuilds racing. The projection is computed and published in one transaction,
 so a failure leaves the previous one intact. `--dry-run` reports exactly what
 a real run would do and writes nothing.
+
+## Offline knowledge packs
+
+Answering a question about this company's cloud sometimes needs background the
+company's own records do not contain — what a consumer group is, why a
+certificate expiry breaks SSO. That background is **carried in**, never fetched.
+
+Full operational detail lives in
+[`docs/operations/OFFLINE_KNOWLEDGE.md`](docs/operations/OFFLINE_KNOWLEDGE.md);
+the packs that ship with the repository are described in
+[`knowledge-packs/README.md`](knowledge-packs/README.md).
+
+```bash
+python -m app.jobs.knowledge_import knowledge-packs/cloud-technologies --dry-run
+python -m app.jobs.knowledge_import knowledge-packs/cloud-technologies --confirm
+```
+
+```powershell
+backend\.venv\Scripts\python -m app.jobs.knowledge_import knowledge-packs\cloud-technologies --dry-run
+backend\.venv\Scripts\python -m app.jobs.knowledge_import knowledge-packs\cloud-technologies --confirm
+```
+
+A pack is a directory holding `manifest.json` and Markdown or plain-text
+documents, prepared on a connected machine and copied across. The job opens
+local files, hashes them and writes rows — **it makes no HTTP request of any
+kind**, at import or at query time. Production runs disconnected, so a job that
+quietly reached for the network would pass on the machine that built the pack
+and fail in the only environment that matters. A `source_reference` may hold a
+URL because citing a source is honest; it is stored as text and never resolved.
+
+No model is trained, tuned or changed. Documents are embedded by the same model
+everything else is.
+
+### General knowledge never outranks company truth
+
+Retrieved evidence carries one of four `source_kind` values:
+
+```text
+servicenow          changes, incidents, problems, requested items
+whatsapp            operational conversations from an imported export
+company_knowledge   service profiles, customers, customer systems
+general_knowledge   carried-in reference material
+```
+
+The first three describe this deployment. The fourth explains how a technology
+works anywhere and says nothing about what this company runs, so it is ordered
+behind everything company-sourced before evidence is numbered, and its source
+card is marked apart. A page about PostgreSQL replication can easily embed
+closer to "how is PostgreSQL replicated here" than this company's own service
+profile does — and arriving as `S1` would make it the first thing read and the
+most likely thing quoted.
+
+Nothing is dropped: reference material is still retrieved and still cited. It
+is offered second, and company evidence wins wherever the two disagree.
+
+### Versions, retirement and re-imports
+
+Re-importing an identical pack is a no-op — the manifest hash identifies a pack
+by content. Changed content supersedes: a new version becomes current and the
+old row is kept, because an answer that cited a document has to stay checkable.
+A partial unique index guarantees at most one current version per canonical key.
+
+A key absent from a manifest is **not** retired; packs get split and renamed,
+and treating absence as withdrawal would empty a library because somebody
+reorganised a folder. Retirement is an explicit `retired` list.
+
+No knowledge body ships in a migration. Migration `0020` creates the tables and
+inserts nothing.
+
+### Safety
+
+`--confirm` is required to write; without it nothing is read. The pack is
+validated whole before a session opens, and the write is one transaction — a
+failure stores nothing but a `knowledge_imports` row explaining it. Output is
+safe to paste into a ticket: pack id, version, a hash prefix and counts, with
+no local paths and no document bodies. Only carry material you have the right
+to, record the licence, and do not paste sources — CloudVision has no scraper
+and mirrors no websites.
+
+Documents reach answers only after a search-index rebuild, which publishes a
+new generation through the usual fail-closed lifecycle.
 
 ## Run tests
 
@@ -1135,7 +1245,8 @@ Without `make`, on Windows:
 │   │   │   ├── servicenow/  # read-only adapter, discovery, source mapping
 │   │   │   ├── sync/        # watermark, locking, incremental sync, status
 │   │   │   ├── whatsapp/    # export selection, parsing, canonical ingestion
-│   │   │   └── whatsapp_correlation/  # grouping, evidence, ServiceNow links
+│   │   │   ├── whatsapp_correlation/  # grouping, evidence, ServiceNow links
+│   │   │   └── knowledge/   # offline pack reading and versioned import
 │   │   ├── jobs/            # commands and the sync scheduler process
 │   │   └── main.py
 │   ├── alembic/             # migration environment and versions
@@ -1161,6 +1272,7 @@ Without `make`, on Windows:
 │   │                        #           WhatsApp ingestion and correlation)
 │   └── servicenow/          # generated discovery artifacts
 ├── input-export/            # WhatsApp exports (git-ignored, never committed)
+├── knowledge-packs/         # offline general-knowledge packs, imported by hand
 ├── scripts/                 # developer helper scripts
 ├── docker-compose.yml
 ├── Makefile

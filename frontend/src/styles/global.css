@@ -366,6 +366,25 @@ body {
   color: var(--color-text-muted);
 }
 
+/* Where the evidence came from. Company records read like reference pages once
+   excerpted, so the origin is stated rather than left to be inferred. */
+.source-card__origin {
+  font-size: 0.75rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+/* General reference material, marked apart from everything that describes this
+   deployment. It explains a technology; it does not report a local fact. */
+.source-card__origin--general {
+  border-color: var(--color-warn);
+  background-color: var(--color-warn-surface);
+  color: var(--color-warn);
+}
+
 .source-card__value {
   font-weight: 700;
 }

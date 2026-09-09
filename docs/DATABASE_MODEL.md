@@ -17,9 +17,17 @@ the seven project-defined change-type lookup rows ship with it.
 | **Normalised identity** | Which real thing is this? | `source_records`, `people`, `org_units`, `teams`, `dci_sites`, `dci_links` |
 | **Correlation** | Which records describe the same event? | `message_record_links`, `conversation_groups`, `conversation_group_messages` |
 | **Derived facts** | What did CloudVision calculate? | `*_db` columns on `change_request`, `change_state_history`, `change_classifications` |
+| **Carried-in reference** | How does this technology work, generally? | `knowledge_documents`, `knowledge_imports` |
 
 They share one PostgreSQL database but never blur: a reader can tell from a
 column name alone which layer a value belongs to.
+
+The last layer is the newest and the one most easily misread. Everything above
+it describes *this* deployment - what ServiceNow recorded, what an operator
+wrote, what CloudVision computed. `knowledge_documents` describes a technology
+and nothing else: it was written elsewhere, prepared into a pack, and carried in
+deliberately. Section 4.4 covers why that distinction is enforced rather than
+merely documented.
 
 ### 1.2 Source facts keep their source names
 
@@ -767,6 +775,75 @@ record can be deleted at the source, and neither should be able to cascade a
 past conversation out of existence or block a rebuild. The identities are
 recorded as values, and a citation whose record no longer exists reads as
 exactly what it is - something CloudVision cited when it was true.
+
+---
+
+### 4.4 Phase 15.4 offline knowledge, as implemented
+
+```
+knowledge_imports    one run of the import job, successful or not
+knowledge_documents  one version of one reference document
+```
+
+Two tables, and both exist to answer questions that come up months later:
+*where did this come from*, and *what did it say when we cited it*.
+
+**Nothing here is a company fact.** These documents explain how PostgreSQL
+replication works, what an API gateway does, how SSO is usually structured.
+They say nothing about which services this company runs, and the schema keeps
+that separable: `search_documents.source_kind` distinguishes
+`general_knowledge` from `company_knowledge`, so a retrieval result can always
+be traced back to which of the two it is. The precedence rule - company
+evidence wins whenever the two disagree about a local fact - is applied in
+`app/services/assistant/evidence.py` and stated in the assistant's prompt, but
+it is only expressible at all because the two never share a bucket.
+
+**Carried in, never fetched.** A pack is a directory of Markdown and a
+`manifest.json`, prepared somewhere with a network and copied to the machine
+that imports it. `app/jobs/knowledge_import.py` opens files, hashes them and
+writes rows; it makes no HTTP request of any kind, and a test severs sockets
+and runs the whole command to keep it that way. Production runs disconnected,
+so a job that quietly reached for the network would pass on the machine that
+built the pack and fail in the only environment that matters. Nothing is
+scraped and nothing is mirrored in bulk; each document carries its licence,
+author and organisation as columns, not as a footnote.
+
+**No knowledge body ships in a migration.** Migration `0020` creates the two
+tables and widens the `search_documents.source_kind` check constraint. It
+inserts no documents. Content arrives only through the job, which means every
+document in the database has an import row explaining when it arrived and from
+which pack version - and a fresh database is empty rather than pre-loaded with
+whatever was true when the migration was written.
+
+**One current version per key, enforced by the database.**
+
+| Constraint | What it prevents |
+|---|---|
+| `uq_knowledge_documents_current` — partial unique on `canonical_key WHERE is_current` | Two versions of one document both claiming to be current. Application code maintains this today; the index is what holds when a future writer forgets. |
+| `uq_knowledge_documents_version` — unique on (`canonical_key`, `version`) | A second row silently occupying a version number that was already published. |
+| `knowledge_documents.import_id` → `knowledge_imports.id`, `ON DELETE RESTRICT` | A document with no account of how it got here, and an import row being deleted out from under the documents it explains. |
+| `ck_knowledge_documents_version_positive` | Version zero, or a negative one, from a writer doing arithmetic on an empty history. |
+
+Superseding writes a new row and clears `is_current` on the old one; it never
+overwrites. That is not tidiness. An answer the assistant gave last month cited
+a document, and being able to read what that document actually said is the
+whole difference between a citation and a decoration.
+
+**Retirement is explicit and absence is not.** A key vanishing from a manifest
+means nothing - packs get split, renamed and rebuilt, and treating absence as
+withdrawal would empty a library because somebody reorganised a folder. A
+`retired` list in the manifest is what clears `is_current` and stamps
+`retired_at`.
+
+**Re-importing an identical pack is a no-op.** `knowledge_imports.manifest_hash`
+identifies a pack by content, and a successful row for that hash means the
+import returns immediately. Operators re-run imports routinely - after a
+restore, on a second environment, when they are not sure whether it took - and
+a version history full of identical entries tells nobody anything.
+
+A failed import is recorded too, with `status = 'failed'` and a summary. The
+documents are absent either way; the row is what distinguishes *nobody imported
+this* from *somebody tried and it broke*.
 
 ---
 

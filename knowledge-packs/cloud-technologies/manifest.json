@@ -1,0 +1,70 @@
+{
+  "pack_id": "cloud-technologies",
+  "pack_version": "2026.09.1",
+  "prepared_at": "2026-09-09",
+  "defaults": {
+    "author": "CloudVision",
+    "organization": "CloudVision",
+    "license": "CC0-1.0",
+    "license_note": "Written for CloudVision as concise general reference. No third-party text is reproduced.",
+    "source_title": "CloudVision curated technical reference"
+  },
+  "documents": [
+    {
+      "key": "postgresql/overview",
+      "path": "postgresql.md",
+      "title": "PostgreSQL",
+      "technology": "PostgreSQL",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "kafka/overview",
+      "path": "kafka.md",
+      "title": "Apache Kafka",
+      "technology": "Kafka",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "redis/overview",
+      "path": "redis.md",
+      "title": "Redis",
+      "technology": "Redis",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "openshift/overview",
+      "path": "openshift.md",
+      "title": "OpenShift and Kubernetes",
+      "technology": "OpenShift",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "sso/overview",
+      "path": "sso.md",
+      "title": "Single sign-on, OIDC and SAML",
+      "technology": "SSO",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "observability/overview",
+      "path": "observability.md",
+      "title": "Monitoring, metrics and logs",
+      "technology": "Observability",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "storage/object-storage",
+      "path": "object-storage.md",
+      "title": "Object storage",
+      "technology": "Object Storage",
+      "topic": "cloud-platform"
+    },
+    {
+      "key": "api-gateway/overview",
+      "path": "api-gateway.md",
+      "title": "API gateways and ingress",
+      "technology": "API Gateway",
+      "topic": "cloud-platform"
+    }
+  ]
+}

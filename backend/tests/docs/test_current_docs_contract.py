@@ -52,6 +52,7 @@ OPERATOR_DOCS: tuple[str, ...] = (
     "docs/operations/SEARCH_INDEX.md",
     "docs/operations/DEVELOPMENT_PROCESSES.md",
     "docs/operations/AI_ASSISTANT.md",
+    "docs/operations/OFFLINE_KNOWLEDGE.md",
 )
 
 #: Retired Change identifier -> the name that replaced it.

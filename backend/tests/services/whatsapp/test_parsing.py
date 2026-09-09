@@ -412,7 +412,13 @@ class TestFingerprint:
 
     def test_the_version_is_part_of_the_payload(self) -> None:
         # A future algorithm change must not silently reuse old identities.
-        assert FINGERPRINT_VERSION == "whatsapp-message-v1"
+        #
+        # v2 is one such change, and it had to fail this test to be made:
+        # Phase 15.4 strips the export's own "this message was edited" marker
+        # before canonicalising, so a message edited between two exports now
+        # fingerprints the same in both. Under v1 it did not, which is the
+        # duplicate the fingerprint exists to prevent.
+        assert FINGERPRINT_VERSION == "whatsapp-message-v2"
 
 
 class TestStreaming:

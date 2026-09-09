@@ -139,15 +139,34 @@ class EvidencePackage:
         ]
 
 
+#: The one source kind that is not company truth.
+#:
+#: Everything else in the corpus - the ServiceNow mirrors, WhatsApp operational
+#: evidence, the company knowledge graph - describes this deployment. This
+#: describes a technology, and is ordered behind them.
+SOURCE_GENERAL_KNOWLEDGE = "general_knowledge"
+
+
 def from_results(
     results: list[SearchResult], *, exact_identities: set[str] | None = None, start: int = 1
 ) -> list[RecordEvidence]:
     """Collapse retrieved chunks into one evidence item per record.
 
-    Order is preserved from the ranking, so the best match is ``S1``. A record
-    reached because the question named it outright is marked ``exact_record``
-    rather than ``semantic``: the distinction matters to a reader deciding how
-    much weight the citation carries.
+    Order follows the ranking, so the closest match is ``S1`` - **except** that
+    general reference material is moved behind everything the company said.
+
+    That single exception is Phase 15.4's precedence rule, and it is applied in
+    the ordering rather than left to the prompt because the ordering is what
+    survives. A reference page about PostgreSQL replication can easily embed
+    closer to "how is PostgreSQL replicated here" than this company's own
+    service profile does, and if it arrives as ``S1`` it is the first thing the
+    model reads, the first thing a reader sees, and the one most likely to be
+    quoted. General knowledge explains a technology; it never describes this
+    deployment, and it must not be presented as though it might.
+
+    Within each half the retrieval ranking is untouched. Nothing is dropped:
+    the reference material is still offered, still cited, still visible - it is
+    simply offered second.
     """
     exact = exact_identities or set()
     by_record: dict[tuple[str, str], RecordEvidence] = {}
@@ -174,6 +193,11 @@ def from_results(
         item.chunk_indexes.append(result.chunk_index)
         item.excerpts.append(result.content)
 
+    # Company evidence first, general reference after, ranking preserved
+    # inside each group. `sorted` is stable, so this reorders the two halves
+    # and nothing else.
+    order.sort(key=lambda key: by_record[key].source_kind == SOURCE_GENERAL_KNOWLEDGE)
+
     numbered: list[RecordEvidence] = []
     for position, key in enumerate(order, start=start):
         item = by_record[key]
@@ -183,6 +207,7 @@ def from_results(
 
 
 __all__ = [
+    "SOURCE_GENERAL_KNOWLEDGE",
     "EXACT_RECORD",
     "SEMANTIC",
     "STRUCTURED",

@@ -21,6 +21,28 @@ text.
 | `problem` | one problem | number, short description, description, cause notes |
 | `sc_req_item` | one requested item | number, short description, description |
 | WhatsApp | one **conversation** from the currently selected Phase 09 projection | the authored message bodies, in order |
+| `cmdb_ci_service` + local knowledge | one **service profile** | name, description, owning team, operational status, the customer systems that consume it, and its dependencies in both directions |
+| `customers` | one **customer or project** | name, description, and the systems it runs |
+| `customer_systems` | one **customer system** | name, description, its customer, and the services it consumes |
+| `knowledge_documents` | one **reference document**, current version only | title, topic, technology and body |
+
+**Four source kinds, and the split is the point.** `source_kind` is one of
+`servicenow`, `whatsapp`, `company_knowledge` or `general_knowledge`. The first
+three describe this deployment. The fourth explains how a technology works
+anywhere and says nothing about what this company runs.
+
+That distinction survives all the way to the answer. Retrieval returns both;
+`app/services/assistant/evidence.py` orders general reference behind everything
+company-sourced before the numbering is assigned, so a page about PostgreSQL
+replication cannot arrive as `S1` in an answer about this cloud simply because
+it embedded closer. The source card states the origin, so a reader can see
+which they are holding. Nothing is dropped - reference material is still
+offered, still cited - it is offered second, and company evidence wins wherever
+the two disagree about a local fact.
+
+Superseded and retired knowledge documents are **not** indexed. Only the
+current version of each `canonical_key` is, which is what makes a rebuild after
+a pack import change the corpus rather than accumulate into it.
 
 What is deliberately **not** in the text:
 
@@ -651,3 +673,4 @@ When it arrives:
 - `docs/PROJECT_SPEC.md` §7.4 - source authority versus derived projections
 - `docs/operations/SERVICENOW_INCREMENTAL_SYNC.md` - the cycle this hooks into
 - `docs/operations/WHATSAPP_CORRELATION.md` - the projection the conversations come from
+- `docs/operations/OFFLINE_KNOWLEDGE.md` - where the general-knowledge documents come from, and how to import them

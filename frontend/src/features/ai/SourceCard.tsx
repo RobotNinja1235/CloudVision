@@ -27,7 +27,34 @@ const TABLE_LABELS: Record<string, string> = {
   incident: "טיקט",
   problem: "תקלה",
   sc_req_item: "בקשה",
+  conversation_groups: "שיחה",
+  cloud_service_profile: "שירות",
+  customer_profile: "לקוח",
+  customer_system_profile: "מערכת לקוח",
+  knowledge_document: "מסמך ידע",
 };
+
+/**
+ * Where the evidence came from, which is a different question from what it is.
+ *
+ * A reader deciding how much weight a citation carries needs to know whether
+ * they are looking at this company's own records or at a reference page about a
+ * technology. The two read almost identically once excerpted - both are prose
+ * about PostgreSQL - and only this label separates them.
+ *
+ * `general_knowledge` is deliberately the odd one out: it explains how a
+ * technology works and says nothing about this deployment. The retrieval layer
+ * already orders it behind company evidence; the badge is what makes that
+ * visible to whoever is reading.
+ */
+const ORIGIN_LABELS: Record<string, string> = {
+  servicenow: "ServiceNow",
+  whatsapp: "וואטסאפ",
+  company_knowledge: "ידע ארגוני",
+  general_knowledge: "ידע כללי",
+};
+
+const GENERAL_KNOWLEDGE = "general_knowledge";
 
 function formatTimestamp(value?: string | null): string | null {
   if (!value) {
@@ -64,6 +91,7 @@ export function SourceCard({ source }: { source: AssistantSource }) {
   const table = source.source_table
     ? (TABLE_LABELS[source.source_table] ?? source.source_table)
     : null;
+  const origin = source.source_kind ? (ORIGIN_LABELS[source.source_kind] ?? null) : null;
   const timestamp = formatTimestamp(source.source_timestamp);
   const team = teamLabel(source);
   const detailId = `source-detail-${source.evidence_id}`;
@@ -78,6 +106,17 @@ export function SourceCard({ source }: { source: AssistantSource }) {
         aria-controls={detailId}
       >
         <span className="source-card__id">{source.evidence_id}</span>
+        {origin ? (
+          <span
+            className={
+              source.source_kind === GENERAL_KNOWLEDGE
+                ? "source-card__origin source-card__origin--general"
+                : "source-card__origin"
+            }
+          >
+            {origin}
+          </span>
+        ) : null}
         <span className="source-card__kind">{kindLabel}</span>
         {table ? <span className="source-card__table">{table}</span> : null}
         {source.source_reference ? (

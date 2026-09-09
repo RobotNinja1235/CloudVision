@@ -246,7 +246,7 @@ reconciliation can find what it has to reconcile.
 
 ```json
 {
-  "version": "whatsapp-message-v1",
+  "version": "whatsapp-message-v2",
   "timestamp": "<UTC ISO-8601>",
   "kind": "authored",
   "sender": "<normalized sender or null>",
@@ -293,6 +293,38 @@ whitespace on the whole body.
 whitespace squeezing, URL rewriting, or removal of `CHG` / `INC` / `PRB` /
 `RITM` strings. Two messages differing only in an emoji or a change number are
 different messages.
+
+### The two markers the export writes about itself
+
+Both are textual facts the export states, and the discipline in both cases is
+the same: record what the marker says, infer nothing further.
+
+**`<This message was edited>`** is appended by WhatsApp. It is removed before
+the body is normalised, and the fact that an edit happened is kept on the
+message.
+
+This is the one exception to the conservatism above, and it exists for the same
+reason as the rule. An export taken before an edit and one taken after carry
+the same message; leaving the marker in would fingerprint them differently and
+produce exactly the duplicate the fingerprint exists to prevent. Because it
+changes canonical identity, it is why the scheme is `whatsapp-message-v2` and
+not `v1` — see [Changing the fingerprint scheme](#changing-the-fingerprint-scheme).
+
+Only a marker at the *end* of the message is removed, which is where the client
+puts it. A message quoting the phrase mid-text keeps it.
+
+What the message said before the edit is **not** stored, because the export does
+not contain it. There is no `original_body`, no `previous_body` and no
+reconstruction. A field implying otherwise would invite a reader to believe
+CloudVision had seen text it never saw.
+
+**`צוות NOC כתבו:`** at the start of a message marks an official NOC update, and
+it is the only thing that does. It is recorded on the message as `noc_origin`.
+
+Sender identity establishes nothing. In this deployment one person relays
+everything, so treating a name as authority would mark the entire export
+official — including their ordinary messages. A message quoting the phrase
+mid-text is not an NOC update either; the marker is anchored to the start.
 
 ## 10. The minute-precision limitation
 
@@ -398,6 +430,12 @@ and a reason code. Provenance stores counters and versions — never the export
 text.
 
 ## 17. What Phase 08 does not do
+
+It does not touch ServiceNow. A message saying an activity was approved for
+12:00 is evidence about a change; it is not the change's lifecycle, and nothing
+in the ingestion path writes to a ServiceNow mirror at all. Where the two
+disagree about a state, a planned start or an actual end, ServiceNow is the
+answer.
 
 No conversation grouping, no ServiceNow correlation, no `message_record_links`,
 no extraction of CHG/INC/PRB/RITM numbers into links, no `people` rows, no

@@ -74,7 +74,16 @@ WHATSAPP_DOCUMENT_VERSION = "search-whatsapp-conversation-v1"
 #: generation and nothing else is disturbed. A framework bump changes what a
 #: document *is*, which nothing incremental can reconcile, so it changes the
 #: compatibility key and a full rebuild becomes the only way forward.
-INDEX_DOCUMENT_VERSION = "search-documents-v1"
+#:
+#: ``v2``: Phase 15.4 added two source kinds to the corpus - company knowledge
+#: assembled from the service catalogue and its Phase 15.3 relations, and
+#: general technical reference imported from an offline pack. That is a change
+#: to what the corpus *is* rather than to how one table renders, so nothing
+#: incremental can reconcile it: a generation built under v1 holds neither kind
+#: and cannot be repaired into holding them. The compatibility key moves and a
+#: full rebuild is the only way forward, which is the behaviour this constant
+#: exists to force.
+INDEX_DOCUMENT_VERSION = "search-documents-v2"
 
 #: Which accepted Phase 07 classification a change document was built from.
 #: Carried in metadata rather than in the text: it is provenance, not something

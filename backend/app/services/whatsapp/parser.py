@@ -99,8 +99,42 @@ TIMESTAMP_LIKE = re.compile(r"^\s*\[?\s*\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\s*,")
 DATE_ORDERS: tuple[str, ...] = ("DMY", "MDY", "YMD")
 
 
+#: What WhatsApp appends to a message that was edited after it was sent.
+#:
+#: Matched with the invisible direction marks that surround it in a real
+#: export, and anchored to the end because that is where the client puts it -
+#: a message whose *text* mentions the phrase is not an edited message.
+EDITED_MARKER = re.compile(
+    r"[\u200e\u200f\u202a-\u202e\s]*<This message was edited>[\u200e\u200f\s]*$"
+)
+
+#: The export's own attribution line for an official NOC update.
+#:
+#: Textual, and deliberately so - see :attr:`ParsedWhatsAppMessage.noc_origin`.
+#: Anchored to the start: quoting the phrase mid-message is somebody talking
+#: about the NOC, not the NOC talking.
+NOC_MARKER = re.compile(r"^[\u200e\u200f\s]*צוות\s+NOC\s+כתבו\s*:")
+
+
 def strip_invisibles(value: str) -> str:
     return value.translate({ord(char): None for char in INVISIBLE}).strip()
+
+
+def strip_edited_marker(body: str) -> tuple[str, bool]:
+    """Remove the export's edit marker. Returns the body and whether it was there.
+
+    Only the marker goes. The message keeps every character somebody actually
+    typed, including trailing whitespace inside the text, because the
+    fingerprint is built from this and over-cleaning it merges distinct
+    messages forever.
+    """
+    cleaned = EDITED_MARKER.sub("", body)
+    return (cleaned, True) if cleaned != body else (body, False)
+
+
+def has_noc_marker(body: str) -> bool:
+    """Whether the body opens with the NOC attribution line."""
+    return NOC_MARKER.search(body) is not None
 
 
 def parse_date_parts(raw_date: str, date_order: str) -> tuple[int, int, int]:
@@ -314,6 +348,10 @@ class _Pending:
         kind = (
             WhatsAppMessageKind.SYSTEM if self.sender_raw is None else WhatsAppMessageKind.AUTHORED
         )
+        # Embedded newlines are preserved: a multi-step handover note is one
+        # message, and flattening it would destroy its structure.
+        body = "\n".join(self.body_lines)
+        body, edited = strip_edited_marker(body)
         return ParsedWhatsAppMessage(
             source_message_index=index,
             source_line_start=self.line_start,
@@ -322,9 +360,9 @@ class _Pending:
             timestamp=self.timestamp,
             kind=kind,
             sender_raw=self.sender_raw,
-            # Embedded newlines are preserved: a multi-step handover note is
-            # one message, and flattening it would destroy its structure.
-            body="\n".join(self.body_lines),
+            body=body,
+            edited=edited,
+            noc_origin=has_noc_marker(body),
         )
 
 
@@ -341,4 +379,8 @@ __all__ = [
     "parse_time_parts",
     "split_payload",
     "strip_invisibles",
+    "strip_edited_marker",
+    "has_noc_marker",
+    "EDITED_MARKER",
+    "NOC_MARKER",
 ]
