@@ -9,6 +9,7 @@ behaviour that SQLite would either fake or fail to express.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -44,6 +45,11 @@ INCIDENT_TABLE = "incident"
 WATERMARK = datetime(2026, 8, 19, 12, 0, 0, tzinfo=UTC)
 SYNC_TO = datetime(2026, 8, 19, 12, 30, 0, tzinfo=UTC)
 OVERLAP_SECONDS = 300
+
+#: The second a fixture record sits in. Seeding the watermark here gives a
+#: cursor that names that second without a tie-breaker, which is what makes
+#: the boundary re-read - the migrated shape, and the only replay left.
+RECORD_MOMENT = datetime(2026, 8, 19, 12, 1, 0, tzinfo=UTC)
 
 
 def sys_id(seed: str) -> str:
@@ -134,33 +140,127 @@ def clean_tables(schema_engine: Engine) -> Iterator[None]:
     wipe()
 
 
+def raw_value(value: Any) -> str:
+    """The side of a field ServiceNow filters and orders on.
+
+    A table read with ``sysparm_display_value=all`` returns each field as
+    ``{"value": ..., "display_value": ...}``, and the instance still compares
+    the raw ``value``. `change_request` is read that way, so without this a
+    boundary would be compared against the string form of a dictionary and
+    match nothing - which is exactly what happened the first time this double
+    started honouring the query instead of serving pages by offset.
+    """
+    if isinstance(value, dict):
+        return str(value.get("value", ""))
+    return "" if value is None else str(value)
+
+
 class PagedInstance:
-    """Serves fixed pages per table and records every request."""
+    """A table the sync can walk by position, and a record of every request.
+
+    Phase 15.7 made this model the instance rather than the transport. The
+    previous version served pre-cut pages by ``sysparm_offset``, which was
+    faithful to how the sync used to page and is now actively misleading: the
+    sync asks for "everything after this row" and offset means nothing to that
+    question, so an offset-shaped double would return page one for ever.
+
+    So the constructor still takes pages - every call site reads better for it -
+    and they are flattened into one corpus per table, sorted the way ServiceNow
+    sorts, and served back through the same boundary the encoded query states.
+    That is what makes these tests able to fail: a boundary bug in the sync now
+    produces a wrong answer here rather than being absorbed by a double that
+    ignored the query.
+    """
+
+    #: The boundary shapes `app.services.sync.cursor` builds.
+    _FORWARD = re.compile(
+        r"^(?P<field>\w+)(?P<op>>=|>)(?P<from>[^^]+)"
+        r"\^(?P=field)<=(?P<to>[^^]+)"
+        r"\^ORDERBY(?P=field)\^ORDERBYsys_id$"
+    )
+    _BOUNDARY = re.compile(
+        r"^(?P<field>\w+)=(?P<at>[^^]+)\^sys_id>(?P<after>[^^]+)\^ORDERBYsys_id$"
+    )
 
     def __init__(self, pages: dict[str, list[list[dict[str, Any]]]]) -> None:
-        self.pages = pages
+        self.corpus: dict[str, list[dict[str, Any]]] = {
+            table: sorted(
+                (record for page in table_pages for record in page),
+                # `.get`, because some cases deliberately serve a record with a
+                # field missing: schema drift is the sync's to detect loudly,
+                # and a double that crashed first would hide the behaviour
+                # under test.
+                key=lambda record: (
+                    raw_value(record.get("sys_updated_on")),
+                    raw_value(record.get("sys_id")),
+                ),
+            )
+            for table, table_pages in pages.items()
+        }
         self.requests: list[httpx.Request] = []
-        #: (table, page index) -> HTTP status to return instead of data.
+        #: (table, request index) -> HTTP status to return instead of data.
         self.fail_on: dict[tuple[str, int], int] = {}
+        self._seen: dict[str, int] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         table = request.url.path.rsplit("/", 1)[-1]
-        offset = int(request.url.params.get("sysparm_offset", 0) or 0)
-        limit = int(request.url.params.get("sysparm_limit", 100))
-        index = offset // limit if limit else 0
+        index = self._seen.get(table, 0)
+        self._seen[table] = index + 1
 
         status = self.fail_on.get((table, index))
         if status:
             return httpx.Response(status, json={"error": {"message": "boom"}})
 
-        table_pages = self.pages.get(table, [])
-        result = table_pages[index] if index < len(table_pages) else []
+        query = request.url.params.get("sysparm_query", "")
+        limit = int(request.url.params.get("sysparm_limit", 100))
+        result = self._select(table, query)[:limit]
         return httpx.Response(
             200,
             content=json.dumps({"result": result}).encode(),
             headers={"Content-Type": "application/json"},
         )
+
+    def _select(self, table: str, query: str) -> list[dict[str, Any]]:
+        """The rows the encoded query names, in the instance's order.
+
+        A record with no ``sys_updated_on`` cannot be placed in that order, so
+        it is served unconditionally rather than filtered away. Schema drift is
+        the sync's to detect loudly, and a double that quietly dropped the
+        malformed row would be testing itself.
+        """
+        rows = self.corpus.get(table, [])
+        undated = [row for row in rows if "sys_updated_on" not in row]
+        rows = [row for row in rows if "sys_updated_on" in row]
+
+        boundary = self._BOUNDARY.match(query)
+        if boundary:
+            at = boundary.group("at")
+            after = boundary.group("after")
+            return undated + [
+                row
+                for row in rows
+                if raw_value(row.get("sys_updated_on")) == at
+                and raw_value(row.get("sys_id")) > after
+            ]
+
+        forward = self._FORWARD.match(query)
+        if forward:
+            lower = forward.group("from")
+            upper = forward.group("to")
+            inclusive = forward.group("op") == ">="
+            return undated + [
+                row
+                for row in rows
+                if (
+                    raw_value(row["sys_updated_on"]) >= lower
+                    if inclusive
+                    else raw_value(row["sys_updated_on"]) > lower
+                )
+                and raw_value(row["sys_updated_on"]) <= upper
+            ]
+
+        raise AssertionError(f"unrecognised encoded query: {query!r}")
 
     def queries_for(self, table: str) -> list[str]:
         return [
@@ -208,11 +308,43 @@ def seed_watermark(
     session_factory: sessionmaker[Session],
     *tables: str,
     moment: datetime = WATERMARK,
+    sys_id_value: str | None = None,
 ) -> None:
+    """Put the cursor exactly here, tie-breaker included.
+
+    Written straight to the row rather than through `set_cursor`, which
+    refuses to move backwards - correct for the sync, useless for a fixture
+    that needs to place a starting position anywhere it likes.
+
+    The tie-breaker defaults to `NULL`, which is the shape a fresh baseline and
+    a migrated pre-15.7 watermark both have: the second is a boundary that has
+    not been drained.
+    """
     with session_factory() as session:
         for table in tables:
             set_watermark(session, source_table=table, watermark=moment)
+            session.execute(
+                text(
+                    "UPDATE sync_state SET last_successful_watermark = :m, "
+                    "watermark_sys_id = :s WHERE source_table = :t"
+                ),
+                {"m": moment, "s": sys_id_value, "t": table},
+            )
         session.commit()
+
+
+def cursor_sys_id(db: Session, table: str) -> str | None:
+    """The tie-breaker half of the persisted position."""
+    db.expire_all()
+    return db.execute(
+        text("SELECT watermark_sys_id FROM sync_state WHERE source_table = :t"),
+        {"t": table},
+    ).scalar_one_or_none()
+
+
+def by_status(result: Any) -> dict[str, str]:
+    """Table status keyed by source table, for multi-dataset cycles."""
+    return {table.source_table: table.status for table in result.tables}
 
 
 def count(db: Session, table: str) -> int:
@@ -301,9 +433,10 @@ class TestWindowResolution:
 
 
 class TestWatermarkHandoff:
-    def test_a_successful_table_advances_to_the_cycle_boundary(
+    def test_a_successful_table_advances_to_the_last_committed_row(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
+        """The watermark is a source position, not the time the run started."""
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance(
             {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:10:00", number="CHG1")]]}
@@ -312,14 +445,24 @@ class TestWatermarkHandoff:
 
         result = service.sync_all(datasets=[LogicalDataset.CHANGES])
 
-        assert result.tables[0].watermark_advanced_to == SYNC_TO
-        assert get_watermark(db, source_table=CHANGE_TABLE) == SYNC_TO
+        landed = datetime(2026, 8, 19, 12, 10, tzinfo=UTC)
+        assert result.tables[0].watermark_advanced_to == landed
+        assert get_watermark(db, source_table=CHANGE_TABLE) == landed
+        assert cursor_sys_id(db, CHANGE_TABLE) == sys_id("1")
 
-    def test_the_watermark_is_the_cycle_boundary_not_the_newest_record(
+    def test_the_watermark_is_a_position_not_a_clock_reading(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        # Using the newest record would stall the watermark forever on a
-        # table whose window happened to be empty.
+        """Phase 15.7 reversed this.
+
+        It used to advance to the cycle's upper bound, so a run that reached
+        12:01 recorded 12:30 - a claim that everything up to half past had been
+        processed, made on the strength of the clock rather than the data. When
+        offset paging skipped a row, that claim is what made the skip permanent.
+
+        The watermark now records the last row actually committed, so anything
+        the run did not reach is still after the boundary.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance(
             {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:01:00", number="CHG1")]]}
@@ -329,11 +472,21 @@ class TestWatermarkHandoff:
             datasets=[LogicalDataset.CHANGES]
         )
 
-        assert get_watermark(db, source_table=CHANGE_TABLE) == SYNC_TO
+        assert get_watermark(db, source_table=CHANGE_TABLE) == datetime(
+            2026, 8, 19, 12, 1, tzinfo=UTC
+        )
+        assert get_watermark(db, source_table=CHANGE_TABLE) != SYNC_TO
 
-    def test_an_empty_window_still_advances_the_watermark(
+    def test_an_empty_window_leaves_the_watermark_where_it_was(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
+        """Nothing changed, so the position did not move.
+
+        This is the behaviour the old contract traded away, and it is the right
+        one: a position describes the source, and the source did not move. How
+        recently CloudVision *looked* is a different fact, carried by the run
+        record - which is what the status endpoint reads for freshness.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance({CHANGE_TABLE: [[]]})
 
@@ -341,15 +494,18 @@ class TestWatermarkHandoff:
             datasets=[LogicalDataset.CHANGES]
         )
 
-        assert get_watermark(db, source_table=CHANGE_TABLE) == SYNC_TO
+        assert get_watermark(db, source_table=CHANGE_TABLE) == WATERMARK
 
-    def test_a_failed_page_leaves_the_watermark_untouched(
+    def test_a_failed_page_keeps_the_pages_that_committed(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Committed pages stay; the window is simply re-read next time.
+        """Per-page advancement, which the position makes safe.
 
-        Advancing per page would be the alternative, and it would make the
-        records on the failed page unreachable forever.
+        Under the old clock-reading watermark this was impossible: advancing
+        per page meant claiming the window was processed up to the cycle bound,
+        so the rows on the failed page became unreachable. A position claims
+        only what it names, so the committed pages keep their progress and
+        everything after the boundary is still owed.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance(
@@ -373,7 +529,11 @@ class TestWatermarkHandoff:
 
         assert result.tables[0].status == STATUS_FAILED
         assert count(db, CHANGE_TABLE) == 2  # page one committed
-        assert get_watermark(db, source_table=CHANGE_TABLE) == WATERMARK
+        # And its position with it, so page two is re-read and pages one is not.
+        assert get_watermark(db, source_table=CHANGE_TABLE) == datetime(
+            2026, 8, 19, 12, 2, tzinfo=UTC
+        )
+        assert cursor_sys_id(db, CHANGE_TABLE) == sys_id("2")
 
     def test_the_retry_after_a_failure_is_idempotent(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -400,7 +560,12 @@ class TestWatermarkHandoff:
 
         assert recovered.status == STATUS_SUCCEEDED
         assert count(db, CHANGE_TABLE) == 3  # re-read rows did not duplicate
-        assert get_watermark(db, source_table=CHANGE_TABLE) == SYNC_TO
+        # The retry resumed from where the first run committed rather than
+        # replaying it, and finished on the last row of the source.
+        assert get_watermark(db, source_table=CHANGE_TABLE) == datetime(
+            2026, 8, 19, 12, 3, tzinfo=UTC
+        )
+        assert cursor_sys_id(db, CHANGE_TABLE) == sys_id("3")
 
     def test_the_watermark_never_moves_backwards(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -440,13 +605,44 @@ class TestRecordClassification:
         assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (2, 2, 0, 0)
         assert count(db, "source_records") == 2
 
-    def test_a_record_replayed_by_the_overlap_is_unchanged_not_updated(
+    def test_a_replayed_boundary_row_is_unchanged_not_updated(
         self, session_factory: sessionmaker[Session], sync_schema: Any
     ) -> None:
-        """The overlap window re-serves the same rows every cycle.
+        """A re-read row must not be counted as a write.
 
         Counting them as updates would make every run look busy and hide a
         genuine change in write volume.
+
+        The replay is driven from a cursor with no tie-breaker - the shape a
+        pre-15.7 watermark migrates into - because that is where re-reading
+        still happens by design: the second is a boundary whose members cannot
+        be told apart, so it is read whole exactly once and then becomes exact.
+        """
+        seed_watermark(session_factory, CHANGE_TABLE, moment=RECORD_MOMENT)
+        pages = {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:01:00", number="CHG1")]]}
+        first = make_service(PagedInstance(pages), session_factory, sync_schema).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+        assert first.tables[0].counts.seen == 1
+
+        # Put the cursor back to the inexact shape and read again.
+        seed_watermark(session_factory, CHANGE_TABLE, moment=RECORD_MOMENT)
+        second = make_service(PagedInstance(pages), session_factory, sync_schema).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+
+        counts = second.tables[0].counts
+        assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (1, 0, 0, 1)
+
+    def test_an_exact_cursor_does_not_re_serve_what_it_already_read(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        """The optimisation, stated as a count.
+
+        The first run leaves an exact position. The second asks for what comes
+        after it and is told there is nothing - no rows fetched, no writes, no
+        revision touches. Before Phase 15.7 this run re-read the whole overlap
+        window on every cycle for ever.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
         pages = {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:01:00", number="CHG1")]]}
@@ -459,7 +655,7 @@ class TestRecordClassification:
         )
 
         counts = second.tables[0].counts
-        assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (1, 0, 0, 1)
+        assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (0, 0, 0, 0)
 
     def test_an_advanced_source_version_is_counted_as_updated(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -517,6 +713,12 @@ class TestRecordClassification:
             sync_schema,
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
+        # Re-reading a second the sync has already passed is what a migrated
+        # cursor does, so the boundary is put back before the stale payload is
+        # served. An exact cursor would - correctly - never ask for it again.
+        seed_watermark(
+            session_factory, CHANGE_TABLE, moment=datetime(2026, 8, 19, 12, 5, tzinfo=UTC)
+        )
         stale_cycle = make_service(
             PagedInstance(
                 {
@@ -764,7 +966,12 @@ class TestFailureIsolation:
         assert by_table[CHANGE_TABLE].status == STATUS_FAILED
         assert by_table[INCIDENT_TABLE].status == STATUS_SUCCEEDED
         assert get_watermark(db, source_table=CHANGE_TABLE) == WATERMARK
-        assert get_watermark(db, source_table=INCIDENT_TABLE) == SYNC_TO
+        # The incident table advanced to the row it actually committed, and the
+        # failing change table did not move at all. Two datasets, two
+        # positions, neither derived from the cycle's clock.
+        assert get_watermark(db, source_table=INCIDENT_TABLE) == datetime(
+            2026, 8, 19, 12, 2, tzinfo=UTC
+        )
 
     def test_a_rejected_credential_stops_the_whole_cycle(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -813,7 +1020,10 @@ class TestFailureIsolation:
         result = service.sync_all(datasets=[LogicalDataset.CHANGES, LogicalDataset.INCIDENTS])
 
         assert result.status == STATUS_PARTIAL
-        assert get_watermark(db, source_table=INCIDENT_TABLE) == SYNC_TO
+        # The incident window held nothing, so its position did not move - and
+        # crucially it was not dragged forward by the cycle's clock either.
+        assert get_watermark(db, source_table=INCIDENT_TABLE) == WATERMARK
+        assert by_status(result)[INCIDENT_TABLE] == STATUS_SUCCEEDED
 
     def test_schema_drift_fails_the_table_loudly(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -1175,14 +1385,25 @@ class TestAcceptedStateTransition:
         assert rows[0].source_sys_updated_on == datetime(2026, 8, 19, 12, 20, 0, tzinfo=UTC)
         assert stored_state(db, "1") == 3
 
-    def test_the_overlap_replay_creates_no_second_row(
+    def test_a_replayed_boundary_creates_no_second_row(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """The same source record comes back every cycle inside the overlap."""
+        """A re-read record must not record its transition twice.
+
+        The replay is arranged rather than assumed: after Phase 15.7 an exact
+        cursor does not ask for a second it has already drained, so the
+        boundary is put back to the inexact shape - what a migrated watermark
+        looks like - and the same payload is served again.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         self._cycle(session_factory, sync_schema, updated=self.FIRST_SEEN, u_state=self.IMPLEMENT)
         self._cycle(session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED)
 
+        seed_watermark(
+            session_factory,
+            CHANGE_TABLE,
+            moment=datetime.strptime(self.CLOSED_AT, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC),
+        )
         replay = self._cycle(
             session_factory, sync_schema, updated=self.CLOSED_AT, u_state=self.CLOSED
         )

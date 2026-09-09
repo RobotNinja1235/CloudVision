@@ -2,8 +2,8 @@
 
 The cadence is every 10 minutes, but the *query* is never
 ``sys_updated_on >= now - 10 minutes``. A missed run, an outage or a restart
-would then leave a permanent hole in the mirror. The window comes from the
-persisted watermark instead, so a late run simply covers more ground.
+would then leave a permanent hole in the mirror. The window starts at the
+persisted cursor instead, so a late run simply covers more ground.
 
 One cycle covers all four datasets. There is one scheduler, one interval
 setting and one `SYNC_ORDER`, so the ChangeForge cadence change is global by
@@ -16,19 +16,28 @@ One cycle:
 
     cycle_sync_to = now()                 one upper boundary for every table
       └─ per table
-           watermark_from = sync_state    raises if the table has none
-           query_from     = watermark_from - overlap
-           └─ page: GET → convert
+           cursor = sync_state pair       raises if the table has none
+           └─ page: GET from the cursor → convert
+                    → drop rows at or before the cursor
                     → read the stored version of every sys_id in ONE query
                     → classify inserted / updated / unchanged / stale
                     → record observed state transitions
                     → upsert mirror + source_records
+                    → advance the cursor to this page's last row
                     → commit
-           watermark ← cycle_sync_to      only after every page succeeded
 
-The watermark advances per *table*, never per page. If page 5 of 10 fails the
-next run re-reads pages 1-4, which is cheap and idempotent - whereas a
-half-advanced watermark would skip real records permanently.
+The cursor is ``(sys_updated_on, sys_id)`` - see
+:mod:`app.services.sync.cursor` - and it advances inside each page's own
+transaction, so the rows and the position that describes them commit together
+or not at all. If page 5 of 10 fails, pages 1-4 are committed, the cursor sits
+on the last row of page 4, and the next run resumes at page 5.
+
+Phase 15.7 is what made that safe. The watermark used to be a timestamp alone
+and advanced per *table*, because ``sys_updated_on`` has one-second resolution
+and could not name a position part-way through a second that several rows
+share: advancing per page would have stepped over the rest of that second and
+lost those rows permanently. A compound cursor names the exact row, so the
+resume point is exact and committed work is not read again.
 
 Change derived values come from the ChangeForge lifecycle engine, which
 compares the persisted OLD source row against the incoming NEW one. That
@@ -89,7 +98,6 @@ from app.services.servicenow.importer import (
     IMPORT_ORDER,
     REQUIRED_RESPONSE_FIELDS,
     display_value_mode,
-    format_servicenow_timestamp,
     get_importable_source_columns,
 )
 from app.services.servicenow.models import LogicalDataset
@@ -97,6 +105,13 @@ from app.services.servicenow.sanitizer import sanitize_message
 from app.services.servicenow.source_schema import ResolvedServiceNowSchema, ResolvedTable
 from app.services.source_publication import join_source_publication
 from app.services.sync import audit, watermark
+from app.services.sync.cursor import (
+    SyncCursor,
+    build_boundary_query,
+    build_first_query,
+    build_forward_query,
+    cursor_of,
+)
 from app.services.sync.locking import servicenow_sync_lock
 from app.services.sync.results import (
     STATUS_FAILED,
@@ -137,25 +152,6 @@ def utc_now() -> datetime:
 
 class SyncAborted(RuntimeError):
     """A global failure; the rest of the cycle is abandoned rather than retried."""
-
-
-def build_sync_query(date_field: str, query_from: datetime, sync_to: datetime) -> str:
-    """Bounded, stably ordered incremental query.
-
-    Both bounds are inclusive - verified against the instance. Inclusive at
-    the lower edge re-reads the overlap window, which is safe because every
-    write is an idempotent upsert, and far safer than an exclusive bound that
-    could drop a record sharing the boundary second.
-
-    The ordering is what makes offset pagination correct: without it
-    ServiceNow may return rows in an order that shifts between pages, silently
-    skipping or repeating records.
-    """
-    return (
-        f"{date_field}>={format_servicenow_timestamp(query_from)}"
-        f"^{date_field}<={format_servicenow_timestamp(sync_to)}"
-        f"^ORDERBY{date_field}^ORDERBYsys_id"
-    )
 
 
 class ServiceNowSyncService:
@@ -427,14 +423,18 @@ class ServiceNowSyncService:
         )
         try:
             with self._session_factory() as session:
-                outcome.watermark_from = watermark.require_watermark(
-                    session, source_table=resolved.internal_name
-                )
-            outcome.query_from = watermark.resolve_sync_query_start(
-                outcome.watermark_from, self._overlap_seconds
-            )
-            outcome.query = build_sync_query(
-                resolved.import_date_field, outcome.query_from, sync_to
+                cursor = watermark.require_cursor(session, source_table=resolved.internal_name)
+            outcome.watermark_from = cursor.updated_at
+            outcome.cursor_advanced_to = cursor
+            read_cursor = watermark.resolve_read_cursor(cursor, self._overlap_seconds)
+            outcome.query_from = read_cursor.updated_at
+            # Deliberately inclusive of the cursor's own second, where the real
+            # walk would step past it. A dry run writes nothing, so re-offering
+            # the last committed rows costs nothing - and it is the difference
+            # between a preflight that validates real records and one that
+            # validates an empty page whenever the table happens to be idle.
+            outcome.query = build_forward_query(
+                resolved.import_date_field, read_cursor, sync_to, inclusive=True
             )
             column_types = self._column_types(resolved)
             page = self._client.get_records(
@@ -483,9 +483,10 @@ class ServiceNowSyncService:
 
         try:
             with self._session_factory() as session:
-                outcome.watermark_from = watermark.require_watermark(
+                start_cursor = watermark.require_cursor(
                     session, source_table=resolved.internal_name
                 )
+                outcome.watermark_from = start_cursor.updated_at
         except watermark.SyncWatermarkMissingError as exc:
             # Table-specific, and not something syncing can fix: the
             # historical import owns this. The other tables are unaffected.
@@ -497,15 +498,18 @@ class ServiceNowSyncService:
             )
             return outcome
 
-        outcome.query_from = watermark.resolve_sync_query_start(
-            outcome.watermark_from, self._overlap_seconds
-        )
-        outcome.query = build_sync_query(resolved.import_date_field, outcome.query_from, sync_to)
+        read_cursor = watermark.resolve_read_cursor(start_cursor, self._overlap_seconds)
+        outcome.query_from = read_cursor.updated_at
+        outcome.query = build_first_query(resolved.import_date_field, read_cursor, sync_to)
         outcome.run_id = self._open_table_run(resolved, outcome, sync_to, parent_run_id)
 
         try:
-            for page_number, page in enumerate(self._iter_pages(resolved, outcome.query), 1):
-                counts, transitions = self._process_page(resolved, page, outcome.run_id)
+            for page_number, (page, ends_at) in enumerate(
+                self._iter_pages(resolved, read_cursor, sync_to), 1
+            ):
+                counts, transitions = self._process_page(resolved, page, outcome.run_id, ends_at)
+                outcome.watermark_advanced_to = ends_at.updated_at
+                outcome.cursor_advanced_to = ends_at
                 outcome.counts = outcome.counts + counts
                 outcome.transitions_recorded += transitions
                 outcome.pages = page_number
@@ -531,8 +535,9 @@ class ServiceNowSyncService:
         except (ServiceNowError, ServiceNowRecordConversionError) as exc:
             # Table-specific: a missing table, a malformed payload, schema
             # drift, or a value this table alone cannot convert. The remaining
-            # tables still get their chance, and this table keeps its watermark
-            # so the window is re-read.
+            # tables still get their chance, and this table keeps the position
+            # its last committed page reached, so the next run resumes there
+            # rather than re-reading from the start of the window.
             #
             # Unresolvable state semantics no longer appear here. ChangeForge
             # compares raw integer state codes, so there is nothing left to
@@ -552,8 +557,16 @@ class ServiceNowSyncService:
             )
             return outcome
 
+        # The cursor is not set here. Every page committed its own position
+        # inside the transaction that wrote its rows, so by the time the walk
+        # finishes the watermark already describes exactly what is in the
+        # mirror - and a table that failed on page five keeps the four pages it
+        # did commit instead of re-reading them.
+        #
+        # It is emphatically not advanced to `sync_to`. That is a clock
+        # reading, and claiming the source was processed up to a moment merely
+        # because the run started then is how a skipped row becomes permanent.
         outcome.status = STATUS_SUCCEEDED
-        outcome.watermark_advanced_to = sync_to
         self._close_table_run(outcome, STATUS_SUCCEEDED, None)
         total_elapsed_ms = round((time.perf_counter() - table_started) * 1000, 2)
         logger.info(
@@ -572,7 +585,26 @@ class ServiceNowSyncService:
                 "watermark_before": (
                     outcome.watermark_from.isoformat() if outcome.watermark_from else None
                 ),
-                "watermark_after": sync_to.isoformat(),
+                # Where the table actually got to, which since Phase 15.7 is
+                # the last row committed rather than the cycle's `sync_to`. A
+                # run that reads nothing leaves the position exactly where it
+                # found it, and the log now says so instead of claiming the
+                # table was processed up to the moment the run started.
+                "watermark_after": (
+                    outcome.cursor_advanced_to.updated_at.isoformat()
+                    if outcome.cursor_advanced_to is not None
+                    else (outcome.watermark_from.isoformat() if outcome.watermark_from else None)
+                ),
+                # Source metadata, not a secret: `sys_id`s are already stored
+                # in the mirror, in `source_records` and in
+                # `change_state_history`. Without it the two halves of the
+                # cursor cannot be read back from a log, and the tie-breaker
+                # is exactly the half that goes wrong.
+                "cursor_sys_id_after": (
+                    outcome.cursor_advanced_to.sys_id
+                    if outcome.cursor_advanced_to is not None
+                    else None
+                ),
                 # Fetch time is the share spent waiting on ServiceNow; the
                 # remainder is conversion and database work. Separating them is
                 # what makes a slow cycle diagnosable rather than just slow.
@@ -635,19 +667,12 @@ class ServiceNowSyncService:
                 "transitions_recorded": outcome.transitions_recorded,
             }
             audit.finish_run(run, status, error_summary=error)
-            if status == STATUS_SUCCEEDED and outcome.watermark_advanced_to is not None:
-                watermark.set_watermark(
-                    session,
-                    source_table=outcome.source_table,
-                    watermark=outcome.watermark_advanced_to,
-                    run_id=outcome.run_id,
-                )
             session.commit()
 
     # -- pages -------------------------------------------------------------
 
     def _fetch_page(
-        self, resolved: ResolvedTable, query: str, columns: list[str], offset: int
+        self, resolved: ResolvedTable, query: str, columns: list[str], shape: str
     ) -> tuple[list[dict[str, Any]], float]:
         """One page from ServiceNow, and how many milliseconds it took.
 
@@ -659,6 +684,12 @@ class ServiceNowSyncService:
         of records that came back, which is the field that makes a slow page
         interpretable. Two hundred milliseconds for five hundred records and
         for zero records are different facts.
+
+        ``shape`` says which of the two queries was sent. It replaced the page
+        offset, which since Phase 15.7 is always zero - the walk is keyset, so
+        the boundary is carried in the query rather than counted from the start
+        of a result set. A log field that is always the same value is worse
+        than no field: it reads as information.
         """
         started = time.perf_counter()
         page = self._client.get_records(
@@ -666,7 +697,6 @@ class ServiceNowSyncService:
             query=query,
             fields=columns,
             limit=self._page_size,
-            offset=offset,
             display_value=display_value_mode(resolved.internal_name),
         )
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -675,28 +705,120 @@ class ServiceNowSyncService:
             extra={
                 "component": "servicenow_sync",
                 "sn_table": resolved.internal_name,
-                "offset": offset,
+                "query_shape": shape,
                 "records_returned": len(page),
                 "elapsed_ms": elapsed_ms,
             },
         )
         return page, elapsed_ms
 
-    def _iter_pages(self, resolved: ResolvedTable, query: str) -> Iterator[list[dict[str, Any]]]:
+    def _iter_pages(
+        self, resolved: ResolvedTable, cursor: SyncCursor, sync_to: datetime
+    ) -> Iterator[tuple[list[dict[str, Any]], SyncCursor]]:
+        """Walk the window by position, yielding each page with where it ends.
+
+        Keyset, not offset. Offset paging over a live table silently skips
+        rows: a record updated while the walk is in progress moves within the
+        ordering, every row behind it shifts by one, and the next offset steps
+        straight over whichever row moved into the gap. Nothing detects it -
+        the page looks full and ordered - and the row is only recovered if a
+        later run happens to re-read that far back.
+
+        Asking for "everything after the last row I committed" cannot skip,
+        because the boundary travels with the data rather than counting from
+        the start of a result set that is no longer the same result set.
+
+        Two query shapes, alternating (see :mod:`app.services.sync.cursor`):
+
+        ``boundary``
+            the rest of the second the cursor sits inside. Entered whenever a
+            page ends full, because a full page may have stopped in the middle
+            of a shared second.
+
+        ``forward``
+            everything after that second. Entered when a boundary page comes
+            back short, which is the instance saying the second is drained.
+
+        A short forward page ends the walk: the window holds nothing more.
+        """
         columns = list(get_importable_source_columns(resolved.internal_name))
-        offset = 0
+        date_field = resolved.import_date_field
+        # A cursor naming only a second has not had that second processed, so
+        # the first forward query has to include it. An exact cursor has, so it
+        # moves strictly past.
+        draining = cursor.is_exact
+
         while True:
-            page, elapsed_ms = self._fetch_page(resolved, query, columns, offset)
+            query = (
+                build_boundary_query(date_field, cursor)
+                if draining
+                else build_forward_query(date_field, cursor, sync_to, inclusive=not cursor.is_exact)
+            )
+            raw, elapsed_ms = self._fetch_page(
+                resolved, query, columns, "boundary" if draining else "forward"
+            )
             self._fetch_elapsed_ms += elapsed_ms
-            if not page:
+            self._validate_page(resolved.internal_name, raw)
+
+            # The same boundary, decided again on what actually arrived. A
+            # page can legitimately be broader than asked for - an inclusive
+            # first query, a retry, a re-read - and this is what stops those
+            # rows being processed twice.
+            page = [record for record in raw if cursor.precedes(*cursor_of(record, date_field))]
+
+            if raw and not page:
+                # Every row came back at or before the boundary that was asked
+                # for. The walk cannot advance, and repeating the same request
+                # would spin for ever - so this fails loudly instead. It means
+                # the instance did not honour the query's boundary, which is a
+                # source-contract problem no amount of retrying fixes.
+                raise ServiceNowSchemaMismatchError(
+                    f"{resolved.internal_name}: the source returned "
+                    f"{len(raw)} row(s) at or before the requested cursor "
+                    "boundary, so synchronisation cannot make progress. "
+                    "Re-run `python -m app.jobs.servicenow_discover` and "
+                    "review the ordering contract for this table."
+                )
+
+            if page:
+                ends_at = self._page_cursor(page, date_field, cursor)
+                yield page, ends_at
+                cursor = ends_at
+
+            short = len(raw) < self._page_size
+            if draining:
+                # A short boundary page means the second is drained; a full one
+                # means there is more of it to come.
+                draining = not short
+                continue
+            if short:
                 return
-            self._validate_page(resolved.internal_name, page)
-            yield page
-            # A short page is the last one. Requesting another would cost a
-            # round trip to learn what this one already told us.
-            if len(page) < self._page_size:
-                return
-            offset += self._page_size
+            # A full forward page may have stopped inside a shared second.
+            draining = True
+
+    @staticmethod
+    def _page_cursor(
+        page: Sequence[dict[str, Any]], date_field: str, previous: SyncCursor
+    ) -> SyncCursor:
+        """Where this page ends, and a refusal to stand still.
+
+        Derived from the rows themselves rather than from anything the response
+        says about itself: the rows are what was committed, and they are the
+        only thing entitled to move the boundary.
+
+        A page that yields rows but no advance would loop for ever. That cannot
+        happen while the ordering holds, which is exactly why it is worth
+        failing loudly if it ever does.
+        """
+        advanced = previous
+        for record in page:
+            advanced = advanced.advanced_to(*cursor_of(record, date_field))
+        if advanced == previous:
+            raise ServiceNowSchemaMismatchError(
+                "a synchronisation page returned rows that do not advance the "
+                "cursor; the source ordering cannot be relied on"
+            )
+        return advanced
 
     @staticmethod
     def _validate_page(table_name: str, page: Sequence[dict[str, Any]]) -> None:
@@ -739,6 +861,7 @@ class ServiceNowSyncService:
         resolved: ResolvedTable,
         page: Sequence[dict[str, Any]],
         run_id: int | None,
+        ends_at: SyncCursor,
     ) -> tuple[RecordCounts, int]:
         """Convert, classify and persist one page in a single transaction.
 
@@ -779,6 +902,18 @@ class ServiceNowSyncService:
                         },
                     )
                 if not rows:
+                    # Every row on this page was outside the baseline, so
+                    # there is nothing to write - but the page was still
+                    # read, and the position has to move past it.
+                    #
+                    # It did not have to before Phase 15.7, when the whole
+                    # table advanced to `sync_to` at the end regardless. Now
+                    # the position comes from committed pages, and a page
+                    # that returned here without committing one would leave a
+                    # table whose out-of-baseline Changes are re-read on every
+                    # cycle, for ever, making no progress.
+                    #
+                    self._advance_past(session, resolved, ends_at, run_id)
                     return RecordCounts(), 0
                 # The OLD source and derived values, read before the upsert
                 # overwrites them.
@@ -832,6 +967,20 @@ class ServiceNowSyncService:
 
             recorded = self._record_transitions(session, transitions, run_id) if transitions else 0
 
+            # The cursor, in the same transaction as the rows it describes.
+            #
+            # Separately would re-open the gap the transaction exists to close:
+            # rows committed with a cursor that never moved are re-read on the
+            # next run - wasteful but safe - while a cursor committed without
+            # its rows is a permanent skip. Writing both or neither is the only
+            # arrangement with no bad outcome.
+            watermark.set_cursor(
+                session,
+                source_table=resolved.internal_name,
+                cursor=ends_at,
+                run_id=run_id,
+            )
+
             if tracks_state and writable:
                 # ChangeForge derivation, inside the same transaction as the
                 # source write. Every accepted row is derived, not only those
@@ -876,6 +1025,28 @@ class ServiceNowSyncService:
                 self._refresh_company_profiles([row["sys_id"] for row in writable])
 
         return counts, recorded
+
+    def _advance_past(
+        self,
+        session: Session,
+        resolved: ResolvedTable,
+        ends_at: SyncCursor,
+        run_id: int | None,
+    ) -> None:
+        """Commit the position of a page that wrote nothing.
+
+        Deliberately not the source commit, and named so it cannot be mistaken
+        for one. Nothing authoritative is published by moving a cursor, so it
+        takes no source-publication barrier: that barrier orders *source
+        writes* against a search-index cutover, and there are none here.
+        """
+        watermark.set_cursor(
+            session,
+            source_table=resolved.internal_name,
+            cursor=ends_at,
+            run_id=run_id,
+        )
+        session.commit()
 
     def _mark_service_profiles(self, session: Session, sys_ids: Sequence[str]) -> None:
         """Advance the revision of every company document these services appear in.
@@ -1148,6 +1319,5 @@ __all__ = [
     "SYNC_ORDER",
     "ServiceNowSyncService",
     "SyncAborted",
-    "build_sync_query",
     "utc_now",
 ]

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.models.common import SOURCE_SERVICENOW
 from app.models.sync import SyncRun, SyncState
 from app.services.servicenow.models import LogicalDataset
+from app.services.sync.audit import STATUS_SUCCEEDED
 from app.services.sync.freshness import (
     DELAYED,
     NEVER_SYNCED,
@@ -58,7 +59,12 @@ class TableSyncStatus:
 
     dataset: LogicalDataset
     source_table: str
+    #: The greatest source row committed for this table - a position in
+    #: ServiceNow, not a moment in CloudVision's day.
     last_successful_watermark: datetime | None
+    #: When a run for this table last finished successfully. This is what
+    #: freshness is measured from: a quiet dataset is not a stale one.
+    last_successful_sync_at: datetime | None
     lag_seconds: float | None
     freshness: Freshness
     last_run: RunSummary | None
@@ -139,6 +145,37 @@ def _watermarks(session: Session) -> dict[str, datetime | None]:
     return {source_table: value for source_table, value in rows}
 
 
+def _last_successful_sync(session: Session) -> dict[str, datetime]:
+    """When each table last completed a run, in one query.
+
+    Freshness is measured from this and not from the watermark, and Phase 15.7
+    is why. The watermark used to be the cycle's clock reading, so "how new is
+    the watermark" and "how recently did we look" were the same number by
+    accident. It is now a *source position* - the last row actually committed -
+    and those two questions have come apart: a dataset nobody has changed for a
+    week has a week-old position and may have synchronised a minute ago.
+
+    Reading freshness from the position would report that quiet dataset as
+    stale and send an operator looking for a sync failure that is not there.
+    """
+    statement = (
+        select(SyncRun)
+        .where(
+            SyncRun.source_name == SOURCE_SERVICENOW,
+            SyncRun.run_type == RUN_TYPE_INCREMENTAL,
+            SyncRun.source_table.is_not(None),
+            SyncRun.status == STATUS_SUCCEEDED,
+            SyncRun.finished_at.is_not(None),
+        )
+        .order_by(SyncRun.source_table, SyncRun.finished_at.desc(), SyncRun.id.desc())
+        .distinct(SyncRun.source_table)
+    )
+    runs = session.execute(statement).scalars()
+    return {
+        run.source_table: run.finished_at for run in runs if run.source_table and run.finished_at
+    }
+
+
 def resolve_overall(tables: list[TableSyncStatus]) -> str:
     """Worst-case roll-up.
 
@@ -168,6 +205,7 @@ def build_servicenow_sync_status(
     """Assemble the status payload from persisted state only."""
     watermarks = _watermarks(session)
     last_runs = _latest_table_runs(session)
+    last_successes = _last_successful_sync(session)
 
     tables: list[TableSyncStatus] = []
     for dataset in SYNC_ORDER:
@@ -178,13 +216,17 @@ def build_servicenow_sync_status(
             # really a discovery problem.
             continue
         watermark = watermarks.get(source_table)
+        # A table that has never synchronised has no successful run and no
+        # watermark, and both readings agree it is `never_synced`.
+        looked_at = last_successes.get(source_table)
         tables.append(
             TableSyncStatus(
                 dataset=dataset,
                 source_table=source_table,
                 last_successful_watermark=watermark,
-                lag_seconds=lag_seconds(watermark, now),
-                freshness=classify_freshness(watermark, now, thresholds),
+                last_successful_sync_at=looked_at,
+                lag_seconds=lag_seconds(looked_at, now),
+                freshness=classify_freshness(looked_at, now, thresholds),
                 last_run=_summarise(last_runs.get(source_table)),
             )
         )

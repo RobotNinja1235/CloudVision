@@ -72,11 +72,34 @@ def seed(
     *,
     lag: timedelta = timedelta(minutes=5),
     tables: tuple[str, ...] = TABLES,
+    runs: bool = True,
 ) -> datetime:
+    """Leave the mirror as a cycle that finished ``lag`` ago would leave it.
+
+    Two rows per table, because Phase 15.7 pulled apart two things that used to
+    be one number. The watermark is a position in ServiceNow - the last source
+    row committed. The succeeded run is when CloudVision last looked. Freshness
+    is measured from the second, so a fixture writing only the first would be
+    describing a mirror that had never synchronised at all, and every assertion
+    about lag below would be measuring the wrong quantity.
+    """
     moment = datetime.now(tz=UTC) - lag
     with session_factory() as session:
         for table in tables:
             set_watermark(session, source_table=table, watermark=moment)
+            if not runs:
+                continue
+            run = audit.start_run(
+                session,
+                run_type=RUN_TYPE_INCREMENTAL,
+                source_table=table,
+                watermark_to=moment,
+            )
+            audit.finish_run(run, audit.STATUS_SUCCEEDED)
+            # `audit` stamps the clock, and the clock says now. This fixture is
+            # describing a cycle that finished in the past.
+            run.started_at = moment
+            run.finished_at = moment
         session.commit()
     return moment
 
@@ -164,6 +187,50 @@ class TestPayload:
         assert by_table["sc_req_item"]["lag_seconds"] is None
         assert payload["overall"] == "stale"
 
+    def test_a_quiet_dataset_is_not_a_stale_one(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        """The two readings the endpoint now carries, pulled apart.
+
+        Phase 15.7 made the watermark a position in ServiceNow rather than the
+        cycle's clock reading. A table nobody has touched for a week therefore
+        has a week-old watermark however diligently it is synchronised, and
+        measuring freshness from it would report a perfectly healthy mirror as
+        stale and send an operator hunting a failure that is not there.
+        """
+        quiet = datetime.now(tz=UTC) - timedelta(days=7)
+        seed(session_factory)
+        with session_factory() as session:
+            session.execute(
+                text(
+                    "UPDATE sync_state SET last_successful_watermark = :quiet "
+                    "WHERE source_table = 'incident'"
+                ),
+                {"quiet": quiet},
+            )
+            session.commit()
+
+        by_table = {
+            table["source_table"]: table for table in client.get(STATUS_PATH).json()["tables"]
+        }
+
+        assert by_table["incident"]["freshness"] == "fresh"
+        assert by_table["incident"]["last_successful_watermark"].startswith(
+            quiet.strftime("%Y-%m-%d")
+        )
+        assert by_table["incident"]["lag_seconds"] < 3600
+
+    def test_both_readings_are_published_not_just_the_verdict(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        """An operator needs to see which of the two a number came from."""
+        seed(session_factory)
+
+        table = client.get(STATUS_PATH).json()["tables"][0]
+
+        assert table["last_successful_watermark"] is not None
+        assert table["last_successful_sync_at"] is not None
+
     def test_the_configured_thresholds_are_reported_alongside_the_verdict(
         self, client: TestClient, session_factory: sessionmaker[Session]
     ) -> None:
@@ -237,7 +304,8 @@ class TestRunReporting:
     def test_nothing_recorded_yet_is_not_an_error(
         self, client: TestClient, session_factory: sessionmaker[Session]
     ) -> None:
-        seed(session_factory)
+        """A mirror carrying watermarks but no run history still renders."""
+        seed(session_factory, runs=False)
 
         response = client.get(STATUS_PATH)
 

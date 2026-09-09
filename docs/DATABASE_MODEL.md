@@ -488,30 +488,63 @@ the deployment — a silent, permanent data gap.
 
 ### 3.5a What a watermark means
 
-`sync_state.last_successful_watermark` means exactly one thing:
+`sync_state` remembers a **position in the source**, not a moment in
+CloudVision's day. Two columns hold it:
 
-> the upper boundary of the last successfully completed source window
+```text
+(last_successful_watermark, watermark_sys_id)
+```
 
-It is stored **unadjusted**. The historical import writes its own `import_to`;
-the incremental sync will write its `sync_to`. It is written only after the
-work commits, and it never moves backwards.
+> the greatest source row already committed for this table
 
-Overlap is applied when **reading**, not when storing:
+It is stored **unadjusted**, written in the same transaction as the page whose
+last row it names, and it never moves backwards.
+
+#### Why it takes two columns
+
+`sys_updated_on` has one-second resolution and is not unique. A bulk update, a
+workflow or an integration stamps many rows with the same second, and a
+boundary that remembers only the second cannot say which of those rows were
+already processed. It is then forced to choose between two wrong answers:
+re-read the whole second every cycle, or step past it and lose whatever it did
+not reach. With a page size of 500 and 700 rows sharing a second, stepping past
+loses 200 records permanently, and nothing about the next run looks unhealthy.
+
+`sys_id` is unique, immutable and orderable, so `(sys_updated_on, sys_id)` is a
+total order over the table and names exactly one row. Reading resumes strictly
+after that row.
+
+#### A null `watermark_sys_id` is a second, not a row
+
+The column is nullable, and the null carries meaning: *this second is a
+boundary, no row inside it is claimed*. Three things produce it — the
+historical import's `import_to`, a pre-Phase-15.7 watermark carried over by
+migration `0023`, and a downgrade past that migration.
+
+An inexact cursor is re-read **inclusively** (`>=`, and the overlap below is
+applied to it), so every row in the second is offered again. Every write is an
+idempotent upsert on `sys_id`, so replaying them changes nothing. The opposite
+choice — assuming the second was drained — would skip rows on the first cycle
+after every migration.
+
+#### Overlap applies only to an inexact cursor
 
 ```text
 query_from = last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS
 ```
 
-Keeping the two apart is what prevents the overlap being applied twice — once
-on write and again on read — which would make each sync reach further back
-than the one before it.
+Overlap is applied when **reading**, never when storing. Keeping the two apart
+is what prevents it being applied twice — once on write and again on read —
+which would make each sync reach further back than the one before it.
 
-The overlap is not there to rescue records updated after the boundary. A
-record updated at `15:31:20` when the boundary is `15:31:08` is simply newer
-than the watermark and is picked up by the next run in the ordinary way. The
-overlap covers boundary precision — inclusive/exclusive comparison at the
-edge, and clock or query-timing tolerance between CloudVision and the source
-— and it is safe because every write is an idempotent upsert on `sys_id`.
+It covers boundary precision: inclusive/exclusive comparison at the edge, and
+clock or query-timing tolerance between CloudVision and the source. An exact
+cursor has neither problem, because it names a row rather than an edge, so no
+overlap is applied to it and the same records are not re-fetched every cycle.
+
+The overlap has never been there to rescue records updated after the boundary.
+A record updated at `15:31:20` when the boundary is `15:31:08` is simply newer
+than the watermark and is picked up by the next run in the ordinary way.
 
 ### 3.6 Type mapping is explicit and total
 

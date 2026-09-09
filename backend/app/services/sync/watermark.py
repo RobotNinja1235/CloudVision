@@ -1,28 +1,30 @@
 """Synchronisation watermark handoff.
 
-``last_successful_watermark`` means exactly one thing:
+The stored watermark means exactly one thing:
 
-    the upper boundary of the last successfully completed source window
+    the greatest source row already committed for this dataset
 
-Nothing else. It is written **only after** a table's work has committed, so a
-failed table keeps its previous value and the next run re-reads that window
-rather than skipping it. It is never set to the time a command happened to
-finish, and it never moves backwards.
+A *position*, not a moment in CloudVision's day. It is written in the same
+transaction as the mirror rows it describes, so a page that did not commit did
+not move it, and it never moves backwards.
 
-The boundary is stored unadjusted. Overlap is applied when *reading*::
+Phase 15.7 completed it. It used to be a timestamp alone, and
+``sys_updated_on`` has one-second resolution and is not unique - a bulk update
+stamps many rows with the same second, and a second cannot say which of its
+rows were reached. The sync compensated by re-reading a configured overlap
+window on every run: correct, and minutes of history re-read to protect a
+boundary that is usually a handful of rows.
 
-    query_from = last_successful_watermark - SERVICENOW_SYNC_OVERLAP_SECONDS
+``watermark_sys_id`` completes it. ``(sys_updated_on, sys_id)`` is a strict
+total order over source rows - see :mod:`app.services.sync.cursor` - so the
+next run asks for everything after an exact row.
 
-Keeping the two separate is what stops the overlap being applied twice - once
-when stored and again when read - which would make each sync reach further
-back than the one before it.
-
-The overlap is not there to rescue records updated after the boundary: those
-are newer than the stored watermark and are picked up naturally by the next
-run. It exists for boundary precision - inclusive/exclusive comparison at the
-edge, clock and query-timing tolerance between CloudVision and the source -
-and it is safe because every write is an idempotent upsert keyed on
-``sys_id``.
+The overlap survives for one case only: a watermark with no ``sys_id``, which
+is what a pre-15.7 row migrates into. There the timestamp names a second whose
+members cannot be told apart, so the read stays conservative. Once a dataset
+has recorded an exact position the overlap buys nothing, and re-reading minutes
+of unchanged history on every cycle is precisely the redundant work this phase
+removes.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.models.common import SOURCE_SERVICENOW
 from app.models.sync import SyncState
+from app.services.sync.cursor import SyncCursor
 
 
 class SyncWatermarkMissingError(RuntimeError):
@@ -62,11 +65,86 @@ def require_watermark(
     source_table: str,
     source_name: str = SOURCE_SERVICENOW,
 ) -> datetime:
-    """Return the stored watermark, or raise if the table has none."""
+    """Return the stored watermark timestamp, or raise if the table has none."""
     watermark = get_watermark(session, source_table=source_table, source_name=source_name)
     if watermark is None:
         raise SyncWatermarkMissingError(source_table)
     return watermark
+
+
+def require_cursor(
+    session: Session,
+    *,
+    source_table: str,
+    source_name: str = SOURCE_SERVICENOW,
+) -> SyncCursor:
+    """The position this dataset resumes from, or a refusal to guess one.
+
+    Fail-closed, exactly as before: a dataset with no baseline has no safe
+    place to start, and both defaults are wrong in opposite directions. The
+    historical import is what establishes one.
+    """
+    state = _state(session, source_table=source_table, source_name=source_name)
+    if state is None or state.last_successful_watermark is None:
+        raise SyncWatermarkMissingError(source_table)
+    return SyncCursor(updated_at=state.last_successful_watermark, sys_id=state.watermark_sys_id)
+
+
+def set_cursor(
+    session: Session,
+    *,
+    source_table: str,
+    cursor: SyncCursor,
+    run_id: int | None = None,
+    source_name: str = SOURCE_SERVICENOW,
+) -> SyncState:
+    """Record a position, in the caller's transaction.
+
+    Called from inside the page transaction that committed the rows this
+    position describes, so the two land together or not at all.
+
+    Never moves backwards, and the comparison is the compound one: a retried
+    page carrying an older row must not drag the cursor back over ground
+    already committed, and comparing timestamps alone would let it whenever the
+    two positions shared a second.
+    """
+    state = _state(session, source_table=source_table, source_name=source_name)
+    if state is None:
+        state = SyncState(source_name=source_name, source_table=source_table)
+        session.add(state)
+
+    stored = (
+        SyncCursor(updated_at=state.last_successful_watermark, sys_id=state.watermark_sys_id)
+        if state.last_successful_watermark is not None
+        else None
+    )
+    if stored is None:
+        advances = True
+    elif cursor.sys_id is None:
+        # A second cannot be ordered against a row inside it, so this compares
+        # what it can. It still refuses to go backwards: a boundary written
+        # over an exact position would re-offer rows already committed, and
+        # while the upsert makes that harmless it is work nobody asked for.
+        advances = cursor.updated_at > stored.updated_at
+    else:
+        advances = stored.precedes(cursor.updated_at, cursor.sys_id)
+
+    if advances:
+        state.last_successful_watermark = cursor.updated_at
+        state.watermark_sys_id = cursor.sys_id
+    if run_id is not None:
+        state.last_successful_run_id = run_id
+    session.flush()
+    return state
+
+
+def _state(session: Session, *, source_table: str, source_name: str) -> SyncState | None:
+    return session.execute(
+        select(SyncState).where(
+            SyncState.source_name == source_name,
+            SyncState.source_table == source_table,
+        )
+    ).scalar_one_or_none()
 
 
 def resolve_sync_query_start(watermark: datetime, overlap_seconds: int) -> datetime:
@@ -79,6 +157,22 @@ def resolve_sync_query_start(watermark: datetime, overlap_seconds: int) -> datet
     if overlap_seconds < 0:
         raise ValueError("sync overlap must not be negative")
     return watermark - timedelta(seconds=overlap_seconds)
+
+
+def resolve_read_cursor(cursor: SyncCursor, overlap_seconds: int) -> SyncCursor:
+    """The position a run actually reads from.
+
+    An exact cursor is read as it stands: it names a row, the query asks for
+    what follows it, and there is no edge left for an overlap to protect. The
+    overlap applies only to a cursor that names a second and cannot say which
+    of that second's rows were reached - the pre-15.7 shape - where reaching
+    further back is the conservative direction.
+    """
+    if cursor.is_exact:
+        return cursor
+    return SyncCursor(
+        updated_at=resolve_sync_query_start(cursor.updated_at, overlap_seconds), sys_id=None
+    )
 
 
 def set_watermark(
@@ -131,7 +225,10 @@ def get_watermark(
 __all__ = [
     "SyncWatermarkMissingError",
     "get_watermark",
+    "require_cursor",
     "require_watermark",
+    "resolve_read_cursor",
     "resolve_sync_query_start",
+    "set_cursor",
     "set_watermark",
 ]

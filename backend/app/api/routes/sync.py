@@ -95,6 +95,7 @@ def read_servicenow_sync_status(
                 dataset=table.dataset.value,
                 source_table=table.source_table,
                 last_successful_watermark=table.last_successful_watermark,
+                last_successful_sync_at=table.last_successful_sync_at,
                 lag_seconds=table.lag_seconds,
                 freshness=table.freshness,
                 last_run=_run_response(table.last_run),

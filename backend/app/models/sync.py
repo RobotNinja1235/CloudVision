@@ -107,6 +107,13 @@ class SyncState(Base):
     source_name: Mapped[str] = mapped_column(String(64), nullable=False)
     source_table: Mapped[str] = mapped_column(String(128), nullable=False)
     last_successful_watermark: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
+    #: The tie-breaker that turns the watermark from a second into a position.
+    #:
+    #: `sys_updated_on` has one-second resolution and is not unique, so the
+    #: timestamp alone cannot say which rows of a shared second were processed.
+    #: `NULL` means exactly that - the second is a boundary that has not been
+    #: drained - and the next run re-reads it whole rather than guessing.
+    watermark_sys_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_successful_run_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("sync_runs.id", ondelete="SET NULL"), nullable=True
     )

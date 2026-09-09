@@ -100,17 +100,25 @@ def clean(schema_engine: Engine) -> Iterator[None]:
     wipe()
 
 
+#: Before every record in this file, and inside the cycle's upper bound. The
+#: shared default sits in August, which is after the June timestamps these
+#: fixtures use - harmless while the instance double served pages by offset,
+#: and an empty result once it started honouring the query.
+BEFORE_THE_RECORDS = datetime(2026, 6, 1, tzinfo=UTC)
+
+
 def sync_one(
     session_factory: sessionmaker[Session], sync_schema: Any, record: dict[str, Any]
 ) -> Any:
     """One incremental cycle over a single Change page.
 
-    The watermark is seeded first: an unseeded table has no window to read, and
-    the cycle would fail for that reason rather than for anything under test.
+    The cursor is seeded first: an unseeded table has no position to read from,
+    and the cycle would fail for that reason rather than for anything under
+    test.
     """
     from app.services.servicenow.models import LogicalDataset
 
-    seed_watermark(session_factory, CHANGE_TABLE)
+    seed_watermark(session_factory, CHANGE_TABLE, moment=BEFORE_THE_RECORDS)
     return make_service(
         PagedInstance({CHANGE_TABLE: [[record]]}), session_factory, sync_schema
     ).sync_all(datasets=[LogicalDataset.CHANGES])
@@ -295,9 +303,7 @@ class TestOnlyAcceptedLifecycleValuesEnterTheMirror:
                 text("SELECT last_successful_watermark FROM sync_state WHERE source_table = :t"),
                 {"t": CHANGE_TABLE},
             ).scalar_one_or_none()
-        from tests.schema.test_incremental_sync import WATERMARK
-
-        assert watermark == WATERMARK, "a failed table must not advance its watermark"
+        assert watermark == BEFORE_THE_RECORDS, "a failed table must not advance its cursor"
 
     def test_a_null_lifecycle_is_kept_rather_than_substituted(
         self, session_factory: sessionmaker[Session], sync_schema: Any
@@ -348,7 +354,7 @@ class TestOtherMirrorsKeepTheirIdentities:
         record = incident_record("1", updated="2026-06-05 09:00:00", number="INC0001")
         record["assignment_group"] = {"link": "https://x.invalid", "value": GROUP_SYS_ID}
 
-        seed_watermark(session_factory, INCIDENT_TABLE)
+        seed_watermark(session_factory, INCIDENT_TABLE, moment=BEFORE_THE_RECORDS)
         try:
             make_service(
                 PagedInstance({INCIDENT_TABLE: [[record]]}), session_factory, sync_schema

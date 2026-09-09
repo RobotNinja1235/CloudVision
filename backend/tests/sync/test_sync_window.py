@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.services.servicenow.models import LogicalDataset
+from app.services.sync.cursor import SyncCursor, build_forward_query
 from app.services.sync.freshness import (
     DELAYED,
     FRESH,
@@ -37,10 +38,20 @@ from app.services.sync.results import (
     SyncResult,
     TableSyncResult,
 )
-from app.services.sync.servicenow_sync import build_sync_query
 from app.services.sync.watermark import resolve_sync_query_start
 
 WATERMARK = datetime(2026, 8, 19, 12, 0, 0, tzinfo=UTC)
+
+
+def forward(query_from: datetime, sync_to: datetime) -> str:
+    """The query the sync sends from a boundary that names no row.
+
+    `build_sync_query` used to live in `servicenow_sync` and build this string
+    by hand. Phase 15.7 replaced it: there is one query builder now, in
+    `app.services.sync.cursor`, and a second one would only be a second thing
+    to keep in step.
+    """
+    return build_forward_query("sys_updated_on", SyncCursor(query_from), sync_to, inclusive=True)
 
 
 class TestQueryWindow:
@@ -70,8 +81,7 @@ class TestQueryWindow:
         assert query_from == WATERMARK - timedelta(seconds=300)
 
     def test_the_query_is_bounded_at_both_ends_and_ordered(self) -> None:
-        query = build_sync_query(
-            "sys_updated_on",
+        query = forward(
             datetime(2026, 8, 19, 11, 55, 0, tzinfo=UTC),
             datetime(2026, 8, 19, 12, 30, 0, tzinfo=UTC),
         )
@@ -84,12 +94,12 @@ class TestQueryWindow:
     def test_boundaries_are_converted_to_utc(self) -> None:
         """ServiceNow compares sysparm_query against the stored UTC value."""
         israel = datetime(2026, 8, 19, 15, 0, 0, tzinfo=UTC).astimezone(ZoneInfo("Asia/Jerusalem"))
-        query = build_sync_query("sys_updated_on", israel, israel + timedelta(minutes=30))
+        query = forward(israel, israel + timedelta(minutes=30))
         assert "sys_updated_on>=2026-08-19 15:00:00" in query
 
     def test_a_naive_boundary_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
-            build_sync_query("sys_updated_on", datetime(2026, 8, 19, 12, 0), WATERMARK)
+            forward(datetime(2026, 8, 19, 12, 0), WATERMARK)
 
 
 class TestFreshness:

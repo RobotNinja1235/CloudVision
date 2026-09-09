@@ -42,11 +42,19 @@ class TableSyncStatusResponse(BaseModel):
     source_table: str = Field(description="Internal ServiceNow table name")
     last_successful_watermark: datetime | None = Field(
         default=None,
-        description="Upper boundary of the last successfully completed window. "
+        description="`sys_updated_on` of the last source row committed for this "
+        "table - a position in ServiceNow, not a CloudVision clock reading. "
         "Null when the table has never been imported.",
     )
+    last_successful_sync_at: datetime | None = Field(
+        default=None,
+        description="When a run for this table last finished successfully. "
+        "Freshness is measured from this: a dataset nobody has changed for a "
+        "week has an old watermark and may have synchronised a minute ago.",
+    )
     lag_seconds: float | None = Field(
-        default=None, description="Seconds between the watermark and now; null if never synced"
+        default=None,
+        description="Seconds since the last successful run; null if never synced",
     )
     freshness: TableFreshness = Field(description="Freshness classification for this table")
     last_run: SyncRunSummary | None = Field(

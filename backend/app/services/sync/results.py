@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.services.servicenow.models import LogicalDataset
+from app.services.sync.cursor import SyncCursor
 
 STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
@@ -63,8 +64,13 @@ class TableSyncResult:
     pages: int = 0
     transitions_recorded: int = 0
     run_id: int | None = None
-    #: Set only when the table completed and its watermark advanced.
+    #: The timestamp of the last row committed. Advanced per page, so a table
+    #: that failed part way still reports how far it actually got.
     watermark_advanced_to: datetime | None = None
+    #: The same position with its tie-breaker, which is what was persisted.
+    #: Kept beside the timestamp because a second is not a position - see
+    #: :mod:`app.services.sync.cursor`.
+    cursor_advanced_to: SyncCursor | None = None
     error_summary: str | None = None
 
     @property

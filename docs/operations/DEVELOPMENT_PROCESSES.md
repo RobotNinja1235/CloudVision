@@ -43,7 +43,9 @@ on the job — APScheduler *skips* a fire whose predecessor is still running, an
 the schedule carries on unchanged. `coalesce=True` means a gap (a suspended
 laptop, a stopped process) produces one catch-up run rather than one per missed
 slot, and `misfire_grace_time=None` lets a late fire still run, which is safe
-because the read window is watermark-driven with a 300-second overlap.
+because the read window starts at the persisted cursor rather than the clock -
+and where that cursor names only a second rather than a row, 300 seconds
+before it.
 
 Every cycle records **why** it ran, as `trigger` on the cycle log events:
 
@@ -83,9 +85,9 @@ nobody would think to distrust.
 
 | Event | Answers |
 |---|---|
-| `servicenow_fetch_completed` | one HTTP page: `sn_table`, `offset`, `records_returned`, `elapsed_ms` |
+| `servicenow_fetch_completed` | one HTTP page: `sn_table`, `query_shape` (`forward` or `boundary`), `records_returned`, `elapsed_ms` |
 | `servicenow_sync_table_started` | which table is beginning |
-| `servicenow_sync_table_completed` | `fetch_elapsed_ms` vs `processing_elapsed_ms` vs `total_elapsed_ms`, plus counts, pages and both watermarks |
+| `servicenow_sync_table_completed` | `fetch_elapsed_ms` vs `processing_elapsed_ms` vs `total_elapsed_ms`, plus counts, pages, and the cursor before and after (`watermark_before`, `watermark_after`, `cursor_sys_id_after`) |
 | `servicenow_sync_cycle_completed` | `cycle_id`, `trigger`, tables succeeded/failed, `records_seen_total`, `total_elapsed_ms` |
 | `servicenow_sync_started` / `servicenow_sync_finished` | `run_id`, `trigger`, and on the second the record counts and `transitions` |
 
@@ -94,7 +96,10 @@ makes a slow cycle diagnosable rather than merely slow — waiting on ServiceNow
 and converting records are different problems with different fixes.
 
 A cycle that sees zero records is a success, not a warning. Nothing changed
-since the last watermark is the normal state most of the time.
+since the last committed row is the normal state most of the time, and since
+Phase 15.7 such a cycle also leaves the cursor exactly where it found it —
+`watermark_after` equal to `watermark_before` is the healthy quiet case, not a
+stalled one.
 
 ## What none of these log
 

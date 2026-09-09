@@ -16,9 +16,9 @@ curl http://localhost:8000/api/sync/servicenow/status # is the mirror current?
 ## 1. Purpose
 
 Phase 04 loaded a year of history once. This keeps it current: every cycle
-re-reads the records whose `sys_updated_on` has advanced since the last
-successful window, upserts them into the mirror, and records any observed
-`change_request` state transition.
+re-reads the records that sort after the last source row committed for that
+table, upserts them into the mirror, and records any observed `change_request`
+state transition.
 
 It **does** compute the Change derived values, in the same transaction as the
 source write: `db_duration`, `db_actual_start_date`, `db_actual_end_date`,
@@ -47,9 +47,9 @@ exist in the database. Nothing reads or writes them.
 This is the single most important property of the design.
 
 ```
-watermark_from = sync_state.last_successful_watermark   ← persisted
-query_from     = watermark_from - SERVICENOW_SYNC_OVERLAP_SECONDS
-sync_to        = one timestamp captured once per cycle
+cursor  = (sync_state.last_successful_watermark,   ← persisted, per table
+           sync_state.watermark_sys_id)
+sync_to = one timestamp captured once per cycle
 ```
 
 A window of `now - 10 minutes` looks equivalent and is not. If the process is
@@ -68,17 +68,47 @@ looks unhealthy. The watermark window simply covers more ground instead:
 run describes one coherent moment of the source rather than a smear across
 however long it took.
 
+### The cursor names a row, not a second
+
+`sys_updated_on` has one-second resolution and is **not unique**. A bulk
+update, a workflow or an integration stamps hundreds of rows with the same
+second. A boundary that remembers only the second has to choose between two
+wrong answers:
+
+| Choice | Consequence |
+|---|---|
+| Re-read the whole second next cycle | the same rows are re-fetched for ever, and with enough of them the cycle never gets past that second |
+| Step past the second | every row in it that the page did not reach is **lost permanently** |
+
+With a page size of 500 and 700 rows sharing a second, stepping past loses 200
+records, and nothing about the next run looks unhealthy.
+
+`sys_id` is unique, immutable and orderable, so `(sys_updated_on, sys_id)` is a
+total order over the table and names exactly one row. Reading resumes strictly
+after it.
+
+`watermark_sys_id` is nullable, and the null means *this second is a boundary,
+no row inside it is claimed*. It is what the historical import's `import_to`
+leaves, and what a pre-Phase-15.7 watermark was migrated to. Such a cursor is
+re-read **inclusively**, so nothing in that second is assumed done.
+
 ### Why the overlap exists
 
 `SERVICENOW_SYNC_OVERLAP_SECONDS` (default 300) is applied when the window is
 *read*, never when the watermark is *stored*. Doing both would compound, and
 each cycle would reach further back than the one before it.
 
-It is not there to rescue records updated after the boundary — those are newer
-than the stored watermark and the next cycle picks them up naturally. It
-covers boundary precision: inclusive/exclusive comparison at the edge, and
-clock or query-timing tolerance between CloudVision and the instance. It is
-safe because every write is an idempotent upsert keyed on `sys_id`.
+It is applied only to an **inexact** cursor — one naming a second rather than a
+row. That is the only case where it is needed: it covers boundary precision,
+inclusive/exclusive comparison at an edge, and clock or query-timing tolerance
+between CloudVision and the instance. An exact cursor has none of those
+problems, because it names a row that either exists in the ordering or does
+not, so no overlap is applied and the same records stop being re-fetched every
+cycle. Where it is applied it is safe, because every write is an idempotent
+upsert keyed on `sys_id`.
+
+It has never been there to rescue records updated after the boundary — those
+are newer than the stored cursor and the next cycle picks them up naturally.
 
 ### A table with no watermark fails loudly
 
@@ -95,26 +125,60 @@ python -m app.jobs.initial_servicenow_import --confirm
 ```
 cycle_sync_to = now()                      one boundary for every table
   └─ per table (problems → changes → incidents → request_items)
-       watermark_from = sync_state         fails the table if absent
-       query_from     = watermark - overlap
-       └─ page: GET → convert
+       cursor = sync_state pair            fails the table if absent
+       └─ page: GET from the cursor → convert
+                → drop rows at or before the cursor
                 → read every incoming sys_id's stored row in ONE query
                 → classify inserted / updated / unchanged / stale
                 → record observed state transitions
                 → upsert mirror + source_records
+                → advance the cursor to the last row of the page
                 → commit
-       watermark ← cycle_sync_to           only after every page succeeded
 ```
 
-The query sent per table:
+### The two query shapes
+
+Paging is **keyset**, not offset. `sysparm_offset` counts from the start of a
+result set that is still changing underneath the walk: a record updated while
+paging moves within the ordering, every row behind it shifts by one, and the
+next offset steps straight over whichever row moved into the gap. Nothing
+detects it — the page looks full and correctly ordered.
+
+Asking for "everything after the row I last committed" cannot skip, because the
+boundary travels with the data.
+
+**forward** — everything after the cursor's second, up to the cycle boundary:
 
 ```
-sys_updated_on>=<query_from>^sys_updated_on<=<sync_to>^ORDERBYsys_updated_on^ORDERBYsys_id
+sys_updated_on><cursor_ts>^sys_updated_on<=<sync_to>^ORDERBYsys_updated_on^ORDERBYsys_id
 ```
 
-Both bounds are inclusive — verified against the instance. The ordering is
-what makes offset pagination correct: without it ServiceNow may return rows in
-an order that shifts between pages, silently skipping or repeating records.
+`>=` instead of `>` when the cursor is inexact, because that second has not
+been drained.
+
+**boundary** — the rest of the second the cursor sits inside:
+
+```
+sys_updated_on=<cursor_ts>^sys_id><cursor_sys_id>^ORDERBYsys_id
+```
+
+They alternate. A **full** forward page may have stopped in the middle of a
+shared second, so the next request is a boundary query. A **short** boundary
+page is the instance saying that second is drained, so the walk returns to
+forward. A short forward page ends the walk.
+
+The same boundary is expressible as a single query using ServiceNow's `^NQ`
+OR-group separator. It is deliberately not used: that syntax has never been
+exercised against this instance, and a misparse in the narrowing direction is a
+silent skip — the one failure this design exists to remove. Two plainly
+correct queries cost one extra request per shared second and nothing else.
+
+Every page is re-filtered in memory against the cursor after it arrives, so a
+page that comes back broader than asked for — an inclusive first query, a
+retry, a re-read — cannot process the same row twice. If an entire page falls
+at or before the cursor the table **fails loudly** rather than re-requesting:
+the instance did not honour the boundary, and repeating the request would spin
+for ever.
 
 ### Record classification
 
@@ -181,16 +245,26 @@ succeeded, `failed` when none did.
 
 ### Page-level failures
 
-Pages commit individually, but the watermark advances only after the **whole
-table** succeeds. If page 5 of 10 fails:
+The cursor advances **inside each page's transaction**, to the last row of that
+page. If page 5 of 10 fails:
 
-- pages 1–4 stay committed
-- the watermark stays where it was
-- the next cycle re-reads pages 1–4 — the idempotent upsert prevents
-  duplicates, and transition uniqueness prevents duplicate history
+- pages 1–4 stay committed, and the cursor sits on the last row of page 4
+- page 5 was never committed, so nothing it carried was written
+- the next cycle resumes at page 5
 
-Advancing per page would be the alternative, and it would make the records on
-the failed page unreachable forever.
+The mirror write and the cursor advance are the same commit, so they cannot
+disagree. A crash between them is not a state the database can be in.
+
+This is a change from the pre-Phase-15.7 design, where the watermark moved only
+after the whole table finished. That was forced by the old boundary: a
+timestamp alone could not name a position part-way through a second, so a
+per-page advance risked stepping over the rest of it. A compound cursor names
+the exact row, so resuming from it is exact, and the work already committed is
+not re-read on the next attempt.
+
+Re-reading remains harmless where it happens — upserts are idempotent on
+`sys_id` and transition uniqueness prevents duplicate history — but it is no
+longer the routine case.
 
 ## 5. Overlap prevention
 
@@ -299,6 +373,7 @@ curl http://localhost:8000/api/sync/servicenow/status
       "dataset": "changes",
       "source_table": "change_request",
       "last_successful_watermark": "2026-08-19T12:30:00Z",
+      "last_successful_sync_at": "2026-08-19T12:30:04Z",
       "lag_seconds": 64.8,
       "freshness": "fresh",
       "last_run": { "run_id": 92, "status": "succeeded", "...": "..." }
@@ -315,12 +390,29 @@ The endpoint never contacts ServiceNow — everything comes from `sync_state`
 and `sync_runs`. A source outage must not also make the endpoint that reports
 the outage unavailable.
 
-| Freshness | Lag | Meaning |
+The response carries **two dates, and they answer different questions**:
+
+| Field | Question |
+|---|---|
+| `last_successful_watermark` | how far into ServiceNow has this table been read? |
+| `last_successful_sync_at` | when did CloudVision last finish reading it? |
+
+Before Phase 15.7 those were the same number by accident, because the watermark
+was the cycle's clock reading. It is now a source position, so they come apart:
+a table nobody has changed for a week has a week-old watermark however
+diligently it is synchronised.
+
+**Freshness is measured from `last_successful_sync_at`**, taken from the most
+recent succeeded run for that table. Measuring it from the watermark would
+report a perfectly healthy quiet dataset as stale and send an operator hunting
+a failure that is not there.
+
+| Freshness | Since the last successful run | Meaning |
 |---|---|---|
 | `fresh` | ≤ `SERVICENOW_SYNC_DELAYED_AFTER_MINUTES` | keeping up |
 | `delayed` | ≤ `SERVICENOW_SYNC_STALE_AFTER_MINUTES` | a cycle or two behind; check the scheduler |
 | `stale` | beyond that | synchronisation is not running |
-| `never_synced` | no watermark at all | needs the **historical import**, not the scheduler |
+| `never_synced` | no successful run at all | needs the **historical import**, not the scheduler |
 
 `never_synced` is kept distinct from `stale` on purpose: they send an operator
 to two different places. `overall` is the worst case across tables — a reader
@@ -358,8 +450,9 @@ WHERE run_type = 'incremental_sync'
 ORDER BY id DESC
 LIMIT 10;
 
--- what each table is caught up to
-SELECT source_table, last_successful_watermark, last_successful_run_id
+-- what each table is caught up to: the last source row committed
+SELECT source_table, last_successful_watermark, watermark_sys_id,
+       last_successful_run_id
 FROM sync_state
 WHERE source_name = 'servicenow'
 ORDER BY source_table;
@@ -382,10 +475,15 @@ Child runs also carry `pages`, `records_stale` and `transitions_recorded` in
 
 ## 11. Troubleshooting
 
-**A table is `stale` but runs keep succeeding.** Check whether the scheduler
-process is actually running. The status endpoint reads the watermark, not the
-last run's status, precisely because a cycle can succeed while a table is
-skipped.
+**A table is `stale` but runs keep succeeding.** Check whether runs are
+succeeding *for that table*. Freshness comes from the most recent **succeeded**
+run for the table itself, so a cycle that completes while one table fails or is
+skipped every time leaves that table stale — which is the point.
+
+**A table's watermark is days old but it reports `fresh`.** That is correct and
+not a bug. The watermark is a position in ServiceNow, so a dataset nobody has
+changed for days has a days-old watermark. `last_successful_sync_at` in the
+same payload is the reading that says whether synchronisation is running.
 
 **Every cycle reports `already_running`.** A previous process is holding the
 advisory lock. Confirm nothing legitimate is running, then look for the holder:
@@ -399,9 +497,12 @@ WHERE locktype = 'advisory';
 An advisory lock is released when its session ends, so terminating the stale
 backend releases it.
 
-**`updated` is 0 but `unchanged` is high.** Expected. The overlap window
-re-serves the same records every cycle, and they are correctly recognised as
-already current.
+**`updated` is 0 but `unchanged` is high.** Expected while a table's cursor is
+still inexact — immediately after the historical import, or on the first cycle
+after migration `0023`. The overlap window re-serves the same records and they
+are correctly recognised as already current. Once the first page commits, the
+cursor becomes exact, the overlap stops being applied, and a no-change cycle
+settles to a single empty page per table.
 
 **`stale` is non-zero.** The source returned a version older than the stored
 one — usually an out-of-order read across a page boundary. Nothing was
@@ -416,8 +517,10 @@ and review the differences before syncing that table again.
 | Guarantee | How |
 |---|---|
 | ServiceNow is never modified | Every request is a GET; the Phase 02 transport refuses any other method before network I/O |
-| No window is ever skipped | The window comes from the persisted watermark, never from the clock |
-| A failed table never advances its watermark | The watermark is written in the same transaction that marks the table run succeeded |
+| No window is ever skipped | The window starts at the persisted cursor, never at the clock |
+| Rows sharing one `sys_updated_on` cannot be skipped | The cursor is `(sys_updated_on, sys_id)`, a total order, and the second is drained by an explicit boundary query before the walk moves on |
+| Committed work and the cursor cannot disagree | Both are written in the same page transaction; no crash can land one without the other |
+| A failed page never advances the cursor | The transaction that would have advanced it is the one that rolled back |
 | Two cycles never overlap | `max_instances=1` in-process, `pg_try_advisory_lock` cross-process |
 | A rerun cannot duplicate | Rows are upserted on `sys_id`; transitions are unique on `(change_sys_id, source_sys_updated_on, previous_state, new_state)` |
 | Local work is never lost | Only source columns are written; `*_db` columns are excluded from the update set |

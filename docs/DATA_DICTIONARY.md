@@ -1227,6 +1227,7 @@ Persisted per-source, per-table synchronisation watermark.
 | `source_name` | VARCHAR(64) | no | CloudVision metadata |
 | `source_table` | VARCHAR(128) | no | CloudVision metadata |
 | `last_successful_watermark` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `watermark_sys_id` | VARCHAR(32) | yes | CloudVision metadata |
 | `last_successful_run_id` | BIGINT | yes | CloudVision metadata |
 | `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
 
