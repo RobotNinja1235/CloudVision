@@ -120,6 +120,67 @@ Watch two counters. `skipped_unchanged` should be large. `embedded` rising to
 match `scanned` means the hash has stopped discriminating and every cycle is
 paying for the model.
 
+### Company documents carry an authoritative revision
+
+Added by the Phase 15.5 remediation, after a checkpoint found that a company
+document had no version of its own.
+
+It borrowed `cmdb_ci_service.sys_updated_on`, and that timestamp does not move
+when somebody writes an internal knowledge profile, renames a customer, links a
+system or declares a dependency. Two refresh workers holding different content
+therefore compared equal, and the one that finished last won.
+
+`company_search_revisions` holds a counter per document identity, advanced in
+the same transaction as the write it describes. Three things follow:
+
+- **A stale worker cannot regress a document.** Publication refuses an incoming
+  revision older than the stored one, and refuses an equal revision carrying
+  different content.
+- **Owed work survives a crash.** The revision is committed with the write, so
+  a process dying before its refresh leaves a database that already knows.
+  `authoritative revision > indexed revision` is the whole owed condition.
+- **A rollback is not silently fresh.** An older generation's documents carry
+  the revisions they were built with; the authoritative table has moved past
+  them, and reconciliation reads that difference from persisted state rather
+  than inferring anything from a status flip.
+
+An out-of-band SQL edit - changing a row without going through the API or the
+sync - changes the content without advancing the revision, and publication
+refuses it. That shows up as a `superseded` counter and a
+`search_document_publication_superseded` log line rather than as silent
+staleness. The remedy is to make the change through a supported path.
+
+### Company writes take the source-publication barrier
+
+Every write that can change searchable company knowledge - customers, systems,
+usage links, dependency edges, service knowledge - enrols in the same
+transaction-scoped barrier that ServiceNow's mirror pages and the WhatsApp
+projection take, and that a generation cutover takes exclusively.
+
+Without it, a save could commit between the cutover's final completeness proof
+and its activation, and the newly active generation would answer without a fact
+that had already been committed. With it there are only two cases, and both are
+covered: the write lands before the proof and is seen by it, or it lands after
+the activation and is owed to the generation that is now active.
+
+An operator who saves during a cutover may see the save wait, and - if the
+cutover runs long - fail with a message saying so. That is the safe direction:
+nothing was committed, and pressing save again works.
+
+### A ServiceNow service change reaches its profile
+
+`cmdb_ci_service` is a source table whose document is something else: the
+assembled `company_knowledge / cloud_service_profile`. It is deliberately not a
+direct ServiceNow RAG document, because a bare catalogue row in retrieval
+beside the profile that already describes it is a worse index, not a better one.
+
+So the sync page does two extra things when it writes service rows. Inside the
+page transaction it advances the revision of every company document those
+services appear in - the profile itself, and the customer systems whose
+documents render the service's *name*. After the commit it refreshes those
+documents. A dead embedding backend costs freshness and nothing else, because
+the revision is already committed.
+
 ### The knowledge corpora are rebuilt, not queried for candidates
 
 Company knowledge and general reference work differently from the mirror, and
@@ -158,6 +219,12 @@ embedding backend that is down therefore leaves index work owed rather than
 rolling back a knowledge profile somebody just wrote. Owed work is exactly what
 the pass above finds, so a failed refresh, a killed process and a restarted
 machine all resolve the same way - by running a refresh.
+
+The closure includes an edge that is easy to miss: a service's *name* is
+rendered in the "uses cloud services" line of every customer system that
+consumes it, so renaming a service - in ServiceNow or otherwise - rebuilds
+those system documents too. Phase 15.5 shipped without that edge, and a renamed
+service went on being listed under its old name until the next full pass.
 
 ---
 

@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.models.search import SearchDocument
 from app.models.whatsapp import ConversationGroup
+from app.services.search import company_revision
 from app.services.search.builders import (
     CHANGE_TABLE,
     CLASSIFICATION_REVISION_KEY,
@@ -115,6 +116,14 @@ def decide(document: SearchableDocument, existing: SearchDocument | None) -> Dec
         # classification. Re-embedding would buy nothing; recording which
         # revision it now reflects is what stops it being re-examined forever.
         return _TOUCH
+    if _company_revision_advanced(existing, document):
+        # Same shape, different input: a company document whose authoritative
+        # revision has moved while its text has not. That happens on any edit
+        # the builders do not render - and after a rollback, where the older
+        # generation's documents carry revisions the authoritative table has
+        # long since passed. Recording the number is what lets reconciliation
+        # stop reporting it as owed.
+        return _TOUCH
     return _SKIP
 
 
@@ -144,6 +153,24 @@ def _revision_advanced(existing: SearchDocument, document: SearchableDocument) -
     if observed is None:
         return False
     return observed > (classification_revision(existing.extra) or 0)
+
+
+def _company_revision_advanced(existing: SearchDocument, document: SearchableDocument) -> bool:
+    """Whether a company document's authoritative inputs moved since it was indexed.
+
+    Strictly forward, like the classification rule above and for the same
+    reason: a representation built from a *newer* revision than the one now
+    current is not work, because the hash already matched.
+
+    This is the source side of "is indexing owed" for company knowledge, and it
+    is what makes the answer survive a process dying between an authoritative
+    commit and its index hook - the revision was written in that commit, so the
+    database already knows.
+    """
+    observed = company_revision.indexed_revision(document.metadata)
+    if not observed:
+        return False
+    return observed > company_revision.indexed_revision(existing.extra)
 
 
 def _version_advanced(recorded: Any, observed: Any) -> bool:

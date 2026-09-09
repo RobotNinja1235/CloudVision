@@ -60,6 +60,9 @@ OWNERSHIP: dict[str, str] = {
     "dci_sites": "Grafana source (local model)",
     "dci_links": "Grafana source (local model)",
     "dci_observations": "Grafana source (local model)",
+    # Bookkeeping for the derived search corpus: how many times each company
+    # document's authoritative inputs have changed.
+    "company_search_revisions": "CloudVision metadata",
     # Carried in from a prepared pack rather than observed here. Kept in its own
     # ownership class because the distinction between "what this company runs"
     # and "how the technology works" is the point of the whole subsystem.
@@ -137,6 +140,14 @@ PURPOSE: dict[str, str] = {
     "dci_sites": "A data centre.",
     "dci_links": "One DCI circuit between two sites.",
     "dci_observations": "A timestamped status reading for one link.",
+    "company_search_revisions": (
+        "The authoritative revision of one company-knowledge search document. "
+        "Advanced inside the same transaction as any write that changes what the "
+        "document says, which is how the index knows work is owed after a process "
+        "dies between a commit and its refresh. `source_table` names the document "
+        "identity - `cloud_service_profile`, `customer_profile`, "
+        "`customer_system_profile` - not a physical table."
+    ),
     "knowledge_imports": (
         "One run of `python -m app.jobs.knowledge_import`, successful or not. "
         "`manifest_hash` is what makes re-importing the same pack a no-op, and a "

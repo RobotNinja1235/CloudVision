@@ -34,6 +34,7 @@ from app.models.knowledge import (
     CustomerSystemService,
 )
 from app.models.servicenow import CmdbCiService
+from app.services.company_knowledge import publication
 from app.services.company_knowledge.exceptions import (
     ConflictError,
     InvalidRequestError,
@@ -208,6 +209,7 @@ def add_dependency(
         raise InvalidRequestError("a service cannot depend on itself")
     get_service(session, dependent_service_id)
     get_service(session, required_service_id)
+    publication.enrol(session)
 
     existing = session.execute(
         select(CloudServiceDependency).where(
@@ -229,6 +231,13 @@ def add_dependency(
     except IntegrityError as exc:
         session.rollback()
         raise ConflictError("that dependency is already declared") from exc
+
+    # Both ends: one gained a requirement, the other gained a dependant, and
+    # both directions are rendered.
+    publication.record(
+        session,
+        publication.closure(session, service_ids=[dependent_service_id, required_service_id]),
+    )
     return edge
 
 
@@ -243,8 +252,11 @@ def remove_dependency(
     ).scalar_one_or_none()
     if edge is None:
         raise NotFoundError("that dependency is not declared")
+    publication.enrol(session)
+    affected = publication.closure(session, service_ids=[dependent_service_id, required_service_id])
     session.delete(edge)
     session.flush()
+    publication.record(session, affected)
 
 
 def upsert_knowledge(
@@ -262,6 +274,7 @@ def upsert_knowledge(
     Returns whether it was created, so the caller can answer 201 or 200.
     """
     get_service(session, service_id)
+    publication.enrol(session)
     profile = session.execute(
         select(CloudServiceKnowledge).where(CloudServiceKnowledge.service_id == service_id)
     ).scalar_one_or_none()
@@ -279,6 +292,8 @@ def upsert_knowledge(
     except IntegrityError as exc:
         session.rollback()
         raise ConflictError("this service already has a knowledge profile") from exc
+
+    publication.record(session, publication.closure(session, service_ids=[service_id]))
     return profile, created
 
 

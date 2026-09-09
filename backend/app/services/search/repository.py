@@ -39,12 +39,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.search import SearchChunk, SearchDocument, SearchIndexGeneration
+from app.services.search import company_revision
 from app.services.search.authority import WriteAuthority
 from app.services.search.builders import (
     CLASSIFICATION_REVISION_KEY,
     SOURCE_SERVICENOW,
     SOURCE_WHATSAPP,
 )
+from app.services.search.company_revision import COMPANY_REVISION_KEY
 from app.services.search.documents import SearchableDocument
 from app.services.search.exceptions import GenerationStateError
 from app.services.search.knowledge_builders import KNOWLEDGE_SOURCE_KINDS
@@ -271,6 +273,56 @@ def _incoming_is_not_older(table: Any, excluded: Any) -> Any:
         # one is allowed to publish, silently regressing the label. Both
         # components must be non-decreasing for a publication to stand.
         _revision_is_not_older(table, excluded),
+        # The third, for company knowledge, where the timestamp is not merely
+        # insufficient but actively misleading. See below.
+        _company_revision_orders(table, excluded),
+    )
+
+
+def _company_revision_expression(payload: Any) -> Any:
+    return func.coalesce(cast(payload[COMPANY_REVISION_KEY].astext, BigInteger), 0)
+
+
+def _company_revision_orders(table: Any, excluded: Any) -> Any:
+    """The ordering rule for documents assembled from CloudVision-owned tables.
+
+    A service-profile document is built from five tables, and the version it
+    carried until Phase 15.5's remediation was ``cmdb_ci_service.sys_updated_on``
+    - a timestamp that does not move when somebody writes a knowledge profile,
+    renames a customer, links a system or declares a dependency. Two workers
+    holding *different* content therefore compared equal on every component
+    above, and equality publishes, so the one that finished last won. Some of
+    those edits are deletions, where no surviving row has a timestamp that could
+    have moved at all.
+
+    The persisted per-document revision fixes the ordering, and this predicate
+    is stricter than the two above it in exactly one way:
+
+    ==========================  ==========================================
+    key absent on the incoming  not a company document - the rules above govern
+    incoming > stored           publish
+    incoming == stored, same hash   publish; idempotent, so a retry converges
+    incoming == stored, different hash   **refuse**
+    incoming < stored           refuse as stale
+    ==========================  ==========================================
+
+    The equal-revision-different-content case is refused rather than published,
+    which is where this departs from the classification rule. Revisions are read
+    *before* content is built, so a stored document is always at least as new as
+    the revision it claims. Two publishers at one revision holding different
+    text therefore means the stored one is newer, and letting the newcomer in
+    "because the numbers match" is the precise regression this exists to stop.
+
+    It cannot wedge. The disagreement resolves the moment the revision advances,
+    which the next authoritative write does - and if no write is coming, the
+    stored content is the current content and there is nothing to publish.
+    """
+    incoming = _company_revision_expression(excluded["metadata"])
+    stored = _company_revision_expression(table.c["metadata"])
+    return or_(
+        excluded["metadata"][COMPANY_REVISION_KEY].astext.is_(None),
+        incoming > stored,
+        and_(incoming == stored, excluded.document_hash == table.c.document_hash),
     )
 
 
@@ -527,15 +579,26 @@ def touch_document(
 def _touch_moves_forward(document: SearchableDocument) -> Any:
     """A touch must advance something, and regress nothing.
 
-    Two components now, because a change document has two freshness inputs. A
-    reclassification that keeps the same label leaves ``sys_updated_on``
+    Three components, because a search document can have three freshness inputs
+    and each of them can move on its own.
+
+    A reclassification that keeps the same label leaves ``sys_updated_on``
     untouched and the hash identical, so a rule that only looked at the
     timestamp would refuse the touch and the record would be re-examined on
     every pass forever. Equally, a worker carrying an older classification must
     not be allowed through on the strength of a newer timestamp.
+
+    A company document adds the third. Its authoritative revision advances on
+    edits the builders do not render - a usage note nobody indexes, a linked
+    system whose name did not change - and after a rollback, where the older
+    generation's documents carry revisions the authoritative table has long
+    since passed. Without this component such a document is found owed on every
+    pass and refused on every pass, which is the same as never converging.
     """
     incoming = literal(_document_revision(document))
     stored = _revision_expression(SearchDocument.__table__.c["metadata"])
+    incoming_company = literal(company_revision.indexed_revision(document.metadata))
+    stored_company = _company_revision_expression(SearchDocument.__table__.c["metadata"])
     source_not_older = or_(
         SearchDocument.source_version.is_(None),
         SearchDocument.source_version <= document.source_version,
@@ -544,8 +607,14 @@ def _touch_moves_forward(document: SearchableDocument) -> Any:
         SearchDocument.source_version.is_(None),
         SearchDocument.source_version < document.source_version,
         incoming > stored,
+        incoming_company > stored_company,
     )
-    return and_(source_not_older, incoming >= stored, something_advanced)
+    return and_(
+        source_not_older,
+        incoming >= stored,
+        incoming_company >= stored_company,
+        something_advanced,
+    )
 
 
 def _document_revision(document: SearchableDocument) -> int:

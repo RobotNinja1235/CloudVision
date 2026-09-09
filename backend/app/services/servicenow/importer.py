@@ -37,7 +37,9 @@ from app.db.base import Base
 from app.db.upsert import EMPTY_COUNTS, UpsertCounts, upsert_rows
 from app.models import CHANGE_DERIVED_COLUMNS
 from app.models.common import SOURCE_SERVICENOW
+from app.models.servicenow import SERVICE_TABLE
 from app.models.sync import SourceRecord
+from app.services.company_knowledge import publication
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
     SERVICENOW_DATETIME_FORMAT,
@@ -546,6 +548,17 @@ class InitialServiceNowImporter:
             # Registered in the same transaction: a mirror row without its
             # cross-source identity would be invisible to correlation.
             self._register_source_records(session, resolved.internal_name, rows)
+            if resolved.internal_name == SERVICE_TABLE:
+                # The other path that writes the catalogue, and it owes the
+                # derived documents the same statement the incremental sync
+                # makes: these services changed. Without it a re-import could
+                # move a service name while the assembled profile kept the old
+                # one, and publication would then refuse the correction because
+                # the content had moved and the revision had not.
+                publication.record(
+                    session,
+                    publication.closure(session, service_ids=[row["sys_id"] for row in rows]),
+                )
             session.commit()
         return counts
 

@@ -42,6 +42,7 @@ from app.models.knowledge import (
 )
 from app.models.search import SearchDocument
 from app.models.servicenow import CmdbCiService
+from app.services.company_knowledge import publication
 from app.services.search.embedding import DeterministicFakeEmbeddingBackend
 from app.services.search.knowledge_builders import (
     CUSTOMER_SYSTEM_TABLE,
@@ -58,6 +59,33 @@ from app.services.search.repository import DOC_CURRENT
 
 from .conftest import builder, service
 
+
+def authoritative(
+    session: Session,
+    *,
+    service_ids: tuple[str, ...] = (),
+    customer_ids: tuple[int, ...] = (),
+    system_ids: tuple[int, ...] = (),
+) -> None:
+    """Do what a real write does besides changing the row.
+
+    Every authoritative path advances the revision of the documents its edit can
+    change, inside the same transaction. These tests write rows directly to keep
+    the arrangement readable, so they have to do that part explicitly - and it is
+    not a formality: publication refuses content that changed without the
+    revision moving, which is exactly the protection being tested.
+    """
+    publication.record(
+        session,
+        publication.closure(
+            session,
+            service_ids=service_ids,
+            customer_ids=customer_ids,
+            system_ids=system_ids,
+        ),
+    )
+
+
 pytestmark = pytest.mark.integration
 
 NOW = datetime(2026, 9, 9, 12, 0, tzinfo=UTC)
@@ -66,6 +94,7 @@ PG = "p" * 32
 REDIS = "r" * 32
 
 KNOWLEDGE_TABLES = (
+    "company_search_revisions",
     "cloud_service_knowledge",
     "cloud_service_dependencies",
     "customer_system_services",
@@ -180,16 +209,35 @@ class TestTheClosureOfAnEdit:
         assert (SERVICE_PROFILE_TABLE, PG) in identities
         assert (CUSTOMER_TABLE, str(graph["customer"])) in identities
 
-    def test_a_service_edit_does_not_drag_in_the_whole_graph(
+    def test_a_service_edit_reaches_the_systems_that_name_it(
         self, session_factory: sessionmaker[Session], graph: dict[str, int]
     ) -> None:
-        """A knowledge profile is quoted in one document and nowhere else."""
+        """The edge Phase 15.5 was missing, and the one a ServiceNow rename travels.
+
+        A service's name is rendered in the "uses cloud services" line of every
+        customer system that consumes it. Resolving only the service's own
+        profile left those systems describing it under a name it no longer had.
+        """
         with session_factory() as session:
             affected = affected_company_documents(session, service_ids=[PG])
 
-        assert [(document.source_table, document.source_identity) for document in affected] == [
-            (SERVICE_PROFILE_TABLE, PG)
-        ]
+        identities = {(document.source_table, document.source_identity) for document in affected}
+        assert (SERVICE_PROFILE_TABLE, PG) in identities
+        assert (CUSTOMER_SYSTEM_TABLE, str(graph["system"])) in identities
+
+    def test_a_service_edit_stops_at_the_documents_that_name_it(
+        self, session_factory: sessionmaker[Session], graph: dict[str, int]
+    ) -> None:
+        """Wider than one document, still nothing like the corpus.
+
+        Redis is in the catalogue and nobody consumes it, so an edit to
+        PostgreSQL has no business rebuilding it.
+        """
+        with session_factory() as session:
+            affected = affected_company_documents(session, service_ids=[PG])
+
+        identities = {(document.source_table, document.source_identity) for document in affected}
+        assert (SERVICE_PROFILE_TABLE, REDIS) not in identities
 
     def test_nothing_asked_for_is_nothing_returned(
         self, session_factory: sessionmaker[Session], graph: dict[str, int]
@@ -215,6 +263,7 @@ class TestAnEditBecomesSearchable:
                     service_id=PG, purpose="The company's managed relational database."
                 )
             )
+            authoritative(session, service_ids=(PG,))
             session.commit()
         service(session_factory, backend).refresh_company_knowledge(service_ids=[PG])
 
@@ -233,6 +282,7 @@ class TestAnEditBecomesSearchable:
 
         with session_factory() as session:
             session.get(Customer, graph["customer"]).name = "Acme Industries"
+            authoritative(session, customer_ids=(graph["customer"],))
             session.commit()
         service(session_factory, backend).refresh_company_knowledge(
             customer_ids=[graph["customer"]]
@@ -253,6 +303,9 @@ class TestAnEditBecomesSearchable:
         generation_id = build(session_factory, backend)
 
         with session_factory() as session:
+            # Resolved before the delete, as the real path does: afterwards the
+            # link is gone and the service is no longer reachable from the system.
+            authoritative(session, service_ids=(PG,), system_ids=(graph["system"],))
             session.execute(
                 text("DELETE FROM customer_system_services WHERE system_id = :id"),
                 {"id": graph["system"]},
@@ -290,19 +343,24 @@ class TestOneEditIsNotARebuild:
     ) -> None:
         """A save must not cost the corpus.
 
-        Two services exist and one knowledge profile changes. The refresh is
-        allowed to look at that service's profile; the other service, the
-        customer and the system are not its business.
+        Two services exist and one knowledge profile changes. The closure covers
+        the documents that quote PostgreSQL - its profile, the system that uses
+        it, that system's customer - and stops there. Redis is untouched, and
+        only the one document whose text actually moved is embedded.
         """
         build(session_factory, backend)
 
         with session_factory() as session:
             session.add(CloudServiceKnowledge(service_id=PG, purpose="Datastore"))
+            authoritative(session, service_ids=(PG,))
             session.commit()
         counters = service(session_factory, backend).refresh_company_knowledge(service_ids=[PG])
 
-        assert counters.scanned == 1
+        # Three looked at, one re-embedded: the other two were rebuilt, hashed
+        # and found identical.
+        assert counters.scanned == 3
         assert counters.embedded == 1
+        assert counters.skipped_unchanged + counters.touched == 2
 
     def test_the_generation_is_not_replaced(
         self,
@@ -316,6 +374,7 @@ class TestOneEditIsNotARebuild:
 
         with session_factory() as session:
             session.add(CloudServiceKnowledge(service_id=PG, purpose="Datastore"))
+            authoritative(session, service_ids=(PG,))
             session.commit()
         service(session_factory, backend).refresh_company_knowledge(service_ids=[PG])
 
@@ -342,6 +401,7 @@ class TestIndexingCannotUndoASave:
 
         with session_factory() as session:
             session.add(CloudServiceKnowledge(service_id=PG, purpose="Written by a human"))
+            authoritative(session, service_ids=(PG,))
             session.commit()
 
         counters = service(session_factory, Broken()).refresh_company_knowledge(service_ids=[PG])
@@ -370,6 +430,7 @@ class TestIndexingCannotUndoASave:
 
         with session_factory() as session:
             session.add(CloudServiceKnowledge(service_id=PG, purpose="New"))
+            authoritative(session, service_ids=(PG,))
             session.commit()
 
         service(session_factory, Broken()).refresh_company_knowledge(service_ids=[PG])
@@ -399,6 +460,7 @@ class TestIndexingCannotUndoASave:
 
         with session_factory() as session:
             session.add(CloudServiceKnowledge(service_id=PG, purpose="Never indexed"))
+            authoritative(session, service_ids=(PG,))
             session.commit()
 
         with session_factory() as session:
@@ -417,6 +479,7 @@ class TestIndexingCannotUndoASave:
             session.add(
                 CloudServiceKnowledge(service_id=PG, purpose="Written while indexing was down")
             )
+            authoritative(session, service_ids=(PG,))
             session.commit()
 
         service(session_factory, backend).refresh()

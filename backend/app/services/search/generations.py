@@ -52,7 +52,7 @@ from app.models.servicenow import SERVICENOW_INDEXED_TABLES
 from app.models.whatsapp import ConversationGroup
 from app.services.ai.embedding_types import EmbeddingBackend
 from app.services.search import authority as authority_module
-from app.services.search import repository
+from app.services.search import company_revision, repository
 from app.services.search.builders import (
     INDEX_DOCUMENT_VERSION,
     SOURCE_WHATSAPP,
@@ -729,7 +729,13 @@ class GenerationBuilder:
         for loader in (load_company_knowledge_documents, load_general_knowledge_documents):
             with self._session_factory() as session:
                 generation = _require(session, generation_id)
-                documents = loader(session)
+                # Revisions read before the documents are built, and stamped on
+                # afterwards. A build that published company documents without
+                # them would leave every one of them reading as revision zero -
+                # owed on every pass, and unable to refuse a stale publisher,
+                # because there would be nothing to compare against.
+                revisions = company_revision.current(session)
+                documents = company_revision.stamp(loader(session), revisions)
             if documents:
                 outcome.counters.merge(self._indexer.index(generation, documents))
 

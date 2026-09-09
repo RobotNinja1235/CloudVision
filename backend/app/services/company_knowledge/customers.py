@@ -17,6 +17,12 @@ too and mapped to the same conflict.
 **Nothing here commits.** The route owns the transaction, because the index
 refresh that follows a save must happen *after* the commit and must not be able
 to roll it back.
+
+**Everything here enrols and marks.** Each mutation joins the source-publication
+barrier before its first write and advances the revision of every document the
+edit can change, both inside the caller's transaction. See
+:mod:`app.services.company_knowledge.publication` for why neither can be left to
+a post-commit hook.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.knowledge import Customer, CustomerSystem, CustomerSystemService
+from app.services.company_knowledge import publication
 from app.services.company_knowledge.exceptions import ConflictError, NotFoundError
 
 #: How many rows a list endpoint returns when the caller does not say.
@@ -118,6 +125,7 @@ def create_customer(
 ) -> Customer:
     """Add a customer. The key is what uniqueness is enforced on."""
     _refuse_duplicate_key(session, customer_key)
+    publication.enrol(session)
     customer = Customer(
         customer_key=customer_key,
         name=name,
@@ -126,6 +134,7 @@ def create_customer(
     )
     session.add(customer)
     _flush(session, f"a customer with key '{customer_key}' already exists")
+    publication.record(session, publication.closure(session, customer_ids=[customer.id]))
     return customer
 
 
@@ -146,6 +155,9 @@ def update_customer(
     to leave stale text in place.
     """
     customer = get_customer(session, customer_id)
+    publication.enrol(session)
+    affected = publication.closure(session, customer_ids=[customer_id])
+
     if customer_key is not None and customer_key != customer.customer_key:
         _refuse_duplicate_key(session, customer_key)
         customer.customer_key = customer_key
@@ -156,6 +168,7 @@ def update_customer(
     if active is not None:
         customer.active = active
     _flush(session, "a customer with that key already exists")
+    publication.record(session, affected)
     return customer
 
 
@@ -171,8 +184,21 @@ def delete_customer(session: Session, customer_id: int) -> Customer:
     follows, since after the commit there is nothing left to ask.
     """
     customer = get_customer(session, customer_id)
+    publication.enrol(session)
+
+    # Resolved before the delete, because afterwards there is nothing left to
+    # resolve it from. The customer and its systems are retired; the services
+    # they used survive and their profiles change, so those are bumped.
+    affected = publication.closure(session, customer_ids=[customer_id])
+    doomed_systems = customer_system_ids(session, customer_id)
+    retired = {
+        publication.customer_key(customer_id),
+        *(publication.system_key(system_id) for system_id in doomed_systems),
+    }
+
     session.delete(customer)
     session.flush()
+    publication.record(session, affected, retired=retired)
     return customer
 
 

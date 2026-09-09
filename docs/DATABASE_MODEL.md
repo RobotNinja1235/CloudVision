@@ -847,6 +847,81 @@ this* from *somebody tried and it broke*.
 
 ---
 
+### 4.5 Phase 15.5 remediation: an authoritative revision for company documents
+
+```
+company_search_revisions   how many times one company document's inputs changed
+```
+
+One table, added after the Phase 15.5 checkpoint found three defects that
+turned out to be one defect seen from three directions.
+
+**What was wrong.** A `company_knowledge / cloud_service_profile` document is
+assembled from five tables - the mirrored service, its knowledge profile, the
+customer systems that consume it, the customers behind those systems, and the
+dependency edges in both directions - and the version it carried was
+`cmdb_ci_service.sys_updated_on`. That is ServiceNow's timestamp for the
+catalogue row, and it does not move when somebody writes an internal knowledge
+profile, renames a customer, links a system or declares a dependency.
+
+Three consequences, all real:
+
+- Two refresh workers holding *different* content compared equal, so the one
+  that finished last decided what the index said.
+- Some of those edits *delete* a row - a system stops using a service, a
+  customer is removed - and after a delete there is no surviving row whose
+  timestamp could have moved at all.
+- A change arriving from ServiceNow reached the mirror but never the derived
+  document, because the post-sync index hook only knows tables that are
+  documents in their own right, and `cmdb_ci_service` deliberately is not one.
+
+**What the table does.** One row per document identity, holding a counter
+advanced by `INSERT ... ON CONFLICT DO UPDATE SET revision = revision + 1`
+inside the same transaction as the write it describes. Two concurrent writers
+serialise on that row's lock and leave two distinct increasing values, so
+monotonicity comes from PostgreSQL rather than from application coordination or
+a clock.
+
+`source_table` names a *document* identity - `cloud_service_profile`,
+`customer_profile`, `customer_system_profile` - not a physical table. A service
+profile is assembled from five tables and is not any of them, and filing the
+revision under the document identity is what lets the publication rule compare
+like with like.
+
+| Constraint | What it prevents |
+|---|---|
+| `pk_company_search_revisions` on (`source_table`, `source_identity`) | Two counters for one document, which is two answers to "is this current". |
+| `ck_company_search_revisions_positive` | Revision zero, so "no row" and "never changed" stay the same statement and an indexed document carrying no revision compares as strictly older. |
+
+**Where the number travels.** In `search_documents.metadata`, beside the
+accepted-classification revision that has been there since Phase 07 - the
+payload is already written and read on every publication, so a column would be
+a migration for a value an existing structure carries correctly.
+
+**Read before building, never after.** The revision is read *before* the
+document text is assembled. If a write lands mid-build the document may
+describe revision 11 while claiming 10, which publishes without regressing
+anything and is corrected by the next pass. The opposite - content built at 10
+labelled 11 - is the one failure the mechanism exists to prevent, because a
+later worker holding genuine revision-11 content would then be refused.
+
+**The ordering rule is stricter than the two beside it.** For ServiceNow
+documents, equal versions publish: two workers at one `sys_updated_on` build
+byte-identical text, so equality is idempotent. For company documents, equal
+revision with *different* content is refused. Because revisions are read before
+content, a stored document is always at least as new as the revision it claims,
+so a newcomer at the same revision holding different text is holding older
+text. It cannot wedge: the disagreement resolves the moment the revision
+advances, and if no write is coming then the stored content *is* the current
+content. A refusal is counted as `superseded` and logged, so an out-of-band SQL
+edit that changes a row without advancing its revision is visible rather than
+silent.
+
+**No content lives here.** Identities and counters. Nothing a reader could
+mistake for a fact about the cloud.
+
+---
+
 ## 5. Schema drift before production deployment
 
 This schema was verified against the **CloudVision development PDI**

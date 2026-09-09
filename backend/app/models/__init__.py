@@ -36,6 +36,7 @@ from app.models.change_analysis import (
     ChangeTypeValue,
 )
 from app.models.changeforge import ChangeForgeCutover
+from app.models.company_revision import CompanySearchRevision
 from app.models.correlation import MessageRecordLink
 from app.models.dci import DciLink, DciObservation, DciSite
 from app.models.knowledge import (
@@ -120,6 +121,7 @@ __all__ = [
     "OrgUnit",
     "CloudServiceDependency",
     "CloudServiceKnowledge",
+    "CompanySearchRevision",
     "Customer",
     "CustomerSystem",
     "CustomerSystemService",

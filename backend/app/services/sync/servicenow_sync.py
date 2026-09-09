@@ -57,7 +57,7 @@ from app.db.base import Base
 from app.db.upsert import upsert_rows
 from app.models.change_analysis import ChangeStateHistory
 from app.models.common import SOURCE_SERVICENOW
-from app.models.servicenow import CHANGE_TABLE
+from app.models.servicenow import CHANGE_TABLE, SERVICE_TABLE
 from app.models.sync import SourceRecord, SyncRun
 from app.services.change_classification.prompt import (
     classifier_fingerprint as classifier_fingerprint_of,
@@ -70,6 +70,7 @@ from app.services.changeforge.sync import (
     load_change_state,
     partition_baseline,
 )
+from app.services.company_knowledge import publication
 from app.services.search.service import SearchIndexService
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
@@ -812,6 +813,23 @@ class ServiceNowSyncService:
                 )
                 self._register_source_records(session, resolved.internal_name, writable)
 
+            if resolved.internal_name == SERVICE_TABLE and writable:
+                # `cmdb_ci_service` is a source table whose *document* is
+                # something else: the assembled `company_knowledge` service
+                # profile. `refresh_targets` below therefore ignores it - and
+                # correctly, because adding it as a direct ServiceNow RAG
+                # document would put a bare catalogue row beside the profile
+                # that already describes it.
+                #
+                # The consequence, until this existed, was that ServiceNow could
+                # rename a service or move its owning team while the searchable
+                # profile went on saying the old thing. Advancing the derived
+                # document's revision here - inside the page transaction, beside
+                # the mirror write it describes - is what makes that change owed
+                # rather than lost. A process dying between this commit and the
+                # refresh below leaves a database that already knows.
+                self._mark_service_profiles(session, [row["sys_id"] for row in writable])
+
             recorded = self._record_transitions(session, transitions, run_id) if transitions else 0
 
             if tracks_state and writable:
@@ -854,8 +872,49 @@ class ServiceNowSyncService:
         # watermark - depend on the availability of a derived index.
         if writable:
             self._refresh_search_index(resolved, [row["sys_id"] for row in writable])
+            if resolved.internal_name == SERVICE_TABLE:
+                self._refresh_company_profiles([row["sys_id"] for row in writable])
 
         return counts, recorded
+
+    def _mark_service_profiles(self, session: Session, sys_ids: Sequence[str]) -> None:
+        """Advance the revision of every company document these services appear in.
+
+        The closure, not just the profiles: a service's name is rendered in the
+        "uses cloud services" line of every customer system that consumes it, so
+        a rename changes those documents too.
+
+        Every writable row is marked rather than only those whose searchable
+        fields moved. Deciding otherwise would mean teaching this layer which
+        columns the profile builder happens to render, and being wrong in that
+        direction is silent staleness. Being wrong in this direction costs a
+        hash comparison, which is what stops a redundant mark from reaching the
+        embedding backend.
+        """
+        publication.record(session, publication.closure(session, service_ids=list(sys_ids)))
+
+    def _refresh_company_profiles(self, sys_ids: Sequence[str]) -> None:
+        """Rebuild the affected service profiles, best effort, after the commit.
+
+        Derived work with derived failure behaviour, exactly like the hook
+        above: the mirror is committed, the revision is committed, and anything
+        that goes wrong here leaves work the forward pass will find.
+        """
+        service = self._search_service
+        if service is None or not sys_ids:
+            return
+        try:
+            service.refresh_company_knowledge(service_ids=list(sys_ids))
+        except Exception as exc:  # noqa: BLE001 - the mirror must survive anything
+            logger.warning(
+                "company_profile_refresh_skipped",
+                extra={
+                    "component": "servicenow_sync",
+                    "sn_table": SERVICE_TABLE,
+                    "reason": type(exc).__name__,
+                    "records_affected": len(sys_ids),
+                },
+            )
 
     def _refresh_search_index(self, resolved: ResolvedTable, sys_ids: Sequence[str]) -> None:
         """Make this page's records searchable, best effort.

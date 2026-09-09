@@ -44,9 +44,16 @@ from sqlalchemy.orm import Session
 
 from app.models.knowledge import CustomerSystem, CustomerSystemService
 from app.models.search import SearchDocument
+from app.services.search import company_revision
+from app.services.search.company_revision import CompanyKey
 from app.services.search.documents import SearchableDocument
 from app.services.search.freshness import IndexAction, decide
-from app.services.search.knowledge_builders import KNOWLEDGE_SOURCE_KINDS
+from app.services.search.knowledge_builders import (
+    CUSTOMER_SYSTEM_TABLE,
+    CUSTOMER_TABLE,
+    KNOWLEDGE_SOURCE_KINDS,
+    SERVICE_PROFILE_TABLE,
+)
 from app.services.search.knowledge_sources import (
     load_customer_documents,
     load_customer_system_documents,
@@ -57,13 +64,91 @@ from app.services.search.repository import DOC_CURRENT
 
 
 def knowledge_documents(session: Session) -> list[SearchableDocument]:
-    """Every knowledge document the corpus should currently hold."""
-    return [
+    """Every knowledge document the corpus should currently hold.
+
+    Revisions are read *before* the documents are built, so a write landing
+    mid-build can only make the content newer than the number it carries - the
+    safe direction. The opposite would label old text with a fresh revision and
+    lock out the worker that actually holds the new content.
+    """
+    revisions = company_revision.current(session)
+    documents = [
         *load_service_profile_documents(session),
         *load_customer_documents(session),
         *load_customer_system_documents(session),
         *load_general_knowledge_documents(session),
     ]
+    return company_revision.stamp(documents, revisions)
+
+
+def resolve_company_closure(
+    session: Session,
+    *,
+    service_ids: Iterable[str] = (),
+    customer_ids: Iterable[int] = (),
+    system_ids: Iterable[int] = (),
+) -> set[CompanyKey]:
+    """Every company document identity one edit can change.
+
+    The closure is the whole point, because the row an operator edited is
+    rarely the only document that quotes it, and the direction of each edge has
+    to be walked in both directions.
+
+    A customer's name appears in its own document, in each of its systems'
+    documents, and in the "used by customer systems" line of every service those
+    systems consume. A system appears in its customer's document and in each
+    service it uses. **And a service's own name appears in the "uses cloud
+    services" line of every system that consumes it** - which is the edge a
+    ServiceNow rename travels along, and the one whose absence let a renamed
+    service go on being listed under its old name in every consuming system's
+    document.
+
+    Read from the graph rather than from a fan-out map maintained by hand: the
+    relationships are already in the database, and a second copy of them in
+    application code would be the thing that goes stale.
+
+    Both the revision bump and the refresh target use this, so the set that is
+    marked changed and the set that is rebuilt cannot drift apart.
+    """
+    services = set(service_ids)
+    customers = set(customer_ids)
+    systems = set(system_ids)
+
+    if customers:
+        systems.update(
+            session.execute(
+                select(CustomerSystem.id).where(CustomerSystem.customer_id.in_(customers))
+            )
+            .scalars()
+            .all()
+        )
+
+    if services:
+        # Services -> the systems that consume them, and those systems'
+        # customers. A service rename changes what those documents say.
+        for system_id, customer_id in session.execute(
+            select(CustomerSystem.id, CustomerSystem.customer_id)
+            .join(CustomerSystemService, CustomerSystemService.system_id == CustomerSystem.id)
+            .where(CustomerSystemService.service_id.in_(services))
+        ).all():
+            systems.add(system_id)
+            customers.add(customer_id)
+
+    if systems:
+        for customer_id, service_id in session.execute(
+            select(CustomerSystem.customer_id, CustomerSystemService.service_id)
+            .outerjoin(CustomerSystemService, CustomerSystemService.system_id == CustomerSystem.id)
+            .where(CustomerSystem.id.in_(systems))
+        ).all():
+            customers.add(customer_id)
+            if service_id is not None:
+                services.add(service_id)
+
+    return {
+        *((SERVICE_PROFILE_TABLE, identity) for identity in services),
+        *((CUSTOMER_TABLE, str(identity)) for identity in customers),
+        *((CUSTOMER_SYSTEM_TABLE, str(identity)) for identity in systems),
+    }
 
 
 def affected_company_documents(
@@ -86,42 +171,30 @@ def affected_company_documents(
     written would leave a renamed customer visible under its old name in every
     service profile until the next full pass.
 
-    Resolved by reading the graph rather than by a fan-out table maintained by
-    hand: the relationships are already in the database, and a second copy of
-    them in application code would be the thing that goes stale.
+    Resolved by :func:`resolve_company_closure`, so the documents rebuilt here
+    are exactly the identities whose revision the write advanced. Revisions are
+    read before the documents are built - see :mod:`company_revision` for why
+    that direction is the only safe one.
     """
-    services = set(service_ids)
-    customers = set(customer_ids)
-    systems = set(system_ids)
+    closure = resolve_company_closure(
+        session, service_ids=service_ids, customer_ids=customer_ids, system_ids=system_ids
+    )
+    if not closure:
+        return []
 
-    if customers:
-        systems.update(
-            session.execute(
-                select(CustomerSystem.id).where(CustomerSystem.customer_id.in_(customers))
-            )
-            .scalars()
-            .all()
-        )
-
-    if systems:
-        rows = session.execute(
-            select(CustomerSystem.customer_id, CustomerSystemService.service_id)
-            .outerjoin(CustomerSystemService, CustomerSystemService.system_id == CustomerSystem.id)
-            .where(CustomerSystem.id.in_(systems))
-        ).all()
-        for customer_id, service_id in rows:
-            customers.add(customer_id)
-            if service_id is not None:
-                services.add(service_id)
+    revisions = company_revision.current(session, sorted(closure))
+    services = sorted(identity for table, identity in closure if table == SERVICE_PROFILE_TABLE)
+    customers = sorted(int(identity) for table, identity in closure if table == CUSTOMER_TABLE)
+    systems = sorted(int(identity) for table, identity in closure if table == CUSTOMER_SYSTEM_TABLE)
 
     documents: list[SearchableDocument] = []
     if services:
-        documents += load_service_profile_documents(session, service_ids=sorted(services))
+        documents += load_service_profile_documents(session, service_ids=services)
     if customers:
-        documents += load_customer_documents(session, customer_ids=sorted(customers))
+        documents += load_customer_documents(session, customer_ids=customers)
     if systems:
-        documents += load_customer_system_documents(session, system_ids=sorted(systems))
-    return documents
+        documents += load_customer_system_documents(session, system_ids=systems)
+    return company_revision.stamp(documents, revisions)
 
 
 def stored_knowledge(session: Session, generation_id: int) -> dict[tuple[str, str], SearchDocument]:
@@ -190,6 +263,7 @@ def knowledge_tables(documents: Sequence[SearchableDocument]) -> set[str]:
 __all__ = [
     "KNOWLEDGE_SOURCE_KINDS",
     "affected_company_documents",
+    "resolve_company_closure",
     "knowledge_documents",
     "knowledge_tables",
     "live_knowledge_keys",

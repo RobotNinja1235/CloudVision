@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models.knowledge import Customer, CustomerSystem, CustomerSystemService
 from app.models.servicenow import CmdbCiService
+from app.services.company_knowledge import publication
 from app.services.company_knowledge.exceptions import ConflictError, NotFoundError
 
 
@@ -97,6 +98,7 @@ def create_system(
     if session.get(Customer, customer_id) is None:
         raise NotFoundError(f"customer {customer_id} does not exist")
     _refuse_duplicate_name(session, customer_id, name)
+    publication.enrol(session)
 
     system = CustomerSystem(
         customer_id=customer_id,
@@ -107,6 +109,7 @@ def create_system(
     )
     session.add(system)
     _flush(session, f"'{name}' already exists for this customer")
+    publication.record(session, publication.closure(session, system_ids=[system.id]))
     return system
 
 
@@ -127,6 +130,12 @@ def update_system(
     destination customer, since that is where uniqueness applies.
     """
     system = _require_system(session, system_id)
+    publication.enrol(session)
+    # Before *and* after: a system moving between customers changes the
+    # document of the customer it left, and that customer is unreachable from
+    # the system once the move has happened.
+    affected = publication.closure(session, system_ids=[system_id])
+
     target_customer = customer_id if customer_id is not None else system.customer_id
     target_name = name if name is not None else system.name
 
@@ -144,6 +153,7 @@ def update_system(
     if active is not None:
         system.active = active
     _flush(session, "a system with that name already exists for this customer")
+    publication.record(session, affected | publication.closure(session, system_ids=[system_id]))
     return system
 
 
@@ -159,10 +169,14 @@ def delete_system(session: Session, system_id: int) -> tuple[int, list[str]]:
     answerable once the row is gone.
     """
     system = _require_system(session, system_id)
+    publication.enrol(session)
     customer_id = system.customer_id
     service_ids = list(system_service_ids(session, system_id))
+    affected = publication.closure(session, system_ids=[system_id])
+
     session.delete(system)
     session.flush()
+    publication.record(session, affected, retired={publication.system_key(system_id)})
     return customer_id, service_ids
 
 
@@ -189,6 +203,7 @@ def add_service(
     """
     _require_system(session, system_id)
     _require_service(session, service_id)
+    publication.enrol(session)
 
     existing = session.execute(
         select(CustomerSystemService).where(
@@ -202,6 +217,9 @@ def add_service(
     link = CustomerSystemService(system_id=system_id, service_id=service_id, usage_note=usage_note)
     session.add(link)
     _flush(session, "this system already uses that service")
+    publication.record(
+        session, publication.closure(session, system_ids=[system_id], service_ids=[service_id])
+    )
     return link
 
 
@@ -210,8 +228,12 @@ def update_service_note(
 ) -> CustomerSystemService:
     """Change what a system says about how it uses a service."""
     link = _require_link(session, system_id, service_id)
+    publication.enrol(session)
     link.usage_note = usage_note or None
     session.flush()
+    publication.record(
+        session, publication.closure(session, system_ids=[system_id], service_ids=[service_id])
+    )
     return link
 
 
@@ -219,11 +241,17 @@ def remove_service(session: Session, *, system_id: int, service_id: str) -> None
     """Withdraw a declared dependency.
 
     This is the edit a timestamp-based index refresh cannot see - the row is
-    gone, so nothing's ``updated_at`` moves - which is why the refresh after it
-    rebuilds the affected documents rather than looking for changed rows.
+    gone, so nothing's ``updated_at`` moves - which is why the affected
+    documents are resolved before the delete and their revisions advanced in
+    this transaction.
     """
-    session.delete(_require_link(session, system_id, service_id))
+    link = _require_link(session, system_id, service_id)
+    publication.enrol(session)
+    affected = publication.closure(session, system_ids=[system_id], service_ids=[service_id])
+
+    session.delete(link)
     session.flush()
+    publication.record(session, affected)
 
 
 def _links_for(session: Session, system_ids: Sequence[int]) -> dict[int, list[SystemServiceRow]]:

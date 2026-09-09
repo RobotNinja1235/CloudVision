@@ -382,6 +382,30 @@ Mirror of the ServiceNow `cmdb_ci_service` table: the authoritative catalogue of
 - `ix_cmdb_ci_service_number` on `number`
 - `ix_cmdb_ci_service_sys_updated_on` on `sys_updated_on`
 
+### `company_search_revisions`
+
+**Ownership:** CloudVision metadata
+
+The authoritative revision of one company-knowledge search document. Advanced inside the same transaction as any write that changes what the document says, which is how the index knows work is owed after a process dies between a commit and its refresh. `source_table` names the document identity - `cloud_service_profile`, `customer_profile`, `customer_system_profile` - not a physical table.
+
+**Primary key:** `source_table`, `source_identity`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_table` | VARCHAR(64) | no | CloudVision metadata |
+| `source_identity` | VARCHAR(64) | no | CloudVision metadata |
+| `revision` | BIGINT | no | CloudVision metadata |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+
+**Check constraints:**
+
+- `ck_company_search_revisions_ck_company_search_revisions_positive`: `revision >= 1`
+
+**Indexes:**
+
+- `ix_company_search_revisions_updated` on `updated_at`
+
 ### `conversation_group_messages`
 
 **Ownership:** CloudVision derived
