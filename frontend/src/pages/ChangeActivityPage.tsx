@@ -5,6 +5,7 @@ import {
 } from "@/features/changes/ChangeCharts";
 import { ChangeDashboardFilters } from "@/features/changes/ChangeDashboardFilters";
 import { ChangeLifecycleFlow } from "@/features/changes/ChangeLifecycleFlow";
+import { LinkIcon } from "@/features/changes/icons";
 import { useChangeFilters } from "@/features/changes/useChangeFilters";
 
 /**
@@ -20,23 +21,25 @@ import { useChangeFilters } from "@/features/changes/useChangeFilters";
  * own, and a page that did all three would be the only place they could be
  * tested at all.
  *
- * The previous KPI-card layout is gone rather than kept above this. Two
- * dashboards on one page, filtered differently - the old cards had no team
- * filter and were not completed-only - would put two answers to the same
- * question in front of the reader with nothing to say which was meant.
+ * The arrangement is the binding one from `visual-references/page-changes.png`:
+ * a shallow title/filter row, a full-width lifecycle card, the two timing cards
+ * side by side, and the composition card across the bottom. Overrun leads the
+ * analytics row because the page is RTL and the reference puts it on the right.
  */
 export function ChangeActivityPage() {
   const filters = useChangeFilters();
 
   return (
     <section className="page change-dashboard" aria-labelledby="change-dashboard-title">
-      <div className="change-dashboard__sticky">
+      <div className="change-dashboard__top">
         <div className="page-head">
           <h1 id="change-dashboard-title" className="page__title">
-            <span className="page-head__mark" aria-hidden="true">
-              🔗
-            </span>
             פעילויות
+            {/* After the text, so the mark sits at the far edge of the line as
+                it does in the reference - and bare, not in the tinted chip the
+                other dashboards give their emoji, because the reference draws
+                a plain blue glyph. */}
+            <LinkIcon className="change-dashboard__mark" />
           </h1>
           <p className="page-head__lead">מעקב וניהול פעילויות הענן של הארגון</p>
         </div>
@@ -51,11 +54,12 @@ export function ChangeActivityPage() {
 
       <ChangeLifecycleFlow filters={filters} />
 
-      <div className="change-dashboard__charts">
-        <AverageDelayChart filters={filters} />
+      <div className="change-dashboard__analytics">
         <AverageOverrunChart filters={filters} />
-        <ChangeTypeByTeamChart filters={filters} />
+        <AverageDelayChart filters={filters} />
       </div>
+
+      <ChangeTypeByTeamChart filters={filters} />
     </section>
   );
 }

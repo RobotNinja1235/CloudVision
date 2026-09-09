@@ -7,11 +7,11 @@ import type { ChangeFilters } from "./useChangeFilters";
 /**
  * The lifecycle strip: how many activities sit at each stage.
  *
- * Four arrows and a circle, drawn left to right. The page is RTL, so the
- * direction is set explicitly on this one container rather than inherited -
- * the sequence is a process running from start to finish, and mirroring it
- * would make the arrows point backwards through it. Only the arrangement is
- * LTR; the labels inside stay Hebrew and read normally.
+ * Four interlocking chevrons and a circle, running right to left. The page is
+ * RTL and so is the process: the reference starts at `נפתח` on the right and
+ * ends at the terminal circle on the left, and each chevron points the way the
+ * reader is already moving. An earlier version ran the strip left to right,
+ * which put the first stage where a Hebrew reader finishes.
  *
  * Deliberately not completed-only. Counting the stages that are *not* finished
  * is the entire purpose, and the backend applies its own predicate for this
@@ -22,7 +22,10 @@ import type { ChangeFilters } from "./useChangeFilters";
  * and drawing it as a sixth shape would suggest activities pass through it.
  */
 
-/** The strip's stages, in the order they are drawn. */
+/** The card's heading, and the sentence the strip answers. */
+export const LIFECYCLE_TITLE = "סטטוס פעילויות לאורך מחזור החיים";
+
+/** The strip's stages, in the order they are drawn: right to left. */
 const SEQUENCE = [
   // The parenthetical gloss is gone and the footnote is singular, both to
   // the Phase 15.6 contract. "(חדשות)" said nothing the count and the label
@@ -62,7 +65,10 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
   const to = calendarDate(filters.range?.to, filters.timezone);
 
   return (
-    <section className="lifecycle" aria-label="מצב הפעילויות">
+    <section className="panel lifecycle" aria-label="מצב הפעילויות">
+      <header className="panel__header">
+        <h2 className="panel__title">{LIFECYCLE_TITLE}</h2>
+      </header>
       {lifecycle.isError ? (
         <p className="panel__state panel__state--error" role="alert">
           לא הצלחתי לטעון את מצב הפעילויות.
@@ -71,6 +77,7 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
         <ol className="lifecycle__flow">
           {SEQUENCE.map((stage) => {
             const count = counts.get(stage.uState) ?? 0;
+            const terminal = "terminal" in stage && stage.terminal;
             const href = buildServiceNowListUrl({
               baseUrl: config?.servicenow_base_url ?? null,
               uState: stage.uState,
@@ -91,11 +98,19 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
             );
 
             const shapeClass = `lifecycle__shape lifecycle__shape--${
-              "terminal" in stage && stage.terminal ? "circle" : "arrow"
+              terminal ? "circle" : "arrow"
             }`;
 
             return (
-              <li key={stage.uState} className="lifecycle__stage">
+              <li
+                key={stage.uState}
+                className={`lifecycle__stage${terminal ? " lifecycle__stage--terminal" : ""}`}
+              >
+                {/* The terminal stage is a circle set apart from the chain, so
+                    the strip needs something to reach it with. A drawn bar
+                    rather than a border on the circle: the gap is wider than a
+                    border and the reference shows it in the stage's own grey. */}
+                {terminal ? <span className="lifecycle__link" aria-hidden="true" /> : null}
                 {href ? (
                   <a
                     className={shapeClass}

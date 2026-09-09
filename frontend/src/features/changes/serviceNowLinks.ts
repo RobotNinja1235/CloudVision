@@ -70,3 +70,22 @@ export function buildServiceNowListUrl(options: ServiceNowLinkOptions): string |
   // from team names, all of which need escaping inside a query parameter.
   return `${baseUrl.replace(/\/$/, "")}/${CHANGE_TABLE}_list.do?sysparm_query=${encodeURIComponent(query)}`;
 }
+
+/**
+ * The single record a Top-table row describes, or null when no instance is
+ * configured.
+ *
+ * By `sys_id` rather than by number. The number is what the reader sees and
+ * what they would search for, but it is not the key: `sysparm_query=number=…`
+ * opens a filtered list a click away from the record, and a record that has
+ * been renumbered would not be found at all. `sys_id` is immutable and
+ * addresses the form directly.
+ *
+ * Same reasoning as the list links above - navigation for a person, opened in
+ * their own session under their own permissions, carrying no credential of
+ * ours.
+ */
+export function buildServiceNowRecordUrl(baseUrl: string | null, sysId: string): string | null {
+  if (!baseUrl || !sysId) return null;
+  return `${baseUrl.replace(/\/$/, "")}/${CHANGE_TABLE}.do?sys_id=${encodeURIComponent(sysId)}`;
+}

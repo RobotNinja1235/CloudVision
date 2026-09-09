@@ -36,6 +36,9 @@
   --color-border-strong: #cfdaea;
   --color-text: #17203a;
   --color-text-muted: #5f6b82;
+  /* Secondary text that sits under a navy heading. Bluer than
+     `--color-text-muted`, which is the grey used for captions and metadata. */
+  --color-text-soft: #6b83a6;
 
   --color-ok: #147a4a;
   --color-ok-surface: #e6f6ee;
@@ -48,9 +51,9 @@
      that changes appearance changes in one place and the meaning travels with
      the name. Colour is never the only signal - every stage carries its label
      and its count. */
-  --stage-open: #39455f;
+  --stage-open: #3b4453;
   --stage-open-text: #ffffff;
-  --stage-approve: #f4c34d;
+  --stage-approve: #f9cf4b;
   --stage-approve-text: #4a3a05;
   --stage-execute: #56cf97;
   --stage-execute-text: #0c3d27;
@@ -580,7 +583,9 @@ body {
   position: sticky;
   top: 0;
   z-index: 40;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-md);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.08),
+    var(--shadow-md);
 }
 
 .app-shell__brand {
@@ -1131,112 +1136,287 @@ body {
 /* ---------------------------------------------------------------------------
    Change dashboard
    ---------------------------------------------------------------------------
-   Reuses the tokens above rather than introducing a second visual language:
-   the same surface, border, radius and muted text as every other panel.
+   Built against `visual-references/page-changes.png`, which is the binding
+   description of this page: a shallow title/filter row, a full-width lifecycle
+   card, two equal timing cards side by side, and the composition card across
+   the bottom.
+
+   Everything resolves to the tokens above rather than introducing a second
+   visual language, and every rule is scoped to this page's own block classes.
+   The one shared component the page mounts - `TimeRangeSelector` - is styled
+   from here under `.change-filters`, never edited, because four dashboards
+   depend on it behaving identically.
 */
 
-/* The filter bar stays put while the page scrolls. Every number below it is
-   only meaningful with the filters in view, and a reader who has scrolled to
-   the type chart should not have to remember which team they picked.
-
-   `top: 0` inside the scrolling content area, so it sits below the application
-   header rather than over it. */
-.change-dashboard__sticky {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  background-color: var(--color-background);
-  padding: 0.75rem 0 0.6rem;
-  border-bottom: 1px solid var(--color-border);
-  margin-bottom: 1rem;
+/* The reference runs the content to a narrow gutter at 1449px. The shared
+   `.page` frame caps at 84rem and centres, which on a wide screen would leave
+   the lifecycle strip stranded in the middle with the tables squeezed beside
+   it. Widened here only; every other page keeps the shared measure. */
+.change-dashboard {
+  max-width: 96rem;
+  padding: 1.1rem 1.25rem 2.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
 }
+
+/* Title on the leading edge, filter card on the trailing one. In RTL that is
+   the reference exactly: heading top-right, controls top-left. */
+.change-dashboard__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+}
+
+.change-dashboard .page-head {
+  margin-bottom: 0;
+}
+
+.change-dashboard .page__title {
+  font-size: 2.35rem;
+}
+
+/* Bare, not the tinted chip the other dashboards put their emoji in: the
+   reference draws a plain blue glyph, and it sits after the word so it lands on
+   the far edge of the line. */
+.change-dashboard__mark {
+  width: 1.85rem;
+  height: 1.85rem;
+  color: var(--color-accent);
+  flex: none;
+}
+
+.change-dashboard .page-head__lead {
+  color: var(--color-text-soft);
+  font-size: 1rem;
+}
+
+/* --- the filter card ----------------------------------------------------- */
 
 .change-filters {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 1rem 1.5rem;
-}
-
-.change-filters__group {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.5rem;
-}
-
-.change-filters__label {
-  font-size: 0.85rem;
-  color: var(--color-text-muted);
-}
-
-.change-filters__select {
-  min-width: 12rem;
-  padding: 0.35rem 0.5rem;
+  align-items: flex-start;
+  gap: 0.85rem;
+  flex: 1 1 26rem;
+  max-width: 44rem;
+  background-color: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: 0.4rem;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 0.7rem 0.85rem 0.75rem;
+
+  /* The control furniture, as background images rather than markup. The time
+     control belongs to the shared selector, so decorating it in JSX would put a
+     calendar on every other dashboard's toolbar; this way the appearance is a
+     property of the card. */
+  --field-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 9l7 7 7-7'/%3E%3C/svg%3E");
+}
+
+.change-filters .time-range,
+.change-filters__field {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+}
+
+.change-filters .time-range__presets,
+.change-filters .time-range__custom {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  margin: 0;
+}
+
+.change-filters .time-range__label,
+.change-filters__label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-heading);
+  text-align: start;
+}
+
+.change-filters__select,
+.change-filters .time-range__select {
+  appearance: none;
+  width: 100%;
+  height: 2.55rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
   background-color: var(--color-surface);
   color: var(--color-text);
   font: inherit;
+  font-size: 0.95rem;
+  /* Room for the leading icon and the trailing chevron. */
+  padding-inline: 2.55rem 2.25rem;
+  background-repeat: no-repeat;
+  background-position:
+    right 0.75rem center,
+    left 0.8rem center;
+  background-size:
+    1.1rem 1.1rem,
+    0.8rem 0.8rem;
 }
 
-.change-dashboard__charts {
-  display: grid;
-  gap: 1rem;
+.change-filters .time-range__select {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='2'/%3E%3Cpath d='M3 10h18M8 3v4M16 3v4'/%3E%3C/svg%3E"),
+    var(--field-chevron);
 }
 
-/* The lifecycle strip.
+.change-filters__select--team {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3.5 19a5.5 5.5 0 0 1 11 0'/%3E%3Cpath d='M16.5 6.6a3 3 0 0 1 0 5.8M17.5 14.6A5.5 5.5 0 0 1 21 19'/%3E%3C/svg%3E"),
+    var(--field-chevron);
+}
 
-   `direction: ltr` on this container alone. The page is RTL, but the strip is
-   a process running start to finish and the arrows point along it; inheriting
-   RTL would reverse the sequence and leave the arrows pointing backwards
-   through their own flow. The labels inside are Hebrew and read normally. */
-.lifecycle__flow {
-  direction: ltr;
+.change-filters__select:focus-visible,
+.change-filters .time-range__select:focus-visible,
+.change-filters .time-range__date:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.change-filters .time-range__date {
+  height: 2.55rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  font: inherit;
+  padding-inline: 0.7rem;
+}
+
+/* The window actually in force, and the clock it is on. The reference does not
+   draw this line, and it is kept anyway: a filter that silently means something
+   other than what the reader assumes is the failure the whole time-range
+   contract exists to prevent. Compact enough that the card stays shallow. */
+.change-filters .time-range__applied {
   display: flex;
   flex-wrap: wrap;
-  align-items: stretch;
-  gap: 0.5rem;
-  list-style: none;
-  margin: 0 0 1rem;
+  gap: 0.15rem 0.45rem;
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+}
+
+/* Plain text inside the card. Elsewhere the zone is a pill on a toolbar; here
+   it sits under a control in a compact card, and a second pill beside the
+   filters would read as a third one of them. */
+.change-filters .time-range__zone {
+  background: none;
+  border: 0;
   padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.change-filters .time-range__error {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+/* --- the lifecycle card -------------------------------------------------- */
+
+.lifecycle {
+  padding: 0.95rem 1.15rem 1.1rem;
+  /* How deep each chevron's point is, and therefore how far the next stage
+     slides under it. One value: the point and the notch it fits into are the
+     same shape, and a mismatch shows as a wedge of card between the stages. */
+  --point: 1.6rem;
+}
+
+.lifecycle__flow {
+  display: flex;
+  align-items: stretch;
+  list-style: none;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  min-height: 6.4rem;
 }
 
 .lifecycle__stage {
-  flex: 1 1 9rem;
-  min-width: 8.5rem;
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
+}
+
+/* Each stage slides under the one before it by the depth of that stage's
+   point, less a hair - which is what leaves the thin white seam the reference
+   shows between two touching stages. */
+.lifecycle__stage + .lifecycle__stage {
+  margin-inline-start: calc(6px - var(--point));
 }
 
 .lifecycle__shape {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.1rem;
-  padding: 1.1rem 0.75rem;
+  gap: 0.05rem;
+  padding: 0.9rem 0.6rem;
   text-align: center;
   text-decoration: none;
   color: var(--color-text);
   background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: 0;
   transition: filter 120ms ease;
 }
 
+/* A chevron pointing along the reading direction: a point on the left edge, a
+   notch cut into the right edge for the previous stage's point to sit in.
+   Drawn rather than imaged, so it scales with the box and needs no asset. */
 .lifecycle__shape--arrow {
-  /* A chevron, not an image of one: it scales with the box and needs no
-     asset. Squared off on narrow screens, where the strip wraps and a pointed
-     edge beside a wrapped row reads as a broken shape. */
-  clip-path: polygon(0 0, calc(100% - 1.1rem) 0, 100% 50%, calc(100% - 1.1rem) 100%, 0 100%);
-  padding-right: 1.6rem;
-  border: 0;
-  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  clip-path: polygon(
+    100% 0,
+    calc(100% - var(--point)) 50%,
+    100% 100%,
+    var(--point) 100%,
+    0 50%,
+    var(--point) 0
+  );
+  padding-inline: 0.6rem calc(var(--point) + 0.4rem);
+}
+
+/* The first stage has nothing to its right to interlock with, so it keeps a
+   straight, rounded edge there. */
+.lifecycle__stage:first-child .lifecycle__shape--arrow {
+  clip-path: polygon(100% 0, 100% 100%, var(--point) 100%, 0 50%, var(--point) 0);
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  padding-inline: 1rem calc(var(--point) + 0.4rem);
+}
+
+/* The terminal stage is a circle set apart from the chain. It sizes to its
+   content rather than sharing the flexible width, so it stays round. */
+.lifecycle__stage--terminal {
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+/* What the chain reaches it with: the same notch, in the terminal stage's own
+   grey, running under the circle. */
+.lifecycle__link {
+  align-self: stretch;
+  width: calc(var(--point) + 2.4rem);
+  background-color: var(--stage-done);
+  opacity: 0.5;
+  clip-path: polygon(100% 0, calc(100% - var(--point)) 50%, 100% 100%, 0 100%, 0 0);
 }
 
 .lifecycle__shape--circle {
-  border-radius: var(--radius-pill);
-  aspect-ratio: 1;
-  border: 0;
+  flex: none;
+  width: 5.4rem;
+  height: 5.4rem;
+  border-radius: 50%;
+  padding: 0.4rem;
+  /* Overlapping the connector, so the two read as one shape. */
+  margin-inline-start: -1.2rem;
 }
 
 /* The approved stage colours, addressed by the state the backend reports so a
@@ -1278,9 +1458,9 @@ body {
 }
 
 .lifecycle__count {
-  font-size: 1.9rem;
+  font-size: 2rem;
   font-weight: 700;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
 .lifecycle__label {
@@ -1288,39 +1468,251 @@ body {
   font-weight: 600;
 }
 
-.lifecycle__note,
 .lifecycle__footnote {
   font-size: 0.72rem;
   opacity: 0.85;
 }
 
+/* --- the analytics row --------------------------------------------------- */
+
+.change-dashboard__analytics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.05rem;
+}
+
+/* Both cards are the height of the taller one, and the Top table is pinned to
+   the bottom of each - so the two tables line up and can be read across. */
+.change-dashboard__analytics > .panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.change-dashboard__analytics .top-panel {
+  margin-top: auto;
+}
+
+/* The heading mark sits on the line with the title rather than on its
+   baseline. Scoped: other dashboards align their header chips to the baseline
+   and are not part of this reference. */
+.change-dashboard .panel__header {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.panel__mark {
+  width: 1.4rem;
+  height: 1.4rem;
+  color: var(--color-accent);
+  flex: none;
+}
+
 .panel__subtitle {
   margin: 0.15rem 0 0;
   font-size: 0.84rem;
-  color: var(--color-text-muted);
+  color: var(--color-text-soft);
   flex-basis: 100%;
 }
 
-.panel__disclosure {
-  margin-top: 0.75rem;
+/* --- charts -------------------------------------------------------------- */
+
+.chart {
+  margin-top: 0.55rem;
 }
 
-.panel__disclosure-toggle {
-  background: none;
-  border: none;
-  padding: 0.25rem 0;
-  color: var(--color-accent);
+/* The plot is left-to-right, as it is in the reference: the category axis is
+   on the left and every bar grows away from it. Stated rather than inherited,
+   because the SVG sits in an RTL page and the charting library positions its
+   axis ticks and value labels from the container's direction - inheriting RTL
+   drew both on top of the bars they belong to. The caption below is Hebrew
+   prose and stays RTL. */
+.chart__plot {
+  width: 100%;
+  direction: ltr;
+}
+
+/* What the numeric axis is measured in. Said in words because a bare scale of
+   0-3 beside a duration could be minutes, hours or days. */
+.chart__caption {
+  margin: 0.1rem 0 0;
+  text-align: center;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+/* Team names identify their bar, so they are read first and weighted for it;
+   the numeric scale is secondary and takes the accent colour, as in the
+   reference. */
+.change-dashboard .recharts-yAxis .recharts-cartesian-axis-tick text {
+  fill: var(--color-heading);
+  font-weight: 700;
+  font-size: 0.83rem;
+}
+
+.change-dashboard .recharts-xAxis .recharts-cartesian-axis-tick text {
+  fill: var(--color-accent);
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+
+/* The exact value at the end of each bar. */
+.change-dashboard .recharts-label-list text {
+  fill: var(--color-heading);
+  font-weight: 700;
+  font-size: 0.83rem;
+}
+
+/* --- the Top tables ------------------------------------------------------ */
+
+.top-panel {
+  margin-top: 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.top-panel__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.62rem 0.85rem;
+  background-color: var(--color-surface-muted);
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
   font: inherit;
+  text-align: start;
   cursor: pointer;
 }
 
-.panel__disclosure-toggle:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+.top-panel__toggle[aria-expanded="false"] {
+  border-bottom: 0;
 }
 
-.panel__disclosure-body {
-  margin-top: 0.5rem;
+.top-panel__toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.top-panel__title {
+  font-weight: 700;
+  font-size: 0.93rem;
+  color: var(--color-heading);
+}
+
+.top-panel__chevron {
+  width: 1.05rem;
+  height: 1.05rem;
+  color: var(--color-heading);
+  flex: none;
+  transition: transform 140ms ease;
+}
+
+/* Pointing along the reading direction while collapsed, down while open. */
+.top-panel__chevron--closed {
+  transform: rotate(90deg);
+}
+
+.top-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.top-table th,
+.top-table td {
+  padding: 0.42rem 0.5rem;
+  text-align: start;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* A tinted header row, ruled off from the body: at this density the header is
+   what a reader keeps returning to, and an unruled one dissolves into the
+   first row. */
+.top-table th {
+  background-color: var(--color-accent-soft);
+  color: var(--color-heading);
+  font-weight: 700;
+  font-size: 0.82rem;
+  border-bottom: 1px solid var(--color-border-strong);
+}
+
+.top-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.top-table tbody tr:hover {
+  background-color: var(--color-surface-muted);
+}
+
+/* The description column carries the only free text here. It is capped rather
+   than wrapped: a wrapped sentence doubles the height of every row, and the
+   reference is a single-line table meant to be read across both cards at
+   once. The full text is the cell's `title`. */
+.top-table td:nth-child(2),
+.top-table th:nth-child(2) {
+  width: 20%;
+}
+
+.top-table__description {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-table th:nth-child(1),
+.top-table td:nth-child(1) {
+  width: 15%;
+}
+
+.top-table th:nth-child(3),
+.top-table td:nth-child(3) {
+  width: 12%;
+}
+
+.top-table th:nth-child(4),
+.top-table td:nth-child(4),
+.top-table th:nth-child(5),
+.top-table td:nth-child(5) {
+  width: 19%;
+}
+
+.top-table th:nth-child(6),
+.top-table td:nth-child(6) {
+  width: 15%;
+}
+
+/* A value too wide for its column is clipped rather than allowed to widen the
+   table: the record it belongs to is one click away, and a table that scrolls
+   sideways inside a card cannot be compared with the one beside it. */
+.top-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The column the table is ranked by. Red *and* bold, because colour alone
+   would not survive a greyscale print or a colour-blind reader. */
+.top-table__flag {
+  color: var(--color-error);
+  font-weight: 700;
+}
+
+.top-table__record {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.top-table__record:hover {
+  color: var(--color-accent-strong);
+}
+
+.top-table__record:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* Long Hebrew descriptions and team names scroll inside the table rather than
@@ -1329,41 +1721,115 @@ body {
   overflow-x: auto;
 }
 
-@media (max-width: 640px) {
-  .lifecycle__shape--arrow {
-    clip-path: none;
-    padding-right: 0.75rem;
-    border-radius: 0.4rem;
-  }
+/* --- the composition card ------------------------------------------------ */
 
-  .lifecycle__shape--circle {
-    aspect-ratio: auto;
-    border-radius: 0.4rem;
-  }
+/* Legend on the leading side, chart filling the rest, as in the reference. */
+.type-chart {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.type-chart .chart {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
 }
 
 .type-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 1rem;
+  gap: 0.5rem 1.15rem;
   list-style: none;
-  margin: 0.5rem 0 0;
+  margin: 0;
   padding: 0;
-  font-size: 0.82rem;
-  color: var(--color-text-muted);
+  flex: 0 1 auto;
+  max-width: 38%;
 }
 
 .type-legend__item {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.45rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-heading);
 }
 
 .type-legend__swatch {
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 0.15rem;
-  display: inline-block;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 50%;
+  flex: none;
+}
+
+/* --- narrower viewports --------------------------------------------------
+   The desktop reference is the acceptance target; these keep the same page
+   readable when there is not room for it, without rearranging the desktop. */
+
+@media (max-width: 72rem) {
+  .change-dashboard__analytics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .change-dashboard__analytics .top-panel {
+    margin-top: 1rem;
+  }
+}
+
+@media (max-width: 56rem) {
+  .change-filters {
+    flex-direction: column;
+    max-width: none;
+  }
+
+  .type-chart {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .type-legend {
+    max-width: none;
+  }
+}
+
+/* Below this the interlocking strip has no room to interlock: a chevron whose
+   point is a third of its width is a shape, not a stage. It becomes a row of
+   plain blocks that still carry every count, label and link. */
+@media (max-width: 48rem) {
+  .lifecycle__flow {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    min-height: 0;
+  }
+
+  .lifecycle__stage {
+    flex: 1 1 8rem;
+  }
+
+  .lifecycle__stage + .lifecycle__stage {
+    margin-inline-start: 0;
+  }
+
+  .lifecycle__shape--arrow,
+  .lifecycle__stage:first-child .lifecycle__shape--arrow {
+    clip-path: none;
+    border-radius: var(--radius-md);
+    padding-inline: 0.75rem;
+  }
+
+  .lifecycle__link {
+    display: none;
+  }
+
+  .lifecycle__shape--circle {
+    width: auto;
+    height: auto;
+    min-height: 5.5rem;
+    border-radius: var(--radius-md);
+    margin-inline-start: 0;
+  }
 }
 
 /* --- AI readiness -------------------------------------------------------
@@ -1457,7 +1923,6 @@ body {
   border-color: var(--color-error);
   color: var(--color-error);
 }
-
 
 /* ---------------------------------------------------------------------------
    Phase 15.2 - chat history, the AI hero, and knowledge-source status.
@@ -1940,7 +2405,6 @@ body {
     border-top: 1px solid var(--color-border);
   }
 }
-
 
 /* --- knowledge management (Phase 15.5) ---
    Two visual jobs beyond the ordinary. Source facts must not look like fields
@@ -2449,7 +2913,6 @@ body {
   }
 }
 
-
 /* ---------------------------------------------------------------------------
    Phase 15.6 - shared primitives
    ---------------------------------------------------------------------------
@@ -2464,35 +2927,18 @@ body {
 
 /* --- filter surfaces ------------------------------------------------------ */
 
-/* Filters sit on a white card of their own, as in the data reference: they are
-   controls over the page, not the first panel of it. */
-.change-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.85rem 1.5rem;
-  padding: 0.9rem 1.1rem;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-}
+/* The Change dashboard's filter card used to be described here as a shared
+   primitive. It was only ever mounted by that one page, and the pre-15.8
+   reference gives it its own shape, so it moved to the Change dashboard block
+   above. What is left here is the time-range control itself, which four
+   dashboards do share. */
 
-.change-filters__group {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.3rem;
-}
-
-.change-filters__label,
 .time-range__label {
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--color-text-muted);
 }
 
-.change-filters__select,
 .time-range__select,
 .time-range__date {
   min-width: 12rem;
@@ -2506,13 +2952,11 @@ body {
   font-size: 0.92rem;
 }
 
-.change-filters__select:hover,
 .time-range__select:hover,
 .time-range__date:hover {
   border-color: var(--color-accent-border);
 }
 
-.change-filters__select:focus-visible,
 .time-range__select:focus-visible,
 .time-range__date:focus-visible {
   outline: 2px solid var(--color-accent);
@@ -2632,15 +3076,10 @@ body {
     position: static;
   }
 
-  .change-filters__select,
   .time-range__select,
   .time-range__date {
     min-width: 0;
     width: 100%;
-  }
-
-  .change-filters__group {
-    flex: 1 1 12rem;
   }
 }
 
@@ -2661,7 +3100,6 @@ body {
     border-radius: var(--radius-sm);
   }
 }
-
 
 /* --- page headings -------------------------------------------------------- */
 
