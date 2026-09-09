@@ -197,6 +197,13 @@ erDiagram
     conversation_groups ||--o{ conversation_group_messages : "contains"
     source_imports ||--o{ conversation_groups : "grouping scope"
 
+    teams ||--o{ cloud_services : "owns"
+    cloud_services ||--o| cloud_service_knowledge : "described by"
+    cloud_services ||--o{ cloud_service_dependencies : "requires"
+    cloud_services ||--o{ customer_system_services : "used by"
+    customers ||--o{ customer_systems : "owns"
+    customer_systems ||--o{ customer_system_services : "uses"
+
     whatsapp_messages ||--o{ message_record_links : "correlates to"
     source_records ||--o{ message_record_links : "correlated from"
 
@@ -292,6 +299,74 @@ erDiagram
 ---
 
 ## 3. Decisions worth knowing
+
+### 3.0 The cloud knowledge graph, and where a service comes from
+
+The operational tables record what *happened*. Six tables added in Phase 15.3
+record what things *are*: which services the company runs, who owns them, which
+customers depend on them and what the company knows about running them. That is
+what lets a question like "if PostgreSQL is affected, who is hit" be answered at
+all — no amount of incident history contains it.
+
+**`cmdb_ci_service` in ServiceNow is the authoritative catalogue of cloud
+services, and CloudVision does not mirror it.** The mirror's field contract is
+derived from live discovery against the instance, and discovery cannot currently
+authenticate, so no contract exists to build one from. Inventing column names
+would break the rule this schema is held to everywhere else: source column names
+come from discovery, never from assumption.
+
+`cloud_services` is therefore **not a second catalogue**. It is the landing
+table that mirror will populate:
+
+- `servicenow_sys_id` is unique, so a future synchronisation reconciles on
+  source identity and *updates* these rows rather than inserting a second copy
+  beside each one.
+- `source` records on the row itself whether a service has been confirmed
+  against ServiceNow (`servicenow`) or entered locally while waiting (`local`),
+  so a placeholder is never mistaken for a source fact.
+- It holds identity, a name and an owner, and deliberately nothing else.
+  Criticality, lifecycle and support group are attributes ServiceNow maintains;
+  copying them here would create a second answer, and the second answer is the
+  one that goes stale.
+
+Team ownership reuses `teams`, which already carries `servicenow_group_sys_id` —
+so the assignment group that owns a service in ServiceNow and the team that owns
+it here are one entity, reachable from either side. There is no second idea of a
+team.
+
+**Deletes never cross the source boundary, and the rules are asymmetric on
+purpose.** Ownership cascades downward inside CloudVision: remove a customer and
+its systems go, remove a system and its service links go, because those rows have
+no meaning without their owner. Every reference *to* a service restricts instead
+— a service that customer systems still depend on, or that another service
+requires, cannot be deleted until those references are cleared. Dropping them
+silently would erase the answer to "who is affected" at the moment somebody is
+asking for it. `RESTRICT` refuses; it does not trap: clear the links and the
+delete succeeds.
+
+Nothing in the migration is seeded. The company's real customers and services
+are entered later, and a migration that invented a plausible "PostgreSQL" would
+put fabricated facts into a graph whose whole purpose is to be trusted.
+
+### 3.0.1 Populating it
+
+There is no management UI yet — Phase 15.5 builds one — but the shape an
+operator will fill in is fixed:
+
+| To record | Write to | Notes |
+|---|---|---|
+| a customer or project | `customers` | `customer_key` is the canonical identifier and is unique; the display name is prose and need not be |
+| a system that customer runs | `customer_systems` | `customer_id` is required; names are unique *within* a customer, so two customers may each have a "Billing" |
+| which cloud services that system uses | `customer_system_services` | one row per (system, service); `usage_note` says what breaks, not just that something does |
+| a cloud service | `cloud_services` | `service_key` is the stable handle. Leave `servicenow_sys_id` null until the mirror can confirm it; `source` stays `local` until then |
+| which team owns a service | `cloud_services.owner_team_id` | points at `teams`; a service with no current owner is a legitimate, reportable state |
+| that one service needs another | `cloud_service_dependencies` | directional. Declare both rows if the dependency really is mutual — it is never inferred |
+| what the company knows about a service | `cloud_service_knowledge` | one profile per service, every field optional; a half-written profile is more useful than none |
+
+**Do not edit ServiceNow-sourced facts locally.** The service catalogue, and the
+assignment group that owns each service, come from ServiceNow. When the
+`cmdb_ci_service` mirror lands it becomes the writer of `cloud_services`, and a
+locally edited name would be overwritten by the next synchronisation — correctly.
 
 ### 3.1 A message and its occurrences are different things
 

@@ -49,12 +49,47 @@ OWNERSHIP: dict[str, str] = {
     "teams": "CloudVision local",
     "team_memberships": "CloudVision local",
     "org_relationships": "CloudVision local",
+    # The cloud knowledge graph. `cloud_services` is the odd one: the
+    # authoritative catalogue is ServiceNow's `cmdb_ci_service`, which
+    # CloudVision does not mirror yet, so the table is the landing place that
+    # mirror will populate rather than a catalogue of its own.
+    "cloud_services": "CloudVision local (ServiceNow-anchored)",
+    "customers": "CloudVision local",
+    "customer_systems": "CloudVision local",
+    "customer_system_services": "CloudVision local",
+    "cloud_service_dependencies": "CloudVision local",
+    "cloud_service_knowledge": "CloudVision local",
     "dci_sites": "Grafana source (local model)",
     "dci_links": "Grafana source (local model)",
     "dci_observations": "Grafana source (local model)",
 }
 
 PURPOSE: dict[str, str] = {
+    "cloud_services": (
+        "One cloud service the company runs. Identity and ownership only: the "
+        "authoritative catalogue is ServiceNow's `cmdb_ci_service`, and this is "
+        "the landing table a future mirror populates, reconciled on "
+        "`servicenow_sys_id`. `source` records whether a row has been confirmed "
+        "against ServiceNow or entered locally while waiting."
+    ),
+    "customers": "A customer or project the cloud serves. CloudVision-owned.",
+    "customer_systems": (
+        "An application or platform a customer runs on the cloud. Belongs to "
+        "exactly one customer; names are unique within that customer."
+    ),
+    "customer_system_services": (
+        "Which cloud services a customer system consumes. The many-to-many that "
+        "answers who is affected when a service is."
+    ),
+    "cloud_service_dependencies": (
+        "One service requiring another, directional. Self-edges and duplicate "
+        "directed pairs are refused."
+    ),
+    "cloud_service_knowledge": (
+        "The company's own knowledge about running one of its services - "
+        "purpose, internal description, customer usage, operations, "
+        "architecture and support. One profile per service."
+    ),
     "problem": "Mirror of the ServiceNow `problem` table: reported operational problems and outages.",
     "change_request": (
         "Mirror of the ServiceNow `change_request` table: planned operational change "

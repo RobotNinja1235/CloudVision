@@ -34,9 +34,15 @@ Columns ending in `_db` are **always** CloudVision-derived, never source facts.
 |---|---|---|---|
 | `id` | BIGINT | no | CloudVision local |
 | `title` | VARCHAR(256) | yes | CloudVision local |
+| `last_message_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `deleted_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
 | `metadata` | JSONB | no | CloudVision local |
 | `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
 | `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Indexes:**
+
+- `ix_ai_conversations_activity` on `deleted_at`
 
 ### `ai_message_sources`
 
@@ -276,6 +282,119 @@ Allowed values for `db_change_type`, with English and Hebrew display labels.
 - `ck_changeforge_cutover_changeforge_cutover_state_allowed`: `state IN ('NOT_STARTED', 'IN_PROGRESS', 'COMPLETED')`
 - `ck_changeforge_cutover_changeforge_cutover_window_ordered`: `baseline_cutoff_at IS NULL OR cutover_at IS NULL OR baseline_cutoff_at < cutover_at`
 
+### `cloud_service_dependencies`
+
+**Ownership:** CloudVision local
+
+One service requiring another, directional. Self-edges and duplicate directed pairs are refused.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `dependent_service_id` | BIGINT | no | CloudVision local |
+| `required_service_id` | BIGINT | no | CloudVision local |
+| `description` | TEXT | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_cloud_service_dependencies_edge` on `dependent_service_id`, `required_service_id`
+
+**Check constraints:**
+
+- `ck_cloud_service_dependencies_ck_cloud_service_dependencies_not_self`: `dependent_service_id <> required_service_id`
+
+**Indexes:**
+
+- `ix_cloud_service_dependencies_dependent` on `dependent_service_id`
+- `ix_cloud_service_dependencies_required` on `required_service_id`
+
+**Foreign keys:**
+
+- `dependent_service_id` -> `cloud_services.id`
+- `required_service_id` -> `cloud_services.id`
+
+### `cloud_service_knowledge`
+
+**Ownership:** CloudVision local
+
+The company's own knowledge about running one of its services - purpose, internal description, customer usage, operations, architecture and support. One profile per service.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `service_id` | BIGINT | no | CloudVision local |
+| `purpose` | TEXT | yes | CloudVision local |
+| `internal_description` | TEXT | yes | CloudVision local |
+| `customer_usage` | TEXT | yes | CloudVision local |
+| `common_use_cases` | TEXT | yes | CloudVision local |
+| `operational_notes` | TEXT | yes | CloudVision local |
+| `architecture_notes` | TEXT | yes | CloudVision local |
+| `support_context` | TEXT | yes | CloudVision local |
+| `source_note` | TEXT | yes | CloudVision local |
+| `knowledge_scope` | VARCHAR(32) | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_cloud_service_knowledge_service` on `service_id`
+
+**Check constraints:**
+
+- `ck_cloud_service_knowledge_ck_cloud_service_knowledge_scope`: `knowledge_scope IN ('company_internal')`
+
+**Foreign keys:**
+
+- `service_id` -> `cloud_services.id`
+
+### `cloud_services`
+
+**Ownership:** CloudVision local (ServiceNow-anchored)
+
+One cloud service the company runs. Identity and ownership only: the authoritative catalogue is ServiceNow's `cmdb_ci_service`, and this is the landing table a future mirror populates, reconciled on `servicenow_sys_id`. `source` records whether a row has been confirmed against ServiceNow or entered locally while waiting.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local (ServiceNow-anchored) |
+| `service_key` | VARCHAR(128) | no | CloudVision local (ServiceNow-anchored) |
+| `name` | VARCHAR(256) | no | CloudVision local (ServiceNow-anchored) |
+| `description` | TEXT | yes | CloudVision local (ServiceNow-anchored) |
+| `owner_team_id` | BIGINT | yes | CloudVision local (ServiceNow-anchored) |
+| `servicenow_sys_id` | VARCHAR(32) | yes | CloudVision local (ServiceNow-anchored) |
+| `source` | VARCHAR(16) | no | CloudVision local (ServiceNow-anchored) |
+| `active` | BOOLEAN | no | CloudVision local (ServiceNow-anchored) |
+| `metadata` | JSONB | no | CloudVision local (ServiceNow-anchored) |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local (ServiceNow-anchored) |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local (ServiceNow-anchored) |
+
+**Unique constraints:**
+
+- `uq_cloud_services_key` on `service_key`
+- `uq_cloud_services_sys_id` on `servicenow_sys_id`
+
+**Check constraints:**
+
+- `ck_cloud_services_ck_cloud_services_source`: `source IN ('servicenow', 'local')`
+
+**Indexes:**
+
+- `ix_cloud_services_name` on `name`
+- `ix_cloud_services_owner_team` on `owner_team_id`
+
+**Foreign keys:**
+
+- `owner_team_id` -> `teams.id`
+
 ### `conversation_group_messages`
 
 **Ownership:** CloudVision derived
@@ -342,6 +461,97 @@ One deterministic conversation window inside one import, identified by import, a
 **Foreign keys:**
 
 - `source_import_id` -> `source_imports.id`
+
+### `customer_system_services`
+
+**Ownership:** CloudVision local
+
+Which cloud services a customer system consumes. The many-to-many that answers who is affected when a service is.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `system_id` | BIGINT | no | CloudVision local |
+| `service_id` | BIGINT | no | CloudVision local |
+| `usage_note` | TEXT | yes | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_customer_system_services_pair` on `system_id`, `service_id`
+
+**Indexes:**
+
+- `ix_customer_system_services_service` on `service_id`
+- `ix_customer_system_services_system` on `system_id`
+
+**Foreign keys:**
+
+- `service_id` -> `cloud_services.id`
+- `system_id` -> `customer_systems.id`
+
+### `customer_systems`
+
+**Ownership:** CloudVision local
+
+An application or platform a customer runs on the cloud. Belongs to exactly one customer; names are unique within that customer.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `customer_id` | BIGINT | no | CloudVision local |
+| `name` | VARCHAR(256) | no | CloudVision local |
+| `description` | TEXT | yes | CloudVision local |
+| `owner_contact` | VARCHAR(256) | yes | CloudVision local |
+| `active` | BOOLEAN | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_customer_systems_name_per_customer` on `customer_id`, `name`
+
+**Indexes:**
+
+- `ix_customer_systems_customer` on `customer_id`
+
+**Foreign keys:**
+
+- `customer_id` -> `customers.id`
+
+### `customers`
+
+**Ownership:** CloudVision local
+
+A customer or project the cloud serves. CloudVision-owned.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `customer_key` | VARCHAR(128) | no | CloudVision local |
+| `name` | VARCHAR(256) | no | CloudVision local |
+| `description` | TEXT | yes | CloudVision local |
+| `active` | BOOLEAN | no | CloudVision local |
+| `metadata` | JSONB | no | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_customers_key` on `customer_key`
+
+**Indexes:**
+
+- `ix_customers_name` on `name`
 
 ### `dci_links`
 

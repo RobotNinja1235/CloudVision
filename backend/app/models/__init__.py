@@ -38,6 +38,14 @@ from app.models.change_analysis import (
 from app.models.changeforge import ChangeForgeCutover
 from app.models.correlation import MessageRecordLink
 from app.models.dci import DciLink, DciObservation, DciSite
+from app.models.knowledge import (
+    CloudService,
+    CloudServiceDependency,
+    CloudServiceKnowledge,
+    Customer,
+    CustomerSystem,
+    CustomerSystemService,
+)
 from app.models.organization import (
     OrgRelationship,
     OrgUnit,
@@ -104,6 +112,12 @@ __all__ = [
     "MessageRecordLink",
     "OrgRelationship",
     "OrgUnit",
+    "CloudService",
+    "CloudServiceDependency",
+    "CloudServiceKnowledge",
+    "Customer",
+    "CustomerSystem",
+    "CustomerSystemService",
     "Person",
     "Problem",
     "RequestItem",
