@@ -55,7 +55,8 @@ describe("the Cloud Teams page", () => {
   it("is reached from the existing Cloud Teams nav item", () => {
     renderWithProviders(<App />, { route: "/teams" });
 
-    expect(screen.getByRole("link", { name: "לצוותי הענן" })).toHaveAttribute("href", "/teams");
+    // The visible name changed; the route it names did not.
+    expect(screen.getByRole("link", { name: "צוותי הענן" })).toHaveAttribute("href", "/teams");
   });
 
   it("adds no navigation item of its own", () => {
@@ -85,7 +86,7 @@ describe("the Cloud Teams page", () => {
   it("puts knowledge management below the page heading", async () => {
     /** "Toward the bottom of the page", asserted as document order. */
     renderWithProviders(<App />, { route: "/teams" });
-    const title = screen.getByRole("heading", { name: "לצוותי הענן" });
+    const title = screen.getByRole("heading", { name: "צוותי הענן" });
     const section = await screen.findByRole("heading", { name: "ניהול ידע" });
 
     expect(title.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -73,7 +73,7 @@ describe("navigation vocabulary", () => {
     renderWithProviders(<App />, { route: "/ai" });
     const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
 
-    for (const label of ["סטטיסטיקות הענן", "לצוותי הענן"]) {
+    for (const label of ["סטטיסטיקות הענן", "צוותי הענן"]) {
       expect(within(nav).getByText(label)).toBeInTheDocument();
     }
   });
@@ -101,7 +101,7 @@ describe("navigation vocabulary", () => {
       "הפרויקט הגדול",
       "תיאום פעילויות",
       "DCI",
-      "לצוותי הענן",
+      "צוותי הענן",
     ]);
   });
 

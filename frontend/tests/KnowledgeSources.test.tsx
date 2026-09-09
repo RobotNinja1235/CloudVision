@@ -80,9 +80,7 @@ describe("knowledge sources", () => {
 
       const dialog = await open();
 
-      expect(within(dialog).getByRole("heading")).toHaveTextContent(
-        "מקורות הידע של CloudVision",
-      );
+      expect(within(dialog).getByRole("heading")).toHaveTextContent("מקורות הידע של CloudVision");
     });
 
     it("shows exactly the three source categories", async () => {
@@ -283,5 +281,67 @@ describe("the AI navigation label", () => {
     expect(ai?.label).toBe("AI");
     expect(ai?.label).not.toContain("בית");
     expect(ai?.label).not.toContain("/");
+  });
+});
+
+/**
+ * The button and the direction its panel opens.
+ *
+ * The panel is anchored, not positioned: it sits at the trailing edge of a
+ * trigger that is itself the last thing in an RTL header, so anchoring the
+ * wrong edge sent it off the left of the viewport and cut the source rows off.
+ * Geometry cannot be measured in jsdom, so what is asserted here is the
+ * anchoring contract; the rendered check is a browser one.
+ */
+describe("the knowledge-sources trigger", () => {
+  it("is marked with a drawn database, not a platform emoji", async () => {
+    renderWithProviders(<KnowledgeSourcesButton />);
+
+    const trigger = screen.getByRole("button", { name: POPUP_TITLE });
+
+    expect(trigger.querySelector("svg.knowledge__mark-icon")).not.toBeNull();
+    // The glyph it replaced renders as a filing cabinet on Windows and in the
+    // platform's own colours everywhere.
+    expect(trigger.textContent).not.toContain("\u{1F5C4}");
+  });
+
+  it("keeps its accessible name and its expanded state", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<KnowledgeSourcesButton />);
+
+    const trigger = screen.getByRole("button", { name: POPUP_TITLE });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(trigger);
+
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("dialog", { name: POPUP_TITLE })).toBeInTheDocument();
+  });
+
+  it("anchors the panel so it opens away from the edge the trigger sits on", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<KnowledgeSourcesButton />);
+
+    await user.click(screen.getByRole("button", { name: POPUP_TITLE }));
+    const panel = await screen.findByRole("dialog", { name: POPUP_TITLE });
+
+    // The class carries the anchoring; the stylesheet pins the trailing edge
+    // and caps the width against the viewport, so the panel can reach neither
+    // side of the screen.
+    expect(panel).toHaveClass("knowledge__panel");
+    expect(panel.parentElement).toHaveClass("knowledge");
+  });
+
+  it("still lists every source once it is open", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<KnowledgeSourcesButton />);
+
+    await user.click(screen.getByRole("button", { name: POPUP_TITLE }));
+    const dialog = await screen.findByRole("dialog", { name: POPUP_TITLE });
+
+    // No row may be cut off, and the honest statuses stay honest.
+    for (const source of ["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]) {
+      expect(within(dialog).getByText(source)).toBeInTheDocument();
+    }
   });
 });

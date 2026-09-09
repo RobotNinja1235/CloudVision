@@ -722,6 +722,13 @@ body {
   z-index: 50;
 }
 
+/* Each destination's mark, on the leading edge of its row. */
+.app-nav__icon {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: none;
+}
+
 .app-nav__submenu .app-nav__link {
   display: flex;
   width: 100%;
@@ -1188,6 +1195,23 @@ body {
   flex: none;
 }
 
+/* The mark is the affordance, so the link is exactly its size - a larger hit
+   area would be an invisible target beside the heading. */
+.change-dashboard__mark-link {
+  display: inline-flex;
+  color: var(--color-accent);
+  border-radius: var(--radius-sm);
+}
+
+.change-dashboard__mark-link:hover {
+  color: var(--color-accent-strong);
+}
+
+.change-dashboard__mark-link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
 .change-dashboard .page-head__lead {
   color: var(--color-text-soft);
   font-size: 1rem;
@@ -1195,9 +1219,17 @@ body {
 
 /* --- the filter card ----------------------------------------------------- */
 
+/* Two columns of exactly equal width. A flex row with `flex: 1 1 0` looked
+   equal and was not: the shared `.time-range` sets `align-items: center`, and
+   in the column direction this card imposes that centres the control on its
+   cross axis - so the select shrank to the width of whichever preset happened
+   to be selected while the team field filled its share. `minmax(0, 1fr)`
+   twice, and `stretch` on the wrappers, makes the geometry independent of the
+   text inside it. */
 .change-filters {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 0.85rem;
   flex: 1 1 26rem;
   max-width: 44rem;
@@ -1216,10 +1248,12 @@ body {
 
 .change-filters .time-range,
 .change-filters__field {
-  flex: 1 1 0;
+  width: 100%;
   min-width: 0;
+  max-width: none;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 0.3rem;
   margin: 0;
 }
@@ -1324,25 +1358,45 @@ body {
 
 .lifecycle {
   padding: 0.95rem 1.15rem 1.1rem;
+
+  /* The strip's geometry, in one place, because every part of it is defined
+     against the others: the notch is the same shape as the point that fits
+     into it, the seam is the point less a hair, and the terminal circle has to
+     be larger than the stage it ends so it can cover the connector reaching
+     it. Nudging any of these as a bare pixel literal somewhere below is how
+     the shapes stop meeting. */
+
   /* How deep each chevron's point is, and therefore how far the next stage
-     slides under it. One value: the point and the notch it fits into are the
-     same shape, and a mismatch shows as a wedge of card between the stages. */
-  --point: 1.6rem;
+     slides under it. */
+  --point: 1.45rem;
+  /* The chevrons' height. The circle is taller; the strip makes room for it. */
+  --stage-height: 6.5rem;
+  /* Bigger than the stage, as in the reference - which is what lets it sit
+     over the connector instead of beside it. */
+  --terminal: 8.4rem;
+  /* The grey run between the last chevron and the circle, before the circle
+     covers its end. */
+  --connector: 3.6rem;
+  /* How much of that run disappears behind the circle. */
+  --terminal-overlap: 1.9rem;
 }
 
 .lifecycle__flow {
   display: flex;
-  align-items: stretch;
+  /* Centred rather than stretched: the terminal circle is taller than the
+     chevrons and the two have to share a centre line. */
+  align-items: center;
   list-style: none;
   margin: 0.8rem 0 0;
   padding: 0;
-  min-height: 6.4rem;
+  min-height: var(--terminal);
 }
 
 .lifecycle__stage {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
+  height: var(--stage-height);
 }
 
 /* Each stage slides under the one before it by the depth of that stage's
@@ -1393,17 +1447,20 @@ body {
 }
 
 /* The terminal stage is a circle set apart from the chain. It sizes to its
-   content rather than sharing the flexible width, so it stays round. */
+   content rather than sharing the flexible width, so it stays round - and
+   because it takes no share, enlarging it is also what narrows the four
+   chevrons that divide what is left. */
 .lifecycle__stage--terminal {
   flex: 0 0 auto;
   align-items: center;
+  height: var(--terminal);
 }
 
 /* What the chain reaches it with: the same notch, in the terminal stage's own
    grey, running under the circle. */
 .lifecycle__link {
-  align-self: stretch;
-  width: calc(var(--point) + 2.4rem);
+  height: var(--stage-height);
+  width: calc(var(--point) + var(--connector));
   background-color: var(--stage-done);
   opacity: 0.5;
   clip-path: polygon(100% 0, calc(100% - var(--point)) 50%, 100% 100%, 0 100%, 0 0);
@@ -1411,12 +1468,16 @@ body {
 
 .lifecycle__shape--circle {
   flex: none;
-  width: 5.4rem;
-  height: 5.4rem;
+  width: var(--terminal);
+  height: var(--terminal);
   border-radius: 50%;
   padding: 0.4rem;
-  /* Overlapping the connector, so the two read as one shape. */
-  margin-inline-start: -1.2rem;
+  /* Drawn over the connector, not beside it: the reference ends the grey run
+     underneath the circle, so the chain reaches the last stage rather than
+     stopping short of it. `z-index` needs the positioning to take effect. */
+  position: relative;
+  z-index: 2;
+  margin-inline-start: calc(-1 * var(--terminal-overlap));
 }
 
 /* The approved stage colours, addressed by the state the backend reports so a
@@ -1458,7 +1519,7 @@ body {
 }
 
 .lifecycle__count {
-  font-size: 2rem;
+  font-size: 2.05rem;
   font-weight: 700;
   line-height: 1.15;
 }
@@ -1616,6 +1677,11 @@ body {
 
 .top-table {
   width: 100%;
+  /* Six columns of fixed proportion need a floor: below it the shares are
+     still correct and every one of them is too small for the value it holds,
+     which is how a record number ends up as an ellipsis. Under this width the
+     card scrolls the table instead of shrinking it. */
+  min-width: 38rem;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.82rem;
@@ -1623,7 +1689,7 @@ body {
 
 .top-table th,
 .top-table td {
-  padding: 0.42rem 0.5rem;
+  padding: 0.42rem 0.38rem;
   text-align: start;
   white-space: nowrap;
   border-bottom: 1px solid var(--color-border);
@@ -1648,14 +1714,18 @@ body {
   background-color: var(--color-surface-muted);
 }
 
-/* The description column carries the only free text here. It is capped rather
-   than wrapped: a wrapped sentence doubles the height of every row, and the
-   reference is a single-line table meant to be read across both cards at
-   once. The full text is the cell's `title`. */
-.top-table td:nth-child(2),
-.top-table th:nth-child(2) {
-  width: 20%;
-}
+/* The activity-name column carries the only free text here, so it takes
+   whatever the other five do not need. It is capped rather than wrapped: a
+   wrapped sentence doubles the height of every row, and the reference is a
+   single-line table meant to be read across both cards at once. The full text
+   is the cell's `title`.
+
+   The two tables divide the remainder differently because they hold different
+   things. A `dd/mm/yyyy hh:mm` stamp is half as wide again as a duration, so
+   sharing one set of widths meant either the delay table clipped its dates or
+   the overrun table wasted the space on nothing. Every other column is sized
+   to the widest value it can actually hold - and none of them may clip: a
+   half-rendered record number is a link a reader cannot recognise. */
 
 .top-table__description {
   display: block;
@@ -1666,24 +1736,53 @@ body {
 
 .top-table th:nth-child(1),
 .top-table td:nth-child(1) {
-  width: 15%;
+  width: 14%;
 }
 
+/* `Help Desk` is the widest real team name on this instance and it must fit:
+   an ellipsised team is a dimension the reader cannot identify. */
 .top-table th:nth-child(3),
 .top-table td:nth-child(3) {
-  width: 12%;
+  width: 12.5%;
 }
 
-.top-table th:nth-child(4),
-.top-table td:nth-child(4),
-.top-table th:nth-child(5),
-.top-table td:nth-child(5) {
-  width: 19%;
+/* Two durations and a percentage: compact, and the name takes the rest. */
+.top-table--overrun th:nth-child(2),
+.top-table--overrun td:nth-child(2) {
+  width: 33.5%;
 }
 
-.top-table th:nth-child(6),
-.top-table td:nth-child(6) {
-  width: 15%;
+.top-table--overrun th:nth-child(4),
+.top-table--overrun td:nth-child(4),
+.top-table--overrun th:nth-child(5),
+.top-table--overrun td:nth-child(5) {
+  width: 13.5%;
+}
+
+.top-table--overrun th:nth-child(6),
+.top-table--overrun td:nth-child(6) {
+  width: 13%;
+}
+
+/* Two full timestamps, which are the widest values in either table. */
+/* The delay table has less to give: two `dd/mm/yyyy hh:mm` stamps take more
+   than a third of it between them, and shortening the year to fit a wider
+   name would cost the reader more than it bought. */
+.top-table--delay th:nth-child(2),
+.top-table--delay td:nth-child(2) {
+  width: 22.5%;
+}
+
+.top-table--delay th:nth-child(4),
+.top-table--delay td:nth-child(4),
+.top-table--delay th:nth-child(5),
+.top-table--delay td:nth-child(5) {
+  width: 18.5%;
+}
+
+.top-table--delay th:nth-child(6),
+.top-table--delay td:nth-child(6) {
+  width: 14%;
 }
 
 /* A value too wide for its column is clipped rather than allowed to widen the
@@ -1767,7 +1866,11 @@ body {
    The desktop reference is the acceptance target; these keep the same page
    readable when there is not room for it, without rearranging the desktop. */
 
-@media (max-width: 72rem) {
+/* Two timing cards side by side need room for two six-column tables. The
+   reference viewport has it; below roughly this width the cards would each be
+   narrower than the table's floor and the reader would be scrolling both of
+   them sideways, so they stack and each gets the whole page instead. */
+@media (max-width: 88rem) {
   .change-dashboard__analytics {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1821,6 +1924,11 @@ body {
 
   .lifecycle__link {
     display: none;
+  }
+
+  .lifecycle__stage,
+  .lifecycle__stage--terminal {
+    height: auto;
   }
 
   .lifecycle__shape--circle {
@@ -2249,6 +2357,11 @@ body {
   position: relative;
 }
 
+.knowledge__mark-icon {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
 .knowledge__trigger {
   display: flex;
   align-items: center;
@@ -2271,9 +2384,18 @@ body {
 .knowledge__panel {
   position: absolute;
   top: calc(100% + 0.6rem);
-  inset-inline-start: 0;
+  /* Anchored by its trailing edge, so it opens *away* from the side of the
+     header the trigger sits on. The trigger is the last thing in an RTL header
+     and therefore hard against the viewport's left edge; anchoring the leading
+     edge, as this did, sent the panel off-screen to the left and cut the
+     source rows off.
+
+     The width is capped against the viewport as well as the design, so the
+     panel cannot reach the opposite edge either - which is the failure the
+     other anchoring would have had at a narrow width. */
+  inset-inline-end: 0;
   z-index: 40;
-  width: min(24rem, calc(100vw - 2rem));
+  width: min(24rem, calc(100vw - 3.5rem));
   padding: 1rem;
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);

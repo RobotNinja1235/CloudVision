@@ -21,6 +21,10 @@ import type { ChangeFilters } from "./useChangeFilters";
  *
  * The team control is local because it always was: only this dashboard filters
  * by assignment group.
+ *
+ * The applied-window sentence is turned off here. The card is two labelled
+ * fields; a sentence under one of them reads as a third, and the preset's own
+ * label already says which window is in force.
  */
 
 /** The value that means "no team restriction". Absent from the URL. */
@@ -34,7 +38,7 @@ export function ChangeDashboardFilters({ filters }: { filters: ChangeFilters }) 
       {/* Wired to the URL-backed filter state, not the shared provider:
           this page's range lives in the address, and a control writing
           somewhere else would be overwritten on the next render. */}
-      <TimeRangeSelector state={filters} />
+      <TimeRangeSelector state={filters} showAppliedWindow={false} />
 
       <div className="change-filters__field">
         <label className="change-filters__label" htmlFor="change-team">

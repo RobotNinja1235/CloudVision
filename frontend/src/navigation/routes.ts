@@ -133,7 +133,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
      * it unbuilt would hide a section people are meant to use.
      */
     path: "/teams",
-    label: "לצוותי הענן",
+    label: "צוותי הענן",
     name: "Cloud Teams",
     implemented: true,
     phase: 21,

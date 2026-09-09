@@ -301,3 +301,122 @@ class TestTheLifecycleStripIsNotCompletedOnly:
 
         assert len(rows) == 5
         assert all(row.count == 0 for row in rows)
+
+
+class TestTheChartsShowFiveTeams:
+    """The per-team charts are capped, and the cap follows the ranking.
+
+    They used to return every team with completed work in the window: on this
+    instance that is two, which is why nobody noticed, and on a real estate it
+    is however many groups exist. Five is what a dashboard can be read at.
+
+    Seven teams are seeded so the boundary is a real one - a fixture with
+    exactly five would pass against no limit at all.
+    """
+
+    #: Descending, so the expected top five is not the alphabetical one and a
+    #: cap applied before the sort would be visible.
+    TEAMS = (
+        ("Alpha", 9.0, "90"),
+        ("Bravo", 8.0, "80"),
+        ("Charlie", 7.0, "70"),
+        ("Delta", 6.0, "60"),
+        ("Echo", 5.0, "50"),
+        ("Foxtrot", 4.0, "40"),
+        ("Golf", 3.0, "30"),
+    )
+
+    @pytest.fixture
+    def crowded(self, schema_engine: Engine) -> Iterator[None]:
+        with Session(schema_engine) as session:
+            session.execute(text("DELETE FROM change_request"))
+            session.add_all(
+                [
+                    change(
+                        f"{index}{'e' * 31}",
+                        team=team,
+                        u_state=3,
+                        delay_hours=delay,
+                        exceeded=exceeded,
+                    )
+                    for index, (team, delay, exceeded) in enumerate(self.TEAMS)
+                ]
+            )
+            session.commit()
+        yield
+        with Session(schema_engine) as session:
+            session.execute(text("DELETE FROM change_request"))
+            session.commit()
+
+    def test_the_delay_chart_returns_the_worst_five(self, db: Session, crowded: None) -> None:
+        rows = change_dashboard.average_delay_by_team(db, RANGE)
+
+        assert [row.team for row in rows] == ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+
+    def test_the_overrun_chart_returns_the_worst_five(self, db: Session, crowded: None) -> None:
+        rows = change_dashboard.average_overrun_by_team(db, RANGE)
+
+        assert [row.team for row in rows] == ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+
+    def test_the_composition_chart_returns_the_busiest_five(
+        self, db: Session, crowded: None
+    ) -> None:
+        _labels, teams = change_dashboard.types_by_team(db, RANGE)
+
+        assert len(teams) == change_dashboard.TEAM_CHART_LIMIT
+        # One activity each, so the tie is broken by name - deterministically,
+        # which is the property that matters when a cap is applied to a tie.
+        assert [row["team"] for row in teams] == ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+
+    def test_the_cap_is_applied_after_the_ranking(self, db: Session, crowded: None) -> None:
+        """A `LIMIT` in SQL would return five arbitrary groups.
+
+        The rows are ranked in Python, so the truncation has to happen there
+        too. Golf is the least delayed team and must be the one that falls off;
+        a cap applied to the grouped rows before sorting could drop Alpha.
+        """
+        rows = change_dashboard.average_delay_by_team(db, RANGE)
+
+        assert rows[0].team == "Alpha"
+        assert "Golf" not in {row.team for row in rows}
+
+    def test_a_smaller_estate_is_reported_whole(self, db: Session, seeded: None) -> None:
+        """Fewer than five real teams stays fewer than five.
+
+        The cap is a maximum, not a shape: nothing is padded to reach it, and
+        no team is invented to fill a row.
+        """
+        rows = change_dashboard.average_delay_by_team(db, RANGE)
+
+        assert len(rows) < change_dashboard.TEAM_CHART_LIMIT
+        assert {row.team for row in rows} == {"Software", "Network", "צוות לא ממופה"}
+
+    def test_the_legend_names_only_categories_a_returned_team_has(
+        self, db: Session, schema_engine: Engine
+    ) -> None:
+        """A label from a team that was cut would be a colour on no bar."""
+        with Session(schema_engine) as session:
+            session.execute(text("DELETE FROM change_request"))
+            session.add_all(
+                [
+                    change(
+                        f"{index}{'f' * 31}",
+                        team=team,
+                        u_state=3,
+                        delay_hours=delay,
+                        exceeded=exceeded,
+                        # Only the team that falls off carries this category.
+                        change_type="גריטה" if team == "Golf" else "תחזוקה",
+                    )
+                    for index, (team, delay, exceeded) in enumerate(self.TEAMS)
+                ]
+            )
+            session.commit()
+
+        labels, teams = change_dashboard.types_by_team(db, RANGE)
+
+        assert "Golf" not in {row["team"] for row in teams}
+        assert labels == ["תחזוקה"]
+        with Session(schema_engine) as session:
+            session.execute(text("DELETE FROM change_request"))
+            session.commit()

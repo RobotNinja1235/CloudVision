@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import type { NavRoute } from "@/navigation/routes";
 import { NAV_ROUTES } from "@/navigation/routes";
+
+import { navIconFor } from "./navIcons";
 
 /**
  * The product navigation.
@@ -29,6 +31,11 @@ import { NAV_ROUTES } from "@/navigation/routes";
  * because a user standing on a child route could press the button and watch
  * nothing happen. The route still drives the initial value and the active
  * styling; only the user drives the disclosure after that.
+ *
+ * **It closes the way a menu is expected to.** Choosing a destination, clicking
+ * anywhere outside it, or pressing Escape all dismiss it. Before, only the
+ * toggle did: the menu followed the reader onto the page they had just chosen
+ * and sat over its content until they went back and closed it by hand.
  */
 
 function isGroupActive(group: NavRoute, pathname: string): boolean {
@@ -50,7 +57,16 @@ function itemClass(isActive: boolean, implemented: boolean): string {
     .join(" ");
 }
 
-function NavItem({ route }: { route: NavRoute }) {
+function NavItem({
+  route,
+  icon = false,
+  onNavigate,
+}: {
+  route: NavRoute;
+  /** Whether to draw this destination's mark. Only the submenu does. */
+  icon?: boolean;
+  onNavigate?: () => void;
+}) {
   return (
     <NavLink
       to={route.path}
@@ -59,7 +75,11 @@ function NavItem({ route }: { route: NavRoute }) {
       // `/statistics/changes/today` must keep its nav item highlighted. The
       // paths here are siblings rather than nested, so prefix matching cannot
       // highlight two of them at once.
+      onClick={onNavigate}
     >
+      {/* Before the label, so the mark sits on the leading edge of the row as
+          it does in the reference. */}
+      {icon ? navIconFor(route.path) : null}
       {route.label}
       {route.implemented ? null : (
         <span className="app-nav__planned-marker" aria-hidden="true">
@@ -78,16 +98,61 @@ function NavGroup({ group }: { group: NavRoute }) {
   // disjunction immediately overrode it.
   const [open, setOpen] = useState(activeChild);
   const panelId = `nav-group-${group.path.replace(/\W+/g, "-")}`;
+  // The trigger and the panel together. One boundary rather than two refs
+  // compared separately, so a click that lands on either - or on anything
+  // inside the panel on its way to a link - is inside the menu.
+  const boundary = useRef<HTMLLIElement | null>(null);
+  const toggle = useRef<HTMLButtonElement | null>(null);
+
+  /*
+   * Dismissal, while the menu is open and only then.
+   *
+   * Both listeners are registered by one effect keyed on `open`, so a closed
+   * menu costs nothing and a re-render cannot leave a second pair behind - the
+   * cleanup removes exactly the handlers this run added.
+   *
+   * `mousedown` rather than `click`: a click that begins inside the menu and
+   * ends outside it (a drag over a label) is not a dismissal, and pressing
+   * down outside is the moment the reader has decided to leave.
+   */
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpen(false);
+        // Focus goes back to the trigger, not wherever it happened to be: a
+        // keyboard user who dismisses a menu should still be standing on the
+        // thing that opens it.
+        toggle.current?.focus();
+      }
+    }
+    function onPointerDown(event: MouseEvent) {
+      if (boundary.current?.contains(event.target as Node)) {
+        return;
+      }
+      setOpen(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [open]);
 
   return (
-    <li className="app-nav__item app-nav__item--group">
+    <li className="app-nav__item app-nav__item--group" ref={boundary}>
       <button
+        ref={toggle}
         type="button"
         className={`app-nav__link app-nav__group-toggle${
           activeChild ? " app-nav__link--active" : ""
         }`}
         aria-expanded={open}
         aria-controls={panelId}
+        aria-haspopup="menu"
         onClick={() => setOpen((current) => !current)}
       >
         {group.label}
@@ -98,7 +163,9 @@ function NavGroup({ group }: { group: NavRoute }) {
       <ul id={panelId} className="app-nav__submenu" hidden={!open}>
         {(group.children ?? []).map((child) => (
           <li key={child.path} className="app-nav__item">
-            <NavItem route={child} />
+            {/* Closing on selection is what stops the menu following the
+                reader onto the page they just chose. */}
+            <NavItem route={child} icon onNavigate={() => setOpen(false)} />
           </li>
         ))}
       </ul>

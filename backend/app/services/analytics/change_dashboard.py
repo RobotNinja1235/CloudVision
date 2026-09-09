@@ -71,6 +71,18 @@ UNASSIGNED_TEAM_LABEL = "צוות לא ממופה"
 
 TOP_LIMIT = 10
 
+#: How many teams each per-team chart returns.
+#:
+#: The charts had no limit at all: they returned every team with completed work
+#: in the window, and the axis grew with the estate. Five is what the dashboard
+#: is for - the teams a reader should look at first - and the ranking each
+#: chart already applied decides which five.
+#:
+#: Applied after ordering, never in SQL. `GROUP BY` with a `LIMIT` would cut
+#: the result before the rows are ranked in Python, and the five returned would
+#: be five arbitrary teams rather than the worst or the busiest five.
+TEAM_CHART_LIMIT = 5
+
 
 def completed(*predicates: Any) -> list[Any]:
     """The completed-activity population, plus any extra predicates.
@@ -223,8 +235,11 @@ def _average_by_team(
         for row in session.execute(statement).all()
     ]
     # Largest first: the question both charts ask is "who is worst", and an
-    # alphabetical axis buries the answer in the middle.
-    return sorted(rows, key=lambda item: (item.value is None, -(item.value or 0), item.team))
+    # alphabetical axis buries the answer in the middle. Truncated after that
+    # sort, so the five returned are the five the question is about; a team
+    # with no measurable value sorts last and is the first to fall off.
+    ranked = sorted(rows, key=lambda item: (item.value is None, -(item.value or 0), item.team))
+    return ranked[:TEAM_CHART_LIMIT]
 
 
 def average_delay_by_team(
@@ -284,7 +299,8 @@ def types_by_team(
     """The AI classification mix per team, over completed activities.
 
     Returns the type labels present and one row per team, so the frontend can
-    draw a stacked bar without deciding which categories exist.
+    draw a stacked bar without deciding which categories exist. At most
+    :data:`TEAM_CHART_LIMIT` teams, the busiest first.
 
     ``db_change_type``, never ``u_type``. They are different dimensions - one
     is CloudVision's inference about what the work was, the other is the
@@ -331,7 +347,15 @@ def types_by_team(
         for name, buckets in by_team.items()
     ]
     teams.sort(key=lambda item: (-item["total"], item["team"]))
-    return ordered, teams
+    teams = teams[:TEAM_CHART_LIMIT]
+
+    # The labels are recomputed from the teams that survived. Otherwise the
+    # legend would name a category that only a truncated team had, and the
+    # reader would look for a colour that appears in no bar.
+    present = sorted({label for row in teams for label, count in row["counts"].items() if count})
+    for row in teams:
+        row["counts"] = {label: row["counts"].get(label, 0) for label in present}
+    return present, teams
 
 
 def as_decimal(value: Any) -> Decimal | None:
@@ -342,6 +366,7 @@ def as_decimal(value: Any) -> Decimal | None:
 __all__ = [
     "EXECUTION_AXIS",
     "LIFECYCLE_SEQUENCE",
+    "TEAM_CHART_LIMIT",
     "TOP_LIMIT",
     "UNASSIGNED_TEAM_LABEL",
     "UNCLASSIFIED_LABEL",

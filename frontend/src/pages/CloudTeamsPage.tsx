@@ -23,7 +23,7 @@ export function CloudTeamsPage() {
           <span className="page-head__mark" aria-hidden="true">
             👥
           </span>
-          לצוותי הענן
+          צוותי הענן
         </h1>
       </div>
       <p className="page-frame__note">

@@ -17,6 +17,13 @@
  * timestamp.
  */
 
+/**
+ * `last_week` and `last_month` are **rolling** windows - the seven and thirty
+ * days ending today - not the previous calendar week or month. The identifiers
+ * always said "last"; until now the resolver read them as "previous", and the
+ * labels said so too. Both were changed together, deliberately: a preset whose
+ * label and semantics disagree is a filter nobody can check.
+ */
 export type TimePreset =
   | "custom"
   | "today"
@@ -45,8 +52,8 @@ export const TIME_PRESETS: readonly TimePreset[] = [
 export const TIME_PRESET_LABELS: Record<TimePreset, string> = {
   today: "היום",
   yesterday: "אתמול",
-  last_week: "השבוע שעבר",
-  last_month: "החודש שעבר",
+  last_week: "שבוע אחרון",
+  last_month: "חודש אחרון",
   last_2_months: "חודשיים אחרונים",
   last_3_months: "שלושה חודשים אחרונים",
   last_6_months: "שישה חודשים אחרונים",

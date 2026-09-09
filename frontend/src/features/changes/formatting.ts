@@ -15,6 +15,9 @@ export const DELAY_TITLE = "איחור ממוצע לפי צוות";
 export const DELAY_SUBTITLE = "הצוותים שסיימו את הפעילויות הכי הרבה זמן אחרי השעה המתוכננת.";
 export const TOP_DELAY_TITLE = "הפעילויות עם האיחור הגדול ביותר — Top Delay";
 
+/** Both Top tables name the same column the same way. */
+export const ACTIVITY_NAME_HEADER = "שם הפעילות";
+
 export const TYPES_TITLE = "סוגי הפעילויות לפי צוות";
 export const TYPES_SUBTITLE = "סוג הפעילות מחושב באמצעות מודל AI ולא נמצא ב-ServiceNow.";
 

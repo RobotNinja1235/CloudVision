@@ -22,6 +22,7 @@ import {
 import { useUiConfig } from "@/api/uiConfig";
 
 import {
+  ACTIVITY_NAME_HEADER,
   DELAY_SUBTITLE,
   DELAY_TITLE,
   OVERRUN_SUBTITLE,
@@ -61,21 +62,20 @@ const BAR_COLOUR = "#1877e8";
  * The classification palette, in the reference's order.
  *
  * Applied by index into the label list the API returns, which is sorted, so a
- * category keeps its colour between renders and between users. Eight entries
- * for the seven categories the model can produce plus `לא סווג`; the last is
- * deliberately the only grey one, so an unclassified activity never looks like
- * a classification.
+ * category keeps its colour between renders and between users.
+ *
+ * Seven entries for the seven categories of the Phase 15.1 taxonomy, and no
+ * eighth. There is no "unclassified" slot because there is no unclassified
+ * category: the API groups on the *effective* change type, which falls back to
+ * `תחזוקה` for anything a model has not labelled, so every completed activity
+ * arrives inside the taxonomy. Whether a given `תחזוקה` was chosen or defaulted
+ * is a provenance question, and provenance is not a colour on a bar.
+ *
+ * An earlier version of this palette carried a grey eighth entry "for
+ * `לא סווג`". Nothing sent that label - but reserving a colour for it was an
+ * invitation to start.
  */
-const TYPE_COLOURS = [
-  "#1877e8",
-  "#1ec8d8",
-  "#8b2fe0",
-  "#f472b6",
-  "#15803d",
-  "#f59e0b",
-  "#be123c",
-  "#94a3b8",
-];
+const TYPE_COLOURS = ["#1877e8", "#1ec8d8", "#8b2fe0", "#f472b6", "#15803d", "#f59e0b", "#be123c"];
 
 /**
  * A card with a title, a muted subtitle, and its own loading/error states.
@@ -182,11 +182,14 @@ function TopSection({
   isError,
   rows,
   columns,
+  variant,
 }: {
   isPending: boolean;
   isError: boolean;
   rows: TopActivity[];
   columns: TopColumn[];
+  /** Which of the two tables this is; they size their columns differently. */
+  variant: "overrun" | "delay";
 }) {
   if (isError) {
     return (
@@ -198,7 +201,7 @@ function TopSection({
   if (isPending) {
     return <p className="panel__state">טוען…</p>;
   }
-  return <TopTable rows={rows} columns={columns} />;
+  return <TopTable rows={rows} columns={columns} variant={variant} />;
 }
 
 interface TopColumn {
@@ -208,13 +211,21 @@ interface TopColumn {
   flag?: boolean;
 }
 
-function TopTable({ rows, columns }: { rows: TopActivity[]; columns: TopColumn[] }) {
+function TopTable({
+  rows,
+  columns,
+  variant,
+}: {
+  rows: TopActivity[];
+  columns: TopColumn[];
+  variant: "overrun" | "delay";
+}) {
   if (rows.length === 0) {
     return <p className="panel__state">אין פעילויות שהסתיימו בטווח שנבחר.</p>;
   }
   return (
     <div className="table-scroll">
-      <table className="top-table">
+      <table className={`top-table top-table--${variant}`}>
         <thead>
           <tr>
             {columns.map((column) => (
@@ -258,12 +269,17 @@ function RecordNumber({ row, baseUrl }: { row: TopActivity; baseUrl: string | nu
 }
 
 /**
- * The activity's own words, on one line.
+ * The activity's own name, on one line.
  *
- * Real descriptions are a sentence long and the table is meant to be scanned
- * across two cards at once, so the column is capped and overflows to an
- * ellipsis. The full text stays reachable: it is the element's `title`, and the
- * row's number links to the record that carries it.
+ * Real names are a sentence long and the table is meant to be scanned across
+ * two cards at once, so the column takes the largest share of the table and
+ * overflows what still does not fit to an ellipsis. The full text stays
+ * reachable: it is the element's `title`, and the row's number links to the
+ * record that carries it.
+ *
+ * The value is `short_description`, which is what ServiceNow calls the field
+ * and what the API returns. Only the column's name changed - a Change's short
+ * description *is* the activity's name to everyone reading this dashboard.
  */
 function Description({ row }: { row: TopActivity }) {
   if (!row.short_description) return <>—</>;
@@ -364,12 +380,13 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
       footer={
         <TopPanel title={TOP_OVERRUN_TITLE}>
           <TopSection
+            variant="overrun"
             isPending={top.isPending}
             isError={top.isError}
             rows={top.data?.activities ?? []}
             columns={[
               { header: "מספר", cell: (row) => <RecordNumber row={row} baseUrl={baseUrl} /> },
-              { header: "תיאור", cell: (row) => <Description row={row} /> },
+              { header: ACTIVITY_NAME_HEADER, cell: (row) => <Description row={row} /> },
               { header: "צוות", cell: (row) => row.team },
               {
                 header: "משך מתוכנן",
@@ -413,12 +430,13 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
       footer={
         <TopPanel title={TOP_DELAY_TITLE}>
           <TopSection
+            variant="delay"
             isPending={top.isPending}
             isError={top.isError}
             rows={top.data?.activities ?? []}
             columns={[
               { header: "מספר", cell: (row) => <RecordNumber row={row} baseUrl={baseUrl} /> },
-              { header: "תיאור", cell: (row) => <Description row={row} /> },
+              { header: ACTIVITY_NAME_HEADER, cell: (row) => <Description row={row} /> },
               { header: "צוות", cell: (row) => row.team },
               {
                 header: "סיום מתוכנן",
@@ -478,8 +496,9 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
 
             Recharts draws its own legend into SVG, which a screen reader
             announces as nothing and which disappears at small sizes. This one
-            is text, and it includes "לא סווג", which must stay visibly distinct
-            from the seven categories the model can actually produce. */}
+            is text, and it names exactly the categories the API returned -
+            every one of them a real category, because the effective change
+            type has no unclassified value to return. */}
         <ul className="type-legend">
           {labels.map((label, index) => (
             <li key={label} className="type-legend__item">

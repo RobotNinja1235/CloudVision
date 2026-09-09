@@ -113,7 +113,7 @@ describe("Navigation labels", () => {
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
     // `incident` is a customer ticket and `problem` is an internal fault;
     // the two labels were on the wrong destinations until Phase 15.1.
-    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "תקלות", "לצוותי הענן"]) {
+    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "תקלות", "צוותי הענן"]) {
       expect(within(nav).getByText(label)).toBeVisible();
     }
   });
@@ -125,5 +125,111 @@ describe("Navigation labels", () => {
     for (const old of ["סטטיסטיקות ענן", "פעילויות שינוי", "תקלות וקריאות", "בעיות", "צוותי ענן"]) {
       expect(within(nav).queryByText(old)).toBeNull();
     }
+  });
+});
+
+/**
+ * How the menu is dismissed.
+ *
+ * A menu that only its own toggle can close is a menu that follows the reader:
+ * it stayed open across the navigation it had just caused and sat over the top
+ * of the destination page until they went back and closed it by hand. The
+ * three ways out below are the ones a reader will actually try.
+ */
+describe("dismissing the Cloud Statistics menu", () => {
+  /** The trigger, whatever the group's current state. */
+  function toggle() {
+    return screen.getByRole("button", { name: /סטטיסטיקות הענן/ });
+  }
+
+  /** The menu, once the shell has rendered. */
+  async function openMenu() {
+    await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
+    return screen.getByRole("navigation", { name: "ניווט ראשי" });
+  }
+
+  it("closes when a destination is chosen", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+
+    const nav = await openMenu();
+    await user.click(within(nav).getByRole("link", { name: "טיקטים" }));
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes when the click lands outside it", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+
+    await openMenu();
+    await user.click(document.body);
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("stays open while the pointer is inside it", async () => {
+    // The boundary is the trigger *and* the panel. A press that lands on the
+    // menu's own padding on its way to a link must not dismiss it first.
+    const user = userEvent.setup();
+    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+
+    const nav = await openMenu();
+    const panel = within(nav).getByRole("link", { name: "טיקטים" }).closest("ul");
+    await user.pointer({ target: panel as HTMLElement, keys: "[MouseLeft>]" });
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("closes on Escape and gives the trigger back the focus", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+
+    await openMenu();
+    await user.keyboard("{Escape}");
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    // A keyboard user who dismisses a menu should still be standing on the
+    // control that opens it.
+    expect(toggle()).toHaveFocus();
+  });
+
+  it("registers nothing while it is closed", async () => {
+    // One effect keyed on the open state, adding exactly one pair of listeners
+    // and removing exactly those. A closed menu costs the document nothing.
+    const user = userEvent.setup();
+    const add = vi.spyOn(document, "addEventListener");
+    renderWithProviders(<App />, { route: "/ai" });
+
+    await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
+    const before = add.mock.calls.filter(([type]) => type === "mousedown").length;
+    await user.click(toggle());
+    const after = add.mock.calls.filter(([type]) => type === "mousedown").length;
+
+    expect(after - before).toBe(1);
+    add.mockRestore();
+  });
+
+  it("gives every dashboard entry its own mark", async () => {
+    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+
+    const nav = await openMenu();
+
+    for (const label of ["פעילויות", "תקלות", "בקשות", "טיקטים"]) {
+      const link = within(nav).getByRole("link", { name: label });
+      // Drawn, not typed: an emoji would render in the platform's own colour
+      // and shape rather than as one of the blue set the header shows.
+      expect(link.querySelector("svg.app-nav__icon")).not.toBeNull();
+    }
+  });
+
+  it("keeps the mark out of the destination's name", async () => {
+    // The marks are decoration beside a label that already says where the row
+    // goes, so they must not reach the accessible name.
+    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+
+    const nav = await openMenu();
+
+    expect(within(nav).getByRole("link", { name: "טיקטים" })).toBeVisible();
   });
 });

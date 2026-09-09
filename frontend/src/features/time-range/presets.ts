@@ -22,9 +22,7 @@ import {
   addDays,
   addMonths,
   addYears,
-  dayOfWeek,
   parseZonedDate,
-  startOfMonth,
   startOfZonedDay,
   zonedDateAt,
 } from "./zonedTime";
@@ -70,19 +68,24 @@ export function resolvePreset(
     case "yesterday":
       return range(addDays(today, -1), today, timeZone, preset, label);
 
-    case "last_week": {
-      // The previous *completed* Sunday-to-Saturday week. Sunday starts the
-      // working week here, so the current week began `dayOfWeek` days ago and
-      // the previous one is the seven days before that.
-      const thisSunday = addDays(today, -dayOfWeek(today));
-      return range(addDays(thisSunday, -7), thisSunday, timeZone, preset, label);
-    }
+    // Rolling windows ending today, like the longer ones below - not the
+    // previous completed calendar week or month, which is what these two used
+    // to mean. Seven and thirty days *including* today, so the count matches
+    // the label: `addDays(today, -6)` through the start of tomorrow is seven
+    // days, and a reader asking for the last week is asking about a week that
+    // has today in it.
+    //
+    // Day-aligned, not `now - 7 * 24h`. Every window in this module is
+    // half-open between two local midnights, which is what lets adjacent
+    // windows tile and what keeps a resolved range stable between renders -
+    // the provider recomputes `Date.now()` on every one, and a boundary
+    // carrying the current millisecond would change the query key of every
+    // dashboard request each time the page re-rendered.
+    case "last_week":
+      return range(addDays(today, -6), tomorrow, timeZone, preset, label);
 
-    case "last_month": {
-      // The previous *completed* calendar month, not "the last 30 days".
-      const thisMonth = startOfMonth(today);
-      return range(addMonths(thisMonth, -1), thisMonth, timeZone, preset, label);
-    }
+    case "last_month":
+      return range(addDays(today, -29), tomorrow, timeZone, preset, label);
 
     case "last_2_months":
     case "last_3_months":

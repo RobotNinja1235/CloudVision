@@ -86,8 +86,22 @@ function search(range: ResolvedTimeRange, team: string | null): string {
   return params.toString();
 }
 
-function key(panel: string, range: ResolvedTimeRange, team: string | null) {
-  return [CHANGE_DASHBOARD_QUERY_ROOT, panel, toQuery(range), team ?? "*"] as const;
+/**
+ * The cache key for one panel's request.
+ *
+ * `range` is nullable and the key has to say so. A null range means the custom
+ * dates do not resolve yet, and while `enabled` correctly stops the request,
+ * the key is still built on every render - so reading `from` off null threw,
+ * and an invalid date range crashed the dashboard instead of showing the
+ * sentence explaining it.
+ */
+function key(panel: string, range: ResolvedTimeRange | null, team: string | null) {
+  return [
+    CHANGE_DASHBOARD_QUERY_ROOT,
+    panel,
+    range ? toQuery(range) : "unresolved",
+    team ?? "*",
+  ] as const;
 }
 
 /**
@@ -110,9 +124,8 @@ export function useChangeTeams() {
 
 function dashboardQuery<T>(panel: string, path: string) {
   return (range: ResolvedTimeRange | null, team: string | null) =>
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- called from hooks below
     useQuery({
-      queryKey: key(panel, range as ResolvedTimeRange, team),
+      queryKey: key(panel, range, team),
       // A null range means the custom dates are not yet valid. Disabling the
       // query is what keeps an incomplete selection from being sent as a
       // window the user never described.

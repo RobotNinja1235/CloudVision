@@ -29,6 +29,21 @@ const HEALTH = {
 
 const UI_CONFIG = { timezone: "Asia/Jerusalem" };
 
+/**
+ * Open the Cloud Statistics menu.
+ *
+ * Needed between navigations because the menu now closes when a destination is
+ * chosen, which is the point of it: it used to follow the reader onto the page
+ * they had just picked and sit over its content.
+ */
+async function openStatistics(user: ReturnType<typeof userEvent.setup>) {
+  const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
+  const toggle = within(nav).getByRole("button", { name: /סטטיסטיקות הענן/ });
+  if (toggle.getAttribute("aria-expanded") === "false") {
+    await user.click(toggle);
+  }
+}
+
 /** Answers whichever endpoint the shell happens to call. */
 function routeFetch(url: unknown) {
   const path = String(url);
@@ -134,7 +149,11 @@ describe("application shell", () => {
       await user.keyboard("{Enter}");
 
       expect(toggle).toHaveAttribute("aria-expanded", "true");
-      expect(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "פעילויות" })).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", {
+          name: "פעילויות",
+        }),
+      ).toBeInTheDocument();
     });
 
     it("marks the current route as active", async () => {
@@ -274,13 +293,23 @@ describe("application shell", () => {
       // after a navigation rather than synchronously.
       await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday"));
 
-      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "טיקטים" }));
+      await openStatistics(user);
+      await user.click(
+        within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", {
+          name: "טיקטים",
+        }),
+      );
       await screen.findByLabelText("טווח זמן");
       // The Change page canonicalises a bare path to the shared selection, so
       // the value settles a navigation later than the element appears.
       await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("yesterday"));
 
-      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "פעילויות" }));
+      await openStatistics(user);
+      await user.click(
+        within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", {
+          name: "פעילויות",
+        }),
+      );
       await screen.findByLabelText("טווח זמן");
       // The Change page canonicalises a bare path to the shared selection, so
       // the value settles a navigation later than the element appears.
@@ -300,9 +329,14 @@ describe("application shell", () => {
       await screen.findByLabelText("שאלה לעוזר");
       expect(screen.queryByLabelText("טווח זמן")).not.toBeInTheDocument();
 
-      // The group stays expanded once opened, so the destination is still
-      // there to click - no need to reopen it.
-      await user.click(within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", { name: "פעילויות" }));
+      // The menu closes when a destination is chosen, so it has to be opened
+      // again to choose the next one.
+      await openStatistics(user);
+      await user.click(
+        within(screen.getByRole("navigation", { name: "ניווט ראשי" })).getByRole("link", {
+          name: "פעילויות",
+        }),
+      );
       await screen.findByLabelText("טווח זמן");
       await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("today"));
     });

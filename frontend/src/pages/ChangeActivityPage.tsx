@@ -6,7 +6,9 @@ import {
 import { ChangeDashboardFilters } from "@/features/changes/ChangeDashboardFilters";
 import { ChangeLifecycleFlow } from "@/features/changes/ChangeLifecycleFlow";
 import { LinkIcon } from "@/features/changes/icons";
+import { buildServiceNowTableUrl } from "@/features/changes/serviceNowLinks";
 import { useChangeFilters } from "@/features/changes/useChangeFilters";
+import { useUiConfig } from "@/api/uiConfig";
 
 /**
  * The Change activity dashboard.
@@ -26,8 +28,13 @@ import { useChangeFilters } from "@/features/changes/useChangeFilters";
  * side by side, and the composition card across the bottom. Overrun leads the
  * analytics row because the page is RTL and the reference puts it on the right.
  */
+/** The mark's own label; the icon carries no text of its own. */
+export const ALL_ACTIVITIES_LABEL = "פתח את כל הפעילויות ב-ServiceNow";
+
 export function ChangeActivityPage() {
   const filters = useChangeFilters();
+  const { data: config } = useUiConfig();
+  const allActivities = buildServiceNowTableUrl(config?.servicenow_base_url ?? null);
 
   return (
     <section className="page change-dashboard" aria-labelledby="change-dashboard-title">
@@ -38,19 +45,34 @@ export function ChangeActivityPage() {
             {/* After the text, so the mark sits at the far edge of the line as
                 it does in the reference - and bare, not in the tinted chip the
                 other dashboards give their emoji, because the reference draws
-                a plain blue glyph. */}
-            <LinkIcon className="change-dashboard__mark" />
+                a plain blue glyph.
+
+                It is a link to the whole `change_request` list, unfiltered.
+                Without a configured instance it stays what it was, a mark:
+                the product's convention throughout is that a link to nowhere
+                is worse than no link, because it looks like it should work. */}
+            {allActivities ? (
+              <a
+                className="change-dashboard__mark-link"
+                href={allActivities}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={ALL_ACTIVITIES_LABEL}
+              >
+                <LinkIcon className="change-dashboard__mark" />
+              </a>
+            ) : (
+              <LinkIcon className="change-dashboard__mark" />
+            )}
           </h1>
           <p className="page-head__lead">מעקב וניהול פעילויות הענן של הארגון</p>
         </div>
         <ChangeDashboardFilters filters={filters} />
       </div>
 
-      {filters.error ? (
-        <p className="panel__state panel__state--error" role="alert">
-          {filters.error}
-        </p>
-      ) : null}
+      {/* The unresolvable-range message is the selector's, not the page's.
+          Both used to render it and a reader saw the same sentence twice; it
+          belongs beside the control that is wrong. */}
 
       <ChangeLifecycleFlow filters={filters} />
 

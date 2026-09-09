@@ -86,10 +86,9 @@ export function useChangeFilters(): ChangeFilters {
    */
   useEffect(() => {
     if (urlPreset === undefined) {
-      navigate(
-        changeDashboardPath({ preset: shared.preset, custom: shared.custom, team }),
-        { replace: true },
-      );
+      navigate(changeDashboardPath({ preset: shared.preset, custom: shared.custom, team }), {
+        replace: true,
+      });
     }
   }, [urlPreset, shared.preset, shared.custom, team, navigate]);
 
@@ -140,10 +139,7 @@ export function useChangeFilters(): ChangeFilters {
     [go],
   );
 
-  const setTeam = useCallback(
-    (next: string | null) => go({ preset, team: next }),
-    [go, preset],
-  );
+  const setTeam = useCallback((next: string | null) => go({ preset, team: next }), [go, preset]);
 
   return {
     preset,

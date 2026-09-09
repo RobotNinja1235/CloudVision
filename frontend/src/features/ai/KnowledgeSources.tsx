@@ -24,6 +24,34 @@ import type {
 
 export const POPUP_TITLE = "מקורות הידע של CloudVision";
 
+/**
+ * The trigger's mark: a database cylinder, as in the reference.
+ *
+ * Inline SVG rather than `🗄`, which renders as a filing cabinet on Windows, a
+ * card index on some Linux fonts, and in the platform's own colours on all of
+ * them - none of which is the white-on-navy cylinder the header is meant to
+ * show.
+ */
+function DatabaseIcon() {
+  return (
+    <svg
+      className="knowledge__mark-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <ellipse cx="12" cy="5.6" rx="7.4" ry="2.9" />
+      <path d="M4.6 5.6v12.8c0 1.6 3.3 2.9 7.4 2.9s7.4-1.3 7.4-2.9V5.6" />
+      <path d="M4.6 12c0 1.6 3.3 2.9 7.4 2.9s7.4-1.3 7.4-2.9" />
+    </svg>
+  );
+}
+
 const STATUS_LABELS: Record<SourceStatus, string> = {
   ready: "פעיל",
   empty: "לא יובא עדיין",
@@ -165,7 +193,7 @@ export function KnowledgeSourcesButton() {
         aria-haspopup="dialog"
         onClick={() => setOpen((current) => !current)}
       >
-        <span aria-hidden="true">🗄</span>
+        <DatabaseIcon />
       </button>
 
       {open ? (

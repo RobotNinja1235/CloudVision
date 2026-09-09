@@ -19,11 +19,20 @@ import { zoneLabel } from "./zoneLabel";
  * Change dashboard keeps its filters in the URL, so its selector must write
  * there; without the override it would write to the provider instead and the
  * page's URL sync would immediately overwrite the user's choice with the one
- * still in the address. Everything else about the control - the options, the
- * labels, the applied-window line - stays shared, which is the point of it
- * being one component.
+ * still in the address. Everything else about the control - the options and
+ * the labels - stays shared, which is the point of it being one component.
+ *
+ * `showAppliedWindow` is the one piece of chrome a caller can drop. On a
+ * toolbar the control floats above the page and the applied window is the only
+ * thing saying what it resolved to; inside the Change dashboard's filter card
+ * the preset sits in a labelled field of its own and the sentence beneath it
+ * reads as a third control. The *error* is never optional - a selection that
+ * does not resolve has to say so wherever it is mounted.
  */
-export function TimeRangeSelector({ state }: { state?: TimeRangeState } = {}) {
+export function TimeRangeSelector({
+  state,
+  showAppliedWindow = true,
+}: { state?: TimeRangeState; showAppliedWindow?: boolean } = {}) {
   const shared = useTimeRange();
   const { preset, custom, range, error, timezone, setPreset, setCustom } = state ?? shared;
 
@@ -76,7 +85,7 @@ export function TimeRangeSelector({ state }: { state?: TimeRangeState } = {}) {
         <p className="time-range__error" role="alert">
           {error}
         </p>
-      ) : (
+      ) : showAppliedWindow ? (
         <p className="time-range__applied">
           {/*
             The applied window is shown rather than assumed. A preset the user
@@ -87,7 +96,7 @@ export function TimeRangeSelector({ state }: { state?: TimeRangeState } = {}) {
           <span>{range?.label}</span>
           <span className="time-range__zone">{zoneLabel(timezone)}</span>
         </p>
-      )}
+      ) : null}
     </section>
   );
 }

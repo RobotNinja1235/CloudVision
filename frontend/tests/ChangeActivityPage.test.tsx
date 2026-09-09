@@ -22,6 +22,8 @@ import {
   TOP_OVERRUN_TITLE as TOP_OVERRUN_HEADING,
 } from "@/features/changes/formatting";
 import { LIFECYCLE_TITLE } from "@/features/changes/ChangeLifecycleFlow";
+import { presetForSlug, slugForPreset } from "@/navigation/changeRanges";
+import { ALL_ACTIVITIES_LABEL } from "@/pages/ChangeActivityPage";
 
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
@@ -101,10 +103,14 @@ const TYPES = {
   completed_only: true,
   completed_u_state: 3,
   team: null,
-  labels: ["תחזוקה", "לא סווג"],
+  // Real categories only. The endpoint groups on the *effective* change type,
+  // which falls back to `תחזוקה`, so an unclassified bucket is not a shape the
+  // response can take - and a fixture that invented one was the only reason
+  // this page had ever rendered `לא סווג`.
+  labels: ["שדרוג", "תחזוקה"],
   teams: [
-    { team: "Software", counts: { תחזוקה: 3, "לא סווג": 1 }, total: 4 },
-    { team: "Network", counts: { תחזוקה: 2, "לא סווג": 0 }, total: 2 },
+    { team: "Software", counts: { שדרוג: 1, תחזוקה: 3 }, total: 4 },
+    { team: "Network", counts: { שדרוג: 0, תחזוקה: 2 }, total: 2 },
   ],
 };
 
@@ -409,13 +415,14 @@ describe("Change dashboard charts", () => {
     expect(within(panel).queryByText("CHG0030162")).toBeNull();
   });
 
-  it("keeps an unclassified activity out of the seven categories", async () => {
+  it("names every category the API returned, and only those", async () => {
     open("/statistics/changes/today");
 
     const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
-    // The label the backend sent, rendered as itself. Never folded into a
-    // model output the classifier did not produce.
-    await waitFor(() => expect(panel).toHaveTextContent("לא סווג"));
+
+    for (const label of TYPES.labels) {
+      await waitFor(() => expect(panel).toHaveTextContent(label));
+    }
   });
 
   it("shows a failure as a failure, not as an empty chart", async () => {
@@ -691,5 +698,250 @@ describe("the reference composition", () => {
     }
     const rows = panel.querySelectorAll(".top-table tbody tr");
     expect(rows).toHaveLength(TOP_OVERRUN.activities.length);
+  });
+});
+
+/**
+ * The nine corrections asked for before Phase 15.8.
+ *
+ * Each is a behaviour someone noticed and asked to have changed, so each is
+ * pinned here rather than left to the next person to rediscover.
+ */
+describe("the pre-15.8 corrections", () => {
+  it("opens the whole ServiceNow activity list from the title mark", async () => {
+    open("/statistics/changes/today");
+
+    const link = await screen.findByRole("link", { name: ALL_ACTIVITIES_LABEL });
+
+    // The unfiltered list. Every other link on this page mirrors a CloudVision
+    // predicate; this one deliberately does not, because it means "all of
+    // them".
+    expect(link).toHaveAttribute("href", "https://example.service-now.com/change_request_list.do");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.getAttribute("rel")).toContain("noreferrer");
+    // No credential, and no query that would quietly narrow it.
+    expect(link.getAttribute("href")).not.toContain("sysparm_query");
+    expect(link.getAttribute("href")).not.toContain("user");
+  });
+
+  it("leaves the title mark decorative when no instance is configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/ui-config")) {
+          return jsonResponse({ timezone: "Asia/Jerusalem", servicenow_base_url: null });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    await screen.findByRole("heading", { name: "פעילויות", level: 1 });
+    // A link to nowhere is worse than no link: it looks like it should work.
+    expect(screen.queryByRole("link", { name: ALL_ACTIVITIES_LABEL })).toBeNull();
+  });
+
+  it("offers the rolling presets by their new names", async () => {
+    open("/statistics/changes/today");
+
+    const select = await screen.findByLabelText("טווח זמן");
+    expect(within(select).getByRole("option", { name: "שבוע אחרון" })).toBeInTheDocument();
+    expect(within(select).getByRole("option", { name: "חודש אחרון" })).toBeInTheDocument();
+    // The wording they replaced described the previous calendar period, which
+    // is no longer what either preset resolves to.
+    expect(within(select).queryByRole("option", { name: "השבוע שעבר" })).toBeNull();
+    expect(within(select).queryByRole("option", { name: "החודש שעבר" })).toBeNull();
+  });
+
+  it("spells the rolling presets canonically in the URL", async () => {
+    // The identifiers already said `last`; only what they resolved to was the
+    // previous calendar period. The address has to keep round-tripping them.
+    expect(slugForPreset("last_week")).toBe("last-week");
+    expect(slugForPreset("last_month")).toBe("last-month");
+    expect(presetForSlug("last-week")).toBe("last_week");
+    expect(presetForSlug("last-month")).toBe("last_month");
+    // And nothing answers to a spelling that meant the calendar period.
+    expect(presetForSlug("previous-week")).toBeUndefined();
+  });
+
+  it("restores a rolling preset from its own route", async () => {
+    open("/statistics/changes/last-week");
+
+    const select = await screen.findByLabelText("טווח זמן");
+    expect(select).toHaveValue("last_week");
+    expect(within(select).getByRole("option", { name: "שבוע אחרון" })).toBeInTheDocument();
+  });
+
+  it("drops the applied-window sentence from the filter card", async () => {
+    open("/statistics/changes/today");
+
+    const card = await screen.findByTestId("change-filters");
+    // The window is what the preset's own label says. The zone stays correct
+    // internally and is not narrated under the control.
+    expect(card.querySelector(".time-range__applied")).toBeNull();
+    expect(screen.queryByText(/שעון ישראל/)).toBeNull();
+    expect(screen.queryByText(/Asia\/Jerusalem/)).toBeNull();
+  });
+
+  it("still reports a range that cannot resolve", async () => {
+    // Only the applied-window line went. An unresolvable selection is a real
+    // state and has to say so.
+    open("/statistics/changes/custom?from=2026-09-05&to=2026-09-01");
+
+    // Once, beside the control that is wrong - not again at the top of the
+    // page, which is where the same sentence used to be repeated.
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent(/טווח התאריכים/);
+  });
+
+  it("names the activity column by what it holds", async () => {
+    open("/statistics/changes/today");
+
+    const overrun = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    const delay = await screen.findByLabelText("איחור ממוצע לפי צוות");
+
+    for (const panel of [overrun, delay]) {
+      expect(within(panel).getByRole("columnheader", { name: "שם הפעילות" })).toBeVisible();
+      expect(within(panel).queryByRole("columnheader", { name: "תיאור" })).toBeNull();
+    }
+  });
+
+  it("keeps a long activity name on one row, with the whole of it reachable", async () => {
+    const long = "שדרוג רכיבי Ingress Controller באשכול הענן הראשי של הארגון כולל בדיקות";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/top-overrun")) {
+          return jsonResponse({
+            ...TOP_OVERRUN,
+            activities: [{ ...TOP_DELAY_ROW, short_description: long }],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    const cell = await within(panel).findByTitle(long);
+
+    // Truncated in the cell, never truncated in the data: one long row must
+    // not be able to change the height of the table around it.
+    expect(cell).toHaveClass("top-table__description");
+    expect(cell).toHaveTextContent(long);
+    expect(panel.querySelectorAll(".top-table tbody tr")).toHaveLength(1);
+  });
+
+  it("gives the two filters one grid to share", async () => {
+    // Equal width is a property of the layout, not of the text inside it.
+    // jsdom computes no geometry, so the contract is asserted where it is
+    // expressed: two equal columns, and children that fill them.
+    open("/statistics/changes/today");
+
+    const card = await screen.findByTestId("change-filters");
+    expect(card.querySelector(".time-range")).not.toBeNull();
+    expect(card.querySelector(".change-filters__field")).not.toBeNull();
+    // Both controls are direct children of the same grid, so neither can be
+    // sized by the length of the option it happens to be showing.
+    expect(card.children).toHaveLength(2);
+  });
+
+  it("keeps the lifecycle strip's geometry hooks", async () => {
+    open("/statistics/changes/today");
+
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    await waitFor(() => expect(strip.querySelector('[data-u-state="3"]')).not.toBeNull());
+
+    // The terminal stage is a circle with a connector behind it; the other
+    // four are interlocking chevrons. The classes are what the geometry hangs
+    // on, and the counts and labels are unchanged by any of it.
+    expect(strip.querySelectorAll(".lifecycle__shape--arrow")).toHaveLength(4);
+    expect(strip.querySelectorAll(".lifecycle__shape--circle")).toHaveLength(1);
+    expect(strip.querySelector(".lifecycle__stage--terminal .lifecycle__link")).not.toBeNull();
+    expect(strip.querySelector('[data-u-state="-5"]')).toHaveTextContent("לא הועבר למנכ״ל");
+  });
+
+  it("never renders an unclassified category", async () => {
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    await within(panel).findByText("תחזוקה");
+
+    // The Phase 15.1 contract: the effective category falls back to `תחזוקה`,
+    // and `לא סווג` is provenance, never a bar, a legend entry or a label.
+    expect(screen.queryByText("לא סווג")).toBeNull();
+    expect(document.body.textContent).not.toContain("לא סווג");
+  });
+
+  it("counts an activity the model never labelled as תחזוקה", async () => {
+    // What the endpoint does with an unusable classifier result, stated from
+    // the frontend's side: the fallback arrives already applied, so the chart
+    // has a real category to draw and no bucket meaning "we do not know".
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/types-by-team")) {
+          return jsonResponse({
+            ...TYPES,
+            labels: ["תחזוקה"],
+            teams: [{ team: "Software", counts: { תחזוקה: 4 }, total: 4 }],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    expect(await within(panel).findByText("תחזוקה")).toBeVisible();
+    expect(within(panel).queryByText("לא סווג")).toBeNull();
+  });
+
+  it("applies no team cap of its own", async () => {
+    // The ranking and the limit are the endpoint's: it decides which five
+    // teams the question is about, and the page draws exactly what it is
+    // handed. A `slice` here would be a second, silent ranking that could
+    // disagree with the one behind it.
+    //
+    // Recharts measures its container, which jsdom reports as zero, so the
+    // bars cannot be counted. What can be checked is that the page asks for no
+    // limit and imposes none - the legend of the composition chart names every
+    // label the response carried, however many that is.
+    const many = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url.includes("completed/types-by-team")) {
+          return jsonResponse({
+            ...TYPES,
+            labels: many,
+            teams: [
+              {
+                team: "Software",
+                counts: Object.fromEntries(many.map((l) => [l, 1])),
+                total: many.length,
+              },
+            ],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    for (const label of many) {
+      await waitFor(() => expect(panel).toHaveTextContent(label));
+    }
+    for (const url of requested.filter((each) => each.includes("/analytics/changes/completed/"))) {
+      expect(url).not.toContain("limit=");
+    }
   });
 });

@@ -72,6 +72,20 @@ export function buildServiceNowListUrl(options: ServiceNowLinkOptions): string |
 }
 
 /**
+ * The unfiltered `change_request` list, or null when no instance is configured.
+ *
+ * Deliberately carries no `sysparm_query`. Every other link on this page
+ * mirrors a CloudVision predicate so a count and the list behind it describe
+ * the same activities; this one is the opposite affordance - the page title's
+ * mark, meaning "all of them, in ServiceNow" - and a filter would make it
+ * quietly answer a narrower question than it appears to.
+ */
+export function buildServiceNowTableUrl(baseUrl: string | null): string | null {
+  if (!baseUrl) return null;
+  return `${baseUrl.replace(/\/$/, "")}/${CHANGE_TABLE}_list.do`;
+}
+
+/**
  * The single record a Top-table row describes, or null when no instance is
  * configured.
  *
