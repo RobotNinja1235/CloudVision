@@ -262,8 +262,9 @@ describe("Change lifecycle strip", () => {
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     const first = strip.querySelector('[data-u-state="-5"]');
-    expect(first).toHaveTextContent("(חדשות)");
-    expect(first).toHaveTextContent("לא הועברו למנכ״ל");
+    // Phase 15.6 binds both: the gloss is forbidden, the footnote singular.
+    expect(first).not.toHaveTextContent("(חדשות)");
+    expect(first).toHaveTextContent("לא הועבר למנכ״ל");
   });
 
   it("links each status into ServiceNow with its own u_state", async () => {

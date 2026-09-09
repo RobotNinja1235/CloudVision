@@ -46,11 +46,15 @@ export function Panel({
       {note ? <p className="panel__note">{note}</p> : null}
 
       {isLoading ? (
-        // Deliberately not a chart of zeroes: that would be a claim about the
-        // data rather than about the request.
-        <p className="panel__state" role="status">
-          טוען…
-        </p>
+        // A placeholder the shape of the chart, not a chart of zeroes: zeroes
+        // are a claim about the data, and a bare line of text lets the page
+        // jump by the height of a panel when the answer lands.
+        <div className="panel__loading" role="status" aria-label="טוען…">
+          <span className="skeleton panel__loading-bar" />
+          <span className="skeleton panel__loading-bar panel__loading-bar--short" />
+          <span className="skeleton panel__loading-bar" />
+          <span className="visually-hidden">טוען…</span>
+        </div>
       ) : error ? (
         <div className="panel__state panel__state--error" role="alert">
           <p>לא הצלחתי לטעון את הנתונים.</p>

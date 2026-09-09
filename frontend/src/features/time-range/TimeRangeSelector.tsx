@@ -2,6 +2,7 @@ import type { TimePreset } from "@/types/timeRange";
 import { TIME_PRESET_LABELS, TIME_PRESETS } from "@/types/timeRange";
 
 import { useTimeRange, type TimeRangeState } from "./timeRangeState";
+import { zoneLabel } from "./zoneLabel";
 
 /**
  * The shared dashboard time filter.
@@ -80,13 +81,11 @@ export function TimeRangeSelector({ state }: { state?: TimeRangeState } = {}) {
           {/*
             The applied window is shown rather than assumed. A preset the user
             did not think carefully about is still a filter on every number on
-            the page, and the timezone is named because it is the one thing
-            that makes those dates mean something specific.
+            the page, and the zone is named because it is the one thing that
+            makes those dates mean something specific.
           */}
           <span>{range?.label}</span>
-          <span className="time-range__zone technical" dir="ltr">
-            {timezone}
-          </span>
+          <span className="time-range__zone">{zoneLabel(timezone)}</span>
         </p>
       )}
     </section>

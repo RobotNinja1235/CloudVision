@@ -18,9 +18,14 @@ import { KnowledgeManagement } from "@/features/knowledge/KnowledgeManagement";
 export function CloudTeamsPage() {
   return (
     <main className="page-frame" aria-labelledby="teams-title">
-      <h1 id="teams-title" className="page-frame__title">
-        לצוותי הענן
-      </h1>
+      <div className="page-head">
+        <h1 id="teams-title" className="page-frame__title">
+          <span className="page-head__mark" aria-hidden="true">
+            👥
+          </span>
+          לצוותי הענן
+        </h1>
+      </div>
       <p className="page-frame__note">
         ניהול הצוותים עצמם — אנשים, תפקידים ושיוך ארגוני — ייבנה בשלב 21 ואינו זמין עדיין.
         החלק שכן פעיל הוא ניהול הידע שלמטה.

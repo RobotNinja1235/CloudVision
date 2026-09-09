@@ -113,9 +113,15 @@ export function RequestsPage() {
   return (
     <main className="page-frame dashboard" aria-labelledby="requests-title">
       <header className="dashboard__header">
-        <h1 id="requests-title" className="page-frame__title">
-          בקשות
-        </h1>
+        <div className="page-head">
+          <h1 id="requests-title" className="page-frame__title">
+            <span className="page-head__mark" aria-hidden="true">
+              📄
+            </span>
+            בקשות
+          </h1>
+          <p className="page-head__lead">בקשות שירות שהוגשו לצוותי הענן</p>
+        </div>
         <p className="dashboard__range">{range ? `הטווח שהוחל: ${range.label}` : ""}</p>
       </header>
 

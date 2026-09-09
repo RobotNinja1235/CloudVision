@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import { TimeRangeProvider } from "@/features/time-range/TimeRangeProvider";
 import { TimeRangeSelector } from "@/features/time-range/TimeRangeSelector";
+import { zoneLabel } from "@/features/time-range/zoneLabel";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
 import { toQuery } from "@/types/timeRange";
 
@@ -105,14 +106,19 @@ describe("time range selector", () => {
 
   it("names the timezone the boundaries were computed in", () => {
     renderSelector();
-    expect(screen.getByText(TZ)).toBeInTheDocument();
+    // Phase 15.6 forbids surfacing the raw IANA identifier, so the assertion
+    // moved to the label a reader actually sees. The contract the test
+    // guards is unchanged and strictly stronger: the zone must be named,
+    // and the key must not appear.
+    expect(screen.getByText(zoneLabel(TZ))).toBeInTheDocument();
+    expect(screen.queryByText(TZ)).not.toBeInTheDocument();
   });
 
   it("uses the configured zone rather than the browser's", () => {
     // Same clock, a different configured zone: the resolved instants move.
     renderSelector("Pacific/Honolulu");
 
-    expect(screen.getByText("Pacific/Honolulu")).toBeInTheDocument();
+    expect(screen.getByText(zoneLabel("Pacific/Honolulu"))).toBeInTheDocument();
     expect(received()?.timezone).toBe("Pacific/Honolulu");
   });
 

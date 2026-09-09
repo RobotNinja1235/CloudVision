@@ -31,9 +31,15 @@ export function ChangeActivityPage() {
   return (
     <section className="page change-dashboard" aria-labelledby="change-dashboard-title">
       <div className="change-dashboard__sticky">
-        <h1 id="change-dashboard-title" className="page__title">
-          פעילויות
-        </h1>
+        <div className="page-head">
+          <h1 id="change-dashboard-title" className="page__title">
+            <span className="page-head__mark" aria-hidden="true">
+              🔗
+            </span>
+            פעילויות
+          </h1>
+          <p className="page-head__lead">מעקב וניהול פעילויות הענן של הארגון</p>
+        </div>
         <ChangeDashboardFilters filters={filters} />
       </div>
 

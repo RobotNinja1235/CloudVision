@@ -105,9 +105,15 @@ export function IncidentsPage() {
   return (
     <main className="page-frame dashboard" aria-labelledby="incidents-title">
       <header className="dashboard__header">
-        <h1 id="incidents-title" className="page-frame__title">
-          טיקטים
-        </h1>
+        <div className="page-head">
+          <h1 id="incidents-title" className="page-frame__title">
+            <span className="page-head__mark" aria-hidden="true">
+              ⚠
+            </span>
+            טיקטים
+          </h1>
+          <p className="page-head__lead">פניות לקוחות שנפתחו מול צוותי הענן</p>
+        </div>
         <p className="dashboard__range">{range ? `הטווח שהוחל: ${range.label}` : ""}</p>
       </header>
 

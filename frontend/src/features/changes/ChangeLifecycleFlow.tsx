@@ -24,7 +24,10 @@ import type { ChangeFilters } from "./useChangeFilters";
 
 /** The strip's stages, in the order they are drawn. */
 const SEQUENCE = [
-  { uState: -5, label: "נפתח", note: "(חדשות)", footnote: "לא הועברו למנכ״ל" },
+  // The parenthetical gloss is gone and the footnote is singular, both to
+  // the Phase 15.6 contract. "(חדשות)" said nothing the count and the label
+  // did not already say, and it read as a second status beside "נפתח".
+  { uState: -5, label: "נפתח", footnote: "לא הועבר למנכ״ל" },
   { uState: -2, label: "ממתין לאישור" },
   { uState: -3, label: "ממתין לביצוע" },
   { uState: -1, label: "בביצוע" },
@@ -81,9 +84,6 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
               <>
                 <span className="lifecycle__count">{count}</span>
                 <span className="lifecycle__label">{stage.label}</span>
-                {"note" in stage && stage.note ? (
-                  <span className="lifecycle__note">{stage.note}</span>
-                ) : null}
                 {"footnote" in stage && stage.footnote ? (
                   <span className="lifecycle__footnote">{stage.footnote}</span>
                 ) : null}

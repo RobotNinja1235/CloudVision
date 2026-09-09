@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { TimeRangeProvider } from "@/features/time-range/TimeRangeProvider";
 import { TimeRangeSelector } from "@/features/time-range/TimeRangeSelector";
+import { zoneLabel } from "@/features/time-range/zoneLabel";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
 
 import { createTestQueryClient, jsonResponse } from "./testUtils";
@@ -170,7 +171,7 @@ describe("timezone arriving after the first render", () => {
     // Scoped to the selector's applied-window line: the probe also prints the
     // zone, and finding it there would say nothing about the filter.
     expect(
-      screen.getByText("Pacific/Honolulu", { selector: ".time-range__zone" }),
+      screen.getByText(zoneLabel("Pacific/Honolulu"), { selector: ".time-range__zone" }),
     ).toBeInTheDocument();
   });
 
