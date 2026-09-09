@@ -48,7 +48,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
 from app.models.search import SearchDocument, SearchIndexGeneration
-from app.models.servicenow import SERVICENOW_MIRROR_TABLES
+from app.models.servicenow import SERVICENOW_INDEXED_TABLES
 from app.models.whatsapp import ConversationGroup
 from app.services.ai.embedding_types import EmbeddingBackend
 from app.services.search import authority as authority_module
@@ -219,7 +219,7 @@ def verify_completeness(
     missing: dict[str, int] = {}
     document = SearchDocument.__table__
 
-    for table in SERVICENOW_MIRROR_TABLES:
+    for table in SERVICENOW_INDEXED_TABLES:
         count = count_candidates(session, servicenow_candidates(generation.id, table))
         if count:
             missing[table] = count
@@ -683,7 +683,7 @@ class GenerationBuilder:
         system, and leaving a source transaction idle for its duration holds a
         connection and blocks vacuum for no reason at all.
         """
-        for table in SERVICENOW_MIRROR_TABLES:
+        for table in SERVICENOW_INDEXED_TABLES:
             after: str | None = None
             while True:
                 with self._session_factory() as session:
@@ -784,7 +784,7 @@ class GenerationBuilder:
         """How much work a real build would do, without doing any of it."""
         counters = IndexCounters()
         with self._session_factory() as session:
-            for table in SERVICENOW_MIRROR_TABLES:
+            for table in SERVICENOW_INDEXED_TABLES:
                 count = session.execute(
                     select(func.count()).select_from(SERVICENOW_MODELS[table].__table__)
                 ).scalar_one()

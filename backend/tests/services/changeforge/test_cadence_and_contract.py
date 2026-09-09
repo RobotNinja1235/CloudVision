@@ -47,7 +47,7 @@ def _settings() -> Settings:
 
 
 class TestGlobalCadence:
-    """One scheduler, one interval, four datasets. The change is global."""
+    """One scheduler, one interval, every dataset. The change is global."""
 
     def test_the_interval_is_ten_minutes(self) -> None:
         assert _settings().servicenow_sync_interval_minutes == 10
@@ -59,12 +59,21 @@ class TestGlobalCadence:
         ]
         assert interval_fields == ["servicenow_sync_interval_minutes"]
 
-    def test_one_cycle_still_covers_all_four_datasets(self) -> None:
+    def test_one_cycle_still_covers_every_dataset(self) -> None:
+        """The four event tables, and since Phase 15.3 the service catalogue.
+
+        ChangeForge made the cadence global so no dataset could quietly fall
+        onto a schedule of its own, and that is exactly why adding a fifth had
+        to fail this test rather than slip past it: `cmdb_ci_service` is
+        mirrored on the same interval, in the same cycle, through the same
+        importer. A dataset absent from this set is one nothing keeps current.
+        """
         assert set(SYNC_ORDER) == {
             LogicalDataset.CHANGES,
             LogicalDataset.PROBLEMS,
             LogicalDataset.INCIDENTS,
             LogicalDataset.REQUEST_ITEMS,
+            LogicalDataset.SERVICES,
         }
 
     def test_the_sync_order_is_still_the_import_order(self) -> None:

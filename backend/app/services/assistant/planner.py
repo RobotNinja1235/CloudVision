@@ -35,7 +35,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from app.models.servicenow import CHANGE_TABLE, SERVICENOW_MIRROR_TABLES
+from app.models.servicenow import CHANGE_TABLE, SERVICENOW_INDEXED_TABLES
 from app.services.assistant import entities, identifiers, time_ranges, vocabulary
 from app.services.assistant.plans import (
     DEFAULT_RESULT_LIMIT,
@@ -277,7 +277,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     if not tables and refers_back:
         tables = inherited.source_tables
     table = tables[0] if tables else CHANGE_TABLE
-    if table not in SERVICENOW_MIRROR_TABLES:
+    if table not in SERVICENOW_INDEXED_TABLES:
         table = CHANGE_TABLE
 
     # -- 4. structured meaning ----------------------------------------------

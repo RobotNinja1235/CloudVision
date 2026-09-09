@@ -59,6 +59,10 @@ logger = get_logger(__name__)
 #: Deterministic order. No cross-table dependency exists, but a stable order
 #: makes a partial failure reproducible.
 IMPORT_ORDER: tuple[LogicalDataset, ...] = (
+    # The catalogue first. The four event tables reference services, and while
+    # no foreign key expresses that, loading what things *are* before what
+    # happened to them makes a partial failure read the right way round.
+    LogicalDataset.SERVICES,
     LogicalDataset.PROBLEMS,
     LogicalDataset.CHANGES,
     LogicalDataset.INCIDENTS,

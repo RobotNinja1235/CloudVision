@@ -26,7 +26,11 @@ from app.services.sync.watermark import set_watermark
 pytestmark = pytest.mark.integration
 
 STATUS_PATH = "/api/sync/servicenow/status"
-TABLES = ("problem", "change_request", "incident", "sc_req_item")
+#: Every table one synchronisation cycle covers.  joined in
+#: Phase 15.3: the service catalogue is mirrored on the same cadence as the four
+#: event tables, so the status endpoint reports its freshness too. A table
+#: missing here would be one the endpoint claims is stale forever.
+TABLES = ("problem", "change_request", "incident", "sc_req_item", "cmdb_ci_service")
 
 
 @pytest.fixture
@@ -127,7 +131,7 @@ class TestPayload:
         # The lagging table is seeded first: set_watermark never moves a
         # watermark backwards, which is the behaviour the sync relies on.
         seed(session_factory, lag=timedelta(minutes=60), tables=("change_request",))
-        seed(session_factory, tables=("incident", "problem", "sc_req_item"))
+        seed(session_factory, tables=("incident", "problem", "sc_req_item", "cmdb_ci_service"))
 
         payload = client.get(STATUS_PATH).json()
 

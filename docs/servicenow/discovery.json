@@ -1,8 +1,8 @@
 {
   "discovery_schema_version": 1,
   "source_mapping_version": 1,
-  "generated_at": "2026-09-03T03:47:32.371150Z",
-  "instance_host": "dev436519.service-now.com",
+  "generated_at": "2026-09-09T05:48:20.062313Z",
+  "instance_host": "dev285329.service-now.com",
   "connection_ok": true,
   "tables": {
     "problems": {
@@ -199,7 +199,7 @@
           "notes": [
             "Responsible team"
           ],
-          "raw_shape": null
+          "raw_shape": "link_object"
         },
         "active": {
           "logical_name": "active",
@@ -245,7 +245,7 @@
           "notes": [
             "Responsible person"
           ],
-          "raw_shape": "link_object"
+          "raw_shape": null
         },
         "opened_at": {
           "logical_name": "opened_at",
@@ -316,7 +316,7 @@
           "notes": [
             "Root cause narrative"
           ],
-          "raw_shape": "display_string"
+          "raw_shape": null
         },
         "service": {
           "logical_name": "service",
@@ -341,7 +341,7 @@
           "notes": [
             "Affected service"
           ],
-          "raw_shape": null
+          "raw_shape": "link_object"
         }
       },
       "state_field": "state",
@@ -571,7 +571,7 @@
         "u_state": {
           "logical_name": "u_state",
           "internal_name": "u_state",
-          "label": "state",
+          "label": "סטטוס פעילות",
           "internal_type": "integer",
           "internal_type_label": "Integer",
           "reference": null,
@@ -594,7 +594,7 @@
         "u_type": {
           "logical_name": "u_type",
           "internal_name": "u_type",
-          "label": "type",
+          "label": "סוג פעילות",
           "internal_type": "integer",
           "internal_type_label": "Integer",
           "reference": null,
@@ -663,7 +663,7 @@
         "planned_duration": {
           "logical_name": "planned_duration",
           "internal_name": "u_duration",
-          "label": "duration",
+          "label": "משך מתוכנן",
           "internal_type": "glide_duration",
           "internal_type_label": "Duration",
           "reference": null,
@@ -1001,7 +1001,7 @@
           "notes": [
             "Responsible person"
           ],
-          "raw_shape": "link_object"
+          "raw_shape": null
         },
         "priority": {
           "logical_name": "priority",
@@ -1117,7 +1117,7 @@
           "notes": [
             "Resolution time"
           ],
-          "raw_shape": "display_string"
+          "raw_shape": null
         },
         "caller": {
           "logical_name": "caller",
@@ -1165,7 +1165,7 @@
           "notes": [
             "Customer"
           ],
-          "raw_shape": "link_object"
+          "raw_shape": null
         },
         "service": {
           "logical_name": "service",
@@ -1441,7 +1441,7 @@
           "notes": [
             "Title"
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
         },
         "description": {
           "logical_name": "description",
@@ -1464,7 +1464,7 @@
           "notes": [
             "Full description"
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
         },
         "assignment_group": {
           "logical_name": "assignment_group",
@@ -1489,7 +1489,7 @@
           "notes": [
             "Responsible team"
           ],
-          "raw_shape": null
+          "raw_shape": "link_object"
         },
         "active": {
           "logical_name": "active",
@@ -1727,22 +1727,8 @@
       "state_field": "state",
       "state_choices": [
         {
-          "raw_value": "-5",
-          "display_value": "Pending",
-          "inactive": null,
-          "language": null,
-          "source": "sample"
-        },
-        {
           "raw_value": "1",
           "display_value": "Open",
-          "inactive": null,
-          "language": null,
-          "source": "sample"
-        },
-        {
-          "raw_value": "2",
-          "display_value": "Work in Progress",
           "inactive": null,
           "language": null,
           "source": "sample"
@@ -1755,6 +1741,270 @@
       ],
       "notes": [
         "The planning document uses item_req_sc, which is not a standard ServiceNow table name; sc_req_item is probed as the likely intent."
+      ]
+    },
+    "services": {
+      "logical_dataset": "services",
+      "internal_name": "cmdb_ci_service",
+      "status": "verified",
+      "candidates": [
+        "cmdb_ci_service"
+      ],
+      "rejected_candidates": {},
+      "fields": {
+        "sys_id": {
+          "logical_name": "sys_id",
+          "internal_name": "sys_id",
+          "label": "Sys ID",
+          "internal_type": "GUID",
+          "internal_type_label": "Sys ID (GUID)",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 32,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_id"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Stable source identity"
+          ],
+          "raw_shape": "sys_id"
+        },
+        "sys_updated_on": {
+          "logical_name": "sys_updated_on",
+          "internal_name": "sys_updated_on",
+          "label": "Updated",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_updated_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source update timestamp; drives the sync watermark"
+          ],
+          "raw_shape": "display_string"
+        },
+        "sys_created_on": {
+          "logical_name": "sys_created_on",
+          "internal_name": "sys_created_on",
+          "label": "Created",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "sys_created_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source creation timestamp"
+          ],
+          "raw_shape": "display_string"
+        },
+        "name": {
+          "logical_name": "name",
+          "internal_name": "name",
+          "label": "Name",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 255,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "name"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "The service's name"
+          ],
+          "raw_shape": "display_string"
+        },
+        "number": {
+          "logical_name": "number",
+          "internal_name": "number",
+          "label": "Number",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "number"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Human-facing record number"
+          ],
+          "raw_shape": "display_string"
+        },
+        "short_description": {
+          "logical_name": "short_description",
+          "internal_name": "short_description",
+          "label": "Short Description",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 1000,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "short_description"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "What the service is; the instance holds this in Hebrew"
+          ],
+          "raw_shape": "display_string"
+        },
+        "operational_status": {
+          "logical_name": "operational_status",
+          "internal_name": "operational_status",
+          "label": "Operational status",
+          "internal_type": "integer",
+          "internal_type_label": "Integer",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "operational_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Whether the service is operational"
+          ],
+          "raw_shape": "display_string"
+        },
+        "assignment_group": {
+          "logical_name": "assignment_group",
+          "internal_name": "assignment_group",
+          "label": "Change Group",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user_group",
+          "reference_label": "Group",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "assignment_group",
+            "support_group",
+            "managed_by_group"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "The cloud team responsible for the service"
+          ],
+          "raw_shape": "link_object"
+        }
+      },
+      "state_field": "operational_status",
+      "state_choices": [
+        {
+          "raw_value": "1",
+          "display_value": "Operational",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "2",
+          "display_value": "Non-Operational",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "3",
+          "display_value": "Repair in Progress",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "4",
+          "display_value": "DR Standby",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "5",
+          "display_value": "Ready",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "6",
+          "display_value": "Retired",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "7",
+          "display_value": "Pipeline",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        },
+        {
+          "raw_value": "8",
+          "display_value": "Catalog",
+          "inactive": false,
+          "language": "en",
+          "source": "choice_metadata"
+        }
+      ],
+      "evidence": [
+        "table_api_accessible",
+        "dictionary_metadata_read",
+        "sample_record_retrieved"
+      ],
+      "notes": [
+        "cmdb_ci_service is the authoritative catalogue of the company's cloud services. CloudVision mirrors it read-only and attaches its own knowledge to the mirrored identity; it never authors a service."
       ]
     }
   },

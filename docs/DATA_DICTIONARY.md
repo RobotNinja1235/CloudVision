@@ -286,15 +286,15 @@ Allowed values for `db_change_type`, with English and Hebrew display labels.
 
 **Ownership:** CloudVision local
 
-One service requiring another, directional. Self-edges and duplicate directed pairs are refused.
+One mirrored service requiring another, directional. Self-edges and duplicate directed pairs are refused. The edge is CloudVision's; both endpoints are ServiceNow's.
 
 **Primary key:** `id`
 
 | Column | Type | Null | Origin |
 |---|---|---|---|
 | `id` | BIGINT | no | CloudVision local |
-| `dependent_service_id` | BIGINT | no | CloudVision local |
-| `required_service_id` | BIGINT | no | CloudVision local |
+| `dependent_service_id` | VARCHAR(32) | no | CloudVision local |
+| `required_service_id` | VARCHAR(32) | no | CloudVision local |
 | `description` | TEXT | yes | CloudVision local |
 | `metadata` | JSONB | no | CloudVision local |
 | `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
@@ -315,8 +315,8 @@ One service requiring another, directional. Self-edges and duplicate directed pa
 
 **Foreign keys:**
 
-- `dependent_service_id` -> `cloud_services.id`
-- `required_service_id` -> `cloud_services.id`
+- `dependent_service_id` -> `cmdb_ci_service.sys_id`
+- `required_service_id` -> `cmdb_ci_service.sys_id`
 
 ### `cloud_service_knowledge`
 
@@ -329,7 +329,7 @@ The company's own knowledge about running one of its services - purpose, interna
 | Column | Type | Null | Origin |
 |---|---|---|---|
 | `id` | BIGINT | no | CloudVision local |
-| `service_id` | BIGINT | no | CloudVision local |
+| `service_id` | VARCHAR(32) | no | CloudVision local |
 | `purpose` | TEXT | yes | CloudVision local |
 | `internal_description` | TEXT | yes | CloudVision local |
 | `customer_usage` | TEXT | yes | CloudVision local |
@@ -353,47 +353,33 @@ The company's own knowledge about running one of its services - purpose, interna
 
 **Foreign keys:**
 
-- `service_id` -> `cloud_services.id`
+- `service_id` -> `cmdb_ci_service.sys_id`
 
-### `cloud_services`
+### `cmdb_ci_service`
 
-**Ownership:** CloudVision local (ServiceNow-anchored)
+**Ownership:** ServiceNow mirror
 
-One cloud service the company runs. Identity and ownership only: the authoritative catalogue is ServiceNow's `cmdb_ci_service`, and this is the landing table a future mirror populates, reconciled on `servicenow_sys_id`. `source` records whether a row has been confirmed against ServiceNow or entered locally while waiting.
+Mirror of the ServiceNow `cmdb_ci_service` table: the authoritative catalogue of the company's cloud services. CloudVision reads it and never writes it, and every piece of local knowledge below attaches to its `sys_id`. `assignment_group` is the owning cloud team, stored as the group's display name.
 
-**Primary key:** `id`
+**Primary key:** `sys_id`
 
-| Column | Type | Null | Origin |
-|---|---|---|---|
-| `id` | BIGINT | no | CloudVision local (ServiceNow-anchored) |
-| `service_key` | VARCHAR(128) | no | CloudVision local (ServiceNow-anchored) |
-| `name` | VARCHAR(256) | no | CloudVision local (ServiceNow-anchored) |
-| `description` | TEXT | yes | CloudVision local (ServiceNow-anchored) |
-| `owner_team_id` | BIGINT | yes | CloudVision local (ServiceNow-anchored) |
-| `servicenow_sys_id` | VARCHAR(32) | yes | CloudVision local (ServiceNow-anchored) |
-| `source` | VARCHAR(16) | no | CloudVision local (ServiceNow-anchored) |
-| `active` | BOOLEAN | no | CloudVision local (ServiceNow-anchored) |
-| `metadata` | JSONB | no | CloudVision local (ServiceNow-anchored) |
-| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local (ServiceNow-anchored) |
-| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local (ServiceNow-anchored) |
-
-**Unique constraints:**
-
-- `uq_cloud_services_key` on `service_key`
-- `uq_cloud_services_sys_id` on `servicenow_sys_id`
-
-**Check constraints:**
-
-- `ck_cloud_services_ck_cloud_services_source`: `source IN ('servicenow', 'local')`
+| Column | Type | Null | Origin | CloudVision logical name |
+|---|---|---|---|---|
+| `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
+| `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
+| `name` | TEXT | yes | ServiceNow source field | name |
+| `number` | VARCHAR(64) | yes | ServiceNow source field | number |
+| `short_description` | TEXT | yes | ServiceNow source field | short_description |
+| `operational_status` | INTEGER | yes | ServiceNow source field | operational_status |
+| `assignment_group` | TEXT | yes | ServiceNow source field | assignment_group |
 
 **Indexes:**
 
-- `ix_cloud_services_name` on `name`
-- `ix_cloud_services_owner_team` on `owner_team_id`
-
-**Foreign keys:**
-
-- `owner_team_id` -> `teams.id`
+- `ix_cmdb_ci_service_assignment_group` on `assignment_group`
+- `ix_cmdb_ci_service_name` on `name`
+- `ix_cmdb_ci_service_number` on `number`
+- `ix_cmdb_ci_service_sys_updated_on` on `sys_updated_on`
 
 ### `conversation_group_messages`
 
@@ -466,7 +452,7 @@ One deterministic conversation window inside one import, identified by import, a
 
 **Ownership:** CloudVision local
 
-Which cloud services a customer system consumes. The many-to-many that answers who is affected when a service is.
+Which cloud services a customer system consumes. The many-to-many that answers who is affected when a service is. `service_id` references the mirrored `cmdb_ci_service`.
 
 **Primary key:** `id`
 
@@ -474,7 +460,7 @@ Which cloud services a customer system consumes. The many-to-many that answers w
 |---|---|---|---|
 | `id` | BIGINT | no | CloudVision local |
 | `system_id` | BIGINT | no | CloudVision local |
-| `service_id` | BIGINT | no | CloudVision local |
+| `service_id` | VARCHAR(32) | no | CloudVision local |
 | `usage_note` | TEXT | yes | CloudVision local |
 | `metadata` | JSONB | no | CloudVision local |
 | `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
@@ -491,7 +477,7 @@ Which cloud services a customer system consumes. The many-to-many that answers w
 
 **Foreign keys:**
 
-- `service_id` -> `cloud_services.id`
+- `service_id` -> `cmdb_ci_service.sys_id`
 - `system_id` -> `customer_systems.id`
 
 ### `customer_systems`

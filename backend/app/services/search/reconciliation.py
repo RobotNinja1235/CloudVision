@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
 from app.models.search import SearchIndexGeneration
-from app.models.servicenow import SERVICENOW_MIRROR_TABLES
+from app.models.servicenow import SERVICENOW_INDEXED_TABLES
 from app.models.whatsapp import ConversationGroup
 from app.services.search import repository
 from app.services.search.authority import WriteAuthority
@@ -172,7 +172,7 @@ def _forward(
     """
     totals = IndexCounters()
 
-    for table in SERVICENOW_MIRROR_TABLES:
+    for table in SERVICENOW_INDEXED_TABLES:
         cursor: str | None = None
         while True:
             with session_factory() as read:
@@ -235,7 +235,7 @@ def _reverse(
     correctness mechanism, it is a window.
     """
     retired = 0
-    for table in SERVICENOW_MIRROR_TABLES:
+    for table in SERVICENOW_INDEXED_TABLES:
         retired += repository.retire_missing_source_rows(
             session,
             generation.id,
@@ -245,7 +245,7 @@ def _reverse(
         )
 
     orphaned_tables = repository.retire_unindexed_tables(
-        session, generation.id, SERVICENOW_MIRROR_TABLES, authority=authority
+        session, generation.id, SERVICENOW_INDEXED_TABLES, authority=authority
     )
     retired += orphaned_tables
 

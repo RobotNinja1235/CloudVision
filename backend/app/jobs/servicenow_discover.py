@@ -47,6 +47,7 @@ _DATASET_LABELS = {
     LogicalDataset.CHANGES: "Change activities",
     LogicalDataset.INCIDENTS: "Incidents",
     LogicalDataset.REQUEST_ITEMS: "Request items",
+    LogicalDataset.SERVICES: "Cloud services",
 }
 
 

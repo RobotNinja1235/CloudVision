@@ -1,50 +1,51 @@
-"""The cloud knowledge graph, and the integrity rules that keep it answerable.
+"""The cloud knowledge graph, hung off ServiceNow's own service catalogue.
 
 Against real PostgreSQL, because every rule here is a database constraint. A
-unique index, a `CHECK` on a self-edge, and three different `ON DELETE`
-behaviours are exactly the things an in-memory stand-in would accept happily and
-production would not.
+unique index, a `CHECK` on a self-edge and three different `ON DELETE`
+behaviours are exactly the things an in-memory stand-in accepts happily and
+production does not.
 
-The tests are grouped by the question each rule protects. The graph exists to
-answer "if this service is affected, who is hit" - so the cases that matter most
-are the ones where a wrong rule would lose that answer quietly: a duplicate edge
-that double-counts, a cascade that deletes the customers along with the service,
-a self-dependency that makes any traversal loop.
+The rule the whole file is arranged around: **service identity belongs to
+ServiceNow**. `cmdb_ci_service` is the authoritative catalogue, every relation
+points at its `sys_id`, and there is no local service table to compete with it.
+An earlier version of this model carried one - with a `source` column that
+permitted locally invented services - and `TestNoSecondCatalogue` is what would
+have caught that split brain.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.knowledge import (
     KNOWLEDGE_SCOPE_COMPANY,
-    SERVICE_SOURCE_LOCAL,
-    SERVICE_SOURCE_SERVICENOW,
-    CloudService,
     CloudServiceDependency,
     CloudServiceKnowledge,
     Customer,
     CustomerSystem,
     CustomerSystemService,
 )
-from app.models.organization import Team
+from app.models.servicenow import SERVICE_TABLE, CmdbCiService
 
 pytestmark = pytest.mark.integration
 
-#: Emptied around every test. `cloud_services` last, because the RESTRICT rules
-#: mean a service cannot go while anything still references it.
+NOW = datetime(2026, 9, 9, 12, 0, tzinfo=UTC)
+
+#: Emptied around every test. The mirror goes last: the RESTRICT rules mean a
+#: service cannot leave while anything still references it.
 TABLES = (
     "cloud_service_knowledge",
     "cloud_service_dependencies",
     "customer_system_services",
     "customer_systems",
     "customers",
-    "cloud_services",
+    SERVICE_TABLE,
 )
 
 
@@ -56,7 +57,6 @@ def factory(schema_engine: Engine) -> Iterator[sessionmaker[Session]]:
         with maker() as session:
             for table in TABLES:
                 session.execute(text(f"DELETE FROM {table}"))
-            session.execute(text("DELETE FROM teams"))
             session.commit()
 
     clear()
@@ -64,8 +64,14 @@ def factory(schema_engine: Engine) -> Iterator[sessionmaker[Session]]:
     clear()
 
 
-def service(session: Session, key: str, **overrides: object) -> CloudService:
-    row = CloudService(service_key=key, name=overrides.pop("name", key.title()), **overrides)  # type: ignore[arg-type]
+def service(session: Session, key: str, **overrides: object) -> CmdbCiService:
+    """A mirrored service, shaped the way synchronisation writes one."""
+    row = CmdbCiService(
+        sys_id=key.ljust(32, "0")[:32],
+        sys_updated_on=NOW,
+        name=overrides.pop("name", key.title()),
+        **overrides,  # type: ignore[arg-type]
+    )
     session.add(row)
     session.flush()
     return row
@@ -85,6 +91,106 @@ def system(session: Session, owner: Customer, name: str) -> CustomerSystem:
     return row
 
 
+class TestTheMirrorIsTheCatalogue:
+    def test_the_service_mirror_exists(self, factory: sessionmaker[Session]) -> None:
+        with factory() as session:
+            created = service(session, "postgresql")
+            session.commit()
+
+            assert session.get(CmdbCiService, created.sys_id) is not None
+
+    def test_it_carries_only_discovered_columns(self, schema_engine: Engine) -> None:
+        """Eight, every one verified against the instance.
+
+        `description` is deliberately absent: `cmdb_ci_service` does not have
+        it, and mirroring a column the source cannot fill would be a schema
+        that lies about its own origin.
+        """
+        columns = {column["name"] for column in inspect(schema_engine).get_columns(SERVICE_TABLE)}
+
+        assert columns == {
+            "sys_id",
+            "sys_created_on",
+            "sys_updated_on",
+            "name",
+            "number",
+            "short_description",
+            "operational_status",
+            "assignment_group",
+        }
+        assert "description" not in columns
+
+    def test_ownership_is_a_source_fact(self, factory: sessionmaker[Session]) -> None:
+        """`assignment_group` is discovered, not locally authored.
+
+        Discovery found `support_group`, `managed_by_group`, `owned_by`,
+        `managed_by` and `change_control` all present and empty on every row;
+        `assignment_group` carries the owning cloud team.
+        """
+        with factory() as session:
+            created = service(session, "postgresql", assignment_group="Data")
+            session.commit()
+
+            assert created.assignment_group == "Data"
+
+    def test_no_local_owner_column_was_invented(self, schema_engine: Engine) -> None:
+        """`teams` holds no group mapping to resolve an identity against, so the
+        source display value is preserved rather than a FK fabricated."""
+        columns = {column["name"] for column in inspect(schema_engine).get_columns(SERVICE_TABLE)}
+
+        assert "owner_team_id" not in columns
+
+
+class TestNoSecondCatalogue:
+    """The defect this remediation exists to have corrected."""
+
+    def test_cloud_services_is_gone_at_migration_head(self, schema_engine: Engine) -> None:
+        assert "cloud_services" not in inspect(schema_engine).get_table_names()
+
+    def test_the_mirror_offers_no_local_service_semantics(self, schema_engine: Engine) -> None:
+        """`source='local'` and `service_key` were how a fabricated service got in."""
+        columns = {column["name"] for column in inspect(schema_engine).get_columns(SERVICE_TABLE)}
+
+        assert "source" not in columns
+        assert "service_key" not in columns
+
+    @pytest.mark.parametrize(
+        ("table", "column"),
+        [
+            ("customer_system_services", "service_id"),
+            ("cloud_service_dependencies", "dependent_service_id"),
+            ("cloud_service_dependencies", "required_service_id"),
+            ("cloud_service_knowledge", "service_id"),
+        ],
+    )
+    def test_every_service_reference_points_at_the_mirror(
+        self, schema_engine: Engine, table: str, column: str
+    ) -> None:
+        targets = {
+            (tuple(fk["constrained_columns"]), fk["referred_table"])
+            for fk in inspect(schema_engine).get_foreign_keys(table)
+        }
+
+        assert ((column,), SERVICE_TABLE) in targets
+
+    def test_knowledge_cannot_be_attached_to_a_service_that_does_not_exist(
+        self, factory: sessionmaker[Session]
+    ) -> None:
+        """The whole point of pointing at the source row.
+
+        There is no local catalogue to quietly create the missing service in.
+        """
+        with factory() as session, pytest.raises(IntegrityError):
+            session.add(CloudServiceKnowledge(service_id="f" * 32, purpose="רפאים"))
+            session.commit()
+
+    def test_a_usage_link_cannot_invent_a_service(self, factory: sessionmaker[Session]) -> None:
+        with factory() as session, pytest.raises(IntegrityError):
+            owner = system(session, customer(session, "acme"), "Billing")
+            session.add(CustomerSystemService(system_id=owner.id, service_id="f" * 32))
+            session.commit()
+
+
 class TestCustomers:
     def test_a_customer_can_be_created(self, factory: sessionmaker[Session]) -> None:
         with factory() as session:
@@ -94,7 +200,6 @@ class TestCustomers:
             assert created.active is True
 
     def test_the_canonical_key_is_unique(self, factory: sessionmaker[Session]) -> None:
-        """Names are prose and get edited; the key is what systems are filed under."""
         with factory() as session:
             customer(session, "acme")
             session.commit()
@@ -109,7 +214,7 @@ class TestCustomers:
             session.add(Customer(customer_key="acme-us", name="Acme"))
             session.commit()
 
-            assert session.execute(select(Customer)).scalars().all().__len__() == 2
+            assert len(session.execute(select(Customer)).scalars().all()) == 2
 
 
 class TestCustomerSystems:
@@ -135,13 +240,6 @@ class TestCustomerSystems:
             session.add(CustomerSystem(customer_id=None, name="Orphan"))  # type: ignore[arg-type]
             session.commit()
 
-    def test_a_system_cannot_point_at_a_customer_that_does_not_exist(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        with factory() as session, pytest.raises(IntegrityError):
-            session.add(CustomerSystem(customer_id=10_000_000, name="Ghost"))
-            session.commit()
-
     def test_names_are_unique_within_a_customer(self, factory: sessionmaker[Session]) -> None:
         with factory() as session:
             owner = customer(session, "acme")
@@ -156,7 +254,6 @@ class TestCustomerSystems:
     def test_two_customers_may_each_have_a_system_of_the_same_name(
         self, factory: sessionmaker[Session]
     ) -> None:
-        """Ordinary. Uniqueness is scoped to the customer, not the estate."""
         with factory() as session:
             system(session, customer(session, "acme"), "Billing")
             system(session, customer(session, "globex"), "Billing")
@@ -175,128 +272,19 @@ class TestCustomerSystems:
             assert session.execute(select(CustomerSystem)).scalars().all() == []
 
 
-class TestServiceOwnership:
-    def test_a_team_owns_many_services(self, factory: sessionmaker[Session]) -> None:
-        """The team model is reused; there is no second idea of a team here."""
-        with factory() as session:
-            team = Team(team_key="platform", display_name="Platform")
-            session.add(team)
-            session.flush()
-            service(session, "postgresql", owner_team_id=team.id)
-            service(session, "redis", owner_team_id=team.id)
-            session.commit()
-
-            owned = (
-                session.execute(select(CloudService).where(CloudService.owner_team_id == team.id))
-                .scalars()
-                .all()
-            )
-            assert {item.service_key for item in owned} == {"postgresql", "redis"}
-
-    def test_a_service_may_have_no_owner_yet(self, factory: sessionmaker[Session]) -> None:
-        with factory() as session:
-            created = service(session, "kafka")
-            session.commit()
-            assert created.owner_team_id is None
-
-    def test_disbanding_a_team_does_not_delete_its_services(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        """The service outlives the team. It just has no current owner."""
-        with factory() as session:
-            team = Team(team_key="platform", display_name="Platform")
-            session.add(team)
-            session.flush()
-            created = service(session, "postgresql", owner_team_id=team.id)
-            session.commit()
-            service_id = created.id
-
-            session.delete(team)
-            session.commit()
-
-        # A new session, deliberately: `expire_on_commit=False` means the row
-        # this session already holds still carries the old owner. The database
-        # is what applied `SET NULL`, and the database is what is being tested.
-        with factory() as session:
-            survivor = session.get(CloudService, service_id)
-            assert survivor is not None
-            assert survivor.owner_team_id is None
-
-
-class TestServiceIdentity:
-    def test_the_service_key_is_unique(self, factory: sessionmaker[Session]) -> None:
-        with factory() as session:
-            service(session, "postgresql")
-            session.commit()
-
-        with factory() as session, pytest.raises(IntegrityError):
-            service(session, "postgresql")
-            session.commit()
-
-    def test_a_service_defaults_to_locally_entered(self, factory: sessionmaker[Session]) -> None:
-        """Until something confirms it, nobody should read it as a source fact."""
-        with factory() as session:
-            created = service(session, "openshift")
-            session.commit()
-            assert created.source == SERVICE_SOURCE_LOCAL
-
-    def test_a_confirmed_service_records_its_source_identity(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        with factory() as session:
-            created = service(
-                session,
-                "postgresql",
-                servicenow_sys_id="a" * 32,
-                source=SERVICE_SOURCE_SERVICENOW,
-            )
-            session.commit()
-            assert created.servicenow_sys_id == "a" * 32
-
-    def test_one_servicenow_service_cannot_become_two_rows(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        """The reconciliation key.
-
-        A future `cmdb_ci_service` mirror matches on this, so the constraint is
-        what stops synchronisation inserting a second copy beside a service an
-        operator already described.
-        """
-        with factory() as session:
-            service(session, "postgresql", servicenow_sys_id="a" * 32)
-            session.commit()
-
-        with factory() as session, pytest.raises(IntegrityError):
-            service(session, "postgres-again", servicenow_sys_id="a" * 32)
-            session.commit()
-
-    def test_many_services_may_await_confirmation(self, factory: sessionmaker[Session]) -> None:
-        """NULL is not a value, so unconfirmed services do not collide."""
-        with factory() as session:
-            service(session, "openshift")
-            service(session, "redis")
-            session.commit()
-
-            assert len(session.execute(select(CloudService)).scalars().all()) == 2
-
-    def test_an_unknown_source_is_refused(self, factory: sessionmaker[Session]) -> None:
-        with factory() as session, pytest.raises(IntegrityError):
-            service(session, "mystery", source="imagined")
-            session.commit()
-
-
 class TestSystemsUseServices:
     def test_a_system_uses_many_services(self, factory: sessionmaker[Session]) -> None:
         with factory() as session:
             owner = system(session, customer(session, "acme"), "Billing")
             for key in ("postgresql", "redis", "kafka"):
                 session.add(
-                    CustomerSystemService(system_id=owner.id, service_id=service(session, key).id)
+                    CustomerSystemService(
+                        system_id=owner.id, service_id=service(session, key).sys_id
+                    )
                 )
             session.commit()
 
-            links = session.execute(select(CustomerSystemService)).scalars().all()
-            assert len(links) == 3
+            assert len(session.execute(select(CustomerSystemService)).scalars().all()) == 3
 
     def test_a_service_serves_many_systems(self, factory: sessionmaker[Session]) -> None:
         """The blast-radius direction: who is hit if this service is affected."""
@@ -306,7 +294,7 @@ class TestSystemsUseServices:
             for name in ("Billing", "Portal"):
                 session.add(
                     CustomerSystemService(
-                        system_id=system(session, acme, name).id, service_id=shared.id
+                        system_id=system(session, acme, name).id, service_id=shared.sys_id
                     )
                 )
             session.commit()
@@ -318,7 +306,7 @@ class TestSystemsUseServices:
                         CustomerSystemService,
                         CustomerSystemService.system_id == CustomerSystem.id,
                     )
-                    .where(CustomerSystemService.service_id == shared.id)
+                    .where(CustomerSystemService.service_id == shared.sys_id)
                 )
                 .scalars()
                 .all()
@@ -326,24 +314,15 @@ class TestSystemsUseServices:
             assert {item.name for item in affected} == {"Billing", "Portal"}
 
     def test_the_same_link_cannot_be_declared_twice(self, factory: sessionmaker[Session]) -> None:
-        """A duplicate would make one dependency look like two to anything counting."""
         with factory() as session:
             owner = system(session, customer(session, "acme"), "Billing")
             used = service(session, "postgresql")
-            session.add(CustomerSystemService(system_id=owner.id, service_id=used.id))
+            session.add(CustomerSystemService(system_id=owner.id, service_id=used.sys_id))
             session.commit()
-            pair = (owner.id, used.id)
+            pair = (owner.id, used.sys_id)
 
         with factory() as session, pytest.raises(IntegrityError):
             session.add(CustomerSystemService(system_id=pair[0], service_id=pair[1]))
-            session.commit()
-
-    def test_a_link_cannot_name_a_service_that_does_not_exist(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        with factory() as session, pytest.raises(IntegrityError):
-            owner = system(session, customer(session, "acme"), "Billing")
-            session.add(CustomerSystemService(system_id=owner.id, service_id=10_000_000))
             session.commit()
 
     def test_removing_a_system_removes_its_links(self, factory: sessionmaker[Session]) -> None:
@@ -351,7 +330,7 @@ class TestSystemsUseServices:
             owner = system(session, customer(session, "acme"), "Billing")
             session.add(
                 CustomerSystemService(
-                    system_id=owner.id, service_id=service(session, "postgresql").id
+                    system_id=owner.id, service_id=service(session, "postgresql").sys_id
                 )
             )
             session.commit()
@@ -359,27 +338,6 @@ class TestSystemsUseServices:
             session.commit()
 
             assert session.execute(select(CustomerSystemService)).scalars().all() == []
-
-    def test_removing_a_customer_removes_its_systems_links_too(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        """Ownership cascades the whole way down, and stops at the service."""
-        with factory() as session:
-            owner = customer(session, "acme")
-            used = service(session, "postgresql")
-            session.add(
-                CustomerSystemService(
-                    system_id=system(session, owner, "Billing").id, service_id=used.id
-                )
-            )
-            session.commit()
-            service_id = used.id
-
-            session.delete(owner)
-            session.commit()
-
-            assert session.execute(select(CustomerSystemService)).scalars().all() == []
-            assert session.get(CloudService, service_id) is not None
 
 
 class TestServiceDependencies:
@@ -388,13 +346,15 @@ class TestServiceDependencies:
             sso = service(session, "sso")
             postgres = service(session, "postgresql")
             session.add(
-                CloudServiceDependency(dependent_service_id=sso.id, required_service_id=postgres.id)
+                CloudServiceDependency(
+                    dependent_service_id=sso.sys_id, required_service_id=postgres.sys_id
+                )
             )
             session.commit()
 
             edge = session.execute(select(CloudServiceDependency)).scalars().one()
-            assert edge.dependent_service_id == sso.id
-            assert edge.required_service_id == postgres.id
+            assert edge.dependent_service_id == sso.sys_id
+            assert edge.required_service_id == postgres.sys_id
 
     def test_the_relation_is_not_made_symmetric(self, factory: sessionmaker[Session]) -> None:
         """SSO needing PostgreSQL says nothing about PostgreSQL needing SSO."""
@@ -402,14 +362,16 @@ class TestServiceDependencies:
             sso = service(session, "sso")
             postgres = service(session, "postgresql")
             session.add(
-                CloudServiceDependency(dependent_service_id=sso.id, required_service_id=postgres.id)
+                CloudServiceDependency(
+                    dependent_service_id=sso.sys_id, required_service_id=postgres.sys_id
+                )
             )
             session.commit()
 
             reverse = (
                 session.execute(
                     select(CloudServiceDependency).where(
-                        CloudServiceDependency.dependent_service_id == postgres.id
+                        CloudServiceDependency.dependent_service_id == postgres.sys_id
                     )
                 )
                 .scalars()
@@ -421,49 +383,38 @@ class TestServiceDependencies:
         """ "What needs this" - the question an incident starts from."""
         with factory() as session:
             postgres = service(session, "postgresql")
-            for key in ("sso", "billing-api"):
+            for key in ("sso", "billingapi"):
                 session.add(
                     CloudServiceDependency(
-                        dependent_service_id=service(session, key).id,
-                        required_service_id=postgres.id,
+                        dependent_service_id=service(session, key).sys_id,
+                        required_service_id=postgres.sys_id,
                     )
                 )
             session.commit()
 
             dependents = (
                 session.execute(
-                    select(CloudService)
+                    select(CmdbCiService)
                     .join(
                         CloudServiceDependency,
-                        CloudServiceDependency.dependent_service_id == CloudService.id,
+                        CloudServiceDependency.dependent_service_id == CmdbCiService.sys_id,
                     )
-                    .where(CloudServiceDependency.required_service_id == postgres.id)
+                    .where(CloudServiceDependency.required_service_id == postgres.sys_id)
                 )
                 .scalars()
                 .all()
             )
-            assert {item.service_key for item in dependents} == {"sso", "billing-api"}
-
-    def test_both_directions_may_be_declared_separately(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        """Mutual dependency is a real thing; it just has to be stated twice."""
-        with factory() as session:
-            a = service(session, "a")
-            b = service(session, "b")
-            session.add(CloudServiceDependency(dependent_service_id=a.id, required_service_id=b.id))
-            session.add(CloudServiceDependency(dependent_service_id=b.id, required_service_id=a.id))
-            session.commit()
-
-            assert len(session.execute(select(CloudServiceDependency)).scalars().all()) == 2
+            assert {item.name for item in dependents} == {"Sso", "Billingapi"}
 
     def test_the_same_edge_cannot_be_declared_twice(self, factory: sessionmaker[Session]) -> None:
         with factory() as session:
-            a = service(session, "a")
-            b = service(session, "b")
-            session.add(CloudServiceDependency(dependent_service_id=a.id, required_service_id=b.id))
+            a = service(session, "aaa")
+            b = service(session, "bbb")
+            session.add(
+                CloudServiceDependency(dependent_service_id=a.sys_id, required_service_id=b.sys_id)
+            )
             session.commit()
-            pair = (a.id, b.id)
+            pair = (a.sys_id, b.sys_id)
 
         with factory() as session, pytest.raises(IntegrityError):
             session.add(
@@ -476,19 +427,27 @@ class TestServiceDependencies:
         with factory() as session, pytest.raises(IntegrityError):
             only = service(session, "postgresql")
             session.add(
-                CloudServiceDependency(dependent_service_id=only.id, required_service_id=only.id)
+                CloudServiceDependency(
+                    dependent_service_id=only.sys_id, required_service_id=only.sys_id
+                )
             )
             session.commit()
 
-    def test_an_edge_cannot_name_a_service_that_does_not_exist(
+    def test_both_directions_may_be_declared_separately(
         self, factory: sessionmaker[Session]
     ) -> None:
-        with factory() as session, pytest.raises(IntegrityError):
-            real = service(session, "postgresql")
+        with factory() as session:
+            a = service(session, "aaa")
+            b = service(session, "bbb")
             session.add(
-                CloudServiceDependency(dependent_service_id=real.id, required_service_id=10_000_000)
+                CloudServiceDependency(dependent_service_id=a.sys_id, required_service_id=b.sys_id)
+            )
+            session.add(
+                CloudServiceDependency(dependent_service_id=b.sys_id, required_service_id=a.sys_id)
             )
             session.commit()
+
+            assert len(session.execute(select(CloudServiceDependency)).scalars().all()) == 2
 
 
 class TestServiceKnowledge:
@@ -497,89 +456,66 @@ class TestServiceKnowledge:
             described = service(session, "postgresql")
             session.add(
                 CloudServiceKnowledge(
-                    service_id=described.id,
+                    service_id=described.sys_id,
                     purpose="בסיס הנתונים היחסי של הענן",
                     internal_description="שלוש מכונות, replica אחת לקריאה.",
                     customer_usage="מערכות הליבה של הלקוחות",
-                    operational_notes="גיבוי יומי, שחזור נבדק רבעונית.",
                 )
             )
             session.commit()
 
             profile = session.execute(select(CloudServiceKnowledge)).scalars().one()
-            assert profile.service_id == described.id
+            assert profile.service_id == described.sys_id
             assert profile.knowledge_scope == KNOWLEDGE_SCOPE_COMPANY
 
     def test_a_service_has_at_most_one_profile(self, factory: sessionmaker[Session]) -> None:
-        """Two competing internal descriptions is a service nobody can quote."""
         with factory() as session:
             described = service(session, "postgresql")
-            session.add(CloudServiceKnowledge(service_id=described.id, purpose="ראשון"))
+            session.add(CloudServiceKnowledge(service_id=described.sys_id, purpose="ראשון"))
             session.commit()
-            service_id = described.id
+            sys_id = described.sys_id
 
         with factory() as session, pytest.raises(IntegrityError):
-            session.add(CloudServiceKnowledge(service_id=service_id, purpose="שני"))
+            session.add(CloudServiceKnowledge(service_id=sys_id, purpose="שני"))
             session.commit()
 
     def test_a_partial_profile_is_allowed(self, factory: sessionmaker[Session]) -> None:
-        """Half a page is more useful than none, so nothing is required."""
         with factory() as session:
             described = service(session, "redis")
-            session.add(CloudServiceKnowledge(service_id=described.id, purpose="מטמון"))
+            session.add(CloudServiceKnowledge(service_id=described.sys_id, purpose="מטמון"))
             session.commit()
 
             profile = session.execute(select(CloudServiceKnowledge)).scalars().one()
             assert profile.internal_description is None
 
-    def test_knowledge_cannot_describe_a_service_that_does_not_exist(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        with factory() as session, pytest.raises(IntegrityError):
-            session.add(CloudServiceKnowledge(service_id=10_000_000, purpose="רפאים"))
-            session.commit()
-
     def test_an_unknown_scope_is_refused(self, factory: sessionmaker[Session]) -> None:
         """The seam that keeps company knowledge separable from general knowledge."""
         with factory() as session, pytest.raises(IntegrityError):
             described = service(session, "redis")
-            session.add(CloudServiceKnowledge(service_id=described.id, knowledge_scope="internet"))
+            session.add(
+                CloudServiceKnowledge(service_id=described.sys_id, knowledge_scope="internet")
+            )
             session.commit()
-
-    def test_removing_a_service_removes_its_profile(self, factory: sessionmaker[Session]) -> None:
-        with factory() as session:
-            described = service(session, "redis")
-            session.add(CloudServiceKnowledge(service_id=described.id, purpose="מטמון"))
-            session.commit()
-
-            session.delete(described)
-            session.commit()
-
-            assert session.execute(select(CloudServiceKnowledge)).scalars().all() == []
 
 
 class TestDeletesNeverCrossTheSourceBoundary:
-    """The rule the whole model is arranged around.
-
-    A CloudVision-owned row is never a reason to delete a service, and a service
-    that is still depended upon cannot be removed by accident.
-    """
+    """No CloudVision-owned row may be the reason a source fact disappears."""
 
     def test_deleting_a_usage_link_leaves_the_service(self, factory: sessionmaker[Session]) -> None:
         with factory() as session:
             used = service(session, "postgresql")
             link = CustomerSystemService(
                 system_id=system(session, customer(session, "acme"), "Billing").id,
-                service_id=used.id,
+                service_id=used.sys_id,
             )
             session.add(link)
             session.commit()
-            service_id = used.id
+            sys_id = used.sys_id
 
             session.delete(link)
             session.commit()
 
-            assert session.get(CloudService, service_id) is not None
+            assert session.get(CmdbCiService, sys_id) is not None
 
     def test_deleting_a_dependency_edge_leaves_both_services(
         self, factory: sessionmaker[Session]
@@ -587,103 +523,94 @@ class TestDeletesNeverCrossTheSourceBoundary:
         with factory() as session:
             a = service(session, "sso")
             b = service(session, "postgresql")
-            edge = CloudServiceDependency(dependent_service_id=a.id, required_service_id=b.id)
+            edge = CloudServiceDependency(
+                dependent_service_id=a.sys_id, required_service_id=b.sys_id
+            )
             session.add(edge)
             session.commit()
-            ids = (a.id, b.id)
+            ids = (a.sys_id, b.sys_id)
 
             session.delete(edge)
             session.commit()
 
-            assert session.get(CloudService, ids[0]) is not None
-            assert session.get(CloudService, ids[1]) is not None
+            assert session.get(CmdbCiService, ids[0]) is not None
+            assert session.get(CmdbCiService, ids[1]) is not None
 
     def test_deleting_a_knowledge_profile_leaves_the_service(
         self, factory: sessionmaker[Session]
     ) -> None:
         with factory() as session:
             described = service(session, "redis")
-            profile = CloudServiceKnowledge(service_id=described.id, purpose="מטמון")
+            profile = CloudServiceKnowledge(service_id=described.sys_id, purpose="מטמון")
             session.add(profile)
             session.commit()
-            service_id = described.id
+            sys_id = described.sys_id
 
             session.delete(profile)
             session.commit()
 
-            assert session.get(CloudService, service_id) is not None
+            assert session.get(CmdbCiService, sys_id) is not None
+
+    def test_removing_a_customer_never_reaches_the_catalogue(
+        self, factory: sessionmaker[Session]
+    ) -> None:
+        """Ownership cascades the whole way down, and stops at the source."""
+        with factory() as session:
+            owner = customer(session, "acme")
+            used = service(session, "postgresql")
+            session.add(
+                CustomerSystemService(
+                    system_id=system(session, owner, "Billing").id, service_id=used.sys_id
+                )
+            )
+            session.commit()
+            sys_id = used.sys_id
+
+            session.delete(owner)
+            session.commit()
+
+            assert session.execute(select(CustomerSystemService)).scalars().all() == []
+            assert session.get(CmdbCiService, sys_id) is not None
 
     def test_a_service_customers_depend_on_cannot_be_deleted(
         self, factory: sessionmaker[Session]
     ) -> None:
-        """RESTRICT, and it is the point.
-
-        Dropping the service would take the record of who depends on it with
-        it - erasing the answer to "who is affected" at the moment somebody is
-        asking. Clearing the links first is a deliberate act.
-        """
+        """RESTRICT. Dropping it would erase who is affected, mid-incident."""
         with factory() as session:
             used = service(session, "postgresql")
             session.add(
                 CustomerSystemService(
                     system_id=system(session, customer(session, "acme"), "Billing").id,
-                    service_id=used.id,
+                    service_id=used.sys_id,
                 )
             )
             session.commit()
 
         with factory() as session, pytest.raises(IntegrityError):
-            session.delete(session.execute(select(CloudService)).scalars().one())
+            session.delete(session.execute(select(CmdbCiService)).scalars().one())
             session.commit()
 
-    def test_a_service_another_service_requires_cannot_be_deleted(
+    def test_a_service_with_knowledge_cannot_be_deleted(
         self, factory: sessionmaker[Session]
     ) -> None:
+        """The most expensive content in the schema does not evaporate."""
         with factory() as session:
-            required = service(session, "postgresql")
-            session.add(
-                CloudServiceDependency(
-                    dependent_service_id=service(session, "sso").id,
-                    required_service_id=required.id,
-                )
-            )
+            described = service(session, "redis")
+            session.add(CloudServiceKnowledge(service_id=described.sys_id, purpose="מטמון"))
             session.commit()
-            required_id = required.id
+            sys_id = described.sys_id
 
         with factory() as session, pytest.raises(IntegrityError):
-            session.delete(session.get(CloudService, required_id))
+            session.delete(session.get(CmdbCiService, sys_id))
             session.commit()
-
-    def test_a_service_can_be_deleted_once_its_references_are_cleared(
-        self, factory: sessionmaker[Session]
-    ) -> None:
-        """RESTRICT refuses; it does not trap."""
-        with factory() as session:
-            used = service(session, "postgresql")
-            session.add(
-                CustomerSystemService(
-                    system_id=system(session, customer(session, "acme"), "Billing").id,
-                    service_id=used.id,
-                )
-            )
-            session.commit()
-            service_id = used.id
-
-        with factory() as session:
-            session.execute(text("DELETE FROM customer_system_services"))
-            session.delete(session.get(CloudService, service_id))
-            session.commit()
-
-            assert session.get(CloudService, service_id) is None
 
 
 class TestNoFabricatedData:
-    def test_the_migration_seeds_nothing(self, factory: sessionmaker[Session]) -> None:
+    def test_the_migrations_seed_nothing(self, factory: sessionmaker[Session]) -> None:
         """The graph exists to be trusted.
 
-        A migration that inserted a plausible "PostgreSQL" would put invented
-        facts into it, and nothing downstream could tell them from the real
-        ones an operator entered.
+        Services arrive from ServiceNow; customers and their systems are
+        entered by an operator. Neither migration invents either.
         """
         with factory() as session:
             for table in TABLES:

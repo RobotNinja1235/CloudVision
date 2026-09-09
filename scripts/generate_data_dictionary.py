@@ -49,11 +49,9 @@ OWNERSHIP: dict[str, str] = {
     "teams": "CloudVision local",
     "team_memberships": "CloudVision local",
     "org_relationships": "CloudVision local",
-    # The cloud knowledge graph. `cloud_services` is the odd one: the
-    # authoritative catalogue is ServiceNow's `cmdb_ci_service`, which
-    # CloudVision does not mirror yet, so the table is the landing place that
-    # mirror will populate rather than a catalogue of its own.
-    "cloud_services": "CloudVision local (ServiceNow-anchored)",
+    # The cloud knowledge graph. The catalogue itself is a ServiceNow mirror
+    # (registered above with the other four); everything here is CloudVision's
+    # own knowledge attached to it.
     "customers": "CloudVision local",
     "customer_systems": "CloudVision local",
     "customer_system_services": "CloudVision local",
@@ -65,12 +63,12 @@ OWNERSHIP: dict[str, str] = {
 }
 
 PURPOSE: dict[str, str] = {
-    "cloud_services": (
-        "One cloud service the company runs. Identity and ownership only: the "
-        "authoritative catalogue is ServiceNow's `cmdb_ci_service`, and this is "
-        "the landing table a future mirror populates, reconciled on "
-        "`servicenow_sys_id`. `source` records whether a row has been confirmed "
-        "against ServiceNow or entered locally while waiting."
+    "cmdb_ci_service": (
+        "Mirror of the ServiceNow `cmdb_ci_service` table: the authoritative "
+        "catalogue of the company's cloud services. CloudVision reads it and "
+        "never writes it, and every piece of local knowledge below attaches to "
+        "its `sys_id`. `assignment_group` is the owning cloud team, stored as "
+        "the group's display name."
     ),
     "customers": "A customer or project the cloud serves. CloudVision-owned.",
     "customer_systems": (
@@ -79,11 +77,13 @@ PURPOSE: dict[str, str] = {
     ),
     "customer_system_services": (
         "Which cloud services a customer system consumes. The many-to-many that "
-        "answers who is affected when a service is."
+        "answers who is affected when a service is. `service_id` references the "
+        "mirrored `cmdb_ci_service`."
     ),
     "cloud_service_dependencies": (
-        "One service requiring another, directional. Self-edges and duplicate "
-        "directed pairs are refused."
+        "One mirrored service requiring another, directional. Self-edges and "
+        "duplicate directed pairs are refused. The edge is CloudVision's; both "
+        "endpoints are ServiceNow's."
     ),
     "cloud_service_knowledge": (
         "The company's own knowledge about running one of its services - "

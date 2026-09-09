@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.models.servicenow import CHANGE_TABLE
+from app.models.servicenow import CHANGE_TABLE, SERVICE_TABLE
 from app.services.servicenow.models import LogicalDataset
 
 
@@ -137,8 +137,16 @@ CHANGE_DISPLAY_VALUE_FIELDS: frozenset[str] = frozenset(
 #: silently kept the raw side, and nothing failed - the dashboard simply filled
 #: with 32-character identities. An optional argument that four call sites must
 #: remember is not a contract, it is four chances to get it wrong.
+#: `cmdb_ci_service.assignment_group` is a reference to `sys_user_group`, and
+#: it is stored as the group's display name for the same reason Change stores
+#: its own that way: the name is what a reader needs, and `teams` holds no
+#: mapping to resolve a `sys_id` against - it is empty. Storing the identity
+#: would render the owning team as 32 hex characters everywhere.
+SERVICE_DISPLAY_VALUE_FIELDS: frozenset[str] = frozenset({"assignment_group"})
+
 DISPLAY_VALUE_FIELDS_BY_TABLE: dict[str, frozenset[str]] = {
     CHANGE_TABLE: CHANGE_DISPLAY_VALUE_FIELDS,
+    SERVICE_TABLE: SERVICE_DISPLAY_VALUE_FIELDS,
 }
 
 
@@ -356,6 +364,54 @@ REQUEST_ITEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
 )
 
 
+#: What CloudVision asks `cmdb_ci_service` for.
+#:
+#: Deliberately *not* built from :data:`CORE_FIELDS`. That tuple requires
+#: `state`, which is not this table's lifecycle field, and it asks for
+#: `description`, which `cmdb_ci_service` does not have at all - it carries
+#: `short_description` alone. Reusing the core would have requested a column the
+#: source cannot supply and mirrored it as permanently NULL.
+#:
+#: The set is minimal on purpose: identity, the watermark, enough to name and
+#: describe a service, its lifecycle status, and its owning group. The table
+#: exposes far more - cost, location, vendor, criticality, warranty - and none
+#: of it has a consumer in Phase 15.3. A field that nothing reads has no
+#: business being fetched, which is the same rule ChangeForge applied when it
+#: stopped requesting `active` and `assigned_to` for Change.
+SERVICE_FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("sys_id", ("sys_id",), required=True, description="Stable source identity"),
+    FieldSpec(
+        "sys_updated_on",
+        ("sys_updated_on",),
+        required=True,
+        description="Source update timestamp; drives the sync watermark",
+    ),
+    FieldSpec("sys_created_on", ("sys_created_on",), description="Source creation timestamp"),
+    FieldSpec("name", ("name",), required=True, description="The service's name"),
+    FieldSpec("number", ("number",), description="Human-facing record number"),
+    FieldSpec(
+        "short_description",
+        ("short_description",),
+        description="What the service is; the instance holds this in Hebrew",
+    ),
+    FieldSpec(
+        "operational_status",
+        ("operational_status",),
+        description="Whether the service is operational",
+    ),
+    #: The ownership fact. `support_group`, `managed_by_group`, `owned_by`,
+    #: `managed_by` and `change_control` all exist on the table and are empty on
+    #: every row; `assignment_group` carries the owning cloud team. The
+    #: alternatives stay as candidates so a differently-populated instance
+    #: resolves rather than failing.
+    FieldSpec(
+        "assignment_group",
+        ("assignment_group", "support_group", "managed_by_group"),
+        description="The cloud team responsible for the service",
+    ),
+)
+
+
 DATASET_SPECS: dict[LogicalDataset, DatasetSpec] = {
     LogicalDataset.PROBLEMS: DatasetSpec(
         dataset=LogicalDataset.PROBLEMS,
@@ -396,6 +452,24 @@ DATASET_SPECS: dict[LogicalDataset, DatasetSpec] = {
             "ServiceNow table name; sc_req_item is probed as the likely intent.",
         ),
     ),
+    LogicalDataset.SERVICES: DatasetSpec(
+        dataset=LogicalDataset.SERVICES,
+        table_candidates=("cmdb_ci_service",),
+        fields=SERVICE_FIELDS,
+        # `name` alone would match half the CMDB. Pairing it with
+        # `operational_status` rejects a table that merely has names.
+        semantic_markers=("name", "operational_status"),
+        # Not `state`. A configuration item's lifecycle is
+        # `operational_status`; the inherited `state` column means something
+        # else and is empty here.
+        state_field_candidates=("operational_status",),
+        notes=(
+            "cmdb_ci_service is the authoritative catalogue of the company's "
+            "cloud services. CloudVision mirrors it read-only and attaches its "
+            "own knowledge to the mirrored identity; it never authors a "
+            "service.",
+        ),
+    ),
 }
 
 
@@ -405,6 +479,8 @@ def dataset_spec(dataset: LogicalDataset) -> DatasetSpec:
 
 __all__ = [
     "CHANGE_DISPLAY_VALUE_FIELDS",
+    "SERVICE_DISPLAY_VALUE_FIELDS",
+    "SERVICE_FIELDS",
     "DISPLAY_VALUE_FIELDS_BY_TABLE",
     "display_value_fields",
     "display_value_mode",

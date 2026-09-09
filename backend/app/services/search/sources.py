@@ -40,7 +40,7 @@ from app.models.change_analysis import (
 )
 from app.models.servicenow import (
     CHANGE_TABLE,
-    SERVICENOW_MIRROR_TABLES,
+    SERVICENOW_INDEXED_TABLES,
     ChangeRequest,
     Incident,
     Problem,
@@ -171,7 +171,7 @@ def capture_boundary(session: Session, *, include_whatsapp: bool = True) -> Sour
     """
     servicenow = {
         table: session.execute(select(func.max(SERVICENOW_MODELS[table].sys_updated_on))).scalar()
-        for table in SERVICENOW_MIRROR_TABLES
+        for table in SERVICENOW_INDEXED_TABLES
     }
 
     whatsapp: WhatsAppBoundary | None = None

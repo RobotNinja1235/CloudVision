@@ -36,6 +36,10 @@ class LogicalDataset(StrEnum):
     CHANGES = "changes"
     INCIDENTS = "incidents"
     REQUEST_ITEMS = "request_items"
+    #: The company's cloud service catalogue. Unlike the four above, these are
+    #: not events - they are the things events happen *to*, and Phase 15.3's
+    #: knowledge graph hangs off their identity.
+    SERVICES = "services"
 
 
 class StateChoice(BaseModel):

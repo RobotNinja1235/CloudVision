@@ -1,44 +1,36 @@
-"""The company's cloud, as a graph: services, who owns them, who uses them.
+"""The company's cloud, as a graph: services, who uses them, what we know about them.
 
 CloudVision's operational tables record what *happened* - a change, a fault, a
-ticket. This module records what things *are*: that PostgreSQL is a service the
-Software team owns, that a customer's billing platform depends on it, and that
-the platform team keeps a page of notes explaining how it is run here. Those are
-the facts an assistant needs to answer "if PostgreSQL is affected, who is hit" -
-a question no amount of incident history can answer on its own.
+ticket. This module records what things *are*: that a customer's billing
+platform rests on PostgreSQL, that SSO needs it too, and that the platform team
+keeps a page explaining how it is run here. Those are the facts behind "if
+PostgreSQL is affected, who is hit" - a question no amount of incident history
+answers on its own.
 
-Five tables, and one line runs through all of them.
-
-**Where a service comes from.** ``cmdb_ci_service`` in ServiceNow is the
-authoritative catalogue of the company's cloud services, and CloudVision does
-not mirror it yet: the mirror's contract is derived from live discovery, and
-discovery cannot presently authenticate against the instance. So
-:class:`CloudService` is deliberately *not* a catalogue of its own. It is the
-landing table that mirror will populate - keyed on ``servicenow_sys_id`` so a
-future synchronisation reconciles by source identity and updates these rows
-rather than inserting duplicates beside them, and carrying ``source`` so it is
-always visible on the row itself whether a service is a confirmed source fact
-or something an operator entered while waiting for the mirror.
-
-That is the whole reason this table holds identity and little else. Criticality,
-lifecycle, support group, the operational attributes ServiceNow maintains - none
-of them are here. Copying them locally would create a second answer to a
-question ServiceNow already answers, and the second answer is the one that goes
-stale.
+**Service identity is not here, and that is the point.**
+:class:`~app.models.servicenow.CmdbCiService` mirrors ``cmdb_ci_service``, the
+company's authoritative catalogue, and every relation below hangs off its
+``sys_id``. CloudVision reads that catalogue and never writes it: there is no
+local service table, no local service key, and no way to invent a service the
+company does not have. An earlier version of this module carried a
+``cloud_services`` table with a ``source`` column that permitted locally created
+placeholder services, and that is the defect this file exists to have corrected
+- two catalogues of the same real things, free to drift, with no way for a
+reader to tell which one the company actually runs.
 
 **Everything else here is CloudVision's own.** Customers, their systems, which
 services those systems consume, how services depend on each other, and the
-internal knowledge written about a service: none of it exists in ServiceNow, and
-none of it is ever written back. That split is what the ``source`` column, the
-foreign key directions and the delete rules below all serve.
+knowledge written about a service: none of it exists in ServiceNow, and none of
+it is ever written back.
 
 **Deletes never cross the source boundary.** Ownership cascades downward within
 CloudVision - remove a customer and its systems go, remove a system and its
-service links go - because those rows have no meaning without their owner. But
-every reference *to* a service restricts: a service that customer systems still
-depend on, or that another service requires, cannot be deleted until those
-references are cleared. Silently dropping them would erase the answer to the one
-question this model exists to answer, at the moment somebody most needs it.
+service links go - because those rows have no meaning without their owner.
+Every foreign key *into* the mirror restricts instead. Synchronisation is
+upsert-only and removes no mirror row, so the rule costs nothing in practice;
+what it buys is that no local relation can ever be the reason a source fact
+disappears, and no human-written service knowledge evaporates as a side effect
+of something happening to the catalogue.
 """
 
 from __future__ import annotations
@@ -58,20 +50,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.db.source_types import SYS_ID_LENGTH
 from app.models.common import TimestampMixin, metadata_column
-
-#: Where a service row came from.
-#:
-#: ``servicenow`` - confirmed against the authoritative catalogue.
-#: ``local`` - entered by an operator, pending a mirror that can confirm it.
-#:
-#: Two values, and the distinction is load-bearing: an assistant answering from
-#: this graph should be able to say whether the company's own system of record
-#: agrees, and a row that cannot express "nobody has confirmed this" would make
-#: an operator's placeholder indistinguishable from a source fact.
-SERVICE_SOURCE_SERVICENOW = "servicenow"
-SERVICE_SOURCE_LOCAL = "local"
-SERVICE_SOURCES: tuple[str, ...] = (SERVICE_SOURCE_SERVICENOW, SERVICE_SOURCE_LOCAL)
+from app.models.servicenow import SERVICE_TABLE
 
 #: What a knowledge profile describes.
 #:
@@ -85,57 +66,20 @@ KNOWLEDGE_SCOPE_COMPANY = "company_internal"
 KNOWLEDGE_SCOPES: tuple[str, ...] = (KNOWLEDGE_SCOPE_COMPANY,)
 
 
-class CloudService(Base, TimestampMixin):
-    """One cloud service the company runs.
+def _service_reference(*, ondelete: str) -> Mapped[str]:
+    """A foreign key to the mirrored service catalogue.
 
-    Identity, a name, and who owns it. Nothing else, on purpose - see the module
-    docstring for why the operational attributes ServiceNow maintains are
-    deliberately absent.
-
-    ``servicenow_sys_id`` is nullable and unique. Nullable because an operator
-    can describe a service before CloudVision can confirm it against the
-    catalogue; unique because once a sys_id is recorded, that service exists
-    exactly once here, and a future mirror matching on it cannot produce a
-    second row for the same service.
-
-    ``owner_team_id`` reuses the existing :class:`~app.models.organization.Team`
-    rather than introducing a second idea of a team. ``teams`` already carries
-    ``servicenow_group_sys_id``, so the assignment group that owns a service in
-    ServiceNow and the team that owns it here are the same entity, reachable
-    from either side.
+    ``VARCHAR(32)`` because that is what a ``sys_id`` is, and the mirror's
+    primary key is the source identity itself. Pointing at the source row -
+    rather than at a local surrogate that merely records a ``sys_id`` - is what
+    makes it impossible to attach CloudVision knowledge to a service the
+    company does not have.
     """
-
-    __tablename__ = "cloud_services"
-    __table_args__ = (
-        UniqueConstraint("service_key", name="uq_cloud_services_key"),
-        UniqueConstraint("servicenow_sys_id", name="uq_cloud_services_sys_id"),
-        CheckConstraint(
-            "source IN ('" + "', '".join(SERVICE_SOURCES) + "')",
-            name="ck_cloud_services_source",
-        ),
-        Index("ix_cloud_services_owner_team", "owner_team_id"),
-        Index("ix_cloud_services_name", "name"),
+    return mapped_column(
+        String(SYS_ID_LENGTH),
+        ForeignKey(f"{SERVICE_TABLE}.sys_id", ondelete=ondelete),
+        nullable=False,
     )
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    #: A stable handle an operator types and a document can cite - "postgresql",
-    #: "openshift". Separate from the display name, which is prose and changes.
-    service_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    name: Mapped[str] = mapped_column(String(256), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    #: The owning cloud team. ``SET NULL`` rather than cascade: disbanding a
-    #: team does not delete the service it used to run, and a service with no
-    #: current owner is a real and reportable state.
-    owner_team_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("teams.id", ondelete="SET NULL"), nullable=True
-    )
-    #: The source identity in ``cmdb_ci_service``. The reconciliation key.
-    servicenow_sys_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    source: Mapped[str] = mapped_column(
-        String(16), nullable=False, server_default=SERVICE_SOURCE_LOCAL
-    )
-    active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
-    extra: Mapped[dict[str, Any]] = metadata_column()
 
 
 class Customer(Base, TimestampMixin):
@@ -202,12 +146,10 @@ class CustomerSystemService(Base, TimestampMixin):
     which services a system rests on, and which systems an affected service
     carries.
 
-    The two delete rules are deliberately different. ``system_id`` cascades,
-    because a link is part of the system that declared it. ``service_id``
-    restricts, because deleting a service that customers still depend on would
-    quietly erase exactly the answer somebody needs during an incident - and the
-    right response to "this service is referenced" is to see the references, not
-    to lose them.
+    The two delete rules differ deliberately. ``system_id`` cascades, because a
+    link is part of the system that declared it. ``service_id`` restricts,
+    because it points into the source catalogue and nothing CloudVision owns may
+    be the reason a source row goes.
     """
 
     __tablename__ = "customer_system_services"
@@ -221,9 +163,8 @@ class CustomerSystemService(Base, TimestampMixin):
     system_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("customer_systems.id", ondelete="CASCADE"), nullable=False
     )
-    service_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("cloud_services.id", ondelete="RESTRICT"), nullable=False
-    )
+    #: The mirrored ServiceNow service. Source identity, not a local surrogate.
+    service_id: Mapped[str] = _service_reference(ondelete="RESTRICT")
     #: How this system uses this service - "primary datastore", "session cache".
     #: The relation alone says *that* it depends; this says what breaks.
     usage_note: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -231,7 +172,7 @@ class CustomerSystemService(Base, TimestampMixin):
 
 
 class CloudServiceDependency(Base, TimestampMixin):
-    """One service requiring another.
+    """One mirrored service requiring another.
 
     Directional, and not made symmetric: SSO requiring PostgreSQL says nothing
     about PostgreSQL requiring SSO, and storing the reverse edge automatically
@@ -242,6 +183,11 @@ class CloudServiceDependency(Base, TimestampMixin):
     self-edge is always a data-entry slip and it makes any traversal cycle
     trivially. And a directed pair appears once, so re-declaring a dependency
     cannot make it look twice as real to anything counting.
+
+    The edge is CloudVision's; both endpoints are ServiceNow's. ServiceNow does
+    model CI relationships of its own, and this is deliberately not those: this
+    is what the cloud teams know about how their services depend on each other,
+    which the catalogue does not record.
     """
 
     __tablename__ = "cloud_service_dependencies"
@@ -261,13 +207,9 @@ class CloudServiceDependency(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     #: The service that needs something.
-    dependent_service_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("cloud_services.id", ondelete="RESTRICT"), nullable=False
-    )
+    dependent_service_id: Mapped[str] = _service_reference(ondelete="RESTRICT")
     #: The service it needs.
-    required_service_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("cloud_services.id", ondelete="RESTRICT"), nullable=False
-    )
+    required_service_id: Mapped[str] = _service_reference(ondelete="RESTRICT")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     extra: Mapped[dict[str, Any]] = metadata_column()
 
@@ -275,10 +217,10 @@ class CloudServiceDependency(Base, TimestampMixin):
 class CloudServiceKnowledge(Base, TimestampMixin):
     """What the company knows about running one of its services.
 
-    One profile per service, enforced by a unique key rather than left to
-    convention: a service with two competing internal descriptions is a service
-    nobody can quote with confidence, and the question "what is PostgreSQL here"
-    has one answer.
+    One profile per mirrored service, enforced by a unique key rather than left
+    to convention: a service with two competing internal descriptions is one
+    nobody can quote with confidence, and "what is PostgreSQL here" has one
+    answer.
 
     Named fields rather than one prose blob, because each answers a different
     question and they are asked separately - an assistant retrieving "how do
@@ -286,10 +228,15 @@ class CloudServiceKnowledge(Base, TimestampMixin):
     about failover. Every field is optional: a half-written profile is more
     useful than none, and requiring all of them would mean nobody starts.
 
+    ``RESTRICT`` on the service rather than ``CASCADE``. This is the most
+    expensive content in the schema - somebody sat down and wrote it - and it
+    must not evaporate as a side effect of anything happening to the catalogue
+    row it describes.
+
     Nothing here is generic knowledge about the technology. ``knowledge_scope``
-    exists so that stays true when a general-knowledge source arrives - the two
-    must remain separable, because "how Redis works" and "how Redis is run here"
-    fail differently and are trusted differently.
+    exists so that stays true when a general-knowledge source arrives: "how
+    Redis works" and "how Redis is run here" fail differently and are trusted
+    differently.
     """
 
     __tablename__ = "cloud_service_knowledge"
@@ -302,10 +249,7 @@ class CloudServiceKnowledge(Base, TimestampMixin):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    #: ``CASCADE``: a profile describes a service and outlives nothing.
-    service_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("cloud_services.id", ondelete="CASCADE"), nullable=False
-    )
+    service_id: Mapped[str] = _service_reference(ondelete="RESTRICT")
     #: What the service is for, in a sentence.
     purpose: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: How it works in this company's cloud specifically.
@@ -332,10 +276,6 @@ class CloudServiceKnowledge(Base, TimestampMixin):
 __all__ = [
     "KNOWLEDGE_SCOPES",
     "KNOWLEDGE_SCOPE_COMPANY",
-    "SERVICE_SOURCES",
-    "SERVICE_SOURCE_LOCAL",
-    "SERVICE_SOURCE_SERVICENOW",
-    "CloudService",
     "CloudServiceDependency",
     "CloudServiceKnowledge",
     "Customer",

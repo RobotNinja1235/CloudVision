@@ -51,8 +51,31 @@ CHANGE_TABLE = "change_request"
 INCIDENT_TABLE = "incident"
 PROBLEM_TABLE = "problem"
 REQUEST_ITEM_TABLE = "sc_req_item"
+#: The physical ServiceNow name is kept, as it is for every other mirror.
+SERVICE_TABLE = "cmdb_ci_service"
 
+#: Every table CloudVision mirrors from ServiceNow.
 SERVICENOW_MIRROR_TABLES = (
+    PROBLEM_TABLE,
+    CHANGE_TABLE,
+    INCIDENT_TABLE,
+    REQUEST_ITEM_TABLE,
+    SERVICE_TABLE,
+)
+
+#: The mirrors the search index covers and the assistant may plan over.
+#:
+#: Not the same set as the one above, and the difference is deliberate.
+#: ``cmdb_ci_service`` is mirrored - it is the authoritative service catalogue,
+#: kept current by the same sync - but it is not indexed. Adding a table to the
+#: index changes the source boundary and the compatibility key, which makes
+#: every existing generation incompatible and forces a rebuild. That is a
+#: decision a phase has to take on purpose, with the retrieval semantics
+#: thought through, rather than something a table acquires by being mirrored.
+#:
+#: Until then the catalogue is queryable as data and absent from retrieval, and
+#: the two tuples are what say so.
+SERVICENOW_INDEXED_TABLES = (
     PROBLEM_TABLE,
     CHANGE_TABLE,
     INCIDENT_TABLE,
@@ -447,6 +470,61 @@ class Problem(
     business_service: Mapped[str | None] = _reference()
 
 
+class CmdbCiService(Base):
+    """Mirror of ``cmdb_ci_service`` - the company's cloud service catalogue.
+
+    The authoritative list of what the cloud offers: PostgreSQL, OpenShift,
+    SSO, Kafka, object storage. CloudVision reads it and never writes it, and
+    since Phase 15.3's remediation every piece of local knowledge - which
+    customer systems consume a service, which services require which, what the
+    company has written about running one - hangs off ``sys_id`` here rather
+    than off a locally authored catalogue of its own.
+
+    **It does not inherit :class:`ServiceNowMirrorCore`.** That mixin is for the
+    four *event* tables and carries ``description``, which this table does not
+    have - it holds ``short_description`` alone. Inheriting it would have
+    mirrored a column the source cannot fill, which is the same reason
+    ChangeForge split ``active`` and ``assigned_to`` out rather than letting one
+    table request fields another does not mirror.
+
+    **``assignment_group`` is the ownership fact, and it is stored as the
+    group's display name.** Discovery found ``support_group``,
+    ``managed_by_group``, ``owned_by``, ``managed_by`` and ``change_control`` all
+    present and empty on every row, and ``assignment_group`` populated on
+    twenty-five of twenty-six with eight distinct cloud teams. It is a reference
+    to ``sys_user_group``; the display name is stored because ``teams`` holds no
+    group mapping to resolve an identity against, and a ``sys_id`` would render
+    the owning team as thirty-two hex characters on every surface. Change stores
+    its own the same way, for the same reason.
+
+    ``operational_status`` is this table's lifecycle field. The inherited
+    ``state`` column exists and means something else; it is not mirrored.
+    """
+
+    __tablename__ = SERVICE_TABLE
+    __table_args__ = (
+        Index("ix_cmdb_ci_service_name", "name"),
+        Index("ix_cmdb_ci_service_assignment_group", "assignment_group"),
+    )
+
+    sys_id: Mapped[str] = _sys_id()
+    sys_created_on: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sys_updated_on: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    #: The service's name - "PostgreSQL", "OpenShift". Populated on every row.
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The catalogue's own record number, e.g. ``BSN0001051``.
+    number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    #: What the service is. The instance holds these in Hebrew.
+    short_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: ServiceNow's configuration-item lifecycle. Raw integer, like every other
+    #: state code CloudVision mirrors - labels change, codes do not.
+    operational_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The owning cloud team, as the group's display name. See the class note.
+    assignment_group: Mapped[str | None] = _display_name()
+
+
 class RequestItem(
     ServiceNowMirrorCore,
     ServiceNowReferenceIdentityMixin,
@@ -502,6 +580,9 @@ __all__ = [
     "PROBLEM_TABLE",
     "REQUEST_ITEM_TABLE",
     "SERVICENOW_MIRROR_TABLES",
+    "SERVICENOW_INDEXED_TABLES",
+    "SERVICE_TABLE",
+    "CmdbCiService",
     "ChangeRequest",
     "Incident",
     "Problem",

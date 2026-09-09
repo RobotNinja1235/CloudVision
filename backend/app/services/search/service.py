@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
 from app.models.search import SearchIndexGeneration
-from app.models.servicenow import SERVICENOW_MIRROR_TABLES
+from app.models.servicenow import SERVICENOW_INDEXED_TABLES
 from app.services.ai.embedding_types import EmbeddingBackend
 from app.services.search import authority as authority_module
 from app.services.search import repository
@@ -199,7 +199,7 @@ class SearchIndexService:
         An embedding failure here can therefore do nothing worse than leave
         index work owed - which the forward candidate query will find anyway.
         """
-        if not sys_ids or source_table not in SERVICENOW_MIRROR_TABLES:
+        if not sys_ids or source_table not in SERVICENOW_INDEXED_TABLES:
             return IndexCounters()
         with self._session_factory() as session:
             generation = self.require_active(session)
@@ -212,7 +212,7 @@ class SearchIndexService:
         """How much work exists, without building or embedding anything."""
         pending = {
             table: count_candidates(session, servicenow_candidates(generation.id, table))
-            for table in SERVICENOW_MIRROR_TABLES
+            for table in SERVICENOW_INDEXED_TABLES
         }
         boundary = current_whatsapp_boundary(session)
         pending["whatsapp"] = count_candidates(
