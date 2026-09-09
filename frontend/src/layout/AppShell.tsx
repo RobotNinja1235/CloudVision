@@ -1,5 +1,6 @@
 import { Outlet, useLocation } from "react-router-dom";
 
+import { KnowledgeSourcesButton } from "@/features/ai/KnowledgeSources";
 import { TimeRangeProvider } from "@/features/time-range/TimeRangeProvider";
 import { TimeRangeSelector } from "@/features/time-range/TimeRangeSelector";
 import { findRoute } from "@/navigation/routes";
@@ -46,6 +47,13 @@ export function AppShell() {
             <span className="app-shell__title">CloudVision</span>
           </div>
           <AppNav />
+          {/*
+            In the shell rather than on the AI page, because the question it
+            answers - how current is what CloudVision knows - is the same
+            question on every dashboard. A reader looking at a chart with a
+            date they doubt is exactly who needs it.
+          */}
+          <KnowledgeSourcesButton />
         </header>
 
         {showTimeFilter ? (

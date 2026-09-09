@@ -51,6 +51,8 @@ FORBIDDEN_FIELD_MARKERS = (
 
 
 READINESS_PATH = "/api/ai/readiness"
+SESSIONS_PATH = "/api/ai/sessions"
+SESSION_PATH = "/api/ai/sessions/{conversation_id}"
 
 
 class TestSurface:
@@ -63,11 +65,11 @@ class TestSurface:
         assert set(app.openapi()["paths"][CHAT_PATH]) == {"post"}
 
     def test_a_conversation_is_reachable_only_by_get(self, app: FastAPI) -> None:
-        """No delete. Phase 11 builds the assistant, not a chat-history product.
+        """Phase 11's read-only route, unchanged.
 
-        Every endpoint added now is one that has to be secured when
-        authentication arrives, so the surface stays as small as the feature
-        allows.
+        Phase 15.2 added the history product this deliberately was not, but it
+        added it beside this route rather than through it: renaming and hiding
+        live under `/ai/sessions`, and this path still only reads.
         """
         assert set(app.openapi()["paths"][CONVERSATION_PATH]) == {"get"}
 
@@ -75,17 +77,47 @@ class TestSurface:
         """Deliberately absent, and absent in a way a test will notice."""
         assert "/api/ai/conversations" not in app.openapi()["paths"]
 
-    def test_the_ai_surface_is_exactly_these_three_routes(self, app: FastAPI) -> None:
+    def test_the_ai_surface_is_exactly_these_routes(self, app: FastAPI) -> None:
         """Small, and small in a way a test notices when it stops being.
 
-        Readiness joined chat and conversation because "AI unavailable" was
-        the only thing the page could say, and it covers four unrelated
-        situations. It is a GET that reads configuration and one table, writes
-        nothing and contacts nothing - the same shape as the two it sits
-        beside. A fourth route still fails this.
+        Readiness joined chat and conversation because "AI unavailable" was the
+        only thing the page could say, and it covers four unrelated situations.
+
+        Phase 15.2 added the two session paths, and the count is the point of
+        keeping this test rather than deleting it: `/ai/sessions` lists and
+        searches history, `/ai/sessions/{id}` reads, renames and hides one
+        conversation. Both act on conversation *metadata* in CloudVision's own
+        tables. Neither answers a question - continuing a session is still
+        `POST /ai/chat` with a `conversation_id`, because a second way to
+        append a turn would be a second assistant.
+
+        A sixth path still fails this, which is what it is for.
         """
         ai_paths = {path for path in app.openapi()["paths"] if path.startswith("/api/ai")}
-        assert ai_paths == {CHAT_PATH, CONVERSATION_PATH, READINESS_PATH}
+        assert ai_paths == {
+            CHAT_PATH,
+            CONVERSATION_PATH,
+            READINESS_PATH,
+            SESSIONS_PATH,
+            SESSION_PATH,
+        }
+
+    def test_no_session_route_can_answer_a_question(self, app: FastAPI) -> None:
+        """The reuse rule, as a property of the surface.
+
+        Only one path in the whole API accepts a question, and it is the one
+        that plans, retrieves, generates and writes provenance. A session route
+        that took a `message` would be a second execution path with its own
+        idea of what a source is.
+        """
+        paths = app.openapi()["paths"]
+        for path in (SESSIONS_PATH, SESSION_PATH):
+            for method, operation in paths[path].items():
+                body = operation.get("requestBody")
+                if body is None:
+                    continue
+                rendered = str(body)
+                assert "message" not in rendered, f"{method.upper()} {path} accepts a message"
 
     def test_readiness_is_reachable_only_by_get(self, app: FastAPI) -> None:
         assert set(app.openapi()["paths"][READINESS_PATH]) == {"get"}

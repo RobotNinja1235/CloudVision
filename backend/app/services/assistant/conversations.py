@@ -15,7 +15,9 @@ what was true.
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from datetime import UTC, datetime
+
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models.assistant import (
@@ -42,12 +44,26 @@ def ensure(session: Session, conversation_id: int | None, question: str) -> AiCo
     An unknown id creates a new conversation rather than raising. The id comes
     from a client that may be holding a stale one after a database reset, and
     losing a turn to a 404 is a worse outcome than starting a thread.
+
+    A **deleted** id is treated the same way, and that is the point rather than
+    a shortcut: someone who removed a conversation and then sent a question
+    from a stale tab gets a new thread, not the resurrection of one they
+    already chose to be rid of. Their question still gets answered.
+
+    ``last_message_at`` is stamped here rather than only when the turn is
+    written, because this transaction commits before the model is called. A
+    turn that fails afterwards leaves a conversation with no messages, and one
+    with no activity signal at all would sort below everything for the rest of
+    its life.
     """
     if conversation_id is not None:
         existing = session.get(AiConversation, conversation_id)
-        if existing is not None:
+        if existing is not None and existing.deleted_at is None:
             return existing
-    conversation = AiConversation(title=question.strip()[:TITLE_LENGTH] or None)
+    conversation = AiConversation(
+        title=question.strip()[:TITLE_LENGTH] or None,
+        last_message_at=datetime.now(tz=UTC),
+    )
     session.add(conversation)
     session.flush()
     return conversation
@@ -160,6 +176,14 @@ def append_turn(
             )
         )
         ordinal += 1
+
+    # The activity signal the history list sorts on, taken from the turn just
+    # written rather than the clock, so ordering agrees with what is stored.
+    session.execute(
+        update(AiConversation)
+        .where(AiConversation.id == conversation_id)
+        .values(last_message_at=assistant.created_at or datetime.now(tz=UTC))
+    )
 
     for fact in package.facts:
         session.add(

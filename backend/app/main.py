@@ -96,14 +96,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # responses from any origin.
         allow_origins=allowed_origins,
         allow_credentials=True,
-        # Least privilege, widened once. Phase 01 exposed read-only endpoints
-        # only; Phase 11 adds POST /api/ai/chat, which writes a conversation
-        # turn to CloudVision's own tables. That is the case the original
-        # comment anticipated, and it is the only reason POST is here.
+        # Least privilege, widened deliberately and only for CloudVision's own
+        # tables. Phase 01 exposed read-only endpoints; Phase 11 added
+        # POST /api/ai/chat, which writes a conversation turn; Phase 15.2 adds
+        # PATCH and DELETE on /api/ai/sessions/{id}, which rename a
+        # conversation and hide one. Both act on ai_conversations and nothing
+        # else, and the DELETE removes no row - it sets `deleted_at`, leaving
+        # every message and every cited source in place.
         #
-        # ServiceNow remains read-only regardless: no route in this application
-        # writes to it, and widening a browser CORS policy could not create one.
-        allow_methods=["GET", "POST", "OPTIONS"],
+        # ServiceNow remains read-only regardless. No route in this application
+        # writes to it, and a browser CORS policy could not create one if there
+        # were: this list says which verbs a page may *send here*, not what
+        # CloudVision may send anywhere else.
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         expose_headers=["X-Request-ID"],
     )

@@ -89,8 +89,12 @@ describe("application shell", () => {
       renderWithProviders(<App />);
       await screen.findByRole("navigation");
 
+      // Scoped to the navigation. `AI` is now both a nav label and the AI
+      // page's own heading, and an unscoped text query matches both - which
+      // says nothing about whether the navigation offers the destination.
+      const nav = within(screen.getByRole("navigation"));
       for (const route of NAV_ROUTES) {
-        expect(screen.getByText(route.label)).toBeInTheDocument();
+        expect(nav.getByText(route.label)).toBeInTheDocument();
       }
     });
 
@@ -136,7 +140,7 @@ describe("application shell", () => {
     it("marks the current route as active", async () => {
       renderWithProviders(<App />);
 
-      const link = await screen.findByRole("link", { name: /AI \/ בית/ });
+      const link = await screen.findByRole("link", { name: "AI" });
       await waitFor(() => expect(link.className).toContain("app-nav__link--active"));
     });
 
@@ -193,7 +197,7 @@ describe("application shell", () => {
     it("distinguishes planned destinations in the navigation", async () => {
       renderWithProviders(<App />);
 
-      const built = await screen.findByRole("link", { name: /AI \/ בית/ });
+      const built = await screen.findByRole("link", { name: "AI" });
       const planned = screen.getByRole("link", { name: /הפרויקט הגדול/ });
 
       expect(built.className).not.toContain("app-nav__link--planned");
@@ -287,7 +291,7 @@ describe("application shell", () => {
       await user.selectOptions(await screen.findByLabelText("טווח זמן"), "today");
       await waitFor(() => expect(screen.getByLabelText("טווח זמן")).toHaveValue("today"));
 
-      await user.click(screen.getByRole("link", { name: /AI \/ בית/ }));
+      await user.click(screen.getByRole("link", { name: "AI" }));
       await screen.findByLabelText("שאלה לעוזר");
       expect(screen.queryByLabelText("טווח זמן")).not.toBeInTheDocument();
 
@@ -305,7 +309,9 @@ describe("application shell", () => {
 
       expect(await screen.findByLabelText("שאלה לעוזר")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "שלח" })).toBeInTheDocument();
-      expect(screen.getByText(/שאל שאלה על הנתונים של CloudVision/)).toBeInTheDocument();
+      // The hero is the empty state now: what the assistant is, and four
+      // ways to start. The composer and its send button are unchanged.
+      expect(screen.getByRole("heading", { name: /AI/, level: 1 })).toBeInTheDocument();
     });
 
     it("keeps the AI page's own RTL main landmark", async () => {

@@ -1,8 +1,11 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { useChat } from "@/api/assistant";
+import { SESSION_DETAIL_QUERY_KEY, SESSION_LIST_QUERY_KEY, useSession } from "@/api/sessions";
 import type { ChatTurn } from "@/types/assistant";
 
+import { AiHero } from "./AiHero";
 import { ChatMessage } from "./ChatMessage";
 import { Composer } from "./Composer";
 
@@ -14,23 +17,82 @@ import { Composer } from "./Composer";
  * is guessed at, and a failed turn leaves the question on screen with a retry
  * rather than silently discarding what the user typed.
  *
- * `conversationId` is held here and sent with every subsequent question, which
- * is what makes a follow-up a follow-up. It is the only state carried between
- * turns: the records behind an answer are read again from the backend every
- * time, so an answer given a minute ago never becomes evidence for the next
- * one.
+ * Since Phase 15.2 the conversation identity is owned by the page rather than
+ * by this component, because the sidebar can change it: opening history means
+ * loading a different conversation into the same view. What has not changed is
+ * how a turn is taken. Continuing a session is `POST /ai/chat` with the id -
+ * the same call the first question makes - so there is exactly one path that
+ * plans, retrieves, generates and writes provenance.
+ *
+ * A restored conversation renders from what the backend returns, sources
+ * included, so a reopened answer shows the evidence *it* cited rather than
+ * whatever the conversation cited most recently.
  */
-export function AssistantChat() {
+
+interface Props {
+  /** The conversation on screen, or null for a new chat. */
+  sessionId: number | null;
+  /** A new conversation was created by asking something. */
+  onConversationStarted: (id: number) => void;
+}
+
+export function AssistantChat({ sessionId, onConversationStarted }: Props) {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [conversationId, setConversationId] = useState<number | null>(null);
   const [failedQuestion, setFailedQuestion] = useState<string | null>(null);
+  /**
+   * The conversation the turns on screen already belong to.
+   *
+   * This is what separates "the user opened history" from "the conversation
+   * on screen just acquired an id by being answered". Both change
+   * `sessionId`; only the first should replace what is displayed. Without the
+   * distinction, answering a first question would fetch the transcript back
+   * and overwrite the answer the user is reading with a narrower stored
+   * projection of it - a flash, a wasted request, and source cards that lose
+   * detail on the way through.
+   */
+  const [displayedSessionId, setDisplayedSessionId] = useState<number | null>(null);
   const counter = useRef(0);
   const chat = useChat();
+  const client = useQueryClient();
+  const needsRestore = sessionId !== null && sessionId !== displayedSessionId;
+  const restored = useSession(needsRestore ? sessionId : null);
 
   const nextKey = useCallback((role: string) => {
     counter.current += 1;
     return `${role}-${counter.current}`;
   }, []);
+
+  // A new chat is an empty view. Nothing is deleted to produce it: the history
+  // is untouched and the previous conversation is still in the sidebar.
+  useEffect(() => {
+    if (sessionId === null) {
+      setTurns([]);
+      setFailedQuestion(null);
+      setDisplayedSessionId(null);
+    }
+  }, [sessionId]);
+
+  // A reopened conversation renders from the server's transcript rather than
+  // from anything held here, so what is on screen is what was persisted.
+  useEffect(() => {
+    if (!needsRestore || !restored.data) {
+      return;
+    }
+    const messages = restored.data.messages ?? [];
+    setFailedQuestion(null);
+    setTurns(
+      messages.map((message) => ({
+        key: `stored-${message.message_id}`,
+        role: message.role,
+        content: message.content,
+        route: message.route,
+        status: message.status,
+        insufficientEvidence: message.insufficient_evidence,
+        sources: message.sources,
+      })),
+    );
+    setDisplayedSessionId(restored.data.id ?? sessionId);
+  }, [needsRestore, restored.data, sessionId]);
 
   const send = useCallback(
     (message: string) => {
@@ -38,10 +100,15 @@ export function AssistantChat() {
       setTurns((current) => [...current, { key: nextKey("user"), role: "user", content: message }]);
 
       chat.mutate(
-        { message, conversation_id: conversationId },
+        { message, conversation_id: sessionId },
         {
           onSuccess: (response) => {
-            setConversationId(response.conversation_id);
+            // Adopt the id without asking for the transcript back: these
+            // turns already are the conversation.
+            setDisplayedSessionId(response.conversation_id);
+            if (sessionId === null) {
+              onConversationStarted(response.conversation_id);
+            }
             setTurns((current) => [
               ...current,
               {
@@ -54,6 +121,13 @@ export function AssistantChat() {
                 sources: response.sources,
               },
             ]);
+            // The history's ordering and this conversation's transcript both
+            // changed. Refetching keeps the sidebar's "last activity" honest
+            // without this component knowing how that is computed.
+            void client.invalidateQueries({ queryKey: [SESSION_LIST_QUERY_KEY] });
+            void client.invalidateQueries({
+              queryKey: [SESSION_DETAIL_QUERY_KEY, response.conversation_id],
+            });
           },
           onError: () => {
             // Keep the question. Losing what someone typed because the
@@ -63,7 +137,7 @@ export function AssistantChat() {
         },
       );
     },
-    [chat, conversationId, nextKey],
+    [chat, client, nextKey, onConversationStarted, sessionId],
   );
 
   const retry = useCallback(() => {
@@ -88,9 +162,13 @@ export function AssistantChat() {
   return (
     <section className="chat" aria-label="שיחה עם העוזר">
       <div className="chat__transcript" aria-live="polite">
-        {empty ? (
-          <p className="chat__empty">
-            שאל שאלה על הנתונים של CloudVision — פעילויות, תקלות, טיקטים, בקשות וצוותים.
+        {/* The hero is the empty state. Once there are turns it would be
+            pushing the answer somebody is reading off the top of the page. */}
+        {empty ? <AiHero onAsk={send} busy={chat.isPending} /> : null}
+
+        {needsRestore && restored.isError ? (
+          <p className="chat__error" role="alert">
+            לא הצלחתי לטעון את השיחה הזו.
           </p>
         ) : null}
 

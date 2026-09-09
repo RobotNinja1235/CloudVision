@@ -1,0 +1,315 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AiHomePage } from "@/pages/AiHomePage";
+import type { AIReadiness, ChatResponse } from "@/types/assistant";
+import type { SessionDetail, SessionSummary } from "@/types/sessions";
+
+import { jsonResponse, renderWithProviders } from "./testUtils";
+
+/**
+ * The AI page as a whole: history beside a conversation.
+ *
+ * These are the behaviours that only exist once the two halves are together -
+ * opening a conversation from history, continuing it, starting a new one - and
+ * the one that matters most for trust: a reopened answer shows the evidence
+ * *it* cited, not whatever the conversation cited last.
+ */
+
+const READINESS: AIReadiness = {
+  assistant_ready: true,
+  database: "ok",
+  reasons: [],
+  components: [{ name: "llm", state: "ready" }],
+};
+
+const SESSIONS: SessionSummary[] = [
+  {
+    id: 41,
+    title: "סיכום פעילויות צוות Software",
+    created_at: "2026-09-08T09:00:00+00:00",
+    updated_at: "2026-09-08T09:00:00+00:00",
+    last_message_at: "2026-09-08T09:00:00+00:00",
+    message_count: 4,
+  },
+];
+
+/** Two answers, each citing a different record. */
+const DETAIL: SessionDetail = {
+  id: 41,
+  title: "סיכום פעילויות צוות Software",
+  created_at: "2026-09-08T09:00:00+00:00",
+  updated_at: "2026-09-08T09:00:00+00:00",
+  last_message_at: "2026-09-08T09:00:00+00:00",
+  messages: [
+    {
+      message_id: 1,
+      role: "user",
+      content: "מה קרה עם השינויים?",
+      created_at: "2026-09-08T09:00:00+00:00",
+      insufficient_evidence: false,
+      sources: [],
+    },
+    {
+      message_id: 2,
+      role: "assistant",
+      content: "התשובה הראשונה.",
+      route: "semantic",
+      status: "answered",
+      created_at: "2026-09-08T09:00:01+00:00",
+      insufficient_evidence: false,
+      sources: [
+        {
+          evidence_id: "S1",
+          evidence_type: "semantic",
+          source_table: "change_request",
+          source_reference: "CHG0030162",
+        },
+      ],
+    },
+    {
+      message_id: 3,
+      role: "user",
+      content: "ומה עוד?",
+      created_at: "2026-09-08T09:05:00+00:00",
+      insufficient_evidence: false,
+      sources: [],
+    },
+    {
+      message_id: 4,
+      role: "assistant",
+      content: "התשובה השנייה.",
+      route: "semantic",
+      status: "answered",
+      created_at: "2026-09-08T09:05:01+00:00",
+      insufficient_evidence: false,
+      sources: [
+        {
+          evidence_id: "S2",
+          evidence_type: "semantic",
+          source_table: "incident",
+          source_reference: "INC0000456",
+        },
+      ],
+    },
+  ],
+};
+
+function chatResponse(overrides: Partial<ChatResponse> = {}): ChatResponse {
+  return {
+    conversation_id: 41,
+    message_id: 99,
+    answer: "תשובה חדשה.",
+    route: "semantic",
+    status: "answered",
+    sources: [],
+    insufficient_evidence: false,
+    model: { name: "stub", version: null },
+    timings_ms: { planning: 1, structured: 0, retrieval: 1, generation: 1, total: 3 },
+    ...overrides,
+  };
+}
+
+interface Recorded {
+  url: string;
+  init?: RequestInit;
+}
+
+function stub(options: { chat?: ChatResponse; detail?: SessionDetail } = {}) {
+  const calls: Recorded[] = [];
+  vi.mocked(fetch).mockImplementation(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.includes("/ai/readiness")) {
+        return jsonResponse(READINESS);
+      }
+      if (url.includes("/ai/chat")) {
+        return jsonResponse(options.chat ?? chatResponse());
+      }
+      if (/\/ai\/sessions\/\d+/.test(url)) {
+        return jsonResponse(options.detail ?? DETAIL);
+      }
+      if (url.includes("/ai/sessions")) {
+        return jsonResponse({
+          sessions: SESSIONS,
+          total: SESSIONS.length,
+          limit: 30,
+          offset: 0,
+          has_more: false,
+        });
+      }
+      return jsonResponse({});
+    },
+  );
+  return calls;
+}
+
+function chatCalls(calls: Recorded[]) {
+  return calls.filter((call) => call.url.includes("/ai/chat"));
+}
+
+async function openHistory(title: string) {
+  await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${title}`) }));
+}
+
+describe("AI page sessions", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  describe("reopening", () => {
+    it("restores the conversation's turns", async () => {
+      stub();
+      renderWithProviders(<AiHomePage />);
+
+      await openHistory("סיכום פעילויות צוות Software");
+
+      expect(await screen.findByText("התשובה הראשונה.")).toBeInTheDocument();
+      expect(screen.getByText("התשובה השנייה.")).toBeInTheDocument();
+      expect(screen.getByText("מה קרה עם השינויים?")).toBeInTheDocument();
+    });
+
+    it("replaces the hero once there is a conversation on screen", async () => {
+      stub();
+      renderWithProviders(<AiHomePage />);
+      expect(await screen.findByText(/העוזר החכם שלכם/)).toBeInTheDocument();
+
+      await openHistory("סיכום פעילויות צוות Software");
+
+      await waitFor(() =>
+        expect(screen.queryByText(/העוזר החכם שלכם/)).not.toBeInTheDocument(),
+      );
+    });
+
+    it("creates nothing and asks nothing of the assistant", async () => {
+      const calls = stub();
+      renderWithProviders(<AiHomePage />);
+
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      expect(chatCalls(calls)).toHaveLength(0);
+      expect(calls.every((call) => (call.init?.method ?? "GET") === "GET")).toBe(true);
+    });
+
+    it("does not fetch the same conversation twice for one open", async () => {
+      const calls = stub();
+      renderWithProviders(<AiHomePage />);
+
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      const detailCalls = calls.filter((call) => /\/ai\/sessions\/\d+/.test(call.url));
+      expect(detailCalls).toHaveLength(1);
+    });
+  });
+
+  describe("evidence stays with its own answer", () => {
+    it("shows each answer the sources it cited", async () => {
+      stub();
+      renderWithProviders(<AiHomePage />);
+
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      const first = screen.getByText("התשובה הראשונה.").closest("article") as HTMLElement;
+      const second = screen.getByText("התשובה השנייה.").closest("article") as HTMLElement;
+
+      expect(within(first).getByText(/CHG0030162/)).toBeInTheDocument();
+      expect(within(first).queryByText(/INC0000456/)).not.toBeInTheDocument();
+      expect(within(second).getByText(/INC0000456/)).toBeInTheDocument();
+      expect(within(second).queryByText(/CHG0030162/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("continuing", () => {
+    it("sends the follow-up with the conversation it belongs to", async () => {
+      const calls = stub();
+      renderWithProviders(<AiHomePage />);
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      await userEvent.type(screen.getByLabelText("שאלה לעוזר"), "ומה עכשיו?");
+      await userEvent.click(screen.getByRole("button", { name: "שלח" }));
+
+      await waitFor(() => expect(chatCalls(calls)).toHaveLength(1));
+      expect(String(chatCalls(calls)[0]?.init?.body)).toContain('"conversation_id":41');
+    });
+
+    it("keeps the earlier turns on screen", async () => {
+      stub();
+      renderWithProviders(<AiHomePage />);
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      await userEvent.type(screen.getByLabelText("שאלה לעוזר"), "ומה עכשיו?");
+      await userEvent.click(screen.getByRole("button", { name: "שלח" }));
+
+      expect(await screen.findByText("תשובה חדשה.")).toBeInTheDocument();
+      expect(screen.getByText("התשובה הראשונה.")).toBeInTheDocument();
+    });
+  });
+
+  describe("a new chat", () => {
+    it("clears the view without touching the history", async () => {
+      const calls = stub();
+      renderWithProviders(<AiHomePage />);
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      await userEvent.click(screen.getByRole("button", { name: /שיחה חדשה/ }));
+
+      await waitFor(() =>
+        expect(screen.queryByText("התשובה הראשונה.")).not.toBeInTheDocument(),
+      );
+      expect(screen.getByText("סיכום פעילויות צוות Software")).toBeInTheDocument();
+      expect(calls.every((call) => (call.init?.method ?? "GET") === "GET")).toBe(true);
+    });
+
+    it("brings the hero back", async () => {
+      stub();
+      renderWithProviders(<AiHomePage />);
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+
+      await userEvent.click(screen.getByRole("button", { name: /שיחה חדשה/ }));
+
+      expect(await screen.findByText(/העוזר החכם שלכם/)).toBeInTheDocument();
+    });
+
+    it("starts a fresh conversation rather than continuing the old one", async () => {
+      const calls = stub();
+      renderWithProviders(<AiHomePage />);
+      await openHistory("סיכום פעילויות צוות Software");
+      await screen.findByText("התשובה הראשונה.");
+      await userEvent.click(screen.getByRole("button", { name: /שיחה חדשה/ }));
+
+      await userEvent.type(screen.getByLabelText("שאלה לעוזר"), "שאלה חדשה");
+      await userEvent.click(screen.getByRole("button", { name: "שלח" }));
+
+      await waitFor(() => expect(chatCalls(calls)).toHaveLength(1));
+      expect(String(chatCalls(calls)[0]?.init?.body)).toContain('"conversation_id":null');
+    });
+  });
+
+  describe("suggestions", () => {
+    it("asks the question the card offered", async () => {
+      const calls = stub();
+      renderWithProviders(<AiHomePage />);
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /אילו תקלות פתוחות כרגע/ }),
+      );
+
+      await waitFor(() => expect(chatCalls(calls)).toHaveLength(1));
+      expect(String(chatCalls(calls)[0]?.init?.body)).toContain("אילו תקלות פתוחות כרגע?");
+    });
+  });
+});

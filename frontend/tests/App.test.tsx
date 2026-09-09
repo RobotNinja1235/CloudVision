@@ -29,6 +29,11 @@ describe("App", () => {
   it("renders the home page at the root route", async () => {
     renderWithProviders(<App />);
 
-    expect(await screen.findByRole("heading", { name: "CloudVision" })).toBeInTheDocument();
+    // The AI page's own heading. The shell owns the CloudVision wordmark;
+    // the page under it is the assistant, and since Phase 15.2 it says so
+    // rather than repeating the product name as its title.
+    expect(
+      await screen.findByRole("heading", { name: /AI/, level: 1 }),
+    ).toBeInTheDocument();
   });
 });

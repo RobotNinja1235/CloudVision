@@ -75,6 +75,15 @@ function chatCalls() {
   return vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/ai/chat"));
 }
 
+/** An empty chat history, which is what a fresh deployment has. */
+export const NO_SESSIONS = {
+  sessions: [],
+  total: 0,
+  limit: 30,
+  offset: 0,
+  has_more: false,
+};
+
 /** Route readiness away from the chat answers, which may be a queue. */
 function stubChat(
   answers: [Response | Error, ...(Response | Error)[]],
@@ -84,6 +93,11 @@ function stubChat(
   vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL): Promise<Response> => {
     if (String(input).includes("/ai/readiness")) {
       return jsonResponse(readiness);
+    }
+    // The sidebar reads history on open. Routing it away from the queue keeps
+    // every chat assertion counting questions rather than page furniture.
+    if (String(input).includes("/ai/sessions")) {
+      return jsonResponse(NO_SESSIONS);
     }
     // The last answer repeats, so a test that stubs one response can send as
     // many questions as it likes without the queue running dry.
@@ -124,7 +138,9 @@ describe("AI/Home", () => {
     it("invites a question before anything has been asked", () => {
       renderWithProviders(<AiHomePage />);
 
-      expect(screen.getByText(/שאל שאלה על הנתונים של CloudVision/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/העוזר החכם שלכם, מבוסס על נתוני החברה/),
+      ).toBeInTheDocument();
       // No *question* is sent. The page does ask for readiness on open, which
       // is what lets it explain itself before anyone types anything.
       expect(chatCalls()).toHaveLength(0);

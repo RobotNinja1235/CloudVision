@@ -1,9 +1,20 @@
 """The AI/Home endpoints.
 
-Two routes: ask a question, and restore a conversation. There is deliberately
-no endpoint that lists or deletes conversations. Phase 11 builds the assistant,
-not a chat-history product, and every endpoint added now is one that has to be
-secured when authentication arrives.
+Ask a question, restore a conversation, and - since Phase 15.2 - keep the
+history of them: list, search, rename, hide.
+
+Phase 11 deliberately shipped none of that, on the reasoning that every
+endpoint added is one that has to be secured when authentication arrives. That
+reasoning still holds and the routes below are written to it: they read and
+write conversation *metadata* only, they never accept a record identity from
+the client, and the one that removes something removes nothing - it sets a
+timestamp, and the messages and their cited evidence stay exactly where they
+are.
+
+**No route here answers a question.** Continuing a session is
+``POST /ai/chat`` with a ``conversation_id``, which is the path that already
+plans, retrieves, generates and writes the trail. A second way to append a turn
+would be a second assistant, with its own idea of what a source is.
 
 The service is constructed per request rather than at import, so importing the
 application never builds a gateway, never resolves an endpoint and never
@@ -13,7 +24,7 @@ is a Phase 01 guarantee this phase inherits rather than restates.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.deps import DatabaseStatusDep, SessionDep, SettingsDep
 from app.db.session import get_session_factory
@@ -25,11 +36,15 @@ from app.schemas.assistant import (
     ConversationMessage,
     ConversationResponse,
     ModelProvenance,
+    SessionDetailResponse,
+    SessionListResponse,
+    SessionRenameRequest,
+    SessionSummaryResponse,
     TimingsMs,
 )
 from app.services.ai import readiness
 from app.services.ai.factory import build_assistant_gateway
-from app.services.assistant import conversations
+from app.services.assistant import conversations, sessions
 from app.services.assistant.service import AssistantService
 from app.services.search.factory import build_embedding_backend
 
@@ -83,6 +98,131 @@ def chat(payload: ChatRequest, settings: SettingsDep) -> ChatResponse:
         model=ModelProvenance(name=result.model_name, version=result.model_version),
         timings_ms=TimingsMs(**result.timings.as_dict()),
     )
+
+
+@router.get(
+    "/sessions",
+    response_model=SessionListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Chat history, newest activity first",
+)
+def list_sessions(
+    session: SessionDep,
+    q: str | None = Query(
+        default=None,
+        max_length=256,
+        description="Match conversations whose title contains this text",
+    ),
+    limit: int = Query(default=sessions.DEFAULT_PAGE_SIZE, ge=1, le=sessions.MAX_PAGE_SIZE),
+    offset: int = Query(default=0, ge=0),
+) -> SessionListResponse:
+    """One page of history.
+
+    Hidden conversations are absent, and there is no parameter to include them.
+    An administrative view over deleted threads is a real thing to want and a
+    different thing to build - it needs an authenticated caller to be worth
+    anything, and shipping it as a query flag on an unauthenticated API would
+    make "deleted" mean "hidden from people who do not know the parameter".
+    """
+    page = sessions.list_sessions(session, query=q, limit=limit, offset=offset)
+    return SessionListResponse(
+        sessions=[
+            SessionSummaryResponse(
+                id=item.id,
+                title=item.title,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+                last_message_at=item.last_message_at,
+                message_count=item.message_count,
+            )
+            for item in page.sessions
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+        has_more=page.has_more,
+    )
+
+
+@router.get(
+    "/sessions/{conversation_id}",
+    response_model=SessionDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="One conversation, with its turns and the evidence each answer cited",
+)
+def read_session(conversation_id: int, session: SessionDep) -> SessionDetailResponse:
+    """Reopen a conversation.
+
+    Reading, and only reading: opening history creates nothing. The id the
+    caller already holds is the id they keep, so the next question continues
+    this thread instead of starting a copy of it.
+    """
+    detail = sessions.session_detail(session, conversation_id)
+    if detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
+    return SessionDetailResponse(
+        id=detail["id"],  # type: ignore[arg-type]
+        title=detail["title"],  # type: ignore[arg-type]
+        created_at=detail["created_at"],  # type: ignore[arg-type]
+        updated_at=detail["updated_at"],  # type: ignore[arg-type]
+        last_message_at=detail["last_message_at"],  # type: ignore[arg-type]
+        messages=[
+            ConversationMessage(**message)  # type: ignore[arg-type]
+            for message in detail["messages"]  # type: ignore[union-attr]
+        ],
+    )
+
+
+@router.patch(
+    "/sessions/{conversation_id}",
+    response_model=SessionSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Rename a conversation",
+)
+def rename_session(
+    conversation_id: int, payload: SessionRenameRequest, session: SessionDep
+) -> SessionSummaryResponse:
+    """Change a conversation's name, and nothing else.
+
+    Not its messages, and not its place in the list: renaming is not talking,
+    and moving a conversation to the top of today because its title was
+    corrected would misreport when it was last used.
+    """
+    try:
+        renamed = sessions.rename(session, conversation_id, payload.title)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    if renamed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
+    session.commit()
+    return SessionSummaryResponse(
+        id=renamed.id,
+        title=sessions.display_title(renamed.title),
+        created_at=renamed.created_at,
+        updated_at=renamed.updated_at,
+        last_message_at=renamed.last_message_at,
+        message_count=0,
+    )
+
+
+@router.delete(
+    "/sessions/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Hide a conversation from history",
+)
+def delete_session(conversation_id: int, session: SessionDep) -> None:
+    """Soft delete.
+
+    The thread leaves the history; the messages and the sources each answer
+    cited stay in the database. What CloudVision said, and what it stood on
+    when it said it, is a record - and a tidying gesture is not a reason to
+    destroy one.
+    """
+    if sessions.soft_delete(session, conversation_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
+    session.commit()
 
 
 @router.get(

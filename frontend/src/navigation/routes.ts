@@ -38,9 +38,16 @@ export interface NavRoute {
  */
 export const NAV_ROUTES: readonly NavRoute[] = [
   {
+    /*
+     * `AI`, and nothing else. The label read `AI / בית` while this was the
+     * landing page and the assistant at once, and the slash made a nav item
+     * look like a breadcrumb - a trail to a `בית` that has never existed as a
+     * destination. Phase 15.2 gave the page a history sidebar and a hero of
+     * its own, which is what it is: the assistant.
+     */
     path: "/ai",
-    label: "AI / בית",
-    name: "AI / Home",
+    label: "AI",
+    name: "AI",
     implemented: true,
     phase: 11,
     usesTimeFilter: false,

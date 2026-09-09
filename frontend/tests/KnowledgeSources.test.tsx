@@ -1,0 +1,287 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { KnowledgeSourcesButton, POPUP_TITLE } from "@/features/ai/KnowledgeSources";
+import { NAV_ROUTES } from "@/navigation/routes";
+import type { KnowledgeSources } from "@/types/sessions";
+
+import { jsonResponse, renderWithProviders } from "./testUtils";
+
+/**
+ * The knowledge-source popup.
+ *
+ * Its whole job is to be believed, so these tests are mostly about the states
+ * that are *not* reassuring: an export nobody imported, a ServiceNow nobody
+ * configured, and a DCI dashboard CloudVision does not ingest. Each of those
+ * has a truthful rendering here, and none of them renders as `פעיל`.
+ */
+
+function status(overrides: Partial<KnowledgeSources> = {}): KnowledgeSources {
+  return {
+    generated_at: "2026-09-08T15:30:00+00:00",
+    whatsapp: {
+      status: "ready",
+      export_contains_through: "2026-09-08T14:46:00+00:00",
+      imported_at: "2026-09-08T15:30:00+00:00",
+    },
+    servicenow: { status: "ready", last_successful_sync_at: "2026-09-08T15:00:00+00:00" },
+    grafana_dci: { status: "not_connected", last_successful_sync_at: null },
+    ...overrides,
+  };
+}
+
+function stub(body: KnowledgeSources | Error) {
+  vi.mocked(fetch).mockImplementation(async (): Promise<Response> => {
+    if (body instanceof Error) {
+      throw body;
+    }
+    return jsonResponse(body);
+  });
+}
+
+async function open() {
+  await userEvent.click(screen.getByRole("button", { name: POPUP_TITLE }));
+  return screen.findByRole("dialog", { name: POPUP_TITLE });
+}
+
+function cardFor(dialog: HTMLElement, name: string): HTMLElement {
+  return within(dialog).getByText(name).closest("li") as HTMLElement;
+}
+
+describe("knowledge sources", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  describe("the popup", () => {
+    it("is closed until the icon is used", () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("asks for nothing until it is opened", () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    });
+
+    it("is titled exactly מקורות הידע של CloudVision", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+
+      expect(within(dialog).getByRole("heading")).toHaveTextContent(
+        "מקורות הידע של CloudVision",
+      );
+    });
+
+    it("shows exactly the three source categories", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+
+      const names = within(dialog)
+        .getAllByRole("listitem")
+        .map((item) => item.querySelector(".knowledge__name")?.textContent);
+      expect(names).toEqual(["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]);
+    });
+
+    it("says so when the status cannot be loaded", async () => {
+      stub(new Error("network"));
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+
+      expect(within(dialog).getByText(/לא הצלחתי לטעון את מצב המקורות/)).toBeInTheDocument();
+    });
+  });
+
+  describe("Whatsapp", () => {
+    it("shows both dates when an export has been imported", async () => {
+      /*
+       * Two dates, because they answer different questions: how current the
+       * data is, and when CloudVision read it.
+       */
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "Whatsapp");
+
+      expect(within(card).getByText(/מעודכן עד:/)).toBeInTheDocument();
+      expect(within(card).getByText(/יובא:/)).toBeInTheDocument();
+      expect(within(card).getByText("פעיל")).toBeInTheDocument();
+    });
+
+    it("says nothing has been imported rather than showing a date", async () => {
+      stub(
+        status({
+          whatsapp: { status: "empty", export_contains_through: null, imported_at: null },
+        }),
+      );
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "Whatsapp");
+
+      expect(within(card).getByText("לא יובא קובץ ייצוא")).toBeInTheDocument();
+      expect(within(card).getByText("לא יובא עדיין")).toBeInTheDocument();
+      expect(within(card).queryByText("פעיל")).not.toBeInTheDocument();
+      expect(within(card).queryByText(/מעודכן עד:/)).not.toBeInTheDocument();
+    });
+
+    it("does not invent a reach for an export whose contents are unknown", async () => {
+      stub(
+        status({
+          whatsapp: {
+            status: "ready",
+            export_contains_through: null,
+            imported_at: "2026-09-08T15:30:00+00:00",
+          },
+        }),
+      );
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "Whatsapp");
+
+      expect(within(card).getByText(/היקף ההודעות בייצוא אינו ידוע/)).toBeInTheDocument();
+    });
+  });
+
+  describe("ServiceNow", () => {
+    it("shows the last successful synchronisation", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "ServiceNow");
+
+      expect(within(card).getByText(/סונכרן לאחרונה:/)).toBeInTheDocument();
+      expect(within(card).getByText("פעיל")).toBeInTheDocument();
+    });
+
+    it("says when nothing has synchronised yet", async () => {
+      stub(status({ servicenow: { status: "empty", last_successful_sync_at: null } }));
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "ServiceNow");
+
+      expect(within(card).getByText("טרם בוצע סנכרון מוצלח")).toBeInTheDocument();
+    });
+
+    it("distinguishes an unconfigured connection from a stale one", async () => {
+      stub(status({ servicenow: { status: "not_configured", last_successful_sync_at: null } }));
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "ServiceNow");
+
+      expect(within(card).getByText("לא הוגדר חיבור")).toBeInTheDocument();
+      expect(within(card).getByText("לא מוגדר")).toBeInTheDocument();
+    });
+  });
+
+  describe("Grafana DCI", () => {
+    it("says לא מחובר, because CloudVision does not ingest it yet", async () => {
+      /*
+       * The reference design shows this card as live. It is not. A green card
+       * here is the one kind of error a reader cannot detect from the screen:
+       * they would trust a number that was never loaded.
+       */
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "Grafana DCI Dashboard");
+
+      expect(within(card).getByText("לא מחובר")).toBeInTheDocument();
+      expect(within(card).getByText("טרם הוטמע כמקור נתונים")).toBeInTheDocument();
+    });
+
+    it("never claims it is active", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "Grafana DCI Dashboard");
+
+      expect(within(card).queryByText("פעיל")).not.toBeInTheDocument();
+      expect(within(card).queryByText(/מחובר ומסונכרן/)).not.toBeInTheDocument();
+      expect(within(card).queryByText(/סונכרן לאחרונה:/)).not.toBeInTheDocument();
+    });
+
+    it("would report a real ingestion if one existed", async () => {
+      /*
+       * The card is driven by data, not by a constant. This is the state it
+       * reaches on its own the day something ingests DCI.
+       */
+      stub(
+        status({
+          grafana_dci: {
+            status: "ready",
+            last_successful_sync_at: "2026-09-08T12:00:00+00:00",
+          },
+        }),
+      );
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = cardFor(await open(), "Grafana DCI Dashboard");
+
+      expect(within(card).getByText("פעיל")).toBeInTheDocument();
+      expect(within(card).getByText(/סונכרן לאחרונה:/)).toBeInTheDocument();
+    });
+  });
+
+  describe("keyboard and labels", () => {
+    it("has a named trigger rather than a bare icon", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      expect(screen.getByRole("button", { name: POPUP_TITLE })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    });
+
+    it("closes on Escape and returns focus to the trigger", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+      await open();
+
+      await userEvent.keyboard("{Escape}");
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(screen.getByRole("button", { name: POPUP_TITLE })).toHaveFocus();
+    });
+
+    it("opens from the keyboard", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      await userEvent.tab();
+      expect(screen.getByRole("button", { name: POPUP_TITLE })).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+
+      expect(await screen.findByRole("dialog", { name: POPUP_TITLE })).toBeInTheDocument();
+    });
+  });
+});
+
+describe("the AI navigation label", () => {
+  it("is exactly AI", () => {
+    /*
+     * `AI / בית` made a nav item look like a breadcrumb - a trail to a `בית`
+     * that has never existed as a destination.
+     */
+    const ai = NAV_ROUTES.find((route) => route.path === "/ai");
+
+    expect(ai?.label).toBe("AI");
+    expect(ai?.label).not.toContain("בית");
+    expect(ai?.label).not.toContain("/");
+  });
+});

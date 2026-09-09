@@ -12,6 +12,7 @@ credential or a deployment detail, and neither belongs in a chat response.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -159,6 +160,64 @@ class AIReadinessResponse(BaseModel):
     components: list[ComponentReadinessResponse] = Field(default_factory=list)
 
 
+class SessionSummaryResponse(BaseModel):
+    """One row of chat history.
+
+    No message bodies. The sidebar renders a title and a time, and shipping
+    every transcript to draw that would send the whole conversation history to
+    the browser on page load.
+    """
+
+    id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    last_message_at: datetime | None = None
+    message_count: int
+
+
+class SessionListResponse(BaseModel):
+    """One page of history.
+
+    ``total`` counts what the current filter matches, not the table, so a
+    search that narrows to three results says three.
+    """
+
+    sessions: list[SessionSummaryResponse] = Field(default_factory=list)
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class SessionDetailResponse(BaseModel):
+    """One conversation, restored.
+
+    The same message shape the conversation endpoint returns, so a reopened
+    session and a live turn present evidence identically - each answer carrying
+    the sources it cited, and no others.
+    """
+
+    id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    last_message_at: datetime | None = None
+    messages: list[ConversationMessage] = Field(default_factory=list)
+
+
+class SessionRenameRequest(BaseModel):
+    """A new name for a conversation.
+
+    ``min_length`` is on the raw string; a title of nothing but spaces passes
+    that and is rejected by the service, which is where the normalisation
+    lives. Length is capped at the column's width rather than left to fail at
+    the write.
+    """
+
+    title: str = Field(min_length=1, max_length=256, description="The conversation's new name")
+
+
 __all__ = [
     "AIReadinessResponse",
     "ChatRequest",
@@ -167,6 +226,10 @@ __all__ = [
     "ConversationMessage",
     "ConversationResponse",
     "ModelProvenance",
+    "SessionDetailResponse",
+    "SessionListResponse",
+    "SessionRenameRequest",
+    "SessionSummaryResponse",
     "Status",
     "TimingsMs",
 ]

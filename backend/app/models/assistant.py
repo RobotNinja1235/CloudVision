@@ -36,6 +36,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    desc,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,15 +51,46 @@ MESSAGE_ROLES: tuple[str, ...] = (ROLE_USER, ROLE_ASSISTANT)
 
 
 class AiConversation(Base, TimestampMixin):
-    """One thread of questions and answers."""
+    """One thread of questions and answers.
+
+    Phase 15.2 made a thread into a *session* a person keeps, reopens and
+    tidies up, which needs two facts the thread never had to record.
+
+    ``last_message_at`` is the activity signal the history list sorts on.
+    ``updated_at`` cannot serve: it moves when a title is edited, so renaming
+    an old conversation would jump it to the top of the list as though it had
+    been spoken to. Deriving it from ``MAX(ai_messages.created_at)`` instead
+    would mean a join or a subquery per row for every page of history.
+
+    ``deleted_at`` is the whole of delete. Messages and their sources are never
+    removed: an assistant answer is a record of what CloudVision said and what
+    it stood on, and a row that quietly deletes its own evidence is worse than
+    one that stays. Hiding the thread is what the user asked for; destroying
+    the trail is not.
+    """
 
     __tablename__ = "ai_conversations"
+    __table_args__ = (
+        # The history list in one index: live rows only, newest activity
+        # first. `id` breaks ties so a page boundary cannot show or skip a
+        # row when two conversations share a timestamp.
+        Index(
+            "ix_ai_conversations_activity",
+            "deleted_at",
+            desc("last_message_at"),
+            desc("id"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     #: A truncation of the first question. Deterministic on purpose - naming a
     #: conversation is not worth a model call, and a generated title is one
     #: more thing that can be wrong.
     title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    #: When this conversation was last spoken to. Null until its first turn.
+    last_message_at: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
+    #: When the user hid it. Null means live.
+    deleted_at: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
     extra: Mapped[dict[str, Any]] = metadata_column()
 
 
