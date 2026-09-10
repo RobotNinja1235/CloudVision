@@ -362,7 +362,7 @@ describe("Change dashboard charts", () => {
 
     const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
     expect(
-      within(panel).getByText("סוג הפעילות מחושב באמצעות מודל AI ולא נמצא ב-ServiceNow."),
+      within(panel).getByText("סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow."),
     ).toBeVisible();
   });
 
@@ -600,11 +600,26 @@ describe("the reference composition", () => {
     expect(within(card).getByLabelText("שם צוות")).toBeVisible();
   });
 
-  it("heads the lifecycle strip with its own card title", async () => {
+  it("gives the lifecycle strip a heading only when it has one to give", async () => {
     open("/statistics/changes/today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
-    expect(within(strip).getByRole("heading", { name: LIFECYCLE_TITLE })).toBeVisible();
+
+    // Asserted against the constant's *emptiness*, not by passing the constant
+    // to a name matcher: `getByRole("heading", { name: "" })` matches an empty
+    // heading, so the previous form of this test went on passing when the
+    // title was blanked - it was checking that the card had whatever heading
+    // the code said it had, which is not a check.
+    if (LIFECYCLE_TITLE) {
+      expect(within(strip).getByRole("heading", { name: LIFECYCLE_TITLE })).toBeVisible();
+    } else {
+      // No title means no heading element. An unnamed one would be a stop on
+      // the heading tour that announces nothing.
+      expect(within(strip).queryAllByRole("heading")).toHaveLength(0);
+      expect(strip.querySelector(".panel__title")).toBeNull();
+    }
+    // Either way the card is reachable by its own accessible name.
+    expect(strip).toHaveAccessibleName("מצב הפעילויות");
   });
 
   it("titles both Top tables", async () => {
@@ -619,7 +634,7 @@ describe("the reference composition", () => {
 
     const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
     expect(
-      within(panel).getByText("סוג הפעילות מחושב באמצעות מודל AI ולא נמצא ב-ServiceNow."),
+      within(panel).getByText("סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow."),
     ).toBeVisible();
   });
 

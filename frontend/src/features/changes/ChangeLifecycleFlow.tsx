@@ -22,8 +22,15 @@ import type { ChangeFilters } from "./useChangeFilters";
  * and drawing it as a sixth shape would suggest activities pass through it.
  */
 
-/** The card's heading, and the sentence the strip answers. */
-export const LIFECYCLE_TITLE = "סטטוס פעילויות לאורך מחזור החיים";
+/**
+ * The card's heading.
+ *
+ * Deliberately empty: the strip's five labelled stages say what the card is,
+ * and the section already carries `מצב הפעילויות` as its accessible name. An
+ * empty string here means *no heading element*, not an empty one - an unnamed
+ * `<h2>` is a stop on the heading tour that announces nothing.
+ */
+export const LIFECYCLE_TITLE = "";
 
 /** The strip's stages, in the order they are drawn: right to left. */
 const SEQUENCE = [
@@ -66,9 +73,11 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
 
   return (
     <section className="panel lifecycle" aria-label="מצב הפעילויות">
-      <header className="panel__header">
-        <h2 className="panel__title">{LIFECYCLE_TITLE}</h2>
-      </header>
+      {LIFECYCLE_TITLE ? (
+        <header className="panel__header">
+          <h2 className="panel__title">{LIFECYCLE_TITLE}</h2>
+        </header>
+      ) : null}
       {lifecycle.isError ? (
         <p className="panel__state panel__state--error" role="alert">
           לא הצלחתי לטעון את מצב הפעילויות.

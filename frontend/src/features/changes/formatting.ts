@@ -9,17 +9,17 @@
 /** Panel headings and Top-table titles, named once so tests can bind them. */
 export const OVERRUN_TITLE = "חריגה ממוצעת מהזמן לפי צוות";
 export const OVERRUN_SUBTITLE = "הצוותים שהפעילויות שלהם נמשכו הכי הרבה מהזמן המתוכנן.";
-export const TOP_OVERRUN_TITLE = "הפעילויות עם אחוז החריגה ביותר — Top Overrun";
+export const TOP_OVERRUN_TITLE = "הפעילויות עם אחוז החריגה ביותר";
 
 export const DELAY_TITLE = "איחור ממוצע לפי צוות";
 export const DELAY_SUBTITLE = "הצוותים שסיימו את הפעילויות הכי הרבה זמן אחרי השעה המתוכננת.";
-export const TOP_DELAY_TITLE = "הפעילויות עם האיחור הגדול ביותר — Top Delay";
+export const TOP_DELAY_TITLE = "הפעילויות עם האיחור הגדול ביותר";
 
 /** Both Top tables name the same column the same way. */
 export const ACTIVITY_NAME_HEADER = "שם הפעילות";
 
 export const TYPES_TITLE = "סוגי הפעילויות לפי צוות";
-export const TYPES_SUBTITLE = "סוג הפעילות מחושב באמצעות מודל AI ולא נמצא ב-ServiceNow.";
+export const TYPES_SUBTITLE = "סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow.";
 
 /** Seconds as a readable duration. The unit adapts; the value never rounds to nothing. */
 export function formatDuration(seconds: number | null): string {

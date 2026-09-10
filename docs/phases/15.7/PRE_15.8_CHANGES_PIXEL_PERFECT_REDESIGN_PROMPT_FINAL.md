@@ -181,10 +181,10 @@ Do not change date-range semantics.
 
 Immediately below the title/filter row, reproduce the large white lifecycle card.
 
-Header aligned right:
-סטטוס פעילויות לאורך מחזור החיים
+No card heading. The five labelled stages say what the card is, and the
+section carries `מצב הפעילויות` as its accessible name.
 
-Below it, build the five-stage horizontal lifecycle strip.
+Build the five-stage horizontal lifecycle strip.
 
 The screenshot order from right to left is:
 1. נפתח
@@ -258,7 +258,7 @@ Do not hard-code screenshot teams.
 
 Immediately below the right chart, inside the same card:
 
-הפעילויות עם אחוז החריגה ביותר — Top Overrun
+הפעילויות עם אחוז החריגה ביותר
 
 Use real existing top-overrun data.
 
@@ -311,7 +311,7 @@ Use real current delay data.
 
 Immediately below that chart:
 
-הפעילויות עם האיחור הגדול ביותר — Top Delay
+הפעילויות עם האיחור הגדול ביותר
 
 Columns:
 - מספר
