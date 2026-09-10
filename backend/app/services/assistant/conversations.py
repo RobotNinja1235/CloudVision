@@ -253,6 +253,11 @@ def transcript(session: Session, conversation_id: int) -> list[dict[str, object]
                 {
                     "evidence_id": source.evidence_id,
                     "evidence_type": source.evidence_type,
+                    # The origin, which the reader sees as the badge on the
+                    # source card. Stored on every row and returned by the live
+                    # turn; leaving it out here meant a conversation reopened
+                    # from history showed its evidence with no kind at all.
+                    "source_kind": source.source_kind,
                     "source_table": source.source_table,
                     "source_identity": source.source_identity,
                     "source_reference": source.source_reference,

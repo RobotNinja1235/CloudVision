@@ -587,6 +587,9 @@ class TestSourcesStayWithTheirOwnAnswer:
                     evidence_id="S1",
                     evidence_type="semantic",
                     ordinal=0,
+                    # A real evidence row always records where it came from;
+                    # the replay has to carry it back.
+                    source_kind="servicenow",
                     source_table="change_request",
                     source_reference="CHG0030162",
                 )
@@ -617,3 +620,20 @@ class TestSourcesStayWithTheirOwnAnswer:
         answers = [m for m in detail["messages"] if m["role"] == "assistant"]  # type: ignore[index,union-attr]
         assert [source["source_reference"] for source in answers[0]["sources"]] == ["CHG0030162"]
         assert answers[1]["sources"] == []
+
+        # Every field the live turn returned, replayed. `source_kind` is the
+        # one the page renders as the badge on a source card, and it was the
+        # one this mapping dropped: the row carried `servicenow`, the reopened
+        # conversation carried nothing, and no test noticed because the card's
+        # own tests hand it the kind as a prop.
+        replayed = answers[0]["sources"][0]
+        assert replayed["source_kind"] == "servicenow"
+        assert set(replayed) == {
+            "evidence_id",
+            "evidence_type",
+            "source_kind",
+            "source_table",
+            "source_identity",
+            "source_reference",
+            "search_generation_id",
+        }
