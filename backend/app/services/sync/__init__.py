@@ -1,43 +1,20 @@
-"""Synchronisation support: run audit and watermark handoff.
+"""Synchronisation support: run audit, watermark handoff, cursors, locking.
 
-Phase 04 uses these for the one-time historical import. Phase 05's recurring
-orchestrator will build on the same primitives - no scheduler exists yet.
+Deliberately empty of imports.
+
+This package used to re-export fifteen names from `audit` and `watermark` at
+package level. Nothing imported any of them - every caller in the project
+imports a submodule (`from app.services.sync import audit`, `watermark`,
+`knowledge_sources`, `servicenow_sync`) - so the re-exports bought nothing and
+cost the one thing a package init can cost: importing *any* submodule executed
+them.
+
+That is what turned one bad edge into four broken modules. `app.services.sync.
+locking` is a few lines of advisory-lock arithmetic with no dependencies of its
+own, but importing it ran this file, which ran `watermark`, which since Phase
+15.7 runs `cursor`; and `source_publication` - a low-level barrier that the
+ServiceNow importer itself imports - imports `locking`. A cycle anywhere under
+`app.services.sync` therefore reached every module that touches the barrier.
+
+Keeping this file empty means importing a submodule imports that submodule.
 """
-
-from app.services.sync.audit import (
-    INITIAL_IMPORT_IDENTIFIER,
-    STATUS_FAILED,
-    STATUS_PARTIAL,
-    STATUS_RUNNING,
-    STATUS_SUCCEEDED,
-    find_successful_initial_import,
-    mark_run_failed,
-    mark_run_partial,
-    mark_run_succeeded,
-    start_run,
-    update_run_counts,
-    upsert_initial_import_marker,
-)
-from app.services.sync.watermark import (
-    get_watermark,
-    resolve_sync_query_start,
-    set_watermark,
-)
-
-__all__ = [
-    "INITIAL_IMPORT_IDENTIFIER",
-    "STATUS_FAILED",
-    "STATUS_PARTIAL",
-    "STATUS_RUNNING",
-    "STATUS_SUCCEEDED",
-    "find_successful_initial_import",
-    "get_watermark",
-    "mark_run_failed",
-    "mark_run_partial",
-    "mark_run_succeeded",
-    "resolve_sync_query_start",
-    "set_watermark",
-    "start_run",
-    "update_run_counts",
-    "upsert_initial_import_marker",
-]

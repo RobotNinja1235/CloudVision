@@ -115,6 +115,28 @@ def parse_servicenow_datetime(value: Any) -> datetime | None:
     return naive.replace(tzinfo=UTC)
 
 
+def format_servicenow_timestamp(moment: datetime) -> str:
+    """Render a timestamp the way ServiceNow compares it.
+
+    The counterpart of :func:`parse_servicenow_datetime`, and here beside it:
+    they are the two directions of one wire contract, they share
+    ``SERVICENOW_DATETIME_FORMAT``, and the reason both are UTC is the same
+    reason. It used to live in the importer, which meant anything needing to
+    render a query boundary had to import the module that orchestrates whole
+    imports - and that module imports back into `app.services.sync`.
+
+    Verified against the instance: ``sysparm_query`` compares a
+    ``glide_date_time`` against the stored **UTC** value, not against the
+    session-timezone display value. A record whose raw value was
+    ``2035-10-05 12:30:56`` matched ``>=2035-10-05 12:30:55`` and did not
+    match ``>=2035-10-05 12:30:57``. So the boundary is converted to UTC
+    before formatting.
+    """
+    if moment.tzinfo is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return moment.astimezone(UTC).strftime(SERVICENOW_DATETIME_FORMAT)
+
+
 def parse_servicenow_date(value: Any) -> date | None:
     """Parse a glide_date into a real calendar date.
 

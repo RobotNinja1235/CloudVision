@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Table
@@ -42,9 +42,12 @@ from app.models.sync import SourceRecord
 from app.services.company_knowledge import publication
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
-    SERVICENOW_DATETIME_FORMAT,
     ServiceNowRecordConversionError,
     convert_record,
+    # Re-exported: this module has rendered query boundaries since Phase 04 and
+    # is where callers and tests still import it from. It is defined next to
+    # the parser it mirrors.
+    format_servicenow_timestamp,
 )
 from app.services.servicenow.datasets import display_value_fields, display_value_mode
 from app.services.servicenow.exceptions import (
@@ -154,21 +157,6 @@ def resolve_initial_import_window(now: datetime, years: int = 1) -> ImportWindow
     if years < 1:
         raise ValueError("import window must span at least one year")
     return ImportWindow(from_timestamp=subtract_years(now, years), to_timestamp=now)
-
-
-def format_servicenow_timestamp(moment: datetime) -> str:
-    """Render a timestamp the way ServiceNow compares it.
-
-    Verified against the instance: ``sysparm_query`` compares a
-    ``glide_date_time`` against the stored **UTC** value, not against the
-    session-timezone display value. A record whose raw value was
-    ``2035-10-05 12:30:56`` matched ``>=2035-10-05 12:30:55`` and did not
-    match ``>=2035-10-05 12:30:57``. So the boundary is converted to UTC
-    before formatting.
-    """
-    if moment.tzinfo is None:
-        raise ValueError("timestamp must be timezone-aware")
-    return moment.astimezone(UTC).strftime(SERVICENOW_DATETIME_FORMAT)
 
 
 def build_initial_import_query(

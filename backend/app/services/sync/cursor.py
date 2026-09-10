@@ -49,8 +49,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from app.services.servicenow.conversion import parse_servicenow_datetime
-from app.services.servicenow.importer import format_servicenow_timestamp
+from app.services.servicenow.conversion import (
+    format_servicenow_timestamp,
+    parse_servicenow_datetime,
+)
 
 #: The column every mirrored dataset is keyed on. Verified present on all five
 #: by the discovery contract, which requires it in every response.
