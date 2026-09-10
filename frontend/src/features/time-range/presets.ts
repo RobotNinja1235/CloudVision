@@ -30,6 +30,38 @@ import {
 /** Thrown when a custom range cannot be resolved as the user described it. */
 export class InvalidRangeError extends Error {}
 
+/** One day as a duration. Rolling windows are measured in these. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A window between two instants, with no day alignment.
+ *
+ * `last_week` and `last_month` are durations ending at the moment the question
+ * is asked, not calendar shapes. Snapping them to midnights did two wrong
+ * things: it started the window at the top of a day the caller did not ask
+ * about, and it ended at *tomorrow's* midnight - hours that have not happened,
+ * which no source can hold rows in.
+ *
+ * A duration is also immune to daylight saving. A local day containing a
+ * transition is 23 or 25 hours, which is exactly right for `today`; "the last
+ * seven days" is 168 hours whatever the clocks did in the middle of it.
+ */
+function instants(
+  from: number,
+  to: number,
+  timeZone: string,
+  preset: TimePreset,
+  label: string,
+): ResolvedTimeRange {
+  return {
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    timezone: timeZone,
+    preset,
+    label,
+  };
+}
+
 function range(
   fromDate: ZonedDate,
   toDate: ZonedDate,
@@ -68,24 +100,16 @@ export function resolvePreset(
     case "yesterday":
       return range(addDays(today, -1), today, timeZone, preset, label);
 
-    // Rolling windows ending today, like the longer ones below - not the
-    // previous completed calendar week or month, which is what these two used
-    // to mean. Seven and thirty days *including* today, so the count matches
-    // the label: `addDays(today, -6)` through the start of tomorrow is seven
-    // days, and a reader asking for the last week is asking about a week that
-    // has today in it.
-    //
-    // Day-aligned, not `now - 7 * 24h`. Every window in this module is
-    // half-open between two local midnights, which is what lets adjacent
-    // windows tile and what keeps a resolved range stable between renders -
-    // the provider recomputes `Date.now()` on every one, and a boundary
-    // carrying the current millisecond would change the query key of every
-    // dashboard request each time the page re-rendered.
+    // Rolling durations ending at `now`, not calendar periods and not
+    // day-aligned. Stability between renders is the provider's job - it holds
+    // one clock snapshot and refreshes it only when the selection changes -
+    // rather than something bought here by rounding the boundary to a
+    // midnight the caller did not ask for.
     case "last_week":
-      return range(addDays(today, -6), tomorrow, timeZone, preset, label);
+      return instants(now - 7 * DAY_MS, now, timeZone, preset, label);
 
     case "last_month":
-      return range(addDays(today, -29), tomorrow, timeZone, preset, label);
+      return instants(now - 30 * DAY_MS, now, timeZone, preset, label);
 
     case "last_2_months":
     case "last_3_months":

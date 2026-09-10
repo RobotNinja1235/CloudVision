@@ -204,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             search_service=build_search_index_service(settings),
             page_size=page_size,
             overlap_seconds=settings.servicenow_sync_overlap_seconds,
+            clock_skew_seconds=settings.servicenow_sync_clock_skew_seconds,
         )
         try:
             result = service.run_cycle(datasets=datasets, dry_run=args.dry_run)

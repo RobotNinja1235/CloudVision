@@ -621,13 +621,17 @@ class TestSourcesStayWithTheirOwnAnswer:
         assert [source["source_reference"] for source in answers[0]["sources"]] == ["CHG0030162"]
         assert answers[1]["sources"] == []
 
-        # Every field the live turn returned, replayed. `source_kind` is the
-        # one the page renders as the badge on a source card, and it was the
-        # one this mapping dropped: the row carried `servicenow`, the reopened
-        # conversation carried nothing, and no test noticed because the card's
-        # own tests hand it the kind as a prop.
+        # This row was inserted directly, the way rows written before the
+        # canonical payload existed look: typed columns and no stored payload.
+        # It comes back as the columns it actually holds - `source_kind` among
+        # them, which is what the page renders as the badge on a source card -
+        # and nothing is invented for the fields it never had.
+        #
+        # The full live-to-replay equality is proved against real turns in
+        # `tests/schema/test_ai_source_replay.py`.
         replayed = answers[0]["sources"][0]
         assert replayed["source_kind"] == "servicenow"
+        assert replayed["source_reference"] == "CHG0030162"
         assert set(replayed) == {
             "evidence_id",
             "evidence_type",
@@ -636,4 +640,9 @@ class TestSourcesStayWithTheirOwnAnswer:
             "source_identity",
             "source_reference",
             "search_generation_id",
+            "search_document_id",
+            "score",
+            "source_timestamp",
         }
+        assert replayed["score"] is None
+        assert "title" not in replayed

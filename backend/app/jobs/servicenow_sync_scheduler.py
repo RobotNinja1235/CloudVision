@@ -215,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             search_service=build_search_index_service(settings),
             page_size=settings.servicenow_import_page_size,
             overlap_seconds=settings.servicenow_sync_overlap_seconds,
+            clock_skew_seconds=settings.servicenow_sync_clock_skew_seconds,
         )
         scheduler = build_scheduler(service, settings)
 

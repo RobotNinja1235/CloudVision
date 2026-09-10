@@ -45,8 +45,28 @@ async function open() {
   return screen.findByRole("dialog", { name: POPUP_TITLE });
 }
 
-function cardFor(dialog: HTMLElement, name: string): HTMLElement {
-  return within(dialog).getByText(name).closest("li") as HTMLElement;
+/**
+ * The card for one source, once it exists.
+ *
+ * `findByText`, not `getByText`: the dialog opens immediately and its rows
+ * appear only when `/api/knowledge/sources` answers. Reading a row the instant
+ * the dialog appears asks for something that is still loading.
+ */
+async function cardFor(dialog: HTMLElement, name: string): Promise<HTMLElement> {
+  const label = await within(dialog).findByText(name);
+  return label.closest("li") as HTMLElement;
+}
+
+/** A response the test resolves by hand, to hold the panel in its loading state. */
+function deferred(): { resolve: (body: KnowledgeSources) => void } {
+  let release: (body: KnowledgeSources) => void = () => {};
+  const pending = new Promise<KnowledgeSources>((settle) => {
+    release = settle;
+  });
+  vi.mocked(fetch).mockImplementation(async (): Promise<Response> => {
+    return jsonResponse(await pending);
+  });
+  return { resolve: (body) => release(body) };
 }
 
 describe("knowledge sources", () => {
@@ -114,7 +134,7 @@ describe("knowledge sources", () => {
       stub(status());
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "Whatsapp");
+      const card = await cardFor(await open(), "Whatsapp");
 
       expect(within(card).getByText(/מעודכן עד:/)).toBeInTheDocument();
       expect(within(card).getByText(/יובא:/)).toBeInTheDocument();
@@ -129,7 +149,7 @@ describe("knowledge sources", () => {
       );
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "Whatsapp");
+      const card = await cardFor(await open(), "Whatsapp");
 
       expect(within(card).getByText("לא יובא קובץ ייצוא")).toBeInTheDocument();
       expect(within(card).getByText("לא יובא עדיין")).toBeInTheDocument();
@@ -149,7 +169,7 @@ describe("knowledge sources", () => {
       );
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "Whatsapp");
+      const card = await cardFor(await open(), "Whatsapp");
 
       expect(within(card).getByText(/היקף ההודעות בייצוא אינו ידוע/)).toBeInTheDocument();
     });
@@ -160,7 +180,7 @@ describe("knowledge sources", () => {
       stub(status());
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "ServiceNow");
+      const card = await cardFor(await open(), "ServiceNow");
 
       expect(within(card).getByText(/סונכרן לאחרונה:/)).toBeInTheDocument();
       expect(within(card).getByText("פעיל")).toBeInTheDocument();
@@ -170,7 +190,7 @@ describe("knowledge sources", () => {
       stub(status({ servicenow: { status: "empty", last_successful_sync_at: null } }));
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "ServiceNow");
+      const card = await cardFor(await open(), "ServiceNow");
 
       expect(within(card).getByText("טרם בוצע סנכרון מוצלח")).toBeInTheDocument();
     });
@@ -179,7 +199,7 @@ describe("knowledge sources", () => {
       stub(status({ servicenow: { status: "not_configured", last_successful_sync_at: null } }));
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "ServiceNow");
+      const card = await cardFor(await open(), "ServiceNow");
 
       expect(within(card).getByText("לא הוגדר חיבור")).toBeInTheDocument();
       expect(within(card).getByText("לא מוגדר")).toBeInTheDocument();
@@ -196,7 +216,7 @@ describe("knowledge sources", () => {
       stub(status());
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "Grafana DCI Dashboard");
+      const card = await cardFor(await open(), "Grafana DCI Dashboard");
 
       expect(within(card).getByText("לא מחובר")).toBeInTheDocument();
       expect(within(card).getByText("טרם הוטמע כמקור נתונים")).toBeInTheDocument();
@@ -206,7 +226,7 @@ describe("knowledge sources", () => {
       stub(status());
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "Grafana DCI Dashboard");
+      const card = await cardFor(await open(), "Grafana DCI Dashboard");
 
       expect(within(card).queryByText("פעיל")).not.toBeInTheDocument();
       expect(within(card).queryByText(/מחובר ומסונכרן/)).not.toBeInTheDocument();
@@ -228,7 +248,7 @@ describe("knowledge sources", () => {
       );
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = cardFor(await open(), "Grafana DCI Dashboard");
+      const card = await cardFor(await open(), "Grafana DCI Dashboard");
 
       expect(within(card).getByText("פעיל")).toBeInTheDocument();
       expect(within(card).getByText(/סונכרן לאחרונה:/)).toBeInTheDocument();
@@ -339,9 +359,69 @@ describe("the knowledge-sources trigger", () => {
     await user.click(screen.getByRole("button", { name: POPUP_TITLE }));
     const dialog = await screen.findByRole("dialog", { name: POPUP_TITLE });
 
-    // No row may be cut off, and the honest statuses stay honest.
+    // No row may be cut off, and the honest statuses stay honest. Awaited,
+    // because the dialog is drawn on click and its rows arrive with the
+    // response - reading them synchronously here is the race this file was
+    // corrected for, and this block had it too.
     for (const source of ["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]) {
-      expect(within(dialog).getByText(source)).toBeInTheDocument();
+      expect(await within(dialog).findByText(source)).toBeInTheDocument();
     }
+  });
+});
+
+/**
+ * What the panel shows while it is still asking.
+ *
+ * Asserted explicitly rather than assumed away: the loading state is a real
+ * state a reader sees, and the tests above only prove the loaded one.
+ */
+describe("the knowledge-source panel while it loads", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("says it is loading before the answer arrives", async () => {
+    const pending = deferred();
+    renderWithProviders(<KnowledgeSourcesButton />);
+
+    const dialog = await open();
+
+    expect(within(dialog).getByText("טוען…")).toBeInTheDocument();
+    // And no source has been described yet, truthfully or otherwise.
+    expect(within(dialog).queryByText("Whatsapp")).toBeNull();
+
+    pending.resolve(status());
+    expect(await within(dialog).findByText("Whatsapp")).toBeInTheDocument();
+  });
+
+  it("replaces the loading note with the real statuses", async () => {
+    const pending = deferred();
+    renderWithProviders(<KnowledgeSourcesButton />);
+    const dialog = await open();
+
+    pending.resolve(status());
+
+    const grafana = await cardFor(dialog, "Grafana DCI Dashboard");
+    expect(within(grafana).getByText("לא מחובר")).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).queryByText("טוען…")).toBeNull());
+  });
+
+  it("survives a response that takes its time", async () => {
+    // The race this file used to run: everything below the dialog arrives
+    // late, and every assertion has to wait for the thing it names.
+    const pending = deferred();
+    renderWithProviders(<KnowledgeSourcesButton />);
+    const dialog = await open();
+
+    await waitFor(() => expect(within(dialog).getByText("טוען…")).toBeInTheDocument());
+    pending.resolve(status({ servicenow: { status: "empty", last_successful_sync_at: null } }));
+
+    const servicenow = await cardFor(dialog, "ServiceNow");
+    expect(within(servicenow).getByText("טרם בוצע סנכרון מוצלח")).toBeInTheDocument();
   });
 });

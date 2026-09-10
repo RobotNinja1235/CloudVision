@@ -22,7 +22,9 @@ from app.services.servicenow.importer import format_servicenow_timestamp
 from app.services.sync.cursor import (
     SyncCursor,
     build_boundary_query,
+    build_first_query,
     build_forward_query,
+    closed_through,
     cursor_of,
 )
 
@@ -250,3 +252,59 @@ class TestTheCursorIsAValueNotAReference:
         assert B in query
         assert cursor.precedes(T, C) is True
         assert cursor.precedes(LATER, A) is True
+
+
+class TestSealingAnOpenSecond:
+    """CV-15.7-CP-001, as the two pure functions that decide it."""
+
+    RUN_AT = datetime(2026, 8, 19, 12, 5, 0, 400000, tzinfo=UTC)
+
+    def test_the_second_the_run_ends_inside_is_open(self) -> None:
+        # 12:05:00 is still being written to at 12:05:00.4, so the newest
+        # second anyone may claim is 12:04:58 - one for the source's own
+        # resolution, one for the clock skew allowance.
+        assert closed_through(self.RUN_AT, timedelta(seconds=1)) == datetime(
+            2026, 8, 19, 12, 4, 58, tzinfo=UTC
+        )
+
+    def test_no_allowance_still_leaves_the_current_second_open(self) -> None:
+        assert closed_through(self.RUN_AT, timedelta(0)) == datetime(
+            2026, 8, 19, 12, 4, 59, tzinfo=UTC
+        )
+
+    def test_a_negative_allowance_is_refused(self) -> None:
+        # It would seal the future.
+        with pytest.raises(ValueError, match="must not be negative"):
+            closed_through(self.RUN_AT, timedelta(seconds=-1))
+
+    def test_a_cursor_in_an_open_second_loses_its_tie_breaker(self) -> None:
+        open_second = datetime(2026, 8, 19, 12, 5, 0, tzinfo=UTC)
+        sealed = SyncCursor(open_second, A).sealed_below(
+            closed_through(self.RUN_AT, timedelta(seconds=1))
+        )
+
+        assert sealed == SyncCursor(open_second, None)
+        assert sealed.is_exact is False
+
+    def test_a_cursor_in_a_closed_second_keeps_it(self) -> None:
+        closed = datetime(2026, 8, 19, 12, 4, 0, tzinfo=UTC)
+        cursor = SyncCursor(closed, A)
+
+        assert cursor.sealed_below(closed_through(self.RUN_AT, timedelta(seconds=1))) is cursor
+
+    def test_an_already_inexact_cursor_is_unchanged(self) -> None:
+        boundary = SyncCursor(datetime(2026, 8, 19, 12, 5, 0, tzinfo=UTC), None)
+
+        assert boundary.sealed_below(datetime(2026, 8, 19, 12, 4, 58, tzinfo=UTC)) is boundary
+
+    def test_the_sealed_boundary_still_reads_its_whole_second(self) -> None:
+        """Which is the point: `>=`, not `>`, and no id narrowing."""
+        open_second = datetime(2026, 8, 19, 12, 5, 0, tzinfo=UTC)
+        sealed = SyncCursor(open_second, A).sealed_below(
+            closed_through(self.RUN_AT, timedelta(seconds=1))
+        )
+
+        query = build_first_query(FIELD, sealed, SYNC_TO)
+
+        assert query.startswith("sys_updated_on>=2026-08-19 12:05:00")
+        assert "sys_id>" not in query

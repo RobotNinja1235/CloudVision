@@ -16,6 +16,7 @@ what was true.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -172,7 +173,15 @@ def append_turn(
                 search_chunk_index=record.chunk_indexes[0] if record.chunk_indexes else None,
                 score=record.score,
                 source_timestamp=record.source_timestamp,
-                extra={"chunk_indexes": list(record.chunk_indexes)},
+                # The whole live payload, as the answer returned it. The
+                # columns above are a projection of this same dict, kept
+                # because they are what queries and reports read; this is what
+                # reopening the conversation gives back, so history and the
+                # live turn cannot describe the same evidence differently.
+                #
+                # Already JSON-safe: `as_dict` renders the timestamp and
+                # `_readable` normalises numeric values before they get here.
+                extra={PAYLOAD: record.as_dict()},
             )
         )
         ordinal += 1
@@ -193,11 +202,11 @@ def append_turn(
                 evidence_type=STRUCTURED,
                 ordinal=ordinal,
                 source_table=fact.table,
-                extra={
-                    "operation": str(fact.operation),
-                    "contributing_count": fact.contributing_count,
-                    "time_range": fact.time_range.as_dict() if fact.time_range else None,
-                },
+                # Same contract as a record's. A structured citation used to
+                # keep three of its ten fields, which left a reopened aggregate
+                # with no value, no filters and no contributing count - a
+                # number a reader had no way to judge.
+                extra={PAYLOAD: fact.as_dict()},
             )
         )
         ordinal += 1
@@ -213,6 +222,49 @@ def last_assistant_message_id(session: Session, conversation_id: int) -> int:
         .order_by(AiMessage.id.desc())
         .limit(1)
     ).scalar_one()
+
+
+#: Where a source row keeps the payload the live turn returned.
+PAYLOAD = "payload"
+
+
+def replayed_source(source: AiMessageSource) -> dict[str, Any]:
+    """One stored source, as the turn that cited it returned it.
+
+    Rows written since the payload exists give it back verbatim - the same
+    dictionary the live answer carried, so a reopened conversation renders
+    identically to the one that was just asked.
+
+    Older rows have only the typed columns. They are returned as they are:
+    every value that row actually holds, and nothing for the fields it never
+    stored. A title it never recorded comes back absent rather than as an
+    invented blank, and a structured fact keeps whatever it kept - guessing a
+    contributing count of zero would turn "not recorded" into "none found",
+    which is a different and wrong claim.
+    """
+    stored = source.extra or {}
+    payload = stored.get(PAYLOAD)
+    if isinstance(payload, dict):
+        return dict(payload)
+
+    legacy: dict[str, Any] = {
+        "evidence_id": source.evidence_id,
+        "evidence_type": source.evidence_type,
+        "source_kind": source.source_kind,
+        "source_table": source.source_table,
+        "source_identity": source.source_identity,
+        "source_reference": source.source_reference,
+        "search_generation_id": source.search_generation_id,
+        "search_document_id": source.search_document_id,
+        "score": source.score,
+        "source_timestamp": (
+            source.source_timestamp.isoformat() if source.source_timestamp else None
+        ),
+    }
+    # Whatever the old row happened to keep beside the columns, without the
+    # marker key that distinguishes the two shapes.
+    legacy.update({key: value for key, value in stored.items() if key != PAYLOAD})
+    return legacy
 
 
 def transcript(session: Session, conversation_id: int) -> list[dict[str, object]]:
@@ -250,20 +302,7 @@ def transcript(session: Session, conversation_id: int) -> list[dict[str, object]
             "created_at": message.created_at.isoformat(),
             "insufficient_evidence": bool(message.insufficient_evidence),
             "sources": [
-                {
-                    "evidence_id": source.evidence_id,
-                    "evidence_type": source.evidence_type,
-                    # The origin, which the reader sees as the badge on the
-                    # source card. Stored on every row and returned by the live
-                    # turn; leaving it out here meant a conversation reopened
-                    # from history showed its evidence with no kind at all.
-                    "source_kind": source.source_kind,
-                    "source_table": source.source_table,
-                    "source_identity": source.source_identity,
-                    "source_reference": source.source_reference,
-                    "search_generation_id": source.search_generation_id,
-                }
-                for source in sources_by_message.get(message.id, [])
+                replayed_source(source) for source in sources_by_message.get(message.id, [])
             ],
         }
         for message in messages

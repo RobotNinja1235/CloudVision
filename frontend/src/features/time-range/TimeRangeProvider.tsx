@@ -55,7 +55,22 @@ export function TimeRangeProvider({
   const timezone = timezoneOverride
     ? usableTimezone(timezoneOverride)
     : (data?.timezone ?? FALLBACK_TIMEZONE);
-  const clock = now ?? Date.now();
+
+  /*
+   * One clock reading, held in state.
+   *
+   * `last_week` and `last_month` now end at `now`, so the resolved window is
+   * only as stable as the instant it was resolved from. Calling `Date.now()`
+   * during render would give every render a different `from`/`to`, and since
+   * those two strings are the dashboard query keys, the page would refetch
+   * every one of its panels on every render, for ever.
+   *
+   * The snapshot is refreshed when the user changes the selection - a new
+   * preset or new custom dates is a fresh question, and deserves a fresh
+   * reading of the clock. Re-rendering is not.
+   */
+  const [snapshot, setSnapshot] = useState(() => Date.now());
+  const clock = now ?? snapshot;
 
   const [preset, setPresetState] = useState<TimePreset>(DEFAULT_PRESET);
   const [custom, setCustomSelection] = useState<CustomSelection>(() => ({
@@ -89,12 +104,14 @@ export function TimeRangeProvider({
     setCustomSelection({ value: defaultsFor(timezone, clock), touched: false, zone: timezone });
   }
 
-  const setPreset = useCallback((next: TimePreset) => setPresetState(next), []);
-  const setCustom = useCallback(
-    (next: CustomDateRange) =>
-      setCustomSelection((current) => ({ value: next, touched: true, zone: current.zone })),
-    [],
-  );
+  const setPreset = useCallback((next: TimePreset) => {
+    setSnapshot(Date.now());
+    setPresetState(next);
+  }, []);
+  const setCustom = useCallback((next: CustomDateRange) => {
+    setSnapshot(Date.now());
+    setCustomSelection((current) => ({ value: next, touched: true, zone: current.zone }));
+  }, []);
 
   const { range, error } = useMemo(() => {
     try {

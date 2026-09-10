@@ -19,6 +19,7 @@
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -272,5 +273,90 @@ describe("when the configuration cannot be read", () => {
       expect(zone()).not.toBe(hostZone);
     }
     expect(zone()).toBe(FALLBACK_TIMEZONE);
+  });
+});
+
+/**
+ * The clock snapshot.
+ *
+ * `last_week` and `last_month` end at `now`, so the resolved window is only as
+ * stable as the instant it came from - and `range.from`/`range.to` are the
+ * dashboard query keys. A reading taken during render would give every render
+ * a different key and refetch every panel on the page, for ever.
+ *
+ * The reading is therefore held, and refreshed when the user asks a new
+ * question. These tests use the real clock rather than the injected one,
+ * because the injected `now` is exactly the mechanism under test.
+ */
+describe("the resolved window between renders", () => {
+  function Window() {
+    const { range, setPreset } = useTimeRange();
+    const [, force] = useState(0);
+    return (
+      <div>
+        <span data-testid="from">{range?.from}</span>
+        <span data-testid="to">{range?.to}</span>
+        <button type="button" onClick={() => force((n) => n + 1)}>
+          render
+        </button>
+        <button type="button" onClick={() => setPreset("last_month")}>
+          switch
+        </button>
+      </div>
+    );
+  }
+
+  function renderWindow() {
+    return render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TimeRangeProvider timezone={FALLBACK_TIMEZONE}>
+          <Window />
+        </TimeRangeProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ timezone: FALLBACK_TIMEZONE })),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("does not move when the component merely re-renders", async () => {
+    const user = userEvent.setup();
+    renderWindow();
+    const before = {
+      from: screen.getByTestId("from").textContent,
+      to: screen.getByTestId("to").textContent,
+    };
+
+    await user.click(screen.getByRole("button", { name: "render" }));
+    await user.click(screen.getByRole("button", { name: "render" }));
+
+    expect(screen.getByTestId("from").textContent).toBe(before.from);
+    expect(screen.getByTestId("to").textContent).toBe(before.to);
+  });
+
+  it("takes a fresh reading when the selection changes", async () => {
+    // A new preset is a new question. Answering it against a clock reading
+    // from whenever the page was opened would quietly narrow the window by
+    // however long the tab had been sitting there.
+    const user = userEvent.setup();
+    renderWindow();
+    const before = screen.getByTestId("to").textContent;
+
+    await user.click(screen.getByRole("button", { name: "switch" }));
+
+    const after = screen.getByTestId("to").textContent;
+    expect(Date.parse(after as string)).toBeGreaterThanOrEqual(Date.parse(before as string));
+    // And the new window is the rolling thirty days, ending at that reading.
+    const from = Date.parse(screen.getByTestId("from").textContent as string);
+    expect(Date.parse(after as string) - from).toBe(30 * 24 * 60 * 60 * 1000);
   });
 });

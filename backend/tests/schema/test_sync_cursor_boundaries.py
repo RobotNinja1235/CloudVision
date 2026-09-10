@@ -178,6 +178,7 @@ def make_service(
     sync_schema: Any,
     *,
     page_size: int = 2,
+    now: datetime = SYNC_TO,
 ) -> ServiceNowSyncService:
     config = ServiceNowConfig(
         base_url="https://cloudvision-demo.invalid",
@@ -192,7 +193,7 @@ def make_service(
         sync_schema,
         page_size=page_size,
         overlap_seconds=0,
-        clock=lambda: SYNC_TO,
+        clock=lambda: now,
     )
 
 
@@ -373,11 +374,19 @@ class TestCrashesAroundTheCommit:
     def test_the_position_and_its_rows_commit_together(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """The atomicity the phase is built on.
+        """An interrupted walk leaves a cursor the mirror can account for.
 
         Whatever the cursor names must be in the mirror. A cursor ahead of its
         rows is a permanent skip; rows ahead of their cursor are a harmless
         re-read.
+
+        The interruption here is a fetch that fails, so what it proves is about
+        the *walk*: the pages that committed keep their position and the page
+        that never arrived moves nothing. It stops short of a commit, and so
+        says nothing about one being refused - that claim belongs to
+        ``test_sync_commit_atomicity.py``, which fails the commit in the
+        database and reads the result back through a connection that took no
+        part in it.
         """
         place_cursor(session_factory, CHANGE_TABLE, BASE)
         instance = Instance(crowded_corpus())
@@ -637,3 +646,209 @@ class TestServiceNowStaysReadOnly:
         )
 
         assert instance.methods == {"GET"}
+
+
+class TestALateRowInASecondAlreadyWalked:
+    """CV-15.7-CP-001: the second the run was reading is not closed yet.
+
+    `sys_updated_on` has one-second resolution, so a row written at 12:05:00.9
+    and a row written at 12:05:00.1 carry the same value. A cycle that reads
+    the source *during* second T sees whichever of them has landed, and the rest
+    arrive afterwards carrying that same T.
+
+    An exact cursor `(T, ffff)` says "every row at T up to ffff is done". That
+    claim is only true if T can no longer gain members. While T is still the
+    current second at the source it can, and a late row whose `sys_id` sorts
+    *below* ffff then sits behind the cursor for ever: the boundary query asks
+    for `sys_id > ffff` and the forward query asks for `> T`, so nothing ever
+    looks at it again.
+
+    Nothing about the next run looks unhealthy - it reports success, zero rows,
+    and a cursor that keeps moving.
+    """
+
+    #: The second the first cycle reads inside, and the row it finds there.
+    OPEN_SECOND = "2026-08-19 12:05:00"
+    EARLY = sys_id("f")
+    #: Written a fraction of a second later, and therefore *lower* in the
+    #: tie-break order than the row already committed.
+    LATE = sys_id("a")
+
+    def cycle(
+        self,
+        session_factory: sessionmaker[Session],
+        sync_schema: Any,
+        corpus: list[dict[str, Any]],
+        now: datetime,
+    ) -> Instance:
+        """One full cycle from a fresh service, as a restart would run it."""
+        instance = Instance({CHANGE_TABLE: corpus})
+        make_service(instance, session_factory, sync_schema, now=now).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+        return instance
+
+    def test_a_late_lower_sys_id_row_is_not_skipped(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        place_cursor(session_factory, CHANGE_TABLE, BASE)
+
+        # Cycle 1 runs while 12:05:00 is still the second the source is
+        # writing into: `sync_to` falls part-way through it.
+        early = change_record("f", updated=self.OPEN_SECOND, number="CHG-EARLY")
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early],
+            now=datetime(2026, 8, 19, 12, 5, 0, 400000, tzinfo=UTC),
+        )
+        assert stored_numbers(db, CHANGE_TABLE) == {"CHG-EARLY"}
+
+        # The rest of that second lands after the run read it.
+        late = change_record("a", updated=self.OPEN_SECOND, number="CHG-LATE")
+
+        # Cycle 2, well past the second, from a fresh service and session.
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early, late],
+            now=datetime(2026, 8, 19, 12, 30, tzinfo=UTC),
+        )
+
+        assert stored_numbers(db, CHANGE_TABLE) == {"CHG-EARLY", "CHG-LATE"}
+
+    def test_a_late_higher_sys_id_row_is_not_skipped(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """The direction that already worked, kept working."""
+        place_cursor(session_factory, CHANGE_TABLE, BASE)
+
+        early = change_record("a", updated=self.OPEN_SECOND, number="CHG-EARLY")
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early],
+            now=datetime(2026, 8, 19, 12, 5, 0, 400000, tzinfo=UTC),
+        )
+
+        late = change_record("f", updated=self.OPEN_SECOND, number="CHG-LATE")
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early, late],
+            now=datetime(2026, 8, 19, 12, 30, tzinfo=UTC),
+        )
+
+        assert stored_numbers(db, CHANGE_TABLE) == {"CHG-EARLY", "CHG-LATE"}
+
+    def test_the_open_second_is_never_exactified(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """The invariant, stated directly.
+
+        A cursor may only name a row inside a second that can no longer gain
+        members. While the run's own upper bound falls inside second T, T is
+        open, and the position that survives the run has to be the second
+        itself - not a row in it.
+        """
+        place_cursor(session_factory, CHANGE_TABLE, BASE)
+
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [change_record("f", updated=self.OPEN_SECOND, number="CHG-EARLY")],
+            now=datetime(2026, 8, 19, 12, 5, 0, 400000, tzinfo=UTC),
+        )
+
+        assert cursor_sys_id(db, CHANGE_TABLE) is None
+
+    def test_the_replay_writes_each_row_once(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """Replaying an open second must not duplicate what it already held.
+
+        The conservative boundary buys safety by re-reading; the upsert on
+        `sys_id` is what makes that free. Counted as rows, not as a set of
+        numbers, because a duplicate would satisfy the set.
+        """
+        place_cursor(session_factory, CHANGE_TABLE, BASE)
+        early = change_record("f", updated=self.OPEN_SECOND, number="CHG-EARLY")
+
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early],
+            now=datetime(2026, 8, 19, 12, 5, 0, 400000, tzinfo=UTC),
+        )
+        late = change_record("a", updated=self.OPEN_SECOND, number="CHG-LATE")
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early, late],
+            now=datetime(2026, 8, 19, 12, 30, tzinfo=UTC),
+        )
+        # A third cycle over unchanged data: nothing new, nothing doubled.
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early, late],
+            now=datetime(2026, 8, 19, 12, 31, tzinfo=UTC),
+        )
+
+        db.expire_all()
+        rows = db.execute(text("SELECT count(*) FROM change_request")).scalar_one()
+        assert rows == 2
+
+    def test_the_next_cycle_re_reads_the_open_second_whole(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        """The production query, asserted as the instance receives it.
+
+        An inexact boundary is read with `>=`, which is what puts the whole of
+        the unsealed second back in range - including ids below the one already
+        committed.
+        """
+        place_cursor(session_factory, CHANGE_TABLE, BASE)
+        early = change_record("f", updated=self.OPEN_SECOND, number="CHG-EARLY")
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [early],
+            now=datetime(2026, 8, 19, 12, 5, 0, 400000, tzinfo=UTC),
+        )
+
+        second = self.cycle(
+            session_factory,
+            sync_schema,
+            [early],
+            now=datetime(2026, 8, 19, 12, 30, tzinfo=UTC),
+        )
+
+        first_query = second.requests[0].url.params.get("sysparm_query")
+        assert first_query == (
+            "sys_updated_on>=2026-08-19 12:05:00"
+            "^sys_updated_on<=2026-08-19 12:30:00"
+            "^ORDERBYsys_updated_on^ORDERBYsys_id"
+        )
+        # Never the narrowing form, which is what lost the row.
+        assert "sys_id>" not in first_query
+
+    def test_a_closed_second_is_exactified(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """And the conservative case does not become the only case.
+
+        Once the run's upper bound is safely past T, T is closed, its
+        membership is fixed, and the cursor names the exact row - which is what
+        keeps a quiet dataset from re-reading the same second for ever.
+        """
+        place_cursor(session_factory, CHANGE_TABLE, BASE)
+
+        self.cycle(
+            session_factory,
+            sync_schema,
+            [change_record("f", updated=self.OPEN_SECOND, number="CHG-EARLY")],
+            now=datetime(2026, 8, 19, 12, 30, tzinfo=UTC),
+        )
+
+        assert cursor_sys_id(db, CHANGE_TABLE) == self.EARLY

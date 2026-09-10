@@ -27,6 +27,9 @@ import { startOfZonedDay, zoneOffsetMs } from "@/features/time-range/zonedTime";
 
 const TZ = "Asia/Jerusalem";
 
+/** One day, as a duration. Rolling windows are measured in these, not in dates. */
+const DAY = 24 * 60 * 60 * 1000;
+
 /** Wednesday 12 August 2026, 09:30 UTC (12:30 in Jerusalem, IDT = UTC+3). */
 const NOW = Date.UTC(2026, 7, 12, 9, 30);
 
@@ -61,53 +64,60 @@ describe("preset boundaries", () => {
     expect(yesterday.to).toBe(today.from);
   });
 
-  it("resolves last week as the seven days ending today", () => {
-    // Rolling, not the previous completed week. 12 August 2026 is a Wednesday;
-    // the window is Thursday 6th through the end of Wednesday the 12th.
+  it("resolves last week as the seven days ending now", () => {
+    // A rolling window measured from the instant, not from a midnight: the
+    // question "what happened in the last week" is asked at a moment, and the
+    // answer ends at that moment.
     const range = resolvePreset("last_week", TZ, NOW);
 
-    expect(range.from).toBe("2026-08-05T21:00:00.000Z"); // start of Thu 6 Aug
-    expect(range.to).toBe("2026-08-12T21:00:00.000Z"); // start of Thu 13 Aug
+    expect(range.to).toBe(new Date(NOW).toISOString());
+    expect(range.from).toBe(new Date(NOW - 7 * DAY).toISOString());
     expect(hours(span(range))).toBe(24 * 7);
   });
 
-  it("ends last week today whatever day of the week it is", () => {
+  it("ends last week now whatever day of the week it is", () => {
     // The property that separates a rolling window from a calendar one: the
-    // weekday is not an input. On Sunday the 9th the window is 3-9 August,
-    // not the Sunday-to-Saturday block before it.
+    // weekday is not an input.
     const sunday = Date.UTC(2026, 7, 9, 9, 30);
     const range = resolvePreset("last_week", TZ, sunday);
 
-    expect(range.from).toBe("2026-08-02T21:00:00.000Z"); // start of Mon 3 Aug
-    expect(range.to).toBe("2026-08-09T21:00:00.000Z"); // start of Mon 10 Aug
-    expect(hours(span(range))).toBe(24 * 7);
+    expect(range.to).toBe(new Date(sunday).toISOString());
+    expect(range.from).toBe(new Date(sunday - 7 * DAY).toISOString());
   });
 
-  it("includes today in last week rather than stopping at yesterday", () => {
-    // A reader asking for the last week is asking about a week that has today
-    // in it; a window ending at midnight would answer about six days.
-    const today = resolvePreset("today", TZ, NOW);
-    const range = resolvePreset("last_week", TZ, NOW);
-
-    expect(range.to).toBe(today.to);
+  it("never reaches into the future", () => {
+    // The day-aligned form ended at tomorrow's midnight - hours of a window
+    // that has not happened, which no source can have rows in and which makes
+    // "up to now" untrue.
+    for (const preset of ["last_week", "last_month"] as const) {
+      const range = resolvePreset(preset, TZ, NOW);
+      expect(Date.parse(range.to)).toBe(NOW);
+      expect(Date.parse(range.to)).toBeLessThanOrEqual(NOW);
+    }
   });
 
-  it("resolves last month as the thirty days ending today", () => {
+  it("resolves last month as the thirty days ending now", () => {
     const range = resolvePreset("last_month", TZ, NOW);
 
-    expect(range.from).toBe("2026-07-13T21:00:00.000Z"); // start of 14 July
-    expect(range.to).toBe("2026-08-12T21:00:00.000Z"); // start of 13 August
+    expect(range.to).toBe(new Date(NOW).toISOString());
+    expect(range.from).toBe(new Date(NOW - 30 * DAY).toISOString());
     expect(hours(span(range))).toBe(24 * 30);
   });
 
   it("does not treat last month as the previous calendar month", () => {
     const range = resolvePreset("last_month", TZ, NOW);
 
-    // July, the previous completed month, ran 1-31 and ended before now. This
-    // window runs up to the end of today and is thirty days whatever month it
-    // straddles - the distinction the labels were changed to state.
+    // July, the previous completed month, ran 1-31 and ended before now.
     expect(range.from).not.toBe("2026-06-30T21:00:00.000Z");
-    expect(Date.parse(range.to)).toBeGreaterThan(NOW);
+    expect(Date.parse(range.to)).toBe(NOW);
+  });
+
+  it("crosses a month boundary without noticing it", () => {
+    const firstOfMonth = Date.UTC(2026, 8, 1, 6, 0);
+    const range = resolvePreset("last_week", TZ, firstOfMonth);
+
+    expect(range.from).toBe(new Date(firstOfMonth - 7 * DAY).toISOString());
+    expect(hours(span(range))).toBe(24 * 7);
   });
 
   it.each([
@@ -138,9 +148,10 @@ describe("calendar rollover", () => {
     const range = resolvePreset("last_month", TZ, january);
 
     // Thirty days back from 15 January lands in the previous year, and the
-    // window has to carry the date arithmetic across it.
-    expect(range.from).toBe("2025-12-16T22:00:00.000Z"); // start of 17 Dec, IST = UTC+2
-    expect(range.to).toBe("2026-01-15T22:00:00.000Z"); // start of 16 Jan
+    // window has to carry the arithmetic across it.
+    expect(range.from).toBe(new Date(january - 30 * DAY).toISOString());
+    expect(range.to).toBe(new Date(january).toISOString());
+    expect(hours(span(range))).toBe(24 * 30);
   });
 
   it("clamps a month shift onto a shorter month rather than overflowing", () => {
@@ -188,25 +199,33 @@ describe("daylight saving", () => {
     expect(hours(span(range))).toBe(25);
   });
 
-  it("keeps a week containing a transition at seven local days, not 168 hours", () => {
-    // 25-31 March 2026 contains the spring-forward Friday, so it is 167 hours
-    // long. A fixed seven-times-24 calculation would end an hour late and pull
-    // in the first hour of the next day.
-    const afterThatWeek = Date.UTC(2026, 2, 31, 12, 0);
-    const range = resolvePreset("last_week", TZ, afterThatWeek);
+  it("keeps a rolling week at exactly 168 hours across a transition", () => {
+    // The day-aligned presets below are calendar contracts, and a local day
+    // containing a transition is 23 or 25 hours. A *rolling* window is not:
+    // "the last seven days" is a duration, and a duration does not change
+    // because the clocks did.
+    const afterSpringForward = Date.UTC(2026, 2, 31, 12, 0);
+    const range = resolvePreset("last_week", TZ, afterSpringForward);
 
-    expect(range.from).toBe("2026-03-24T22:00:00.000Z"); // start of Wed 25 Mar, IST
-    expect(range.to).toBe("2026-03-31T21:00:00.000Z"); // start of Wed 1 Apr, IDT
-    expect(hours(span(range))).toBe(167);
+    expect(range.from).toBe(new Date(afterSpringForward - 7 * DAY).toISOString());
+    expect(range.to).toBe(new Date(afterSpringForward).toISOString());
+    expect(hours(span(range))).toBe(168);
   });
 
-  it("keeps a month containing a transition at thirty local days", () => {
+  it("keeps a rolling month at exactly 720 hours across a transition", () => {
     const april = Date.UTC(2026, 3, 15, 12, 0);
     const range = resolvePreset("last_month", TZ, april);
 
-    expect(range.from).toBe("2026-03-16T22:00:00.000Z"); // start of 17 March, IST
-    expect(range.to).toBe("2026-04-15T21:00:00.000Z"); // start of 16 April, IDT
-    expect(hours(span(range))).toBe(24 * 30 - 1);
+    expect(range.from).toBe(new Date(april - 30 * DAY).toISOString());
+    expect(hours(span(range))).toBe(720);
+  });
+
+  it("keeps a rolling week at 168 hours across the autumn transition too", () => {
+    // 25 October 2026 is the fall-back Sunday; the window spans it.
+    const afterFallBack = Date.UTC(2026, 9, 27, 12, 0);
+    const range = resolvePreset("last_week", TZ, afterFallBack);
+
+    expect(hours(span(range))).toBe(168);
   });
 
   it("starts a day at local midnight on both sides of a transition", () => {

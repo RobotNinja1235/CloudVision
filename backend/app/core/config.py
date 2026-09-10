@@ -133,6 +133,18 @@ class Settings(BaseSettings):
     # stored watermark - applying it in both places would compound. It covers
     # boundary precision and query-timing tolerance, not missed records.
     servicenow_sync_overlap_seconds: int = 300
+    # How far this machine's clock may run ahead of the instance's.
+    #
+    # It decides when a source second is old enough to be called closed, and
+    # therefore when the sync may commit an exact `(sys_updated_on, sys_id)`
+    # position inside it. Too small and a row written late into a second the
+    # sync already read can end up behind the cursor; too large only means the
+    # newest second or two is re-read, which an idempotent upsert absorbs.
+    #
+    # One second on top of the source's own one-second resolution: both hosts
+    # here run against the same clock discipline, and the cost of the extra
+    # second is one replayed second per cycle.
+    servicenow_sync_clock_skew_seconds: int = 1
     #: Production cadence. Tests and development may override it.
     servicenow_sync_interval_minutes: int = 10
 
@@ -202,6 +214,13 @@ class Settings(BaseSettings):
                 "use an IANA name such as 'Asia/Jerusalem'"
             ) from exc
         return cleaned
+
+    @field_validator("servicenow_sync_clock_skew_seconds")
+    @classmethod
+    def _skew_must_not_be_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must not be negative")
+        return value
 
     @field_validator("servicenow_sync_overlap_seconds")
     @classmethod

@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Engine, Table, select
@@ -110,6 +110,7 @@ from app.services.sync.cursor import (
     build_boundary_query,
     build_first_query,
     build_forward_query,
+    closed_through,
     cursor_of,
 )
 from app.services.sync.locking import servicenow_sync_lock
@@ -176,6 +177,7 @@ class ServiceNowSyncService:
         classification_service: ChangeClassificationService | None = None,
         search_service: SearchIndexService | None = None,
         classifier_fingerprint: str | None = None,
+        clock_skew_seconds: int = 1,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
@@ -183,6 +185,10 @@ class ServiceNowSyncService:
         self._engine = engine
         self._page_size = page_size
         self._overlap_seconds = overlap_seconds
+        #: How far this machine's clock may run ahead of the instance's, which
+        #: is what decides when a source second is old enough to be called
+        #: closed. See `closed_through`.
+        self._clock_skew = timedelta(seconds=clock_skew_seconds)
         self._clock = clock
         #: Identifies the classification authority - pipeline, prompt,
         #: taxonomy and output schema. A result carrying a different one is
@@ -507,9 +513,15 @@ class ServiceNowSyncService:
             for page_number, (page, ends_at) in enumerate(
                 self._iter_pages(resolved, read_cursor, sync_to), 1
             ):
-                counts, transitions = self._process_page(resolved, page, outcome.run_id, ends_at)
-                outcome.watermark_advanced_to = ends_at.updated_at
-                outcome.cursor_advanced_to = ends_at
+                # Two positions, deliberately. The walk continues from the
+                # exact row it reached, because that is where the next page
+                # starts; what gets *written down* is that position sealed - a
+                # second the source may still be writing into keeps no
+                # tie-breaker, so a restart re-reads it whole.
+                sealed = ends_at.sealed_below(closed_through(sync_to, self._clock_skew))
+                counts, transitions = self._process_page(resolved, page, outcome.run_id, sealed)
+                outcome.watermark_advanced_to = sealed.updated_at
+                outcome.cursor_advanced_to = sealed
                 outcome.counts = outcome.counts + counts
                 outcome.transitions_recorded += transitions
                 outcome.pages = page_number

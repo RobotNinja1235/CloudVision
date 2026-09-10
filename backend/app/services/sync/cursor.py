@@ -46,7 +46,7 @@ issuing since Phase 05.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from app.services.servicenow.conversion import (
@@ -57,6 +57,34 @@ from app.services.servicenow.conversion import (
 #: The column every mirrored dataset is keyed on. Verified present on all five
 #: by the discovery contract, which requires it in every response.
 SYS_ID_FIELD = "sys_id"
+
+#: The resolution of `sys_updated_on`, and therefore the width of the window in
+#: which a row can still appear carrying a timestamp the sync has already read.
+SOURCE_PRECISION = timedelta(seconds=1)
+
+
+def closed_through(upper_bound: datetime, skew_allowance: timedelta) -> datetime:
+    """The newest source second whose membership can no longer change.
+
+    A second is closed once the source has stopped writing into it. The source
+    does not say when that happened, so this derives it from the one thing that
+    is known: `sys_updated_on` has one-second resolution, so the second an
+    instant falls inside is still open at that instant. Everything strictly
+    before it is closed.
+
+    `skew_allowance` widens that by however far CloudVision's clock may run
+    ahead of the instance's. It is a real quantity, not a fudge factor: if this
+    machine's clock is two seconds fast, the second it believes is current is
+    two seconds in the source's future, and two seconds of genuinely open
+    history would be treated as settled.
+
+    Returned as the last closed second, so a row is in closed history exactly
+    when `row.sys_updated_on <= closed_through(...)`.
+    """
+    if skew_allowance < timedelta(0):
+        raise ValueError("the clock skew allowance must not be negative")
+    sealed = upper_bound.replace(microsecond=0) - SOURCE_PRECISION - skew_allowance
+    return sealed
 
 
 @dataclass(frozen=True, order=False)
@@ -96,6 +124,22 @@ class SyncCursor:
             return False
         # Same second. Without an id the whole second is unprocessed.
         return self.sys_id is None or sys_id > self.sys_id
+
+    def sealed_below(self, closed_after: datetime) -> SyncCursor:
+        """This position, with its tie-breaker dropped if its second is open.
+
+        A cursor naming a row inside a second that can still gain members is a
+        claim the source has not made. Reduced to the second itself, it becomes
+        the boundary the model already understands: nothing at this timestamp
+        is claimed, and the next run reads the whole second again.
+
+        The exact position is kept whenever the second is closed, which is the
+        ordinary case - a run whose upper bound is minutes past the newest row
+        seals every second it read.
+        """
+        if self.sys_id is None or self.updated_at <= closed_after:
+            return self
+        return SyncCursor(updated_at=self.updated_at, sys_id=None)
 
     def advanced_to(self, updated_at: datetime, sys_id: str) -> SyncCursor:
         """This position moved onto that row, or unchanged if that is older.
@@ -200,8 +244,10 @@ def build_forward_query(
 
 
 __all__ = [
+    "SOURCE_PRECISION",
     "SYS_ID_FIELD",
     "SyncCursor",
+    "closed_through",
     "build_boundary_query",
     "build_first_query",
     "build_forward_query",

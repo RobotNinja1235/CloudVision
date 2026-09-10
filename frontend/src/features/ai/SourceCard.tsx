@@ -149,10 +149,14 @@ export function SourceCard({ source }: { source: AssistantSource }) {
               <dd>{team}</dd>
             </>
           ) : null}
-          {structured ? (
+          {/* Only when the number is actually there. A historical citation
+              written before the full payload was persisted has no contributing
+              count, and rendering `0` for it would turn "not recorded" into
+              "none found" - a different claim, and a wrong one. */}
+          {structured && source.contributing_count != null ? (
             <>
               <dt>נספרו</dt>
-              <dd>{source.contributing_count ?? 0}</dd>
+              <dd>{source.contributing_count}</dd>
             </>
           ) : null}
           {structured && source.time_range?.label ? (
