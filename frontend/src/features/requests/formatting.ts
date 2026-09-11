@@ -1,3 +1,5 @@
+import type { TeamBucketLike } from "@/features/teams/identity";
+import { resolveTeamLabel } from "@/features/teams/identity";
 /**
  * Turning Request API numbers into Hebrew text.
  *
@@ -80,17 +82,16 @@ export function formatCapturedAt(iso: string, timeZone: string): string {
  * Only a `mapped` group has a name CloudVision stands behind. An ambiguous
  * mapping says so rather than picking a claimant, because a confident wrong
  * team name is invisible to a reader in a way an admitted ambiguity is not.
+ *
+ * Delegates to the one shared rule in `features/teams/identity`. It used to
+ * carry its own copy, and the copies drifted - this one dropped the identity
+ * that tells two unresolved groups apart, so every group on the page rendered
+ * as the same sentence.
  */
 export function requestTeamLabel(bucket: {
   team_id: string | null;
   team_name: string | null;
   mapping_status?: string;
 }): string {
-  if (bucket.mapping_status === "ambiguous") {
-    return "מיפוי צוות לא חד-משמעי";
-  }
-  if (bucket.team_name) {
-    return bucket.team_name;
-  }
-  return bucket.team_id ? "צוות לא ממופה" : "ללא צוות";
+  return resolveTeamLabel(bucket as TeamBucketLike);
 }

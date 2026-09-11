@@ -24,6 +24,7 @@ import { teamLabel } from "@/types/analytics";
 
 import { DataTable } from "./DataTable";
 import { formatBucket, formatDuration, formatPercent } from "./formatting";
+import { chartMotion } from "@/features/analytics/motion";
 
 /**
  * The dashboard's charts.
@@ -108,7 +109,7 @@ export function TeamAverageChart({
           {/* The category axis on the right, matching the page's direction. */}
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip formatter={(value) => format(Number(value))} />
-          <Bar dataKey="value" name="ממוצע" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="ממוצע" radius={[0, 4, 4, 0]}>
             {data.map((point) => (
               <Cell
                 key={point.label}
@@ -147,7 +148,13 @@ export function TypeCountChart({ types, caption }: { types: TypeBucket[]; captio
           <XAxis type="number" allowDecimals={false} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="פעילויות" fill={BAR_COLOUR} radius={[0, 4, 4, 0]} />
+          <Bar
+            {...chartMotion()}
+            dataKey="value"
+            name="פעילויות"
+            fill={BAR_COLOUR}
+            radius={[0, 4, 4, 0]}
+          />
         </BarChart>
       </ResponsiveContainer>
       <DataTable
@@ -174,7 +181,7 @@ export function VolumeChart({ teams, caption }: { teams: VolumeBucket[]; caption
           <XAxis type="number" allowDecimals={false} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="פעילויות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="פעילויות" radius={[0, 4, 4, 0]}>
             {data.map((point) => (
               <Cell key={point.label} fill={point.resolved ? BAR_COLOUR : UNRESOLVED_COLOUR} />
             ))}
@@ -220,6 +227,7 @@ export function TypeTrendChart({
           <Legend />
           {types.map((type, index) => (
             <Line
+              {...chartMotion()}
               key={type.type_key}
               type="monotone"
               dataKey={type.type_key}

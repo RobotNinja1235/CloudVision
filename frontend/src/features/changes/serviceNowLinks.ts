@@ -24,11 +24,45 @@ export interface ServiceNowLinkOptions {
   baseUrl: string | null;
   uState: number;
   team: string | null;
-  /** The window CloudVision counted, as local calendar dates. */
-  from: string;
-  to: string;
+  /** The window CloudVision counted, as the exact ISO instants it used. */
+  from: string | undefined;
+  to: string | undefined;
+  /** The zone those instants are read in - the application timezone. */
+  timezone: string;
   /** The field the window applies to, matching the CloudVision predicate. */
   dateField: string;
+}
+
+/**
+ * One range boundary as ServiceNow reads a datetime: `YYYY-MM-DD HH:MM:SS`.
+ *
+ * Seconds are kept, and that is the whole point. The dashboard's rolling
+ * presets end at the instant the question was asked, so truncating to a
+ * calendar date asks ServiceNow a different question - a wider one - and the
+ * count beside the link and the list behind it stop describing the same
+ * activities.
+ *
+ * Formatted in the application zone rather than sliced off the ISO string: the
+ * ISO form is UTC, and slicing it moves the day whenever the offset pushes
+ * midnight across a date boundary. `en-CA` gives `YYYY-MM-DD`, and `hourCycle`
+ * `h23` keeps midnight as `00` rather than `24`.
+ */
+export function sourceDateTime(iso: string | undefined, timeZone: string): string {
+  if (!iso) return "";
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(moment);
+  const at = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  return `${at("year")}-${at("month")}-${at("day")} ${at("hour")}:${at("minute")}:${at("second")}`;
 }
 
 /**
@@ -40,17 +74,21 @@ export interface ServiceNowLinkOptions {
  * actually holds.
  *
  * Dates use `>=` and `<`, the same half-open bracket the CloudVision range
- * uses, so a record on the boundary is counted once and appears in one list.
+ * uses, so a record on the boundary is counted once and appears in one list -
+ * and they are compared at second resolution, because that is the resolution
+ * the dashboard's own predicate works at.
  */
 export function buildEncodedQuery(options: Omit<ServiceNowLinkOptions, "baseUrl">): string {
-  const { uState, team, from, to, dateField } = options;
+  const { uState, team, from, to, timezone, dateField } = options;
   const conditions = [`u_state=${uState}`];
 
   if (team) {
     conditions.push(`assignment_group.name=${team}`);
   }
-  if (from) conditions.push(`${dateField}>=${from}`);
-  if (to) conditions.push(`${dateField}<${to}`);
+  const lower = sourceDateTime(from, timezone);
+  const upper = sourceDateTime(to, timezone);
+  if (lower) conditions.push(`${dateField}>=${lower}`);
+  if (upper) conditions.push(`${dateField}<${upper}`);
 
   return conditions.join("^");
 }

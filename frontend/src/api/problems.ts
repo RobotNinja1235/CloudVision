@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ResolvedTimeRange } from "@/types/timeRange";
 import { toQuery } from "@/types/timeRange";
 import type {
+  Narrowing,
   LongestOpenResponse,
   LongestResolutionResponse,
   ProblemDetailResponse,
@@ -13,6 +14,7 @@ import type {
   ProblemTeamResponse,
   ProblemTrendResponse,
 } from "@/types/problems";
+import { ANY_VALUE, narrowingKey } from "@/types/problems";
 
 import { apiFetch } from "./client";
 import {
@@ -153,18 +155,62 @@ export function useLongestOpenProblems(limit = 10) {
  * The drill-down. Enabled only once a dimension has been chosen, so opening
  * the page does not fetch a list nobody asked to see.
  */
+export interface RecordSelection {
+  state: Narrowing;
+  team: Narrowing;
+  service: Narrowing;
+}
+
+/**
+ * One dimension as request parameters.
+ *
+ * The NULL bucket sends a flag rather than omitting the value, because
+ * omitting it is how the caller says "do not filter on this at all" - and
+ * conflating the two is the whole of CV-16-001.
+ *
+ * The two parameter names are passed in rather than derived from one another:
+ * the API spells the value `team_id` and the flag `team_null`, and a rule that
+ * appended `_null` to the value name would ask for `team_id_null`, which the
+ * endpoint does not declare and therefore silently ignores - leaving the
+ * request unfiltered, which is the exact bug this is here to prevent.
+ */
+function narrowingParams(
+  valueName: string,
+  nullName: string,
+  chosen: Narrowing,
+): Record<string, string> {
+  if (chosen.kind === "any") return {};
+  if (chosen.kind === "null") return { [nullName]: "true" };
+  return { [valueName]: chosen.value };
+}
+
 export function useProblemRecords(
   range: ResolvedTimeRange | null,
-  selection: { state?: number | null; team_id?: string | null; service_id?: string | null } | null,
+  selection: RecordSelection | null,
   limit = 10,
 ) {
-  const extra: Record<string, string> = { limit: String(limit) };
-  if (selection?.state != null) extra.state = String(selection.state);
-  if (selection?.team_id) extra.team_id = selection.team_id;
-  if (selection?.service_id) extra.service_id = selection.service_id;
+  const chosen = selection ?? { state: ANY_VALUE, team: ANY_VALUE, service: ANY_VALUE };
+  const extra: Record<string, string> = {
+    limit: String(limit),
+    ...narrowingParams("state", "state_null", chosen.state),
+    ...narrowingParams("team_id", "team_null", chosen.team),
+    ...narrowingParams("service_id", "service_null", chosen.service),
+  };
 
   const query = rangeQuery<ProblemRecordsResponse>("records", range, validateProblemRecords, extra);
-  return useQuery({ ...query, enabled: query.enabled && selection !== null });
+  return useQuery({
+    ...query,
+    // The three states are three different questions, so they are three
+    // different cache entries. Without the tokens, opening "no team" after
+    // "all teams" would be served the previous answer.
+    queryKey: [
+      ...query.queryKey,
+      narrowingKey(chosen.state),
+      narrowingKey(chosen.team),
+      narrowingKey(chosen.service),
+    ] as const,
+    enabled: query.enabled && selection !== null,
+  });
 }
 
 /** One problem in full, with its correlated WhatsApp messages. */

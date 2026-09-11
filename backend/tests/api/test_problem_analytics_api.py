@@ -578,6 +578,48 @@ class TestDrillDownContract:
         }
         assert {"state", "team_id", "service_id"} <= names
 
+    def test_every_nullable_dimension_can_ask_for_its_null_bucket(self, app: FastAPI) -> None:
+        """CV-16-001, as a property of the wire contract.
+
+        Each dimension needs three expressible states, and one optional value
+        can only carry two. Without the `_null` flag the drill-down behind a
+        "no team" bar has no way to say so, and omitting the filter asks for
+        the whole population instead - which is how a bar reading 7 opened a
+        list of 33.
+        """
+        names = {
+            parameter["name"]
+            for parameter in app.openapi()["paths"][f"{PREFIX}/records"]["get"]["parameters"]
+        }
+        assert {"state_null", "team_null", "service_null"} <= names
+
+    @pytest.mark.parametrize(
+        ("value", "flag"),
+        [
+            ("state=101", "state_null"),
+            ("team_id=abc", "team_null"),
+            ("service_id=abc", "service_null"),
+        ],
+    )
+    def test_a_value_and_its_null_flag_together_are_refused(
+        self, healthy_client: TestClient, value: str, flag: str
+    ) -> None:
+        """A contradiction with no correct answer is refused, not resolved.
+
+        Preferring one silently would answer a question the caller did not ask
+        and give no sign of it.
+        """
+        query = "&".join([f"{key}={val}" for key, val in VALID.items()] + [value, f"{flag}=true"])
+        response = healthy_client.get(f"{PREFIX}/records?{query}")
+        assert response.status_code == 422
+
+    def test_the_narrowing_contract_has_three_states(self) -> None:
+        """Read off the service, so the API and the SQL cannot drift apart."""
+        assert problem_activity.ANY_VALUE.kind == "any"
+        assert problem_activity.NULL_BUCKET.kind == "null"
+        assert problem_activity.only("x").kind == "value"
+        assert problem_activity.ANY_VALUE != problem_activity.NULL_BUCKET
+
     def test_the_detail_response_carries_the_evidence_fields(self) -> None:
         """What an operator needs to understand one fault."""
         fields = set(ProblemDetailResponse.model_fields)

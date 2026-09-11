@@ -162,9 +162,12 @@ As of the current repository state:
     `(opened_at, sys_id) WHERE active IS TRUE AND opened_at IS NOT NULL`. Each
     must be measured independently before any migration is proposed.
 - **Phase 16 — Problem Dashboard — is IMPLEMENTED ON FEATURE BRANCH
-  `phase-16-problem-dashboard`, awaiting the Phase 15 closure gate.** It is not
+  `phase-16.1-stabilization`, awaiting the Phase 15 closure gate.** It is not
   merged into `main`, because the Codex re-review of Phase 15 is still running.
-  Its own status is therefore neither started-and-closed nor unstarted.
+  Its own status is therefore neither started-and-closed nor unstarted. The
+  16.1 stabilization pass that follows it on that branch closed the remaining
+  Phase 15 findings and the Phase 16 review findings together; see the Phase
+  16 entry below.
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
   ACCEPTED and IMPLEMENTED; development closure is PENDING REMEDIATION, and
   the Change source contract has since been realigned onto the instance's
@@ -1780,6 +1783,79 @@ drill-down to the problems behind it, and each record links to ServiceNow by
 ServiceNow stayed GET-only. No migration was required — the Alembic head
 remains `0023_watermark_sys_id`, and every field used was already mirrored.
 DEVELOPMENT was read and never written.
+
+---
+
+## Phase 16.1 — cross-dashboard stabilization
+
+One consolidated pass on `phase-16.1-stabilization`, branched from the Phase 16
+commit `77e8c5a`. It closed the two Phase 15 findings still open, both Phase 16
+review findings, the reported Changes defects, and a runtime fault that made
+the Problem dashboard look broken while its code was correct.
+
+### The two Phase 15 findings
+
+**`CV-15.6-CP-001` — the lifecycle link now selects the window the dashboard
+counted.** The strip resolved an exact instant and linked to a ServiceNow list
+filtered on `YYYY-MM-DD`, so a count and the list behind it described different
+sets. The conversion moved into the query builder beside the operators that
+have to agree with it, and keeps seconds in the application timezone.
+
+**`CV-15-TEST-001` — the atomicity guard can now see a split commit.** The
+existing tests interrupt the first commit, which proves a rollback is clean and
+cannot see a build that commits the mirror and the cursor separately with no
+failure at all. A commit observer now asserts that no transaction publishes one
+half without the other; both negative controls make it fail.
+
+### The two Phase 16 review findings
+
+**`CV-16-001` — a NULL bar and the list behind it agree.** "Not filtered" and
+"the rows whose value is NULL" were both spelled `None`, so opening the drill-
+down from a NULL bar asked for everything. A three-state narrowing now runs
+from the query key to the SQL, and each dimension carries an explicit `_null`
+flag at the HTTP boundary.
+
+**`CV-16-002` — a resolution of zero is a measurement.**
+`NULLIF(GREATEST(delta, 0), 0)` conflated "no endpoints", "inverted" and
+"opened and resolved in the same second". The third is a measured zero; it now
+ranks, averages and renders as one.
+
+### The Changes dashboard
+
+The Top tables rank the eligible population rather than the measured one: zero
+is a rank, an unavailable metric sorts last and stays unavailable, and ten
+eligible activities produce ten rows. Ordering is metric, then completion
+timestamp, then `sys_id`. Canceled was and remains excluded by construction —
+`u_state` 4 is not 3 — so there is no rank-then-trim order to get wrong.
+
+The page also gained the atmosphere from `page-changes2.png`, a sticky
+title-and-filter region, custom date fields that share the filter row, a
+reversed type palette, two-line activity names, and a collapsed Top panel that
+follows its chart instead of being pushed to the foot of a shared grid row.
+
+### The AI page
+
+Rebuilt around `page-ai2.png`: a broad pink-to-blue wash, a translucent hero,
+a lavender history sidebar, and a bottom dock holding the suggestions and the
+composer. The dock is a sibling of the scrolling transcript rather than an
+overlay on it, which is what makes "no message is hidden underneath" a property
+of the layout rather than a padding value.
+
+### Team identity
+
+Four dashboards carried four copies of one label rule and the copies had
+drifted. They now share one resolver, and an unresolved group is qualified by
+its identity — without which, on an instance with no local team rows, ten
+owning teams render as one team drawn ten times.
+
+### The runtime fault
+
+The Problem endpoints answered 404 in the browser while every test passed. The
+process on port 8000 was an orphaned worker of a dead uvicorn reloader, running
+global Python and holding code from before Phase 16. Restarting from the
+repository venv fixed it, and an application-level test now proves the routes
+are registered in a freshly constructed app - which is the half of this a test
+can cover.
 
 ---
 

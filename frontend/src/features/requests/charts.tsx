@@ -21,6 +21,7 @@ import type {
 } from "@/types/requests";
 
 import { formatBucket, requestTeamLabel } from "./formatting";
+import { chartMotion } from "@/features/analytics/motion";
 
 /**
  * The Request dashboard's charts.
@@ -81,7 +82,7 @@ export function RequestTeamChart({
           {/* The category axis on the right, matching the page's direction. */}
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="בקשות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="בקשות" radius={[0, 4, 4, 0]}>
             {data.map((point) => (
               <Cell key={point.label} fill={point.resolved ? BAR_COLOUR : UNRESOLVED_COLOUR} />
             ))}
@@ -123,7 +124,13 @@ function RawValueChart({
           <XAxis type="number" allowDecimals={false} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="בקשות" fill={BAR_COLOUR} radius={[0, 4, 4, 0]} />
+          <Bar
+            {...chartMotion()}
+            dataKey="value"
+            name="בקשות"
+            fill={BAR_COLOUR}
+            radius={[0, 4, 4, 0]}
+          />
         </BarChart>
       </ResponsiveContainer>
       <DataTable
@@ -187,6 +194,7 @@ export function RequestTrendChart({
           <YAxis allowDecimals={false} orientation="right" />
           <Tooltip />
           <Line
+            {...chartMotion()}
             type="monotone"
             dataKey="opened"
             name={seriesLabel}

@@ -1,3 +1,4 @@
+import { resolveTeamLabel } from "@/features/teams/identity";
 /**
  * Shapes the Change Activity dashboard receives.
  *
@@ -162,19 +163,18 @@ export const AXIS_LABELS: Record<TimeAxis, string> = {
  * Never invents a name, and never flattens the four mapping states into one
  * apologetic label: an ambiguous mapping is a specific, fixable local problem
  * and saying so is the only way anyone learns of it.
+ *
+ * Delegates to the one shared rule in `features/teams/identity`. It used to
+ * carry its own copy, and the copies drifted - this one dropped the identity
+ * that tells two unresolved groups apart, so every group on the page rendered
+ * as the same sentence.
  */
 export function teamLabel(bucket: {
   team_id: string | null;
   team_name: string | null;
   mapping_status?: MappingStatus;
 }): string {
-  if (bucket.mapping_status === "ambiguous") {
-    return "מיפוי צוות לא חד-משמעי";
-  }
-  if (bucket.team_name) {
-    return bucket.team_name;
-  }
-  return bucket.team_id ? "צוות לא ממופה" : "ללא צוות";
+  return resolveTeamLabel(bucket);
 }
 
 /** Hebrew wording for each mapping state, for a legend or a caption. */

@@ -420,3 +420,178 @@ class TestTheChartsShowFiveTeams:
         with Session(schema_engine) as session:
             session.execute(text("DELETE FROM change_request"))
             session.commit()
+
+
+class TestTheTopTablePopulation:
+    """Both tables rank the eligible population, not the measured one.
+
+    The rule these pin is one sentence: filter, exclude canceled, rank, take
+    ten. The bug they exist to stop is subtler than a wrong number - it is a
+    table that is simply *shorter* than it should be, which reads as "there
+    were only nine" rather than as a filter nobody asked for.
+    """
+
+    def populate(self, db: Session, rows: list[ChangeRequest]) -> None:
+        db.execute(text("DELETE FROM change_request"))
+        db.add_all(rows)
+        db.flush()
+
+    def test_a_zero_metric_is_ranked_rather_than_dropped(self, db: Session) -> None:
+        """Finishing exactly on plan is a measurement of zero, not an absence."""
+        self.populate(
+            db,
+            [
+                change("1" * 32, team="Data", u_state=3, delay_hours=5, exceeded="50"),
+                change("2" * 32, team="Data", u_state=3, delay_hours=0, exceeded="0"),
+            ],
+        )
+
+        delayed = change_dashboard.top_delayed(db, RANGE)
+        overrun = change_dashboard.top_overrun(db, RANGE)
+
+        assert [row.delay_seconds for row in delayed] == [18000.0, 0.0]
+        assert [float(row.db_actual_percents_exceeded) for row in overrun] == [50.0, 0.0]
+
+    def test_the_table_fills_to_ten_when_ten_are_eligible(self, db: Session) -> None:
+        """The defect, stated as the property it violated.
+
+        Fourteen eligible activities of which only nine carried an overrun
+        figure produced a table of nine rows. Ten eligible activities must
+        produce ten rows whatever the measure says about them.
+        """
+        rows = [
+            change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded=None)
+            for index in range(12)
+        ]
+        self.populate(db, rows)
+
+        assert len(change_dashboard.top_overrun(db, RANGE)) == change_dashboard.TOP_LIMIT
+        assert len(change_dashboard.top_delayed(db, RANGE)) == change_dashboard.TOP_LIMIT
+
+    def test_fewer_than_ten_eligible_shows_them_all(self, db: Session) -> None:
+        rows = [
+            change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded=None)
+            for index in range(4)
+        ]
+        self.populate(db, rows)
+
+        assert len(change_dashboard.top_overrun(db, RANGE)) == 4
+
+    def test_an_unmeasured_activity_sorts_last_and_stays_unmeasured(self, db: Session) -> None:
+        """NULL fills the lower slots; it never becomes a zero.
+
+        `exceeded_percent` returns NULL when the plan or the actual duration is
+        missing, which is not the same claim as "overran by nothing". Coercing
+        it would put a fabricated 0.00 % beside activities that really did
+        finish on plan.
+        """
+        self.populate(
+            db,
+            [
+                change("1" * 32, team="Data", u_state=3, exceeded=None),
+                change("2" * 32, team="Data", u_state=3, exceeded="0"),
+                change("3" * 32, team="Data", u_state=3, exceeded="70"),
+            ],
+        )
+
+        rows = change_dashboard.top_overrun(db, RANGE)
+        values = [row.db_actual_percents_exceeded for row in rows]
+
+        assert values[0] == Decimal("70.00")
+        assert values[1] == Decimal("0.00")
+        assert values[2] is None, "an unavailable measure was coerced to a number"
+
+    def test_canceled_never_appears_even_when_it_would_rank_first(self, db: Session) -> None:
+        """Excluded by the population, not trimmed after ranking.
+
+        A canceled activity with the largest metric in the range is the case
+        that separates the two orders: rank-then-remove would return nine rows
+        and a hole where this one was.
+        """
+        self.populate(
+            db,
+            [
+                change("c" * 32, team="Data", u_state=4, delay_hours=999, exceeded="9000"),
+                *[
+                    change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded="5")
+                    for index in range(12)
+                ],
+            ],
+        )
+
+        rows = change_dashboard.top_delayed(db, RANGE)
+
+        assert len(rows) == change_dashboard.TOP_LIMIT, "canceled was removed after the limit"
+        assert "CHGccccccc" not in {row.number for row in rows}
+
+    def test_the_next_eligible_row_fills_a_canceled_slot(self, db: Session) -> None:
+        """Exactly ten eligible plus one canceled still yields ten rows."""
+        self.populate(
+            db,
+            [
+                change("c" * 32, team="Data", u_state=4, delay_hours=999, exceeded="9000"),
+                *[
+                    change(
+                        f"{index:032x}",
+                        team="Data",
+                        u_state=3,
+                        delay_hours=float(index + 1),
+                        exceeded="5",
+                    )
+                    for index in range(10)
+                ],
+            ],
+        )
+
+        rows = change_dashboard.top_delayed(db, RANGE)
+        assert len(rows) == 10
+
+    def test_the_ordering_is_deterministic_between_identical_requests(self, db: Session) -> None:
+        """Every metric equal, so only the tie-break decides the order.
+
+        Without one the planner is free to return these in any order, and the
+        "worst ten" would reshuffle between two identical page loads.
+        """
+        self.populate(
+            db,
+            [
+                change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded="5")
+                for index in range(12)
+            ],
+        )
+
+        first = [row.sys_id for row in change_dashboard.top_delayed(db, RANGE)]
+        second = [row.sys_id for row in change_dashboard.top_delayed(db, RANGE)]
+
+        assert first == second
+        assert len(set(first)) == len(first)
+
+    def test_the_tie_break_prefers_the_most_recent_completion(self, db: Session) -> None:
+        """Metric first, then the completion timestamp, then the identity."""
+        early = datetime(2026, 6, 10, tzinfo=UTC)
+        late = datetime(2026, 6, 20, tzinfo=UTC)
+        self.populate(
+            db,
+            [
+                change("1" * 32, team="Data", u_state=3, delay_hours=1, actual_end=early),
+                change("2" * 32, team="Data", u_state=3, delay_hours=1, actual_end=late),
+            ],
+        )
+
+        rows = change_dashboard.top_delayed(db, RANGE)
+        assert [row.number for row in rows] == ["CHG2222222", "CHG1111111"]
+
+    def test_both_tables_rank_the_same_population(self, db: Session) -> None:
+        """Different measures, one eligible set."""
+        self.populate(
+            db,
+            [
+                change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded=None)
+                for index in range(6)
+            ],
+        )
+
+        delayed = {row.sys_id for row in change_dashboard.top_delayed(db, RANGE)}
+        overrun = {row.sys_id for row in change_dashboard.top_overrun(db, RANGE)}
+
+        assert delayed == overrun

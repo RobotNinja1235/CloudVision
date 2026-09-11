@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, nullslast, select
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import (
@@ -257,11 +257,31 @@ def average_overrun_by_team(
 
 
 def _top(session: Session, range_: TimeRange, team: str | None, measure: Any) -> list[Any]:
-    """The worst ten completed activities by one measure.
+    """The worst ten eligible activities by one measure.
 
-    Rows with no value for the measure are excluded rather than sorted last: a
-    "top delay" list is a list of delays, and an activity with none is not a
-    small entry in it.
+    **The population is the eligible one, not the measured one.** Both tables
+    rank the same set: the shared filters, completed, canceled already excluded
+    by construction - ``u_state`` 4 is not 3, so there is no separate exclusion
+    to forget and no way to rank first and remove canceled afterwards. Ten rows
+    come back whenever ten eligible activities exist.
+
+    **Zero is a rank, not an absence.** An activity that finished exactly on
+    plan overran by 0.00 % and was delayed by nothing; that is a measurement,
+    and the table says so rather than hiding the activity. An earlier version
+    filtered ``measure IS NOT NULL`` and, on a range holding fourteen eligible
+    activities of which nine carried an overrun figure, drew a table of nine.
+
+    **NULL is unavailable, and sorts last without becoming zero.**
+    ``exceeded_percent`` returns NULL when the plan or the actual duration is
+    missing, and the clamp returns NULL for a magnitude the column cannot hold
+    - neither of which means "overran by nothing". Those rows fill the lower
+    slots so the table reaches ten, and the API returns their measure as null
+    so the page renders an em dash rather than a zero it was never told.
+
+    Ordering is fully specified rather than left to the planner: the measure
+    descending with NULLs last, then the completion timestamp descending so the
+    most recent of two equal values leads, then ``sys_id`` so two activities
+    that finished in the same second still order the same way on every request.
     """
     statement: Select[Any] = (
         select(
@@ -276,8 +296,12 @@ def _top(session: Session, range_: TimeRange, team: str | None, measure: Any) ->
             _seconds(ChangeRequest.db_actual_duration).label("actual_seconds"),
             ChangeRequest.db_actual_percents_exceeded,
         )
-        .where(*_scope(range_, team), measure.isnot(None))
-        .order_by(measure.desc(), ChangeRequest.number)
+        .where(*_scope(range_, team))
+        .order_by(
+            nullslast(measure.desc()),
+            nullslast(ChangeRequest.db_actual_end_date.desc()),
+            ChangeRequest.sys_id.asc(),
+        )
         .limit(TOP_LIMIT)
     )
     return list(session.execute(statement).all())

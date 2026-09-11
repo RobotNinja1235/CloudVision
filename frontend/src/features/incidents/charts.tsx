@@ -23,6 +23,7 @@ import type {
 import { incidentTeamLabel } from "@/types/incidents";
 
 import { formatBucket } from "./formatting";
+import { chartMotion } from "@/features/analytics/motion";
 
 /**
  * The incident dashboard's charts.
@@ -79,7 +80,7 @@ export function IncidentTeamChart({
           {/* The category axis on the right, matching the page's direction. */}
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="פניות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="פניות" radius={[0, 4, 4, 0]}>
             {data.map((point) => (
               <Cell key={point.label} fill={point.resolved ? BAR_COLOUR : UNRESOLVED_COLOUR} />
             ))}
@@ -112,7 +113,13 @@ export function IncidentPriorityChart({
           <XAxis type="number" allowDecimals={false} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="פניות" fill={BAR_COLOUR} radius={[0, 4, 4, 0]} />
+          <Bar
+            {...chartMotion()}
+            dataKey="value"
+            name="פניות"
+            fill={BAR_COLOUR}
+            radius={[0, 4, 4, 0]}
+          />
         </BarChart>
       </ResponsiveContainer>
       <DataTable
@@ -141,7 +148,13 @@ export function IncidentStateChart({
           <XAxis type="number" allowDecimals={false} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="פניות" fill={BAR_COLOUR} radius={[0, 4, 4, 0]} />
+          <Bar
+            {...chartMotion()}
+            dataKey="value"
+            name="פניות"
+            fill={BAR_COLOUR}
+            radius={[0, 4, 4, 0]}
+          />
         </BarChart>
       </ResponsiveContainer>
       <DataTable
@@ -186,6 +199,7 @@ export function IncidentTrendChart({
           <Tooltip />
           <Legend />
           <Line
+            {...chartMotion()}
             type="monotone"
             dataKey="opened"
             name={openedLabel}
@@ -194,6 +208,7 @@ export function IncidentTrendChart({
             dot={false}
           />
           <Line
+            {...chartMotion()}
             type="monotone"
             dataKey="resolved"
             name={resolvedLabel}

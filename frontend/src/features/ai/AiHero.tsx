@@ -1,14 +1,19 @@
 /**
- * The opening of the AI page: what the assistant is, and four ways to start.
+ * The opening of the AI page: what the assistant is.
  *
  * Shown only while a conversation is empty. Once there are turns on screen the
- * hero would be pushing the answer the user is reading off the top of the page,
- * and the suggestions would be offering to start something they have started.
+ * hero would be pushing the answer the user is reading off the top of the page.
  *
- * The suggestions are questions CloudVision can actually answer from the data
- * it holds - a team's activity, open faults, a service's state, a customer's
- * tickets. A suggestion that produced "אין לי מספיק מידע" would teach a first
- * time visitor the wrong thing about the product in the first click they make.
+ * The suggestions used to render here too, and moved to the bottom dock: tied
+ * to the hero they vanished the moment anybody asked anything, which took the
+ * examples away exactly when a new reader had just learned what they were for.
+ * The list itself still lives here, because the reasoning behind *which*
+ * questions belongs with the questions.
+ *
+ * They are questions CloudVision can actually answer from the data it holds -
+ * a team's activity, open faults, a service's state, a customer's tickets. A
+ * suggestion that produced "אין לי מספיק מידע" would teach a first time
+ * visitor the wrong thing about the product in the first click they make.
  */
 
 export interface Suggestion {
@@ -42,12 +47,7 @@ export const SUGGESTIONS: readonly Suggestion[] = [
   },
 ] as const;
 
-interface Props {
-  onAsk: (question: string) => void;
-  busy: boolean;
-}
-
-export function AiHero({ onAsk, busy }: Props) {
+export function AiHero() {
   return (
     <div className="ai-hero">
       <section className="ai-hero__banner" aria-labelledby="ai-hero-title">
@@ -57,36 +57,10 @@ export function AiHero({ onAsk, busy }: Props) {
           </span>
           AI
         </h1>
-        <p className="ai-hero__lead">
-          העוזר החכם שלכם, מבוסס על נתוני החברה וידע מקצועי בענן.
-        </p>
+        <p className="ai-hero__lead">העוזר החכם שלכם, מבוסס על נתוני החברה וידע מקצועי בענן.</p>
         <p className="ai-hero__sub">
           שאלו שאלות, קבלו תשובות, וקבלו החלטות מהירות ומבוססות נתונים.
         </p>
-      </section>
-
-      <section className="ai-suggestions" aria-labelledby="ai-suggestions-title">
-        <h2 id="ai-suggestions-title" className="ai-suggestions__title">
-          <span aria-hidden="true">💡</span>
-          דוגמאות לשאלות שכדאי לנסות
-        </h2>
-        <ul className="ai-suggestions__list">
-          {SUGGESTIONS.map((suggestion) => (
-            <li key={suggestion.label}>
-              <button
-                type="button"
-                className="ai-suggestions__card"
-                disabled={busy}
-                onClick={() => onAsk(suggestion.question)}
-              >
-                <span className="ai-suggestions__icon" aria-hidden="true">
-                  {suggestion.icon}
-                </span>
-                <span className="ai-suggestions__label">{suggestion.label}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
       </section>
     </div>
   );

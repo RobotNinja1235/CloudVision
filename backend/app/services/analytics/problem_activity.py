@@ -35,9 +35,9 @@ canonical message identity.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import Select, distinct, func, nullslast, select, true
+from sqlalchemy import Select, case, distinct, func, nullslast, select, true
 from sqlalchemy.orm import Session
 
 from app.models.correlation import MessageRecordLink
@@ -77,6 +77,48 @@ SERVICENOW = "servicenow"
 #: to the problems behind it, not so the browser can hold the mirror table.
 MAX_RECORD_LIMIT = 50
 DEFAULT_RECORD_LIMIT = 10
+
+
+@dataclass(frozen=True)
+class Narrowing:
+    """How one chart dimension narrows the drill-down.
+
+    Three states, deliberately not two. `None` cannot mean both "the caller did
+    not filter on this" and "the caller wants the rows whose value is NULL" -
+    and when it was asked to, the drill-down behind every NULL bar silently
+    returned the entire population.
+
+    Build one with :data:`ANY_VALUE`, :func:`only` or :data:`NULL_BUCKET`; the
+    constructor is not meant to be called directly.
+    """
+
+    kind: Literal["any", "value", "null"]
+    value: Any = None
+
+
+#: No filtering on this dimension.
+ANY_VALUE = Narrowing("any")
+
+#: The rows whose value for this dimension is SQL NULL.
+NULL_BUCKET = Narrowing("null")
+
+
+def only(value: Any) -> Narrowing:
+    """The rows whose value for this dimension equals ``value``."""
+    return Narrowing("value", value)
+
+
+def _narrow(column: Any, chosen: Narrowing) -> list[Any]:
+    """One dimension's predicate, or none at all.
+
+    ``IS NULL`` rather than ``= NULL``: the second is never true in SQL, so a
+    NULL bucket built that way returns nothing and looks like an empty period.
+    """
+    if chosen.kind == "any":
+        return []
+    if chosen.kind == "null":
+        return [column.is_(None)]
+    return [column == chosen.value]
 
 
 @dataclass(frozen=True)
@@ -126,20 +168,26 @@ def _in_range(range_: TimeRange, axis: Any = OPENED_AXIS) -> list[Any]:
 
 
 def _resolution_seconds() -> Any:
-    """Resolution duration in seconds, or NULL when the interval is invalid.
+    """Resolution duration in seconds, or NULL when there is no measurement.
 
-    Only a strictly positive interval is a duration. An equal or inverted pair
-    is a source data-quality fault: the problem stays in the qualifying
-    population and contributes nothing. It must not contribute zero - that
-    would read as an instant fix and drag the average down - and it must not
-    contribute a negative, which is arithmetic nonsense presented as a
-    measurement.
+    Three outcomes, and the distinction between the last two is the point.
 
-    ``NULLIF`` on the floor does the work: a non-positive difference becomes
-    NULL, and ``AVG`` skips NULL.
+    **NULL when an endpoint is missing.** Subtracting from NULL yields NULL, so
+    a problem with no opening or no resolution is simply unmeasured.
+
+    **NULL when the interval is inverted.** A resolution before its opening is
+    arithmetic nonsense presented as a measurement. The problem stays in the
+    qualifying population and contributes nothing, which is what makes the gap
+    between the two counts visible.
+
+    **Zero when the two are equal.** This is a *measured* duration, not a
+    missing one: the source says the problem was opened and resolved in the
+    same second. An earlier version wrapped this in ``NULLIF(..., 0)`` and lost
+    it, which dropped real rows out of the ranking and biased the average
+    upward by silently removing its smallest members.
     """
     delta = _seconds(Problem.resolved_at - Problem.opened_at)
-    return func.nullif(func.greatest(delta, 0), 0)
+    return case((delta >= 0, delta), else_=None)
 
 
 def _disagrees() -> Any:
@@ -576,9 +624,9 @@ def records(
     session: Session,
     range_: TimeRange,
     *,
-    state: int | None = None,
-    team_id: str | None = None,
-    service_id: str | None = None,
+    state: Narrowing = ANY_VALUE,
+    team: Narrowing = ANY_VALUE,
+    service: Narrowing = ANY_VALUE,
     limit: int = DEFAULT_RECORD_LIMIT,
 ) -> dict[str, Any]:
     """The problems behind one chart value.
@@ -588,18 +636,22 @@ def records(
     the list a reader opens from a bar contains exactly the rows that bar
     counted - and ``total`` says so even when the returned list is capped.
 
+    Each dimension takes a :class:`Narrowing` rather than an optional value,
+    which is what makes the NULL bar openable: the chart groups NULL into its
+    own bucket, so the drill-down needs a way to ask for exactly that bucket
+    and not for "everything".
+
     The filters are deliberately identity-based. A team is a ``sys_id`` and a
     service is a ``sys_id``; matching on a display name would fail for every
     group CloudVision cannot yet name, which is most of them.
     """
     bounded = max(1, min(limit, MAX_RECORD_LIMIT))
-    predicates: list[Any] = list(_in_range(range_))
-    if state is not None:
-        predicates.append(Problem.state == state)
-    if team_id is not None:
-        predicates.append(Problem.assignment_group == team_id)
-    if service_id is not None:
-        predicates.append(Problem.business_service == service_id)
+    predicates: list[Any] = [
+        *_in_range(range_),
+        *_narrow(Problem.state, state),
+        *_narrow(Problem.assignment_group, team),
+        *_narrow(Problem.business_service, service),
+    ]
 
     total = int(
         session.execute(
@@ -723,9 +775,10 @@ def detail(session: Session, sys_id: str) -> dict[str, Any] | None:
             Problem.business_service,
             CmdbCiService.name.label("service_name"),
             claimants.c.names.label("team_names"),
-            func.nullif(
-                func.greatest(_seconds(Problem.resolved_at - Problem.opened_at), 0), 0
-            ).label("resolution_seconds"),
+            # The same rule as everywhere else, from the same helper: a
+            # second copy of this expression is a second place for zero to go
+            # missing.
+            _resolution_seconds().label("resolution_seconds"),
         )
         .select_from(Problem.__table__)
         .outerjoin(claimants, true())
@@ -766,9 +819,12 @@ def detail(session: Session, sys_id: str) -> dict[str, Any] | None:
 
 
 __all__ = [
+    "ANY_VALUE",
     "DEFAULT_RECORD_LIMIT",
     "MAX_RECORD_LIMIT",
+    "NULL_BUCKET",
     "OPENED_AXIS",
+    "Narrowing",
     "ResolutionDuration",
     "correlated_messages",
     "detail",
@@ -777,6 +833,7 @@ __all__ = [
     "opened_by_service",
     "opened_by_state",
     "opened_by_team",
+    "only",
     "opened_trend",
     "records",
     "state_label",

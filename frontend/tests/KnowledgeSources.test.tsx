@@ -255,6 +255,79 @@ describe("knowledge sources", () => {
     });
   });
 
+  describe("the source logos", () => {
+    /**
+     * Each source's own brand mark, from a bundled local file.
+     *
+     * The letters that were here before - `W`, `now`, `G` - identified
+     * nothing, and the generic database glyph identified the wrong thing: it
+     * is CloudVision's icon for "a source", not the source's.
+     */
+    it("gives every source a logo of its own", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      const logos = Array.from(dialog.querySelectorAll("img.knowledge__logo"));
+      const sources = logos.map((node) => node.getAttribute("src"));
+
+      expect(sources).toHaveLength(3);
+      expect(new Set(sources).size).toBe(3);
+    });
+
+    it("serves them from the bundle rather than from a brand's servers", async () => {
+      // A hotlinked logo is a request to a third party on every page view and
+      // a blank card the moment they change a path.
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      for (const logo of dialog.querySelectorAll("img.knowledge__logo")) {
+        const src = logo.getAttribute("src") ?? "";
+        expect(src).not.toMatch(/^https?:/);
+        expect(src).toMatch(/whatsapp|servicenow|grafana/i);
+      }
+    });
+
+    it("keeps the source name beside the logo", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      for (const name of ["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]) {
+        expect(await within(dialog).findByText(name)).toBeInTheDocument();
+      }
+    });
+
+    it("does not let a logo speak for the connection", async () => {
+      // Grafana has a logo and is not connected. The two are separate
+      // elements precisely so one cannot imply the other.
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      const grafana = await cardFor(dialog, "Grafana DCI Dashboard");
+      expect(grafana.querySelector("img.knowledge__logo")).not.toBeNull();
+      expect(within(grafana).getByText("לא מחובר")).toBeInTheDocument();
+    });
+
+    it("leaves the logo out of the accessible name", async () => {
+      // The card already says which source it is; a screen reader announcing
+      // "WhatsApp logo, WhatsApp" says it twice.
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      const whatsapp = await cardFor(dialog, "Whatsapp");
+      const logo = whatsapp.querySelector("img.knowledge__logo");
+      expect(logo).toHaveAttribute("alt", "");
+      expect(logo).toHaveAttribute("aria-hidden", "true");
+      // And therefore absent from the accessibility tree entirely, which is
+      // the point: the card already names the source in text beside it.
+      expect(within(whatsapp).queryAllByRole("img")).toHaveLength(0);
+    });
+  });
+
   describe("keyboard and labels", () => {
     it("has a named trigger rather than a bare icon", async () => {
       stub(status());

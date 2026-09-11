@@ -1,3 +1,4 @@
+import { resolveTeamLabel, shortIdentity } from "@/features/teams/identity";
 import type { AppliedRange, BucketSize, MappingStatus } from "@/types/analytics";
 
 /** Re-exported so the problem modules import one place. */
@@ -212,19 +213,40 @@ export interface ProblemDetailResponse {
   messages: CorrelatedMessage[];
 }
 
-/** Said on every range panel: one axis, stated once. */
-export const PROBLEM_AXIS_LABEL = "לפי מועד פתיחת התקלה";
+/**
+ * How one chart dimension narrows the drill-down.
+ *
+ * Three states, because a chart has three kinds of bar to open: a named value,
+ * the bucket of rows whose value is unset, and - when nothing is chosen - no
+ * filtering at all. A single optional value can only carry two of those, and
+ * the one it loses is the NULL bucket, which then silently asks for
+ * everything.
+ */
+export type Narrowing = { kind: "any" } | { kind: "value"; value: string } | { kind: "null" };
+
+/** No filtering on this dimension. */
+export const ANY_VALUE: Narrowing = { kind: "any" };
+
+/** The rows whose value for this dimension is unset. */
+export const NULL_BUCKET: Narrowing = { kind: "null" };
+
+/** The rows whose value for this dimension equals `value`. */
+export function only(value: string | number): Narrowing {
+  return { kind: "value", value: String(value) };
+}
 
 /**
- * A ServiceNow identity, shortened to something a person can compare.
+ * A dimension's filter as one token, for a cache key.
  *
- * Eight hex characters, which is enough to tell two groups apart on a chart
- * and short enough not to crowd the label it qualifies. It is the identity the
- * source actually holds — not a name, and never presented as one.
+ * `none`, `value:abc` and `null` are three distinct strings, which is what
+ * stops two different questions from sharing a cached answer.
  */
-function shortIdentity(sysId: string): string {
-  return sysId.slice(0, 8);
+export function narrowingKey(chosen: Narrowing): string {
+  return chosen.kind === "value" ? `value:${chosen.value}` : chosen.kind;
 }
+
+/** Said on every range panel: one axis, stated once. */
+export const PROBLEM_AXIS_LABEL = "לפי מועד פתיחת התקלה";
 
 /**
  * What a team bucket is called.
@@ -243,15 +265,7 @@ export function problemTeamLabel(bucket: {
   team_name: string | null;
   mapping_status?: MappingStatus;
 }): string {
-  if (bucket.team_name) {
-    return bucket.team_name;
-  }
-  if (!bucket.team_id) {
-    return "ללא צוות";
-  }
-  const unnamed =
-    bucket.mapping_status === "ambiguous" ? "מיפוי צוות לא חד-משמעי" : "צוות לא ממופה";
-  return `${unnamed} · ${shortIdentity(bucket.team_id)}`;
+  return resolveTeamLabel(bucket);
 }
 
 /**

@@ -203,12 +203,15 @@ function isProblemRecord(value: unknown): value is ProblemRecord {
   ) {
     return false;
   }
-  // A duration is a positive quantity of time. A negative age means the record
-  // was opened after the instant it was measured against, which is not an age.
+  // A duration is a non-negative quantity of time. Zero is a measurement - a
+  // problem opened and resolved in the same second - and rejecting it would
+  // turn a real record into a malformed response. A negative one is not a
+  // duration at all: it means the record was opened after the instant it was
+  // measured against.
   for (const key of ["age_seconds", "resolution_seconds"] as const) {
     const measurement = value[key];
     if (measurement === null || measurement === undefined) continue;
-    if (!isNumber(measurement) || measurement <= 0) return false;
+    if (!isNumber(measurement) || measurement < 0) return false;
   }
   return true;
 }
@@ -271,8 +274,10 @@ export function validateProblemSummary(value: unknown): ProblemSummaryResponse {
     // Nothing measurable contributed, so there is no average to report. A
     // number here would be an average of nothing.
     if (average !== null) fail("סיכום התקלות: אין רשומות תורמות אך קיים ממוצע");
-  } else if (!isNumber(average) || average <= 0) {
-    fail("סיכום התקלות: הממוצע אינו משך זמן חיובי");
+  } else if (!isNumber(average) || average < 0) {
+    // Zero is reachable honestly: every contributing problem resolved in the
+    // second it was opened. Negative is not.
+    fail("סיכום התקלות: הממוצע אינו משך זמן תקין");
   }
   return body as unknown as ProblemSummaryResponse;
 }

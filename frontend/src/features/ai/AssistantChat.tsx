@@ -6,6 +6,7 @@ import { SESSION_DETAIL_QUERY_KEY, SESSION_LIST_QUERY_KEY, useSession } from "@/
 import type { ChatTurn } from "@/types/assistant";
 
 import { AiHero } from "./AiHero";
+import { AiSuggestions } from "./AiSuggestions";
 import { ChatMessage } from "./ChatMessage";
 import { Composer } from "./Composer";
 
@@ -164,7 +165,7 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
       <div className="chat__transcript" aria-live="polite">
         {/* The hero is the empty state. Once there are turns it would be
             pushing the answer somebody is reading off the top of the page. */}
-        {empty ? <AiHero onAsk={send} busy={chat.isPending} /> : null}
+        {empty ? <AiHero /> : null}
 
         {needsRestore && restored.isError ? (
           <p className="chat__error" role="alert">
@@ -192,7 +193,17 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
         ) : null}
       </div>
 
-      <Composer onSend={send} busy={chat.isPending} />
+      {/*
+        The dock. A sibling of the scrolling transcript rather than an overlay
+        on top of it, which is what makes "no message is hidden underneath"
+        structural instead of a padding value somebody has to keep in step with
+        the dock's height. It belongs to this pane, so it never reaches across
+        the history sidebar or the global navigation either.
+      */}
+      <div className="ai-dock">
+        <AiSuggestions onAsk={send} busy={chat.isPending} />
+        <Composer onSend={send} busy={chat.isPending} />
+      </div>
     </section>
   );
 }

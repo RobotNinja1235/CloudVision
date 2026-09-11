@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 
+import grafanaLogo from "@/assets/logos/grafana.svg";
+import serviceNowLogo from "@/assets/logos/servicenow.svg";
+import whatsappLogo from "@/assets/logos/whatsapp.svg";
+
 import { useKnowledgeSources } from "@/api/sessions";
 import type {
   GrafanaDciSourceState,
@@ -112,17 +116,25 @@ function grafanaDetail(state: GrafanaDciSourceState): string[] {
 
 interface CardProps {
   name: string;
-  mark: string;
+  /** The source's own brand mark, as a bundled local asset URL. */
+  logo: string;
   status: SourceStatus;
   lines: string[];
 }
 
-function SourceCardRow({ name, mark, status, lines }: CardProps) {
+function SourceCardRow({ name, logo, status, lines }: CardProps) {
   return (
     <li className={`knowledge__card knowledge__card--${status}`}>
-      <span className="knowledge__mark" aria-hidden="true">
-        {mark}
-      </span>
+      {/*
+        The source's own brand mark, from a local file.
+
+        `alt=""` and `aria-hidden`: the source is already named in the text
+        beside it, and a screen reader announcing "WhatsApp logo, WhatsApp"
+        says it twice. The logo identifies the source visually and makes no
+        claim about it - whether it is connected is the dot's job, and the two
+        are deliberately separate elements.
+      */}
+      <img className="knowledge__logo" src={logo} alt="" aria-hidden="true" />
       <span className="knowledge__body">
         <span className="knowledge__name">{name}</span>
         {lines.map((line) => (
@@ -224,19 +236,19 @@ export function KnowledgeSourcesButton() {
             <ul className="knowledge__cards">
               <SourceCardRow
                 name="Whatsapp"
-                mark="W"
+                logo={whatsappLogo}
                 status={data.whatsapp.status}
                 lines={whatsappDetail(data.whatsapp)}
               />
               <SourceCardRow
                 name="ServiceNow"
-                mark="now"
+                logo={serviceNowLogo}
                 status={data.servicenow.status}
                 lines={serviceNowDetail(data.servicenow)}
               />
               <SourceCardRow
                 name="Grafana DCI Dashboard"
-                mark="G"
+                logo={grafanaLogo}
                 status={data.grafana_dci.status}
                 lines={grafanaDetail(data.grafana_dci)}
               />

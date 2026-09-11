@@ -37,8 +37,10 @@ import {
   formatPercent,
 } from "./formatting";
 import { BarsIcon, ChevronIcon, ClockIcon } from "./icons";
+import { TYPE_COLOURS } from "./palette";
 import { buildServiceNowRecordUrl } from "./serviceNowLinks";
 import type { ChangeFilters } from "./useChangeFilters";
+import { chartMotion } from "@/features/analytics/motion";
 
 /**
  * The three completed-activity panels, and the two Top tables inside two of
@@ -57,25 +59,6 @@ import type { ChangeFilters } from "./useChangeFilters";
 
 const GRID_COLOUR = "#e4ecf7";
 const BAR_COLOUR = "#1877e8";
-
-/**
- * The classification palette, in the reference's order.
- *
- * Applied by index into the label list the API returns, which is sorted, so a
- * category keeps its colour between renders and between users.
- *
- * Seven entries for the seven categories of the Phase 15.1 taxonomy, and no
- * eighth. There is no "unclassified" slot because there is no unclassified
- * category: the API groups on the *effective* change type, which falls back to
- * `תחזוקה` for anything a model has not labelled, so every completed activity
- * arrives inside the taxonomy. Whether a given `תחזוקה` was chosen or defaulted
- * is a provenance question, and provenance is not a colour on a bar.
- *
- * An earlier version of this palette carried a grey eighth entry "for
- * `לא סווג`". Nothing sent that label - but reserving a colour for it was an
- * invitation to start.
- */
-const TYPE_COLOURS = ["#1877e8", "#1ec8d8", "#8b2fe0", "#f472b6", "#15803d", "#f59e0b", "#be123c"];
 
 /**
  * A card with a title, a muted subtitle, and its own loading/error states.
@@ -348,7 +331,13 @@ function TeamBarChart({
               cursor={{ fill: "rgba(22, 104, 220, 0.06)" }}
               formatter={(_value, _name, item) => (item?.payload as TeamBar | undefined)?.label}
             />
-            <Bar dataKey="axis" fill={BAR_COLOUR} barSize={24} isAnimationActive={false}>
+            <Bar
+              {...chartMotion()}
+              dataKey="axis"
+              fill={BAR_COLOUR}
+              barSize={24}
+              {...chartMotion()}
+            >
               {/* The exact value, beside the bar. The axis gives a magnitude;
                   this gives the number, in the units the rest of the page
                   writes them in. */}
@@ -536,12 +525,13 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                 <Tooltip cursor={{ fill: "rgba(22, 104, 220, 0.06)" }} />
                 {labels.map((label, index) => (
                   <Bar
+                    {...chartMotion()}
                     key={label}
                     dataKey={label}
                     stackId="types"
                     name={label}
                     barSize={18}
-                    isAnimationActive={false}
+                    {...chartMotion()}
                     fill={TYPE_COLOURS[index % TYPE_COLOURS.length]}
                   >
                     {rows.map((row) => (

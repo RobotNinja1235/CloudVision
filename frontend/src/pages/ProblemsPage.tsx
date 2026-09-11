@@ -29,8 +29,16 @@ import {
 } from "@/features/problems/formatting";
 import { buildProblemRecordUrl, buildProblemTableUrl } from "@/features/problems/serviceNowLinks";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
-import type { ProblemRecord } from "@/types/problems";
-import { PROBLEM_AXIS_LABEL, problemServiceLabel, problemTeamLabel } from "@/types/problems";
+import type { RecordSelection } from "@/api/problems";
+import type { Narrowing, ProblemRecord } from "@/types/problems";
+import {
+  ANY_VALUE,
+  NULL_BUCKET,
+  PROBLEM_AXIS_LABEL,
+  only,
+  problemServiceLabel,
+  problemTeamLabel,
+} from "@/types/problems";
 
 /**
  * The Problem dashboard.
@@ -192,7 +200,10 @@ export function ProblemsPage() {
             states={states}
             caption="תקלות לפי מצב"
             onSelect={(bucket) =>
-              setDrill({ label: bucket.label, filter: { state: bucket.state } })
+              setDrill({
+                label: bucket.label,
+                filter: drillOn({ state: bucketNarrowing(bucket.state) }),
+              })
             }
           />
         </Panel>
@@ -210,7 +221,10 @@ export function ProblemsPage() {
             teams={teams}
             caption="תקלות לפי צוות"
             onSelect={(bucket) =>
-              setDrill({ label: problemTeamLabel(bucket), filter: { team_id: bucket.team_id } })
+              setDrill({
+                label: problemTeamLabel(bucket),
+                filter: drillOn({ team: bucketNarrowing(bucket.team_id) }),
+              })
             }
           />
         </Panel>
@@ -229,7 +243,7 @@ export function ProblemsPage() {
             onSelect={(bucket) =>
               setDrill({
                 label: problemServiceLabel(bucket),
-                filter: { service_id: bucket.service_id },
+                filter: drillOn({ service: bucketNarrowing(bucket.service_id) }),
               })
             }
           />
@@ -322,10 +336,32 @@ export function ProblemsPage() {
   );
 }
 
-/** Which chart value the reader opened, and the identity filter behind it. */
+/**
+ * Which chart value the reader opened, and the filter behind it.
+ *
+ * The filter names all three dimensions every time, each as an explicit
+ * narrowing. Leaving one out would mean "do not filter", and a bar for the
+ * rows with no team needs to say something different from that.
+ */
 interface DrillSelection {
   label: string;
-  filter: { state?: number | null; team_id?: string | null; service_id?: string | null };
+  filter: RecordSelection;
+}
+
+/**
+ * The narrowing a chart bucket opens.
+ *
+ * A bucket whose identity is absent is the NULL bucket - the bar the chart
+ * drew for the rows that have no value - and not an invitation to drop the
+ * filter.
+ */
+function bucketNarrowing(identity: string | number | null): Narrowing {
+  return identity === null ? NULL_BUCKET : only(identity);
+}
+
+/** The other two dimensions, unfiltered. */
+function drillOn(dimension: Partial<RecordSelection>): RecordSelection {
+  return { state: ANY_VALUE, team: ANY_VALUE, service: ANY_VALUE, ...dimension };
 }
 
 /**

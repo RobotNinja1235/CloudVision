@@ -21,6 +21,7 @@ import type {
 import { problemServiceLabel, problemTeamLabel } from "@/types/problems";
 
 import { formatBucket } from "./formatting";
+import { chartMotion } from "@/features/analytics/motion";
 
 /**
  * The Problem dashboard's charts.
@@ -116,6 +117,7 @@ export function ProblemTrendChart({
               reported. Straight segments between real points say only what
               was measured. */}
           <Area
+            {...chartMotion()}
             type="linear"
             dataKey="opened"
             name="תקלות שנפתחו"
@@ -166,7 +168,7 @@ export function ProblemStateChart({
           <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
             {data.map((point) => (
               <Cell
                 key={point.label}
@@ -215,7 +217,7 @@ export function ProblemTeamChart({
           <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
           <YAxis type="category" dataKey="label" width={210} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
             {data.map((point, index) => (
               <Cell
                 key={`${point.label}-${index}`}
@@ -262,7 +264,7 @@ export function ProblemServiceChart({
           <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
           <YAxis type="category" dataKey="label" width={210} orientation="right" />
           <Tooltip />
-          <Bar dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
             {data.map((point, index) => (
               <Cell
                 key={`${point.label}-${index}`}

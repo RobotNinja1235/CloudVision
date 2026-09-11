@@ -371,8 +371,32 @@ describe("Incident dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
 
       const table = await screen.findByRole("table", { name: "פניות שנפתחו, לפי צוות" });
-      expect(within(table).getByText("מיפוי צוות לא חד-משמעי")).toBeInTheDocument();
+      // The contested state, qualified by the identity that was contested.
+      // Every dashboard now says this the same way: without the identity, two
+      // differently-contested groups render as one row and the reader cannot
+      // tell which mapping to go and fix.
+      expect(within(table).getByText(/^מיפוי צוות לא חד-משמעי · aaaaaaaa$/)).toBeInTheDocument();
       expect(within(table).queryByText("פלטפורמה")).not.toBeInTheDocument();
+    });
+
+    it("tells two unresolved groups apart", async () => {
+      // The reported defect: with no local team rows configured, every group
+      // on the page rendered as the same sentence and a chart of ten teams
+      // read as one team drawn ten times.
+      const first = { ...MAPPED_TEAM, team_name: null, mapping_status: "unmapped", count: 5 };
+      const second = { ...first, team_id: "e".repeat(32), count: 3 };
+      vi.mocked(fetch).mockImplementation((url) => {
+        const path = String(url);
+        if (path.includes("/incidents/by-team")) {
+          return Promise.resolve(jsonResponse({ ...BY_TEAM, teams: [first, second], total: 8 }));
+        }
+        return routeFetch(url);
+      });
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const table = await screen.findByRole("table", { name: "פניות שנפתחו, לפי צוות" });
+      expect(within(table).getByText(/^צוות לא ממופה · aaaaaaaa$/)).toBeInTheDocument();
+      expect(within(table).getByText(/^צוות לא ממופה · eeeeeeee$/)).toBeInTheDocument();
     });
   });
 

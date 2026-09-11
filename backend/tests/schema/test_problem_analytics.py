@@ -409,15 +409,65 @@ class TestResolutionDuration:
         assert data["opened_count"] == 2
         assert duration.average_seconds == timedelta(hours=4).total_seconds()
         assert (duration.qualifying, duration.contributing) == (2, 1)
+        # The inverted pair is the one excluded, and only it.
+        assert problem_activity.longest_resolution(db, august())["excluded_count"] == 1
 
-    def test_an_instant_resolution_is_treated_as_invalid_too(self, db: Session) -> None:
-        """Equal timestamps are a source fault, not a zero-second outage."""
+    def test_an_instant_resolution_is_a_measured_zero(self, db: Session) -> None:
+        """Equal timestamps are a duration of zero, not a missing measurement.
+
+        The source says this problem was opened and resolved in the same
+        second. Discarding it would drop a real row out of the ranking and
+        bias the average upward by removing its smallest member.
+        """
         moment = datetime(2026, 8, 10, tzinfo=UTC)
         add_problem(db, "1" * 32, opened_at=moment, resolved_at=moment)
 
         duration = problem_activity.summary(db, august())["resolution_duration"]
-        assert duration.average_seconds is None
-        assert (duration.qualifying, duration.contributing) == (1, 0)
+        assert duration.average_seconds == 0.0
+        assert (duration.qualifying, duration.contributing) == (1, 1)
+
+    def test_the_contract_example_averages_zero_with_two_hours(self, db: Session) -> None:
+        """The worked example from the Phase 16.1 contract, asserted exactly.
+
+        Durations of 0, 7200 and one inverted pair: two contribute, the invalid
+        one does not, and the average is their mean rather than the mean of
+        whichever ones survived a filter.
+        """
+        moment = datetime(2026, 8, 10, tzinfo=UTC)
+        add_problem(db, "1" * 32, opened_at=moment, resolved_at=moment)
+        add_problem(db, "2" * 32, opened_at=moment, resolved_at=moment + timedelta(hours=2))
+        add_problem(db, "3" * 32, opened_at=moment, resolved_at=moment - timedelta(seconds=1))
+
+        duration = problem_activity.summary(db, august())["resolution_duration"]
+        assert duration.contributing == 2
+        assert duration.average_seconds == 3600.0
+        assert duration.qualifying == 3
+
+    def test_a_zero_duration_is_ranked_rather_than_excluded(self, db: Session) -> None:
+        """It is the fastest resolution, not an absent one."""
+        moment = datetime(2026, 8, 10, tzinfo=UTC)
+        add_problem(db, "1" * 32, opened_at=moment, resolved_at=moment)
+        add_problem(db, "2" * 32, opened_at=moment, resolved_at=moment + timedelta(hours=2))
+
+        data = problem_activity.longest_resolution(db, august())
+        assert [record["resolution_seconds"] for record in data["problems"]] == [7200.0, 0.0]
+        assert data["excluded_count"] == 0
+
+    def test_a_zero_duration_reaches_the_detail_as_zero(self, db: Session) -> None:
+        moment = datetime(2026, 8, 10, tzinfo=UTC)
+        add_problem(db, "1" * 32, opened_at=moment, resolved_at=moment)
+
+        detail = problem_activity.detail(db, "1" * 32)
+        assert detail is not None
+        assert detail["resolution_seconds"] == 0.0
+
+    def test_an_unmeasurable_problem_is_still_absent_rather_than_zero(self, db: Session) -> None:
+        """The other half of the rule: unavailable must not become zero."""
+        add_problem(db, "1" * 32, resolved_at=None)
+
+        detail = problem_activity.detail(db, "1" * 32)
+        assert detail is not None
+        assert detail["resolution_seconds"] is None
 
     def test_the_ranking_never_substitutes_the_watermark(self, db: Session) -> None:
         """`sys_updated_on` is set far in the future on every fixture row.
@@ -519,12 +569,36 @@ class TestOpenAge:
         assert first == second
 
     def test_the_limit_is_bounded(self, db: Session) -> None:
-        """A list, not an export."""
-        for seed in "123456":
-            add_problem(db, seed * 32, opened_at=datetime(2025, 1, 1, tzinfo=UTC))
+        """A list, not an export.
+
+        Populated past the cap on purpose. An earlier version inserted six rows
+        and asserted the result was at most fifty, which passes just as happily
+        with no cap at all - the assertion could not tell a bounded list from
+        an unbounded one because the data never reached the bound.
+        """
+        wanted = problem_activity.MAX_RECORD_LIMIT + 15
+        for index in range(wanted):
+            add_problem(
+                db,
+                f"{index:032x}",
+                opened_at=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(minutes=index),
+            )
 
         data = problem_activity.longest_open(db, limit=10_000)
-        assert len(data["problems"]) <= problem_activity.MAX_RECORD_LIMIT
+        assert len(data["problems"]) == problem_activity.MAX_RECORD_LIMIT
+        # And the cap is the service's, not the caller's: asking for more than
+        # the maximum returns the maximum rather than the request.
+        assert wanted > problem_activity.MAX_RECORD_LIMIT
+
+    def test_the_record_list_is_bounded_too(self, db: Session) -> None:
+        wanted = problem_activity.MAX_RECORD_LIMIT + 15
+        for index in range(wanted):
+            add_problem(db, f"{index:032x}")
+
+        data = problem_activity.records(db, august(), limit=10_000)
+        assert len(data["problems"]) == problem_activity.MAX_RECORD_LIMIT
+        # The total still describes the whole population behind the cap.
+        assert data["total"] == wanted
 
 
 class TestTeamResolution:
@@ -678,7 +752,7 @@ class TestDrillDown:
         add_problem(db, "1" * 32, state=101)
         add_problem(db, "2" * 32, state=107, active=False)
 
-        data = problem_activity.records(db, august(), state=107)
+        data = problem_activity.records(db, august(), state=problem_activity.only(107))
         assert data["total"] == 1
         assert [record["number"] for record in data["problems"]] == ["PRB2222222"]
 
@@ -688,7 +762,10 @@ class TestDrillDown:
 
         teams, _ = problem_activity.opened_by_team(db, august())
         bar = next(bucket for bucket in teams if bucket["team_id"] == TEAM_A)
-        assert problem_activity.records(db, august(), team_id=TEAM_A)["total"] == bar["count"]
+        assert (
+            problem_activity.records(db, august(), team=problem_activity.only(TEAM_A))["total"]
+            == bar["count"]
+        )
 
     def test_a_service_filter_matches_the_service_bar(self, db: Session) -> None:
         add_problem(db, "1" * 32, service=SERVICE_A)
@@ -697,12 +774,19 @@ class TestDrillDown:
 
         services, _ = problem_activity.opened_by_service(db, august())
         bar = next(bucket for bucket in services if bucket["service_id"] == SERVICE_A)
-        assert problem_activity.records(db, august(), service_id=SERVICE_A)["total"] == bar["count"]
+        assert (
+            problem_activity.records(db, august(), service=problem_activity.only(SERVICE_A))[
+                "total"
+            ]
+            == bar["count"]
+        )
 
     def test_the_drill_down_obeys_the_range(self, db: Session) -> None:
         add_problem(db, "1" * 32, opened_at=datetime(2026, 3, 1, tzinfo=UTC), state=101)
 
-        assert problem_activity.records(db, august(), state=101)["total"] == 0
+        assert (
+            problem_activity.records(db, august(), state=problem_activity.only(101))["total"] == 0
+        )
 
     def test_the_total_survives_the_cap(self, db: Session) -> None:
         """The cap is visible rather than misleading."""
@@ -826,3 +910,127 @@ class TestDetail:
     def test_an_unmirrored_problem_is_absent_rather_than_empty(self, db: Session) -> None:
         """None, so the caller answers 404 instead of a record of nulls."""
         assert problem_activity.detail(db, "f" * 32) is None
+
+
+class TestNullBucketParity:
+    """CV-16-001: a NULL bar and the list behind it must agree.
+
+    The defect this closes was invisible in every individual number. The chart
+    grouped NULL into its own bucket and reported it truthfully; the drill-down
+    expressed "no team" by omitting the team filter, which asks for everything.
+    Both looked right, and together they said 7 and 33.
+
+    The population below is the one the contract specifies: every combination
+    of set and unset across the three nullable dimensions.
+    """
+
+    def populate(self, db: Session) -> None:
+        add_service(db, SERVICE_A, "PostgreSQL")
+        add_problem(db, "a" * 32, team=None, service=None, state=None)
+        add_problem(db, "b" * 32, team=TEAM_A, service=SERVICE_A, state=101)
+        add_problem(db, "c" * 32, team=TEAM_A, service=None, state=101)
+        add_problem(db, "d" * 32, team=None, service=SERVICE_A, state=102)
+
+    def test_the_null_team_bar_and_its_list_agree(self, db: Session) -> None:
+        self.populate(db)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        bar = next(bucket for bucket in teams if bucket["team_id"] is None)
+        drilled = problem_activity.records(db, august(), team=problem_activity.NULL_BUCKET)
+
+        assert bar["count"] == 2
+        assert drilled["total"] == bar["count"]
+
+    def test_the_null_service_bar_and_its_list_agree(self, db: Session) -> None:
+        self.populate(db)
+
+        services, _ = problem_activity.opened_by_service(db, august())
+        bar = next(bucket for bucket in services if bucket["service_id"] is None)
+        drilled = problem_activity.records(db, august(), service=problem_activity.NULL_BUCKET)
+
+        assert bar["count"] == 2
+        assert drilled["total"] == bar["count"]
+
+    def test_the_null_state_bar_and_its_list_agree(self, db: Session) -> None:
+        self.populate(db)
+
+        states, _ = problem_activity.opened_by_state(db, august())
+        bar = next(bucket for bucket in states if bucket["state"] is None)
+        drilled = problem_activity.records(db, august(), state=problem_activity.NULL_BUCKET)
+
+        assert bar["count"] == 1
+        assert drilled["total"] == bar["count"]
+
+    def test_the_non_null_bars_still_agree(self, db: Session) -> None:
+        self.populate(db)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        services, _ = problem_activity.opened_by_service(db, august())
+        states, _ = problem_activity.opened_by_state(db, august())
+
+        team_bar = next(bucket for bucket in teams if bucket["team_id"] == TEAM_A)
+        service_bar = next(bucket for bucket in services if bucket["service_id"] == SERVICE_A)
+        state_bar = next(bucket for bucket in states if bucket["state"] == 101)
+
+        assert (
+            problem_activity.records(db, august(), team=problem_activity.only(TEAM_A))["total"]
+            == team_bar["count"]
+            == 2
+        )
+        assert (
+            problem_activity.records(db, august(), service=problem_activity.only(SERVICE_A))[
+                "total"
+            ]
+            == service_bar["count"]
+            == 2
+        )
+        assert (
+            problem_activity.records(db, august(), state=problem_activity.only(101))["total"]
+            == state_bar["count"]
+            == 2
+        )
+
+    def test_no_filter_returns_the_whole_population(self, db: Session) -> None:
+        """The third state, and the one the NULL bucket used to collapse into."""
+        self.populate(db)
+
+        assert problem_activity.records(db, august())["total"] == 4
+
+    def test_the_three_states_are_three_different_answers(self, db: Session) -> None:
+        """Stated as one assertion, because the bug was that two of them were equal."""
+        self.populate(db)
+
+        unfiltered = problem_activity.records(db, august())["total"]
+        null_bucket = problem_activity.records(db, august(), team=problem_activity.NULL_BUCKET)[
+            "total"
+        ]
+        one_value = problem_activity.records(db, august(), team=problem_activity.only(TEAM_A))[
+            "total"
+        ]
+
+        assert (unfiltered, null_bucket, one_value) == (4, 2, 2)
+        assert null_bucket != unfiltered, "the NULL bucket collapsed into no-filter again"
+
+    def test_a_null_bucket_is_not_an_equality_against_null(self, db: Session) -> None:
+        """`= NULL` is never true in SQL, so it would return an empty list.
+
+        An empty list reads as a quiet period rather than as a broken filter,
+        which is why this is asserted rather than assumed.
+        """
+        self.populate(db)
+
+        drilled = problem_activity.records(db, august(), team=problem_activity.NULL_BUCKET)
+        assert drilled["problems"], "the NULL bucket returned no rows at all"
+        assert all(record["team_id"] is None for record in drilled["problems"])
+
+    def test_dimensions_combine(self, db: Session) -> None:
+        """A null team and a named service is a different question from either."""
+        self.populate(db)
+
+        both = problem_activity.records(
+            db,
+            august(),
+            team=problem_activity.NULL_BUCKET,
+            service=problem_activity.only(SERVICE_A),
+        )
+        assert both["total"] == 1

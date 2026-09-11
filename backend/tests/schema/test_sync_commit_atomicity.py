@@ -344,3 +344,141 @@ class TestAnInterruptionAfterTheCommit:
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         assert result.tables[0].status == "succeeded"
+
+
+class CommitObserver:
+    """A session factory that records what each commit was about to make durable.
+
+    Read *inside* the transaction, immediately before it commits, so the answer
+    is "what is this commit carrying" rather than "what does the database look
+    like now". Nothing is interrupted: this is a microscope, not a fault.
+
+    The baseline cursor is read once through a separate connection, so "the
+    cursor moved" means moved from where the run started rather than from
+    whatever the previous statement left.
+    """
+
+    ROWS = "SELECT count(*) FROM change_request WHERE number = 'CHG-ATOMIC'"
+    CURSOR = (
+        "SELECT last_successful_watermark, watermark_sys_id FROM sync_state "
+        "WHERE source_table = 'change_request'"
+    )
+
+    def __init__(self, inner: sessionmaker[Session], engine: Engine) -> None:
+        self._inner = inner
+        self._engine = engine
+        #: One entry per commit, as (this commit published rows, moved cursor).
+        self.commits: list[tuple[bool, bool]] = []
+
+    def __call__(self) -> Session:
+        session = self._inner()
+        original = session.commit
+        observer = self
+
+        def commit() -> None:
+            # What this transaction is about to change, which is the difference
+            # between its own view and what is already durable. Reading the
+            # in-transaction view alone cannot tell "I wrote this row" from
+            # "somebody committed it a moment ago", and every commit after the
+            # first would then look like it published the page again.
+            #
+            # A concurrent reader is safe here: PostgreSQL readers never block
+            # on a writer's locks, so this cannot deadlock against the
+            # transaction it is inspecting.
+            with observer._engine.connect() as outside:
+                durable_rows = outside.execute(text(observer.ROWS)).scalar_one()
+                durable_cursor = outside.execute(text(observer.CURSOR)).one_or_none()
+            mine_rows = session.execute(text(observer.ROWS)).scalar_one()
+            mine_cursor = session.execute(text(observer.CURSOR)).one_or_none()
+
+            observer.commits.append((mine_rows != durable_rows, mine_cursor != durable_cursor))
+            original()
+
+        session.commit = commit  # type: ignore[method-assign]
+        return session
+
+    @property
+    def publishing(self) -> list[tuple[bool, bool]]:
+        """Only the commits that made either half durable."""
+        return [entry for entry in self.commits if entry[0] or entry[1]]
+
+
+class TestTheMirrorAndTheCursorCommitTogether:
+    """The property the refused-commit tests cannot see.
+
+    Interrupting the first commit proves a rollback is clean. It says nothing
+    about a build that commits the mirror, succeeds, and commits the cursor
+    afterwards - there is no failure in that story at all, and every assertion
+    about "nothing is durable after an abort" still holds.
+
+    So this asserts the invariant directly: every commit that publishes one
+    half publishes the other, in the same transaction.
+    """
+
+    def test_no_commit_publishes_one_half_without_the_other(
+        self, factory: sessionmaker[Session], schema_engine: Engine, sync_schema: Any
+    ) -> None:
+        seed_cursor(factory)
+        observer = CommitObserver(factory, schema_engine)
+
+        service(
+            instance([change_record("a", updated=MOMENT, number="CHG-ATOMIC")]),
+            observer,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        assert observer.publishing, "the run published nothing at all"
+        for carried_rows, moved_cursor in observer.publishing:
+            assert carried_rows and moved_cursor, (
+                "a commit made the mirror and the cursor durable separately: "
+                f"rows={carried_rows} cursor={moved_cursor}"
+            )
+
+    def test_exactly_one_transaction_publishes_the_page(
+        self, factory: sessionmaker[Session], schema_engine: Engine, sync_schema: Any
+    ) -> None:
+        """One page, one publishing commit.
+
+        Two would mean the work was split even if both halves happened to carry
+        both flags - the second would be re-publishing what the first already
+        made durable.
+        """
+        seed_cursor(factory)
+        observer = CommitObserver(factory, schema_engine)
+
+        service(
+            instance([change_record("a", updated=MOMENT, number="CHG-ATOMIC")]),
+            observer,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        assert len(observer.publishing) == 1
+
+    def test_both_halves_are_durable_afterwards(
+        self, factory: sessionmaker[Session], schema_engine: Engine, sync_schema: Any
+    ) -> None:
+        """Read back through a connection that took no part in the run."""
+        seed_cursor(factory)
+        observer = CommitObserver(factory, schema_engine)
+
+        service(
+            instance([change_record("a", updated=MOMENT, number="CHG-ATOMIC")]),
+            observer,
+            sync_schema,
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        assert (
+            durable(
+                schema_engine,
+                "SELECT count(*) FROM change_request WHERE number = 'CHG-ATOMIC'",
+            )
+            == 1
+        )
+        assert (
+            durable(
+                schema_engine,
+                "SELECT count(*) FROM sync_state WHERE source_table = 'change_request' "
+                "AND watermark_sys_id IS NOT NULL",
+            )
+            == 1
+        )

@@ -1,3 +1,4 @@
+import { resolveTeamLabel } from "@/features/teams/identity";
 import type { AppliedRange, BucketSize, MappingStatus } from "@/types/analytics";
 
 /** Re-exported so the incident modules import one place. */
@@ -161,17 +162,16 @@ export const INCIDENT_AXIS_LABELS: Record<IncidentTimeAxis, string> = {
  * Never invents a name, and never flattens the four mapping states: an
  * ambiguous mapping is a specific, fixable local problem, and saying so is the
  * only way anyone learns of it.
+ *
+ * Delegates to the one shared rule in `features/teams/identity`. It used to
+ * carry its own copy, and the copies drifted - this one dropped the identity
+ * that tells two unresolved groups apart, so every group on the page rendered
+ * as the same sentence.
  */
 export function incidentTeamLabel(bucket: {
   team_id: string | null;
   team_name: string | null;
   mapping_status?: MappingStatus;
 }): string {
-  if (bucket.mapping_status === "ambiguous") {
-    return "מיפוי צוות לא חד-משמעי";
-  }
-  if (bucket.team_name) {
-    return bucket.team_name;
-  }
-  return bucket.team_id ? "צוות לא ממופה" : "ללא צוות";
+  return resolveTeamLabel(bucket);
 }

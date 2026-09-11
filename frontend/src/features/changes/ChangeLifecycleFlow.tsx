@@ -44,21 +44,6 @@ const SEQUENCE = [
   { uState: 3, label: "הסתיימו", terminal: true },
 ] as const;
 
-/** The calendar date a range boundary falls on, for the ServiceNow query. */
-function calendarDate(iso: string | undefined, timezone: string): string {
-  if (!iso) return "";
-  // Formatted in the application zone rather than sliced off the ISO string:
-  // the ISO form is UTC, and slicing it moves the day whenever the zone offset
-  // pushes midnight across a date boundary.
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(iso));
-  return parts;
-}
-
 export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
   const lifecycle = useChangeLifecycle(filters.range, filters.team);
   const { data: config } = useUiConfig();
@@ -68,8 +53,11 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
   );
   // The field the backend counted on, so the link and the count agree.
   const dateField = lifecycle.data?.axis_field ?? "start_date";
-  const from = calendarDate(filters.range?.from, filters.timezone);
-  const to = calendarDate(filters.range?.to, filters.timezone);
+  // The resolved instants, handed on unchanged. Converting them to the
+  // source's datetime form is the link builder's job, next to the operators
+  // that have to agree with them.
+  const from = filters.range?.from;
+  const to = filters.range?.to;
 
   return (
     <section className="panel lifecycle" aria-label="מצב הפעילויות">
@@ -93,6 +81,7 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
               team: filters.team,
               from,
               to,
+              timezone: filters.timezone,
               dateField,
             });
 

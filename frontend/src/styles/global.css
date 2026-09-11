@@ -242,14 +242,23 @@ body {
    */
   display: grid;
   grid-template-columns: minmax(0, 1fr) 18rem;
-  align-items: start;
+  /* Stretch, not start: both columns have to fill the frame so each can own a
+     scrollbar. Sized to their content instead, the conversation pane ends
+     where the conversation does and its dock floats halfway up the page. */
+  align-items: stretch;
   gap: 0;
   max-width: none;
   padding: 0;
   text-align: right;
   /* The shell's header is the only chrome above this, and its height is a
-     token so the two cannot drift apart. */
-  min-height: calc(100vh - var(--header-height));
+     token so the two cannot drift apart.
+
+     A fixed height rather than a minimum, because the two columns scroll
+     independently: the conversation above its dock, the history beside it.
+     Something has to establish the frame they scroll inside, and the viewport
+     minus the header is what that is. */
+  height: calc(100vh - var(--header-height));
+  overflow: hidden;
 }
 
 .ai-main {
@@ -257,9 +266,13 @@ body {
   grid-row: 1;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1rem;
   min-width: 0;
-  padding: 1.5rem 2rem 1.5rem 1.5rem;
+  /* `min-height: 0` so the flex child may shrink below its content and the
+     transcript's own scrollbar is the one that appears. Without it the column
+     grows to fit the conversation and the dock is pushed off the screen. */
+  min-height: 0;
+  padding: 1.5rem 2rem 1.25rem 1.5rem;
 }
 
 .page__header {
@@ -274,15 +287,24 @@ body {
 .chat {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  min-height: 24rem;
+  gap: 0.9rem;
+  flex: 1;
+  min-height: 0;
 }
 
+/* The one scrolling region. The dock below is a sibling, so a message cannot
+   end up underneath it however long the conversation gets. */
 .chat__transcript {
   display: flex;
   flex-direction: column;
   gap: 1rem;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for the last message to clear the dock's shadow, and for the
+     scrollbar not to sit on the text. */
+  padding: 0 0.35rem 0.6rem 0;
+  scrollbar-gutter: stable;
 }
 
 .chat__empty,
@@ -1549,8 +1571,18 @@ body {
   flex-direction: column;
 }
 
+/* Open, the table is pinned to the bottom of its card so the two tables line
+   up and can be read across. Collapsed, it must not be: the two cards are grid
+   siblings and share a row height, so `auto` keeps the shorter card at the
+   taller one's height and pushes the reopen bar all the way down - leaving a
+   table-sized hole between the chart's footer and the bar that reopens it.
+   Collapsed, the bar follows the chart. */
 .change-dashboard__analytics .top-panel {
   margin-top: auto;
+}
+
+.change-dashboard__analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]) {
+  margin-top: 0;
 }
 
 /* The heading mark sits on the line with the title rather than on its
@@ -1594,11 +1626,23 @@ body {
 
 /* What the numeric axis is measured in. Said in words because a bare scale of
    0-3 beside a duration could be minutes, hours or days. */
+/* Weighted a step up from a caption and given room to breathe. It names the
+   unit every number in the panel is read in, and it was sitting one hairline
+   above the table - close enough that it read as the table's first row rather
+   than as the chart's footer. */
 .chart__caption {
-  margin: 0.1rem 0 0;
+  margin: 0.35rem 0 0;
   text-align: center;
-  font-size: 0.78rem;
-  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-soft);
+}
+
+/* Roughly a centimetre between the axis caption and whatever follows it -
+   expressed in rem so it scales with the reader's text size rather than
+   pinning to a physical measure the browser only approximates anyway. */
+.change-dashboard .chart__caption {
+  margin-bottom: 2.4rem;
 }
 
 /* Team names identify their bar, so they are read first and weighted for it;
@@ -1727,11 +1771,34 @@ body {
    to the widest value it can actually hold - and none of them may clip: a
    half-rendered record number is a link a reader cannot recognise. */
 
+/* Two lines, not one.
+   Real activity names are a sentence long, and a single ellipsised line threw
+   away most of it. Two lines fit the whole of nearly every name on this
+   instance while keeping the row height fixed, so the table still scans down a
+   column. The full text remains the element's `title`, and the row's number
+   still links to the record. */
 .top-table__description {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* A fixed line box, so a one-line name and a two-line name produce the same
+     row height and the two tables stay comparable across the page. */
+  line-height: 1.3;
+  /* Exactly two lines, always. Clamping alone lets a short name occupy one
+     line and a long one two, so rows vary in height and the two cards' tables
+     stop lining up across the page - which is the thing they are placed side
+     by side to allow. */
+  min-height: 2.6em;
+  max-height: 2.6em;
+  white-space: normal;
+}
+
+/* The other cells centre against that two-line box rather than sitting on its
+   first line. */
+.top-table tbody td {
+  vertical-align: middle;
 }
 
 .top-table th:nth-child(1),
@@ -2447,6 +2514,18 @@ body {
   background-color: var(--color-background);
   font-size: 0.8rem;
   font-weight: 700;
+}
+
+/* The source own brand mark. Sized to the square the letter placeholder
+   occupied, so the card layout is unchanged and only the glyph is now the
+   thing a reader recognises. No background plate behind it: each mark carries
+   its own shape and brand colour. */
+.knowledge__logo {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.5rem;
+  object-fit: contain;
 }
 
 .knowledge__body {
@@ -3459,4 +3538,284 @@ body {
 .problem-detail__link {
   font-size: 0.85rem;
   color: var(--color-accent);
+}
+
+/* ---------------------------------------------------------------------------
+   Changes dashboard atmosphere and header (Phase 16.1)
+   ---------------------------------------------------------------------------
+   Scoped with `:has()` to the route that asked for it, so no other dashboard
+   inherits a background it was not designed against. The reference is
+   `visual-references/page-changes2.png`: a very light blue-white canvas with a
+   soft blue glow around the outer edges, and the dashboard's own cards left
+   white on top of it.
+   --------------------------------------------------------------------------- */
+
+/* The halo. Two wide radial washes at the page's outer edges plus a faint
+   vertical wash, painted on the scroll container rather than on the content
+   column - the glow belongs to the space around the dashboard, and a gradient
+   on the column itself would tint the cards' own background instead.
+
+   `fixed` attachment so the wash stays put while a long page scrolls: a
+   gradient that scrolls with the content reads as a band moving up the screen,
+   which is the scrolling jank the contract warns against. */
+.app-shell:has(.change-dashboard) .app-shell__content {
+  background-color: #f4f8fe;
+  background-image:
+    radial-gradient(62rem 46rem at 0% 12%, rgba(120, 170, 240, 0.3), transparent 68%),
+    radial-gradient(62rem 46rem at 100% 12%, rgba(120, 170, 240, 0.3), transparent 68%),
+    radial-gradient(80rem 60rem at 50% 120%, rgba(150, 190, 245, 0.26), transparent 72%),
+    linear-gradient(180deg, #eef5fe 0%, #f8fbff 55%, #eef4fd 100%);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+}
+
+/* The cards stay white against it. They are already `--color-surface`; this
+   says so explicitly because the whole point of the treatment is that the
+   atmosphere is behind the data, never on it. */
+.change-dashboard .panel,
+.change-dashboard .lifecycle {
+  background-color: var(--color-surface);
+}
+
+/* --- the sticky title and filter region ---------------------------------- */
+
+/* One region, carrying the title, its link mark, the subtitle and both
+   filters. It sticks directly under the global navigation so an operator
+   comparing rows far down the page keeps the controls that produced them.
+
+   The offset is the shell's own header token rather than a measured number, so
+   the two cannot drift apart. The z-index sits below the navigation's 40 and
+   above the cards, which have none. */
+.change-dashboard__top {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 25;
+  /* Opaque, spanning exactly the column the cards occupy - which is all that
+     can scroll underneath it. A negative inline margin was tried to reach the
+     viewport edges and cost eight pixels of horizontal overflow for nothing:
+     there is no content out there to show through. */
+  padding: 0.85rem 0 0.9rem;
+  background-color: #f4f8feee;
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgba(120, 160, 215, 0.28);
+}
+
+/* The page's own top padding is now the sticky region's, so the first card
+   does not sit under a double gap. */
+.change-dashboard {
+  padding-top: 0;
+}
+
+/* --- the custom date fields ---------------------------------------------- */
+
+/* When `טווח מותאם` is chosen, the two date fields join the filter row instead
+   of stacking underneath the range select.
+   `display: contents` dissolves the shared selector's own wrapper so its parts
+   become grid items of the filter card directly - which is what lets the date
+   pair sit beside the range select without copying the shared component or
+   changing its markup. */
+.change-filters .time-range {
+  display: contents;
+}
+
+/* The selector's messages are full-width rows, not columns: they belong to the
+   control above them, and as grid items they would otherwise take a column of
+   their own and push the team field off the row. */
+.change-filters .time-range__error,
+.change-filters .time-range__applied {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+/* Three columns while a custom range is active, and the card widens to take
+   them. The date pair is the narrow one: the two main fields keep the width
+   they have. */
+.change-filters:has(.time-range__custom) {
+  max-width: 58rem;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+
+/* Visually to the right of the range select in RTL, without touching the
+   source order - the labels stay attached to the inputs they name, which is
+   what keeps the wrap on narrow screens from reordering anything semantically. */
+.change-filters .time-range__custom {
+  order: -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto auto;
+  grid-auto-flow: column;
+  gap: 0.3rem 0.5rem;
+  align-content: start;
+}
+
+/* The date inputs carry their own calendar mark and are narrower than the
+   selects beside them, as the contract asks. */
+.change-filters .time-range__date {
+  width: 100%;
+  min-width: 0;
+  height: 2.55rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.9rem;
+  padding-inline: 0.6rem;
+}
+
+@media (max-width: 72rem) {
+  /* Below this the three columns have no room; the date pair wraps onto its
+     own full-width row rather than squeezing the two main fields. */
+  .change-filters:has(.time-range__custom) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .change-filters .time-range__custom {
+    order: 0;
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   AI page atmosphere and bottom dock (Phase 16.1)
+   ---------------------------------------------------------------------------
+   Following `visual-references/page-ai2.png`: a broad diffused wash across the
+   whole pane - warm pink toward the top, lavender through the middle, a deeper
+   blue at the foot - with the hero and the dock as soft white surfaces on top
+   of it. CSS gradients rather than an image: the reference is smooth colour
+   with no texture in it, which is exactly what a few radial stops describe,
+   and a raster would cost a download and pin the design to one viewport.
+   --------------------------------------------------------------------------- */
+
+.page--ai {
+  background-color: #9fb0ea;
+  background-image:
+    /* The warm corner, top-right, as in the reference. */
+    radial-gradient(52rem 36rem at 92% -8%, rgba(247, 178, 186, 0.92), transparent 58%),
+    /* A softer pink spill across the top edge, so the corner reads as a glow
+       rather than as a circle someone placed there. */
+    radial-gradient(60rem 26rem at 55% -12%, rgba(243, 205, 214, 0.7), transparent 64%),
+    /* Lavender through the middle - light enough that the hero card and the
+       message text keep their contrast over it. */
+    radial-gradient(64rem 46rem at 32% 42%, rgba(197, 186, 236, 0.55), transparent 68%),
+    linear-gradient(
+      178deg,
+      #f7e7ed 0%,
+      #e7dcf5 22%,
+      #cbc6ef 46%,
+      #a9b3eb 66%,
+      #8ba0e7 84%,
+      #6f8ce1 100%
+    );
+}
+
+/* The hero, as a translucent soft-white surface rather than an opaque card:
+   the wash has to stay visible through it, which is what keeps the page one
+   atmosphere instead of a card sitting on a picture. */
+.ai-hero__banner {
+  background-color: rgba(255, 255, 255, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 1.15rem;
+  padding: 2.4rem 2rem 2.1rem;
+  text-align: center;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 18px 40px -28px rgba(49, 46, 129, 0.5);
+}
+
+.ai-hero__title {
+  color: #1e3a8a;
+}
+
+.ai-hero__lead {
+  color: #1f2d5c;
+}
+
+.ai-hero__sub {
+  color: #4b5578;
+}
+
+/* --- the dock ------------------------------------------------------------ */
+
+/* Flex-none, so it keeps its height while the transcript above it takes the
+   rest. Sticky or fixed positioning would both work visually and both would
+   put it over the scrolling content; a sibling cannot overlap what it sits
+   beside, which is the property that matters. */
+.ai-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-top: 0.2rem;
+}
+
+.ai-dock .composer {
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 16px 34px -26px rgba(30, 41, 99, 0.65);
+}
+
+/* --- the history sidebar ------------------------------------------------- */
+
+/* Pale lavender, translucent, and part of the same wash rather than a white
+   panel cut out of it. The rows are deliberately low-contrast - they are a
+   list of things already said - while the group headings and the active row
+   are not, because those are how a reader navigates it. */
+.ai-sidebar {
+  background-color: rgba(244, 233, 243, 0.78);
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(12px);
+  /* Its own scroll, inside the page frame. */
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  position: static;
+}
+
+.ai-sidebar__list {
+  min-height: 0;
+  flex: 1;
+}
+
+.ai-sidebar__search {
+  background-color: rgba(255, 255, 255, 0.78);
+  border-color: rgba(255, 255, 255, 0.9);
+}
+
+.ai-sidebar__group-title {
+  color: #3730a3;
+  font-size: 0.8rem;
+}
+
+/* Readable over the wash without competing with it: indigo on a barely-there
+   ground, which is the reference's own relationship between the two. */
+.ai-sidebar__open {
+  color: #29306b;
+}
+
+.ai-sidebar__row:hover {
+  background-color: rgba(255, 255, 255, 0.55);
+}
+
+.ai-sidebar__row--active {
+  background-color: rgba(255, 255, 255, 0.82);
+  box-shadow: inset -3px 0 0 0 #4338ca;
+}
+
+/* --- the suggestion cards ------------------------------------------------ */
+
+.ai-suggestions__title {
+  color: #2b3566;
+}
+
+.ai-suggestions__card {
+  background-color: rgba(255, 255, 255, 0.95);
+  border-color: rgba(255, 255, 255, 0.8);
+}
+
+/* Narrower than the desktop row can hold: the cards wrap rather than shrink to
+   an unreadable width, and the dock keeps its place at the foot of the pane. */
+@media (max-width: 64rem) {
+  .ai-suggestions__list {
+    flex-wrap: wrap;
+  }
 }

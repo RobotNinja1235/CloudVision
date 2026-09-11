@@ -228,6 +228,30 @@ def read_longest_resolution(
     )
 
 
+def _narrowing(name: str, value: object | None, is_null: bool) -> problem_activity.Narrowing:
+    """One dimension's filter, from its two query parameters.
+
+    Asking for a value *and* for the unset rows is a contradiction with no
+    correct answer, so it is refused rather than resolved. Silently preferring
+    one would hand back a list that does not match either request.
+    """
+    if is_null and value is not None:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "contradictory_filter",
+                    "loc": ("query", f"{name}_null"),
+                    "msg": f"{name} and {name}_null cannot both be given",
+                }
+            ]
+        )
+    if is_null:
+        return problem_activity.NULL_BUCKET
+    if value is None:
+        return problem_activity.ANY_VALUE
+    return problem_activity.only(value)
+
+
 @router.get(
     "/records",
     response_model=ProblemRecordsResponse,
@@ -238,6 +262,9 @@ def read_records(
     session: SessionDep,
     window: TimeRangeDep,
     state: Annotated[int | None, Query(description="Restrict to one lifecycle state")] = None,
+    state_null: Annotated[
+        bool, Query(description="Restrict to problems whose state is unset")
+    ] = False,
     team_id: Annotated[
         str | None,
         Query(
@@ -245,6 +272,9 @@ def read_records(
             description="Restrict to one assignment group, by ServiceNow sys_id",
         ),
     ] = None,
+    team_null: Annotated[
+        bool, Query(description="Restrict to problems with no assignment group")
+    ] = False,
     service_id: Annotated[
         str | None,
         Query(
@@ -252,6 +282,9 @@ def read_records(
             description="Restrict to one cloud service, by cmdb_ci_service sys_id",
         ),
     ] = None,
+    service_null: Annotated[
+        bool, Query(description="Restrict to problems with no affected service")
+    ] = False,
     limit: LimitParam = problem_activity.DEFAULT_RECORD_LIMIT,
 ) -> ProblemRecordsResponse:
     """The drill-down seam, filtered by identity rather than by label.
@@ -259,13 +292,20 @@ def read_records(
     Every filter names a dimension one of the charts groups by, applied over
     the same population with the same predicates - so the list opened from a
     bar holds exactly the rows that bar counted.
+
+    Each dimension takes **two** parameters, and that is the fix rather than an
+    awkwardness. One optional value cannot express three states: a bar for
+    "problems with no team" is a real bucket the chart counts, and asking for
+    it by omitting the team parameter asks for everything instead. The `_null`
+    flag says "the rows whose value is unset" in a way that omission cannot be
+    mistaken for.
     """
     data = problem_activity.records(
         session,
         window,
-        state=state,
-        team_id=team_id,
-        service_id=service_id,
+        state=_narrowing("state", state, state_null),
+        team=_narrowing("team_id", team_id, team_null),
+        service=_narrowing("service_id", service_id, service_null),
         limit=limit,
     )
     return ProblemRecordsResponse(
