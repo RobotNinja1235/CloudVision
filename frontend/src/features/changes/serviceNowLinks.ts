@@ -33,6 +33,43 @@ export interface ServiceNowLinkOptions {
   dateField: string;
 }
 
+/** One second, in milliseconds. The resolution ServiceNow stores instants at. */
+const SECOND_MS = 1000;
+
+/**
+ * A range boundary, moved to the whole second ServiceNow can actually express.
+ *
+ * ServiceNow stores `glide_date_time` to the second and its REST API renders
+ * it `YYYY-MM-DD HH:MM:SS`; every one of the 722 mirrored instants in the
+ * DEVELOPMENT instance lands on a whole second. The dashboard's rolling
+ * presets, meanwhile, end at the millisecond the question was asked. So a
+ * boundary has to lose its fraction somewhere, and the direction it loses it
+ * in decides whether the count and the list still agree.
+ *
+ * **Up, not down.** Both bounds round up to the next whole second. For a
+ * source instant `t` that lies on a whole second, and a boundary `b`:
+ *
+ * - `t >= b` exactly when `t >= ceil(b)` - the least whole second not before
+ *   `b` is `ceil(b)`, so no whole second sits between them;
+ * - `t < b` exactly when `t < ceil(b)` - the greatest whole second before `b`
+ *   is `ceil(b) - 1s`, which is also the greatest one before `ceil(b)`.
+ *
+ * Both halves of the half-open bracket therefore select the same rows after
+ * rounding as before it, and the link asks ServiceNow the question the
+ * dashboard answered.
+ *
+ * Truncating instead - which is what `Intl` does if you let it, and what this
+ * did until the parity was checked - breaks both halves. With a window of
+ * `…52.666`, a row at `…52` is outside the dashboard's lower bound but inside
+ * a floored `>= …52`, and inside the dashboard's upper bound but outside a
+ * floored `< …52`. One row, wrong in opposite directions at each end.
+ *
+ * An instant already on a whole second is returned unmoved.
+ */
+function ceilToSecond(moment: Date): Date {
+  return new Date(Math.ceil(moment.getTime() / SECOND_MS) * SECOND_MS);
+}
+
 /**
  * One range boundary as ServiceNow reads a datetime: `YYYY-MM-DD HH:MM:SS`.
  *
@@ -42,6 +79,9 @@ export interface ServiceNowLinkOptions {
  * count beside the link and the list behind it stop describing the same
  * activities.
  *
+ * Sub-second parts are normalised by `ceilToSecond` before formatting, which
+ * is what keeps the two populations identical; see its note for the argument.
+ *
  * Formatted in the application zone rather than sliced off the ISO string: the
  * ISO form is UTC, and slicing it moves the day whenever the offset pushes
  * midnight across a date boundary. `en-CA` gives `YYYY-MM-DD`, and `hourCycle`
@@ -49,8 +89,9 @@ export interface ServiceNowLinkOptions {
  */
 export function sourceDateTime(iso: string | undefined, timeZone: string): string {
   if (!iso) return "";
-  const moment = new Date(iso);
-  if (Number.isNaN(moment.getTime())) return "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const moment = ceilToSecond(parsed);
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     hourCycle: "h23",
@@ -74,9 +115,13 @@ export function sourceDateTime(iso: string | undefined, timeZone: string): strin
  * actually holds.
  *
  * Dates use `>=` and `<`, the same half-open bracket the CloudVision range
- * uses, so a record on the boundary is counted once and appears in one list -
- * and they are compared at second resolution, because that is the resolution
- * the dashboard's own predicate works at.
+ * uses, so a record on the boundary is counted once and appears in one list.
+ *
+ * They are compared at second resolution because that is the resolution
+ * ServiceNow *stores* at - not the resolution the dashboard works at, which is
+ * the millisecond. `sourceDateTime` reconciles the two by rounding each bound
+ * up, which leaves the selected population unchanged; the argument is written
+ * out there.
  */
 export function buildEncodedQuery(options: Omit<ServiceNowLinkOptions, "baseUrl">): string {
   const { uState, team, from, to, timezone, dateField } = options;

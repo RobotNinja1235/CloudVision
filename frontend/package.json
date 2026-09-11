@@ -13,7 +13,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc -b --noEmit",
-    "check:offline": "node scripts/check-offline-bundle.mjs"
+    "check:offline": "node scripts/check-offline-bundle.mjs",
+    "check:visual": "node scripts/check-visual-parity.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.0",

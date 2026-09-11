@@ -331,13 +331,7 @@ function TeamBarChart({
               cursor={{ fill: "rgba(22, 104, 220, 0.06)" }}
               formatter={(_value, _name, item) => (item?.payload as TeamBar | undefined)?.label}
             />
-            <Bar
-              {...chartMotion()}
-              dataKey="axis"
-              fill={BAR_COLOUR}
-              barSize={24}
-              {...chartMotion()}
-            >
+            <Bar {...chartMotion()} dataKey="axis" fill={BAR_COLOUR} barSize={24}>
               {/* The exact value, beside the bar. The axis gives a magnitude;
                   this gives the number, in the units the rest of the page
                   writes them in. */}
@@ -531,7 +525,6 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                     stackId="types"
                     name={label}
                     barSize={18}
-                    {...chartMotion()}
                     fill={TYPE_COLOURS[index % TYPE_COLOURS.length]}
                   >
                     {rows.map((row) => (

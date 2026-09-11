@@ -166,7 +166,7 @@ describe("the knowledge-source popup", () => {
     await userEvent.click(screen.getByRole("button", { name: POPUP_TITLE }));
     const dialog = await screen.findByRole("dialog", { name: POPUP_TITLE });
 
-    for (const source of ["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]) {
+    for (const source of ["WhatsApp", "ServiceNow", "Grafana DCI Dashboard"]) {
       expect(within(dialog).getByText(source)).toBeInTheDocument();
     }
   });

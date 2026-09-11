@@ -235,7 +235,7 @@ export function KnowledgeSourcesButton() {
           {data ? (
             <ul className="knowledge__cards">
               <SourceCardRow
-                name="Whatsapp"
+                name="WhatsApp"
                 logo={whatsappLogo}
                 status={data.whatsapp.status}
                 lines={whatsappDetail(data.whatsapp)}

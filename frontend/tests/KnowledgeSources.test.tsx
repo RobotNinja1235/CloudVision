@@ -112,7 +112,7 @@ describe("knowledge sources", () => {
       const names = within(dialog)
         .getAllByRole("listitem")
         .map((item) => item.querySelector(".knowledge__name")?.textContent);
-      expect(names).toEqual(["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]);
+      expect(names).toEqual(["WhatsApp", "ServiceNow", "Grafana DCI Dashboard"]);
     });
 
     it("says so when the status cannot be loaded", async () => {
@@ -125,7 +125,7 @@ describe("knowledge sources", () => {
     });
   });
 
-  describe("Whatsapp", () => {
+  describe("WhatsApp", () => {
     it("shows both dates when an export has been imported", async () => {
       /*
        * Two dates, because they answer different questions: how current the
@@ -134,7 +134,7 @@ describe("knowledge sources", () => {
       stub(status());
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = await cardFor(await open(), "Whatsapp");
+      const card = await cardFor(await open(), "WhatsApp");
 
       expect(within(card).getByText(/מעודכן עד:/)).toBeInTheDocument();
       expect(within(card).getByText(/יובא:/)).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe("knowledge sources", () => {
       );
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = await cardFor(await open(), "Whatsapp");
+      const card = await cardFor(await open(), "WhatsApp");
 
       expect(within(card).getByText("לא יובא קובץ ייצוא")).toBeInTheDocument();
       expect(within(card).getByText("לא יובא עדיין")).toBeInTheDocument();
@@ -169,7 +169,7 @@ describe("knowledge sources", () => {
       );
       renderWithProviders(<KnowledgeSourcesButton />);
 
-      const card = await cardFor(await open(), "Whatsapp");
+      const card = await cardFor(await open(), "WhatsApp");
 
       expect(within(card).getByText(/היקף ההודעות בייצוא אינו ידוע/)).toBeInTheDocument();
     });
@@ -294,7 +294,7 @@ describe("knowledge sources", () => {
       renderWithProviders(<KnowledgeSourcesButton />);
 
       const dialog = await open();
-      for (const name of ["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]) {
+      for (const name of ["WhatsApp", "ServiceNow", "Grafana DCI Dashboard"]) {
         expect(await within(dialog).findByText(name)).toBeInTheDocument();
       }
     });
@@ -318,7 +318,7 @@ describe("knowledge sources", () => {
       renderWithProviders(<KnowledgeSourcesButton />);
 
       const dialog = await open();
-      const whatsapp = await cardFor(dialog, "Whatsapp");
+      const whatsapp = await cardFor(dialog, "WhatsApp");
       const logo = whatsapp.querySelector("img.knowledge__logo");
       expect(logo).toHaveAttribute("alt", "");
       expect(logo).toHaveAttribute("aria-hidden", "true");
@@ -436,7 +436,7 @@ describe("the knowledge-sources trigger", () => {
     // because the dialog is drawn on click and its rows arrive with the
     // response - reading them synchronously here is the race this file was
     // corrected for, and this block had it too.
-    for (const source of ["Whatsapp", "ServiceNow", "Grafana DCI Dashboard"]) {
+    for (const source of ["WhatsApp", "ServiceNow", "Grafana DCI Dashboard"]) {
       expect(await within(dialog).findByText(source)).toBeInTheDocument();
     }
   });
@@ -466,10 +466,10 @@ describe("the knowledge-source panel while it loads", () => {
 
     expect(within(dialog).getByText("טוען…")).toBeInTheDocument();
     // And no source has been described yet, truthfully or otherwise.
-    expect(within(dialog).queryByText("Whatsapp")).toBeNull();
+    expect(within(dialog).queryByText("WhatsApp")).toBeNull();
 
     pending.resolve(status());
-    expect(await within(dialog).findByText("Whatsapp")).toBeInTheDocument();
+    expect(await within(dialog).findByText("WhatsApp")).toBeInTheDocument();
   });
 
   it("replaces the loading note with the real statuses", async () => {

@@ -1,5 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" focusable="false">
+<!-- The official ServiceNow symbol, lifted unaltered out of the published
+     ServiceNow logo and only translated and scaled into a 24x24 box - the path
+     data itself is untouched, so the geometry is the company's own.
+
+     Drawn in the current brand green #62D84E rather than the sage the source
+     file carries: that file predates the 2021 palette change, which recoloured
+     the symbol without redrawing it. ServiceNow is a trademark of ServiceNow,
+     Inc., used here only to name the source it labels. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" focusable="false">
   <title>ServiceNow</title>
-  <circle cx="16" cy="16" r="16" fill="#62D84E"/>
-  <path fill="#FFFFFF" d="M16 6.6a9.4 9.4 0 0 0-7.1 15.56c.5.58 1.36.68 1.99.24a8.7 8.7 0 0 1 10.22 0c.63.44 1.49.34 1.99-.24A9.4 9.4 0 0 0 16 6.6Zm0 13.02a3.66 3.66 0 1 1 0-7.32 3.66 3.66 0 0 1 0 7.32Z"/>
+  <g transform="translate(-138.78 -6.13) scale(1.4667)">
+    <path fill="#62D84E" d="m102.8 5.762c-4.2 0-7.5 3.3-7.5 7.5 0 2.2 0.9 4.2 2.3 5.6 0.5 0.5 1.4 0.5 2 0.1 0.8-0.7 2-1.1 3.2-1.1 1.3 0 2.3 0.4 3.2 1.1 0.6 0.5 1.4 0.4 2-0.2 1.4-1.4 2.3-3.3 2.3-5.5-0.1-4.1-3.4-7.5-7.5-7.5m-0.1 11.4c-2.3 0-3.8-1.7-3.8-3.8s1.5-3.8 3.8-3.8 3.8 1.7 3.8 3.8-1.5 3.8-3.8 3.8"/>
+  </g>
 </svg>

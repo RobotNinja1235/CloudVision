@@ -3558,13 +3558,74 @@ body {
    `fixed` attachment so the wash stays put while a long page scrolls: a
    gradient that scrolls with the content reads as a band moving up the screen,
    which is the scrolling jank the contract warns against. */
+/* A halo, not a tint. `background-changes2.png` is a near-white core with blue
+   pressed hard against the left, right and lower edges; the first attempt at
+   it used alphas around 0.3 and produced a page whose median saturation
+   measured exactly zero - two thirds of it was pure white.
+
+   The core stays pale on purpose. The cards are white and their edges have to
+   remain findable, so the blue frames the dashboard rather than flooding it.
+
+   Still viewport-anchored. That was reconsidered rather than kept by default:
+   on a 2700px dashboard a page-anchored halo puts its strongest blue where
+   nobody is looking and leaves the middle of the scroll bare, whereas the
+   reference is a halo framing *a screenful*. Fixed reproduces that at every
+   scroll position, which is measured below the fold as well as above it. */
 .app-shell:has(.change-dashboard) .app-shell__content {
-  background-color: #f4f8fe;
+  background-color: #e8f0fd;
   background-image:
-    radial-gradient(62rem 46rem at 0% 12%, rgba(120, 170, 240, 0.3), transparent 68%),
-    radial-gradient(62rem 46rem at 100% 12%, rgba(120, 170, 240, 0.3), transparent 68%),
-    radial-gradient(80rem 60rem at 50% 120%, rgba(150, 190, 245, 0.26), transparent 72%),
-    linear-gradient(180deg, #eef5fe 0%, #f8fbff 55%, #eef4fd 100%);
+    /* The bright lower-left blob - the strongest colour in the reference. */
+    radial-gradient(
+      48% 40% at 1% 84%,
+      rgba(72, 158, 253, 0.96) 0%,
+      rgba(95, 172, 253, 0.52) 42%,
+      rgba(125, 188, 252, 0) 75%
+    ),
+    /* The right-hand band. */
+    radial-gradient(
+        35% 64% at 101% 50%,
+        rgba(104, 158, 250, 0.92) 0%,
+        rgba(128, 178, 251, 0.46) 44%,
+        rgba(152, 197, 252, 0) 77%
+      ),
+    /* Deepening into the lower-right corner. */
+    radial-gradient(
+        46% 44% at 100% 99%,
+        rgba(40, 102, 226, 0.95) 0%,
+        rgba(74, 133, 238, 0.6) 40%,
+        rgba(122, 172, 248, 0) 76%
+      ),
+    /* The left band, mirroring the right one. Without it the left edge went
+       pale between the upper corner and the lower blob. */
+    radial-gradient(
+        32% 60% at -1% 55%,
+        rgba(112, 173, 252, 0.66) 0%,
+        rgba(142, 194, 252, 0.34) 44%,
+        rgba(170, 211, 253, 0) 77%
+      ),
+    /* The cooler upper-left edge - lighter than the rest of the frame, which
+       is how the reference has it. */
+    radial-gradient(
+        30% 44% at -3% 11%,
+        rgba(163, 197, 251, 0.5) 0%,
+        rgba(190, 214, 252, 0.26) 46%,
+        rgba(212, 230, 253, 0) 79%
+      ),
+    /* A low wash tying the two bottom corners together. */
+    radial-gradient(
+        88% 28% at 50% 105%,
+        rgba(104, 166, 250, 0.62) 0%,
+        rgba(146, 193, 252, 0.3) 50%,
+        rgba(188, 217, 253, 0) 81%
+      ),
+    /* The pale core the cards sit on. */
+    radial-gradient(
+        54% 40% at 50% 36%,
+        rgba(251, 253, 255, 0.86) 0%,
+        rgba(243, 248, 255, 0.66) 48%,
+        rgba(234, 242, 254, 0) 79%
+      ),
+    linear-gradient(180deg, #e2edfc 0%, #eef5fe 34%, #e7f0fd 68%, #d5e5fb 100%);
   background-attachment: fixed;
   background-repeat: no-repeat;
 }
@@ -3687,26 +3748,71 @@ body {
    and a raster would cost a download and pin the design to one viewport.
    --------------------------------------------------------------------------- */
 
+/* The colours here are sampled from `visual-references/background-ai2.png`
+   rather than chosen by eye. The first attempt at this wash was authored from
+   the full-page screenshot, where the cards cover most of the strong colour,
+   and it came out a flat pastel: the review measured the pane centre at
+   rgb(200,194,238) against the reference's rgb(128,129,239), and the foot of
+   the pane at rgb(250,251,254) where the reference is a deep blue.
+
+   Percentages are the unit throughout, so the composition stretches with the
+   pane instead of drifting at a different window size the way the `rem`-sized
+   radials did.
+
+   `--ai-*` names the four anchors the reference is built from, so the parity
+   check and this rule quote the same numbers. */
 .page--ai {
-  background-color: #9fb0ea;
+  --ai-coral: 253, 147, 117;
+  --ai-orchid: 235, 183, 251;
+  --ai-violet: 142, 104, 240;
+  --ai-deep: 10, 62, 176;
+
+  background-color: rgb(var(--ai-deep));
   background-image:
-    /* The warm corner, top-right, as in the reference. */
-    radial-gradient(52rem 36rem at 92% -8%, rgba(247, 178, 186, 0.92), transparent 58%),
-    /* A softer pink spill across the top edge, so the corner reads as a glow
-       rather than as a circle someone placed there. */
-    radial-gradient(60rem 26rem at 55% -12%, rgba(243, 205, 214, 0.7), transparent 64%),
-    /* Lavender through the middle - light enough that the hero card and the
-       message text keep their contrast over it. */
-    radial-gradient(64rem 46rem at 32% 42%, rgba(197, 186, 236, 0.55), transparent 68%),
+    /* The warm corner. Reaching past the top edge keeps it a glow rather than
+       a circle somebody placed in the corner. */
+    radial-gradient(
+      62% 44% at 101% -4%,
+      rgba(var(--ai-coral), 0.97) 0%,
+      rgba(253, 156, 140, 0.6) 36%,
+      rgba(252, 168, 176, 0) 68%
+    ),
+    /* Pink spilling along the top edge, joining the corner to the left glow. */
+    radial-gradient(
+        72% 30% at 56% -8%,
+        rgba(253, 154, 182, 0.9) 0%,
+        rgba(249, 165, 200, 0.45) 44%,
+        rgba(245, 178, 216, 0) 76%
+      ),
+    /* Orchid, upper left. */
+    radial-gradient(
+        56% 42% at -5% -5%,
+        rgba(var(--ai-orchid), 0.96) 0%,
+        rgba(216, 162, 251, 0.52) 42%,
+        rgba(202, 152, 251, 0) 74%
+      ),
+    /* The violet heart, sitting where the reference's purple mass sits. */
+    radial-gradient(
+        68% 44% at 33% 38%,
+        rgba(var(--ai-violet), 0.8) 0%,
+        rgba(126, 98, 238, 0.36) 50%,
+        rgba(112, 96, 238, 0) 78%
+      ),
+    /* The spine: warm at the crown, violet through the middle, royal then deep
+       blue at the foot. This is what stops the pane going white under the
+       dock. */
     linear-gradient(
-      178deg,
-      #f7e7ed 0%,
-      #e7dcf5 22%,
-      #cbc6ef 46%,
-      #a9b3eb 66%,
-      #8ba0e7 84%,
-      #6f8ce1 100%
-    );
+        180deg,
+        #eaa6d6 0%,
+        #c98ae9 12%,
+        #a179f0 26%,
+        #7a70f3 39%,
+        #5466ef 51%,
+        #2f58de 63%,
+        #1850cb 76%,
+        #0e46bb 89%,
+        #0a3eb0 100%
+      );
 }
 
 /* The hero, as a translucent soft-white surface rather than an opaque card:
@@ -3803,8 +3909,14 @@ body {
 
 /* --- the suggestion cards ------------------------------------------------ */
 
+/* White, because this heading is the one piece of text that sits directly on
+   the wash rather than on a card - and the foot of the wash is now the deep
+   blue the reference has there. `page-ai2.png` sets it in white over exactly
+   that blue; dark navy on it measured 1.29:1, which is not a contrast so much
+   as a rumour of one. */
 .ai-suggestions__title {
-  color: #2b3566;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(8, 34, 96, 0.34);
 }
 
 .ai-suggestions__card {
