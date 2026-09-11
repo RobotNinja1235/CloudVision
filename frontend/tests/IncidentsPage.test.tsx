@@ -172,9 +172,7 @@ describe("Incident dashboard", () => {
     it("renders the real dashboard, not the coming-soon page", async () => {
       renderWithProviders(<App />, { route: ROUTE });
 
-      expect(
-        await screen.findByRole("heading", { name: "טיקטים", level: 1 }),
-      ).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "טיקטים", level: 1 })).toBeInTheDocument();
       expect(screen.queryByText(/העמוד ייפתח בשלב/)).not.toBeInTheDocument();
     });
 
@@ -624,9 +622,7 @@ describe("Incident dashboard", () => {
 
       // The page survives: the heading is still here, which it would not be if
       // a render-time exception had unmounted the tree.
-      expect(
-        await screen.findByRole("heading", { name: "טיקטים", level: 1 }),
-      ).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "טיקטים", level: 1 })).toBeInTheDocument();
       await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
     });
 
@@ -670,10 +666,11 @@ describe("Incident dashboard", () => {
 
     it("leaves the remaining statistics destinations as placeholders", async () => {
       // Moved from /statistics/requests to /statistics/problems when Phase 15
-      // shipped: the assertion is about whatever is still unbuilt.
-      renderWithProviders(<App />, { route: "/statistics/problems" });
+      // shipped, and on to /big-project when Phase 16 shipped: the assertion is
+      // about whatever is still unbuilt.
+      renderWithProviders(<App />, { route: "/big-project" });
 
-      expect(await screen.findByText(/שלב 16/)).toBeInTheDocument();
+      expect(await screen.findByText(/שלב 17/)).toBeInTheDocument();
     });
   });
 

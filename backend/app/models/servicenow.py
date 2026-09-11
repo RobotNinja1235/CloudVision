@@ -177,6 +177,36 @@ INCIDENT_STATE_LABELS: dict[int, str] = {
     8: "Canceled",
 }
 
+#: Problem state display values, from the instance's own choice metadata as
+#: captured by Phase 02 discovery.
+#:
+#: A different enumeration from Incident's above, and not a variation on it:
+#: `problem.state` runs 101-107 where `incident.state` runs 1-8. The two tables
+#: answer different questions with the same column name, which is exactly why
+#: neither map may be reached through a shared base.
+#:
+#: Read the same way as Incident's: a display lookup, not a statement of what
+#: may exist. A choice the instance adds later is absent here and is shown as
+#: its raw number rather than dropped, because a chart that silently omits
+#: records under-reports with no visible symptom.
+PROBLEM_STATE_LABELS: dict[int, str] = {
+    101: "New",
+    102: "Assess",
+    103: "Root Cause Analysis",
+    104: "Fix in Progress",
+    106: "Resolved",
+    107: "Closed",
+}
+
+#: The states whose meaning is "the work on this problem is finished".
+#:
+#: Presentation and data-quality only. Open/closed grouping is decided by
+#: `active`, which the source contract documents as "whether the record is
+#: open" and which cannot drift when the instance adds a state. This set exists
+#: so a row whose `state` and `active` tell different stories can be *counted*
+#: rather than quietly resolved in favour of one of them.
+PROBLEM_RESOLVED_STATES: frozenset[int] = frozenset({106, 107})
+
 
 def _sys_id() -> Mapped[str]:
     return mapped_column(String(SYS_ID_LENGTH), primary_key=True)
@@ -575,6 +605,8 @@ __all__ = [
     "CHANGE_U_TYPE_UNIT_COORDINATION",
     "CHANGE_U_TYPE_VALUES",
     "INCIDENT_STATE_LABELS",
+    "PROBLEM_RESOLVED_STATES",
+    "PROBLEM_STATE_LABELS",
     "CHANGE_TABLE",
     "INCIDENT_TABLE",
     "PROBLEM_TABLE",

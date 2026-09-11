@@ -614,17 +614,22 @@ class TestSnapshotQueryParametersAreRejected:
         assert healthy_client.get(endpoint, params=VALID).status_code != 422
 
 
-class TestPhase16Boundary:
-    def test_no_problem_analytics_exist(self, app: FastAPI) -> None:
-        paths = app.openapi()["paths"]
-        assert not any(path.startswith("/api/analytics/problems") for path in paths)
+class TestPhase17Boundary:
+    """The next unbuilt phase, named as itself.
 
-    def test_the_analytics_surface_is_changes_incidents_and_requests_only(
-        self, app: FastAPI
-    ) -> None:
+    Guarded the Phase 16 boundary until Phase 16 shipped. A guard that keeps
+    asserting a phase which now exists is the failure the Phase 14 closure
+    lesson is about, so it moves with the boundary.
+    """
+
+    def test_no_big_project_analytics_exist(self, app: FastAPI) -> None:
+        paths = app.openapi()["paths"]
+        assert not any(path.startswith("/api/analytics/big-project") for path in paths)
+
+    def test_the_analytics_surface_is_the_four_built_dashboards(self, app: FastAPI) -> None:
         found = {
             path.split("/")[3]
             for path in app.openapi()["paths"]
             if path.startswith("/api/analytics/")
         }
-        assert found == {"changes", "incidents", "requests"}
+        assert found == {"changes", "incidents", "requests", "problems"}

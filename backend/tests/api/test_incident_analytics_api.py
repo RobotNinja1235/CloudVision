@@ -691,28 +691,27 @@ class TestNoServiceNowWrite:
             assert mutation not in called
 
 
-class TestPhase16Boundary:
+class TestPhase17Boundary:
     """The next unbuilt phase, named as itself.
 
-    This guarded the Phase 15 boundary until Phase 15 shipped. It was not wrong
-    to exist - it named the wrong phase from the moment the boundary moved, so
-    it moves with it. A guard that keeps asserting a phase which now exists is
-    the failure the Phase 14 closure lesson is about.
+    This guarded the Phase 15 boundary until Phase 15 shipped, and the Phase 16
+    boundary until Phase 16 shipped. It was not wrong to exist - it named the
+    wrong phase from the moment the boundary moved, so it moves with it. A
+    guard that keeps asserting a phase which now exists is the failure the
+    Phase 14 closure lesson is about.
     """
 
-    def test_no_problem_analytics_exist(self, app: FastAPI) -> None:
+    def test_no_big_project_analytics_exist(self, app: FastAPI) -> None:
         paths = app.openapi()["paths"]
-        assert not any(path.startswith("/api/analytics/problems") for path in paths)
+        assert not any(path.startswith("/api/analytics/big-project") for path in paths)
 
-    def test_the_analytics_surface_is_changes_incidents_and_requests_only(
-        self, app: FastAPI
-    ) -> None:
+    def test_the_analytics_surface_is_the_four_built_dashboards(self, app: FastAPI) -> None:
         found = {
             path.split("/")[3]
             for path in app.openapi()["paths"]
             if path.startswith("/api/analytics/")
         }
-        assert found == {"changes", "incidents", "requests"}
+        assert found == {"changes", "incidents", "requests", "problems"}
 
 
 class TestSnapshotCoherence:

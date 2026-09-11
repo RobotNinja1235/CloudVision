@@ -16,6 +16,7 @@ from app.api.routes import (
     health,
     incident_analytics,
     knowledge_sources,
+    problem_analytics,
     request_analytics,
     sync,
     ui_config,
@@ -28,6 +29,7 @@ api_router.include_router(sync.router, tags=["sync"])
 api_router.include_router(analytics.router, tags=["analytics"])
 api_router.include_router(incident_analytics.router, tags=["analytics"])
 api_router.include_router(request_analytics.router, tags=["analytics"])
+api_router.include_router(problem_analytics.router, tags=["analytics"])
 api_router.include_router(assistant.router, tags=["ai"])
 api_router.include_router(knowledge_sources.router, tags=["sources"])
 api_router.include_router(company_knowledge.router, tags=["knowledge"])

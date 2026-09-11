@@ -11,6 +11,7 @@ import { CloudTeamsPage } from "@/pages/CloudTeamsPage";
 import { ComingSoonPage } from "@/pages/ComingSoonPage";
 import { HomePage } from "@/pages/HomePage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
+import { ProblemsPage } from "@/pages/ProblemsPage";
 
 /**
  * The pages a real implementation exists for, by path.
@@ -25,6 +26,7 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/statistics/changes": <ChangeActivityPage />,
   "/statistics/incidents": <IncidentsPage />,
   "/statistics/requests": <RequestsPage />,
+  "/statistics/problems": <ProblemsPage />,
   "/teams": <CloudTeamsPage />,
 };
 

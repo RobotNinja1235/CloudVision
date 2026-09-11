@@ -701,14 +701,14 @@ describe("Request dashboard", () => {
   describe("other routes are unaffected", () => {
     it("leaves the Incident dashboard working", async () => {
       renderWithProviders(<App />, { route: "/statistics/incidents" });
-      expect(
-        await screen.findByRole("heading", { name: "טיקטים", level: 1 }),
-      ).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "טיקטים", level: 1 })).toBeInTheDocument();
     });
 
-    it("leaves the Problem destination as a Phase 16 placeholder", async () => {
-      renderWithProviders(<App />, { route: "/statistics/problems" });
-      expect(await screen.findByText(/שלב 16/)).toBeInTheDocument();
+    it("leaves an unbuilt destination as a placeholder", async () => {
+      // Was the Problem dashboard until Phase 16 built it. The assertion is
+      // about whatever is still unbuilt, not about that route.
+      renderWithProviders(<App />, { route: "/big-project" });
+      expect(await screen.findByText(/שלב 17/)).toBeInTheDocument();
     });
   });
 });

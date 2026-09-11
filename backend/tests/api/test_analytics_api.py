@@ -961,16 +961,21 @@ class TestLifecycleDocumentationIsTruthful:
         # The contradiction check, in the direction that now matters.
         assert "not final" not in entry, "the Phase 15 entry still says the phase is NOT FINAL"
 
-    def test_the_live_status_block_states_phase_16_has_not_started(self) -> None:
+    def test_the_live_status_block_places_phase_16_on_a_feature_branch(self) -> None:
         """The next phase's boundary, asserted on its own terms.
 
-        Separate from every Phase 15 claim on purpose: Phase 15 being in flight
-        and Phase 16 being unstarted are independent facts, and proving one with
-        the other's wording is what went wrong before.
+        Separate from every Phase 15 claim on purpose: Phase 15's status and
+        Phase 16's are independent facts, and proving one with the other's
+        wording is what went wrong before.
+
+        Phase 16 is built and unmerged, which is neither "not started" nor
+        FINAL. Both halves are asserted: the positive claim, so an entry that
+        simply stopped mentioning the phase would fail, and the negative one,
+        so work still sitting on a branch cannot be recorded as closed.
         """
         block = DocumentationFiles.live_status_block()
-        assert _declares(block, 16, "not started"), (
-            "the live status block does not declare Phase 16 unstarted"
+        assert _declares(block, 16, "implemented on feature branch"), (
+            "the live status block does not place Phase 16 on a feature branch"
         )
         assert not _declares(block, 16, "final"), "the live status block claims Phase 16 is FINAL"
 

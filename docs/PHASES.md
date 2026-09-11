@@ -161,7 +161,10 @@ As of the current repository state:
     `(state) WHERE active IS TRUE`; and
     `(opened_at, sys_id) WHERE active IS TRUE AND opened_at IS NOT NULL`. Each
     must be measured independently before any migration is proposed.
-- **Phase 16 — Problem Dashboard — has not started.**
+- **Phase 16 — Problem Dashboard — is IMPLEMENTED ON FEATURE BRANCH
+  `phase-16-problem-dashboard`, awaiting the Phase 15 closure gate.** It is not
+  merged into `main`, because the Codex re-review of Phase 15 is still running.
+  Its own status is therefore neither started-and-closed nor unstarted.
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
   ACCEPTED and IMPLEMENTED; development closure is PENDING REMEDIATION, and
   the Change source contract has since been realigned onto the instance's
@@ -1308,7 +1311,7 @@ The binding Phase 14 scope is the R1–R6 and S1–S2 set above, and nothing els
 
 # Phase 15 — Request Dashboard
 
-**Status:** FINAL. Phase 16 has NOT started.
+**Status:** FINAL.
 
 Accepted after three independent reviews, and the trail is kept because each
 found something real:
@@ -1628,9 +1631,8 @@ the development PDI were created manually, outside CloudVision, purely as source
 data; CloudVision only reads them.
 
 **DEVELOPMENT has not been restored, migrated or re-cut-over under this
-contract.** Production remains untouched. Phase 16 has not started.
-
-Phase 16 has not started.
+contract.** Production remains untouched. Phase 16 has since been implemented
+on its own branch and is not merged; nothing about it touches this amendment.
 
 Binding contract:
 
@@ -1669,23 +1671,115 @@ customer support there was never real.
 
 # Phase 16 — Problem Dashboard
 
+**Status:** IMPLEMENTED ON FEATURE BRANCH — AWAITING PHASE 15 FINAL GATE.
+
+Built on `phase-16-problem-dashboard`, branched from the accepted Phase 15
+remediation baseline `796a1bb`. It is not merged: the final Codex re-review of
+Phase 15 is still running, and `main` must not move under it.
+
 ## Goal
 
-Create the operations dashboard for reported problems/outages.
+The operations dashboard for internal faults and outages — `תקלות` — at
+`/statistics/problems`.
 
-## Scope
+A **Problem** is an internal cloud fault. An **Incident** is a customer's
+ticket and has its own dashboard under `טיקטים`. The two are separate tables
+with separate state vocabularies, and nothing on either page counts the other.
 
-- Problem counts by selected time range.
-- Server outage counts.
-- Status distribution.
-- Team/service distribution.
-- Text-derived categories.
-- Related WhatsApp context.
-- No duplicate event counting.
+## Source contract
+
+`problem`, the ServiceNow mirror, is the only authority for a count. Every
+field used was already in the accepted source contract; the fetch was not
+widened.
+
+**`opened_at` is the one range axis.** The KPI cards, the volume trend, all
+three distributions and the resolution ranking are cuts of one population —
+problems opened in the selected window — so two numbers on the page can always
+be compared. `sys_created_on` and `sys_updated_on` are never substituted for
+it.
+
+**`active` decides open from closed; `state` describes the lifecycle.** The
+source contract documents `active` as whether the record is open, and it cannot
+drift when the instance adds a choice, which a hardcoded list of open state
+numbers would. The six `state` values — 101 New, 102 Assess, 103 Root Cause
+Analysis, 104 Fix in Progress, 106 Resolved, 107 Closed — come from the
+instance's own choice metadata as captured by Phase 02 discovery. A value added
+since is shown as its raw number, never remapped onto a neighbour.
+
+The two disagree in real data: DEVELOPMENT holds two such rows. The
+disagreement is **counted and reported** on the summary rather than resolved in
+favour of one of them.
+
+**Teams and services resolve through the seams that already exist.**
+`assignment_group` is a `sys_user_group` identity, resolved against `teams` by
+the shared four-state rule; `business_service` is a `cmdb_ci_service`
+reference, named from the catalogue and from nowhere else. No second service
+list was created and nothing is written back. A reference that resolves to no
+name keeps its identity and gains a short identity suffix, so unnamed groups
+stay distinguishable without inventing a name for any of them.
+
+## WhatsApp enrichment, and why it cannot double-count
+
+A canonical Problem count is a count of distinct `problem.sys_id`. Not one
+statement behind any KPI, chart, ranking or drill-down joins
+`message_record_links`, `whatsapp_messages` or `whatsapp_message_occurrences` —
+a contract test reads the SQL each endpoint builds and asserts it.
+
+Correlated messages appear on the record-detail endpoint alone, joined through
+`source_records`, which is the established cross-source identity index and the
+thing `message_record_links` actually points at. Canonical message identity is
+used rather than import occurrence, so a message exported three times is shown
+once. A rejected link is a reviewed "these are unrelated" and is not displayed
+as context.
+
+## Text-derived categories — deferred, with the corpus as the reason
+
+**Not implemented, and deliberately not faked.**
+
+The DEVELOPMENT corpus is 40 problems and splits in two. Roughly half are the
+stock ServiceNow developer-instance sample records — "Request for a
+Blackberry", "Windows XP SP2 causing errors in Enterprise", "Hang when trying
+to print VISIO document" — which are generic helpdesk items with no cloud
+operations meaning. The other half are genuine CloudVision faults: replication
+lag, consumer lag, memory pressure, DNS resolution, API gateway 502s.
+
+Freezing a taxonomy on roughly nineteen relevant records, with the other
+twenty-one forced into it or dumped in "other", would produce a chart that
+looked authoritative and meant nothing. The repository has no Problem theme
+seam to reuse, and the Change taxonomy is a Change contract that the Phase 16
+brief explicitly forbids copying across.
+
+So the dashboard ships without invented classified counts, and the text-theme
+requirement is recorded as **unavailable pending an explicit taxonomy
+decision** on a corpus that justifies one.
+
+## Delivered surface
+
+Nine read-only endpoints under `/api/analytics/problems`: `summary`, `trend`,
+`by-state`, `by-team`, `by-service`, `resolution/longest`, `records`,
+`open/longest` and `{sys_id}`.
+
+Seven are range-scoped and take the shared time contract. `open/longest` is a
+current-state snapshot and accepts **no** time parameter — "what is still open
+now" cannot be answered for a past instant, because CloudVision stores one
+synchronised row per problem and no state history. `{sys_id}` is the
+explainability seam and the one place correlated messages live.
+
+The page reuses the shared time-range provider, including the corrected rolling
+`last_week` / `last_month` semantics. It adds no filter of its own: with `teams`
+empty, a team filter would offer only opaque identities, so drill-down is served
+by `records` — filtered by identity, over the same population and predicates the
+chart was counted with.
 
 ## Acceptance criteria
 
-Each chart can be traced to source records.
+Every chart traces to source records: each bar carries a keyboard-reachable
+drill-down to the problems behind it, and each record links to ServiceNow by
+`sys_id` through the sanitised public host.
+
+ServiceNow stayed GET-only. No migration was required — the Alembic head
+remains `0023_watermark_sys_id`, and every field used was already mirrored.
+DEVELOPMENT was read and never written.
 
 ---
 
