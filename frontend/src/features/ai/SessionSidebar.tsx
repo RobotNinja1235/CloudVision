@@ -161,9 +161,6 @@ export function SessionSidebar({
                       onClick={() => onOpenSession(session.id)}
                       aria-current={session.id === activeSessionId ? "true" : undefined}
                     >
-                      <span className="ai-sidebar__row-icon" aria-hidden="true">
-                        ▭
-                      </span>
                       <span className="ai-sidebar__row-title">{session.title}</span>
                       <span className="ai-sidebar__row-time">
                         {sessionTimeLabel(activityOf(session), new Date())}
@@ -206,7 +203,11 @@ export function SessionSidebar({
                   ) : null}
 
                   {confirmingDelete === session.id ? (
-                    <div className="ai-sidebar__confirm" role="alertdialog" aria-label="אישור מחיקה">
+                    <div
+                      className="ai-sidebar__confirm"
+                      role="alertdialog"
+                      aria-label="אישור מחיקה"
+                    >
                       <p>למחוק את השיחה?</p>
                       <button
                         type="button"

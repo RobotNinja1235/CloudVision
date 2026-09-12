@@ -37,7 +37,7 @@ import {
   formatPercent,
 } from "./formatting";
 import { BarsIcon, ChevronIcon, ClockIcon } from "./icons";
-import { TYPE_COLOURS } from "./palette";
+import { colourForType } from "./palette";
 import { buildServiceNowRecordUrl } from "./serviceNowLinks";
 import type { ChangeFilters } from "./useChangeFilters";
 import { chartMotion } from "@/features/analytics/motion";
@@ -483,12 +483,12 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
             every one of them a real category, because the effective change
             type has no unclassified value to return. */}
         <ul className="type-legend">
-          {labels.map((label, index) => (
+          {labels.map((label) => (
             <li key={label} className="type-legend__item">
               {label}
               <span
                 className="type-legend__swatch"
-                style={{ backgroundColor: TYPE_COLOURS[index % TYPE_COLOURS.length] }}
+                style={{ backgroundColor: colourForType(label) }}
                 aria-hidden="true"
               />
             </li>
@@ -517,7 +517,7 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                   width={104}
                 />
                 <Tooltip cursor={{ fill: "rgba(22, 104, 220, 0.06)" }} />
-                {labels.map((label, index) => (
+                {labels.map((label) => (
                   <Bar
                     {...chartMotion()}
                     key={label}
@@ -525,7 +525,7 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                     stackId="types"
                     name={label}
                     barSize={18}
-                    fill={TYPE_COLOURS[index % TYPE_COLOURS.length]}
+                    fill={colourForType(label)}
                   >
                     {rows.map((row) => (
                       <Cell key={`${label}-${row.team}`} />

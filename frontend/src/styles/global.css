@@ -2231,11 +2231,6 @@ body {
   background-color: var(--color-background);
 }
 
-.ai-sidebar__row-icon {
-  color: var(--color-text-muted);
-  flex: none;
-}
-
 .ai-sidebar__row-title {
   flex: 1;
   min-width: 0;
@@ -3651,11 +3646,20 @@ body {
   position: sticky;
   top: var(--header-height);
   z-index: 25;
-  /* Opaque, spanning exactly the column the cards occupy - which is all that
-     can scroll underneath it. A negative inline margin was tried to reach the
-     viewport edges and cost eight pixels of horizontal overflow for nothing:
-     there is no content out there to show through. */
-  padding: 0.85rem 0 0.9rem;
+  /* Full-bleed to the dashboard's own edges, not the viewport's. A negative
+     margin was tried once before to reach past that - out to the viewport
+     itself - and cost eight pixels of horizontal overflow for content that
+     was not there to show through: past `.change-dashboard`'s own box there
+     is nothing, since the page centres under `max-width: 96rem`.
+
+     This is narrower and safe because it only escapes as far as the parent's
+     own padding, which the parent already reserves: `margin-inline` pulls the
+     box out to `.change-dashboard`'s edge, `padding-inline` of the same size
+     puts the title and filters back where they were. The sticky *surface*
+     reaches the edge; the sticky *content* does not move. The two values are
+     `.change-dashboard`'s own horizontal padding and must stay equal to it. */
+  margin-inline: -1.25rem;
+  padding: 0.85rem 1.25rem 0.9rem;
   background-color: #f4f8feee;
   backdrop-filter: blur(8px);
   border-bottom: 1px solid rgba(120, 160, 215, 0.28);
