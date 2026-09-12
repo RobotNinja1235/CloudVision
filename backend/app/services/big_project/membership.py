@@ -40,7 +40,7 @@ from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import ChangeRequest
-from app.services.big_project.terms import escape_for_ilike, matching_terms
+from app.services.big_project.terms import WHITESPACE_RUN, escape_for_ilike, matching_terms
 from app.services.changeforge.change_type import effective_change_type_of
 
 #: The Change source fields a configured term may match, and the only ones.
@@ -81,24 +81,43 @@ def _column(field: str) -> ColumnElement[Any]:
     return getattr(ChangeRequest, field)
 
 
+def _collapsed(field: str) -> ColumnElement[Any]:
+    """One source column with runs of whitespace collapsed, as Python does.
+
+    Keeps the SQL half of the match rule honest against `contains_term`. A NULL
+    column stays NULL through `regexp_replace`, and `NULL ILIKE ...` is not
+    true, so an empty field is excluded exactly as before.
+    """
+    return func.regexp_replace(_column(field), WHITESPACE_RUN, " ", "g")
+
+
 def matches_any(terms: tuple[str, ...]) -> ColumnElement[bool]:
-    """The membership predicate for one configured term set.
+    """The membership predicate for one term set.
 
     `ILIKE` with an explicit `ESCAPE`, over each declared field. Every term is
     bound as a parameter - the pattern is built from an escaped term at
     execution time, so a phrase containing `%` matches a literal percent sign
     rather than every row in the mirror.
 
-    An empty term set is refused rather than defaulted. `or_()` of nothing is
-    false in SQLAlchemy, which would be the safe answer by accident; callers
-    are required to check the configuration first so the page can *say* that
-    nothing is configured instead of showing an empty project.
+    Both sides have their whitespace collapsed first, so `הפרויקט  הגדול` in a
+    description matches the canonical phrase and this predicate agrees with
+    `contains_term` on the WhatsApp side. Collapsing is the *only* liberty
+    taken: the words must still appear together, in order, as the phrase.
+
+    An empty term set is refused rather than defaulted. Callers get their terms
+    from `resolve_terms`, which falls back to the canonical phrase and so can
+    never hand this an empty tuple; the guard stays because it is cheap and
+    because the failure it prevents is the bad one. `or_()` of nothing is false
+    in SQLAlchemy - the safe answer by accident - but a future caller that
+    inverted it, or built the disjunction differently, would silently select
+    the entire change mirror as the Big Project. Refusing loudly means that bug
+    surfaces as an exception rather than as a page that looks plausible.
     """
     if not terms:
-        raise ValueError("no configured Big Project terms; check the configuration first")
+        raise ValueError("no Big Project terms; resolve_terms() never returns an empty set")
     return or_(
         *(
-            _column(field).ilike(f"%{escape_for_ilike(term)}%", escape="\\")
+            _collapsed(field).ilike(f"%{escape_for_ilike(' '.join(term.split()))}%", escape="\\")
             for term in terms
             for field in CHANGE_TERM_FIELDS
         )

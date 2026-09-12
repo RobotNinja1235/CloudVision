@@ -1,21 +1,32 @@
-"""What "belongs to the Big Project" means, as a set of configured phrases.
+"""What "belongs to the Big Project" means, starting from the canonical phrase.
 
-Membership is configuration. The phrase a company calls its long-running
-migration is a fact about that company, not something to infer from whichever
-words happen to recur in a development database - an inferred term set would
-make the entire page's population a guess, and one that changes silently when
-the data does.
+The phrase is a **product decision**, not an unknown: the Big Project is the
+initiative the company calls `הפרויקט הגדול`, and `CANONICAL_PHRASE` below is
+the one place that fact is written down. It was previously modelled as
+configuration nobody had supplied, which left the page truthfully but uselessly
+reporting that it did not know what the project was called. It does know.
 
-So this module owns three small things and nothing else:
+**There are no approved aliases.** Not `Big Project`, not `פרויקט גדול`, not
+`מיגרציה`, `Atlas` or `שדרוג`. Those are near neighbours, and a near neighbour
+admitted quietly is how a source-backed population turns into a guess. Adding
+one is a product decision and looks like editing this constant, not like
+widening a match rule.
 
-* turning the configured string into a normalised, deduplicated tuple;
+Matching stays literal throughout: substring containment of the canonical
+phrase after Unicode normalisation. No fuzzy matching, no embeddings, no RAG
+similarity, no model deciding membership.
+
+So this module owns four small things and nothing else:
+
+* naming the canonical phrase, and resolving the effective term set from it;
+* turning an override string into a normalised, deduplicated tuple;
 * normalising a term and a candidate field the same way, so a match is not
   decided by whitespace or by Unicode composition;
 * escaping a term for `ILIKE`, so a phrase containing `%` or `_` matches those
   characters literally instead of becoming a wildcard.
 
-The third is the one worth stating plainly. `ILIKE` gives `%` and `_` meaning,
-and a configured term is *data* - if an alias ever contained `%`, an unescaped
+The last is the one worth stating plainly. `ILIKE` gives `%` and `_` meaning,
+and a term is *data* - if an override ever contained `%`, an unescaped
 pattern would match every row in the table and the page would report the entire
 change mirror as the Big Project. That failure is silent, looks like success,
 and is exactly the kind of thing a parameterised query does not protect against
@@ -26,6 +37,29 @@ what it says.
 from __future__ import annotations
 
 import unicodedata
+
+#: The Big Project, as the product defines it. One phrase, two words, in the
+#: order the company says them.
+#:
+#: This is the source of truth for the whole feature. `Settings` carries an
+#: override for deployments that genuinely need one, but the override defaults
+#: to blank and blank means *this* - so a checkout with no `.env` entry, and a
+#: deployment whose entry was deleted, both still know what the project is.
+#:
+#: Approved aliases: none. A future one is an explicit product decision and
+#: belongs here beside this constant, never in a looser comparison elsewhere.
+CANONICAL_PHRASE = "הפרויקט הגדול"
+
+#: The whitespace rule, as a POSIX pattern PostgreSQL can apply.
+#:
+#: `normalize_term` collapses runs of whitespace in Python. The SQL half has to
+#: collapse them the same way or the two disagree: a Change whose description
+#: says `הפרויקט  הגדול` with a stray double space would be missed by `ILIKE`
+#: while `contains_term` counted the identical WhatsApp message as a match.
+#: Accidental whitespace is a typing artefact, not a different project, and the
+#: product decision says so explicitly - so both halves collapse it, from this
+#: one definition.
+WHITESPACE_RUN = r"\s+"
 
 #: What `ILIKE` treats as special, and therefore what a literal term must
 #: escape. The escape character itself is first: escaping it last would
@@ -63,14 +97,14 @@ def normalize_term(text: str) -> str:
 
 
 def parse_terms(configured: str) -> tuple[str, ...]:
-    """The configured string, as the terms it actually declares.
+    """An override string, as the terms it actually declares.
 
     Comma separated, matching `ai_internal_host_allowlist` rather than
     introducing a second list syntax for one setting. Blank entries are
     dropped - a trailing comma is a typo, not a term meaning "everything" -
-    and duplicates are removed by their *normalised* form, so configuring
-    "Big Project" and "big  project" yields one term rather than two that
-    would match the same rows twice.
+    and duplicates are removed by their *normalised* form, so an override
+    naming `הפרויקט הגדול` and `הפרויקט  הגדול` yields one term rather than
+    two that would match the same rows twice.
 
     Order is the configured order, with the first spelling of a duplicate
     kept: it is what an operator will recognise when the page reports which
@@ -88,6 +122,29 @@ def parse_terms(configured: str) -> tuple[str, ...]:
         seen.add(normalised)
         terms.append(candidate)
     return tuple(terms)
+
+
+def resolve_terms(configured: str | None = None) -> tuple[str, ...]:
+    """The term set the application actually matches on. Never empty.
+
+    One accessor, so no caller has to remember the precedence and no caller can
+    accidentally implement a different one. An override that declares terms
+    wins; anything that declares none - unset, empty, whitespace, a lone comma
+    - falls back to `CANONICAL_PHRASE`.
+
+    Blank falling back rather than meaning "no terms" is the whole point of the
+    remediation. The product knows what the Big Project is called, so an absent
+    environment variable is a deployment that never needed to override it, not
+    a deployment that has disowned the phrase. The previous behaviour - blank
+    selecting nothing and the page reporting its own configuration as missing -
+    was truthful about the setting and wrong about the product.
+
+    What it must never become is blank meaning *everything*: the caller in
+    `membership.py` still refuses an empty tuple outright, so even a future bug
+    that routed around this function cannot turn the whole change mirror into
+    the Big Project.
+    """
+    return parse_terms(configured or "") or (CANONICAL_PHRASE,)
 
 
 def escape_for_ilike(term: str) -> str:
@@ -117,20 +174,24 @@ def contains_term(text: str | None, term: str) -> bool:
 
 
 def matching_terms(text: str | None, terms: tuple[str, ...]) -> tuple[str, ...]:
-    """Every configured term present in one piece of text, in configured order.
+    """Every term present in one piece of text, in term order.
 
     Returns all of them rather than the first: the page explains *why* a record
-    is present, and "Big Project" and "מיזם התשתיות" both appearing is a more
-    complete answer than whichever the loop happened to reach first.
+    is present, and with an override declaring more than one phrase, naming
+    every phrase that hit is a more complete answer than whichever the loop
+    happened to reach first.
     """
     return tuple(term for term in terms if contains_term(text, term))
 
 
 __all__ = [
+    "CANONICAL_PHRASE",
     "ILIKE_ESCAPE",
+    "WHITESPACE_RUN",
     "contains_term",
     "escape_for_ilike",
     "matching_terms",
     "normalize_term",
     "parse_terms",
+    "resolve_terms",
 ]

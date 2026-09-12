@@ -3976,28 +3976,13 @@ body {
   color: var(--color-text-muted);
 }
 
-.bp-state--notice,
 .bp-state--error {
   padding: 1rem 1.1rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
+  border-color: rgba(190, 18, 60, 0.35);
   background-color: var(--color-background);
   color: var(--color-text);
-}
-
-.bp-state--error {
-  border-color: rgba(190, 18, 60, 0.35);
-}
-
-.bp-state__title {
-  margin: 0 0 0.4rem;
-  font-weight: 700;
-}
-
-.bp-state__hint {
-  margin: 0.5rem 0 0;
-  font-size: 0.84rem;
-  color: var(--color-text-muted);
 }
 
 .bp-state__retry {

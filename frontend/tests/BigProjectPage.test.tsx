@@ -24,7 +24,13 @@ import { jsonResponse, renderWithProviders } from "./testUtils";
 
 const ROUTE = "/big-project";
 
-const CONFIGURED = { configured: true, terms: ["Big Project"] };
+/** The phrase the product owner named. Mirrors `terms.CANONICAL_PHRASE`. */
+const CANONICAL_PHRASE = "הפרויקט הגדול";
+
+/** The single empty state the page now has. */
+const NO_DATA_MESSAGE = "לא נמצאו נתונים הקשורים לפרויקט הגדול";
+
+const CONFIGURED = { terms: [CANONICAL_PHRASE] };
 
 const EVENT_WITH_CHANGE = {
   event_id: "change:abc:group:1",
@@ -195,13 +201,13 @@ describe("the page frame", () => {
     expect(screen.getByText("לפי מועד ההתחלה המתוכנן")).toBeInTheDocument();
   });
 
-  it("reports the configured terms so the page can explain itself", async () => {
+  it("reports the terms it matched on so the page can explain itself", async () => {
     renderWithProviders(<BigProjectPage />);
 
-    // Scoped to the header. The term also appears in the evidence and in the
+    // Scoped to the header. The phrase also appears in the evidence and in the
     // table, which is the point of it but not what this asserts.
     await waitFor(() =>
-      expect(document.querySelector(".bp-terms__value")).toHaveTextContent("Big Project"),
+      expect(document.querySelector(".bp-terms__value")).toHaveTextContent(CANONICAL_PHRASE),
     );
   });
 });
@@ -375,15 +381,38 @@ describe("the activity list", () => {
 });
 
 describe("the states", () => {
-  it("distinguishes an unconfigured project from an empty one", async () => {
-    const unconfigured = { configured: false, terms: [] };
+  it("reports an empty project as empty, never as unconfigured", async () => {
+    // This replaces a test that asserted the opposite - that an unconfigured
+    // deployment said so. The canonical phrase is now a product decision, so
+    // there is no configuration-missing state left to render and zero rows is
+    // an ordinary answer about the project.
     stub({
-      timeline: timelineBody({ configuration: unconfigured, items: [], total: 0 }),
-      activities: activitiesBody({ configuration: unconfigured, items: [], total: 0 }),
+      timeline: timelineBody({ items: [], total: 0 }),
+      activities: activitiesBody({ items: [], total: 0 }),
     });
     renderWithProviders(<BigProjectPage />);
 
-    expect(await screen.findAllByText("טרם הוגדר מונח לפרויקט הגדול")).not.toHaveLength(0);
+    expect(await screen.findAllByText(NO_DATA_MESSAGE)).toHaveLength(2);
+  });
+
+  it("never mentions a missing configuration", async () => {
+    stub({
+      timeline: timelineBody({ items: [], total: 0 }),
+      activities: activitiesBody({ items: [], total: 0 }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    await screen.findAllByText(NO_DATA_MESSAGE);
+    expect(screen.queryByText(/טרם הוגדר/)).toBeNull();
+    expect(screen.queryByText(/BIG_PROJECT_TERMS/)).toBeNull();
+  });
+
+  it("still names the project in the heading and the navigation label", async () => {
+    renderWithProviders(<BigProjectPage />);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: CANONICAL_PHRASE }),
+    ).toBeInTheDocument();
   });
 
   it("distinguishes a missing WhatsApp export from a quiet project", async () => {
@@ -397,13 +426,12 @@ describe("the states", () => {
     ).toBeInTheDocument();
   });
 
-  it("says a configured project simply has no updates yet", async () => {
+  it("says a project with an import but no discussion simply has nothing", async () => {
     stub({ timeline: timelineBody({ items: [], total: 0 }) });
     renderWithProviders(<BigProjectPage />);
 
-    expect(
-      await screen.findByText("לא נמצאו עדכוני התקדמות עבור מונחי הפרויקט."),
-    ).toBeInTheDocument();
+    const timelineSection = document.querySelector(".bp-section");
+    await waitFor(() => expect(timelineSection).toHaveTextContent(NO_DATA_MESSAGE));
   });
 
   it("fails one section without blanking the other", async () => {
@@ -428,7 +456,8 @@ describe("the states", () => {
     renderWithProviders(<BigProjectPage />);
 
     await screen.findByRole("alert");
-    expect(screen.queryByText("לא נמצאו פעילויות ServiceNow התואמות למונחי הפרויקט.")).toBeNull();
+    // A failure must not be dressed up as "the project has nothing".
+    expect(screen.queryByText(NO_DATA_MESSAGE)).toBeNull();
   });
 
   it("survives a malformed response without taking the page down", async () => {

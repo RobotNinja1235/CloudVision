@@ -31,13 +31,20 @@ from app.models.whatsapp import (
 )
 from app.services.big_project import membership
 from app.services.big_project import timeline as timeline_rules
+from app.services.big_project.terms import CANONICAL_PHRASE, resolve_terms
 from app.services.whatsapp import repository as ingestion
 from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.types import GROUP_TYPE, GROUPING_VERSION
 
 pytestmark = pytest.mark.integration
 
+#: A synthetic term for the mechanical tests - grouping, occurrence dedup,
+#: correlation. Those rules are about joins rather than about the phrase.
 TERMS = ("Big Project",)
+
+#: The product rule, exercised in `TestTheCanonicalPhraseInWhatsApp`.
+CANONICAL = (CANONICAL_PHRASE,)
+
 START = datetime(2026, 6, 10, 9, tzinfo=UTC)
 
 
@@ -533,4 +540,182 @@ class TestNoProjection:
         assert build(db) == []
         # And the activity list is unaffected: the two sections are independent.
         _, total = membership.list_activities(db, TERMS)
+        assert total == 1
+
+
+class TestTheCanonicalPhraseInWhatsApp:
+    """Project relevance decided by the same phrase the Change list uses.
+
+    The WhatsApp half is deliberately checked against the same near neighbours
+    the ServiceNow half refuses. A timeline that admitted פרויקט גדול while
+    the activity list refused it would put two different populations on one
+    page under one title.
+    """
+
+    def test_the_route_default_makes_a_group_relevant(self, db: Session) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(
+            db,
+            seed="1",
+            body=f"{CANONICAL_PHRASE} יוצא לדרך",
+            minute=1,
+        )
+        make_group(db, import_, [message])
+
+        events = build(db, resolve_terms(""))
+
+        assert len(events) == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "הפרויקט הגדול התחיל היום",
+            "עדכון בנושא הפרויקט הגדול",
+            "בדיקה: הפרויקט הגדול.",
+            "הפרויקט   הגדול מתקדם",
+        ],
+        ids=["leading", "trailing", "punctuated", "repeated-spaces"],
+    )
+    def test_a_message_carrying_the_phrase_makes_its_group_relevant(
+        self, db: Session, body: str
+    ) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body=body, minute=1)
+        make_group(db, import_, [message])
+
+        events = build(db, CANONICAL)
+
+        assert len(events) == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "הפרויקט החדש הגדול יוצא לדרך",
+            "פרויקט גדול מתוכנן",
+            "Big Project kickoff",
+            "מיגרציה הושלמה",
+            "שדרוג הושלם",
+        ],
+        ids=[
+            "a-word-between-the-two",
+            "missing-the-definite-article",
+            "the-english-name",
+            "a-near-synonym",
+            "a-change-type",
+        ],
+    )
+    def test_a_message_that_merely_resembles_the_phrase_makes_no_event(
+        self, db: Session, body: str
+    ) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body=body, minute=1)
+        make_group(db, import_, [message])
+
+        assert build(db, CANONICAL) == []
+
+    def test_context_messages_support_the_event_without_carrying_the_phrase(
+        self, db: Session
+    ) -> None:
+        """One meaningful message is enough to bring its group in.
+
+        The product decision says so explicitly: the rest of the accepted Phase
+        09 conversation is context for that update, and dropping it would leave
+        a timeline card that quotes one line out of a discussion.
+        """
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        before = make_message(
+            db,
+            seed="1",
+            body="מתחילים בדיקה",
+            minute=1,
+        )
+        carrier = make_message(
+            db,
+            seed="2",
+            body=f"{CANONICAL_PHRASE} - שלב ב הושלם",
+            minute=2,
+        )
+        after = make_message(db, seed="3", body="נמשיך מחר", minute=3)
+        make_group(db, import_, [before, carrier, after])
+
+        events = build(db, CANONICAL)
+
+        assert len(events) == 1
+        assert len(events[0].evidence) == 3
+        assert events[0].message_count == 3
+
+    def test_a_group_with_only_resembling_messages_is_not_rescued_by_context(
+        self, db: Session
+    ) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        first = make_message(
+            db,
+            seed="1",
+            body="פרויקט גדול מתוכנן",
+            minute=1,
+        )
+        second = make_message(
+            db,
+            seed="2",
+            body="הפרויקט החדש הגדול",
+            minute=2,
+        )
+        make_group(db, import_, [first, second])
+
+        assert build(db, CANONICAL) == []
+
+    def test_a_repeated_export_does_not_multiply_the_canonical_event(self, db: Session) -> None:
+        """The same discussion imported twice is still one event.
+
+        Occurrence deduplication is already covered for the synthetic term;
+        repeating it under the canonical phrase guards the path the product
+        actually runs.
+        """
+        _clean(db)
+        first_import = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(
+            db,
+            seed="1",
+            body=f"{CANONICAL_PHRASE} יוצא לדרך",
+            minute=1,
+        )
+        make_group(db, first_import, [message])
+
+        second_import = make_import(db, finished_minutes=20, identifier="b")
+        make_group(db, second_import, [message])
+
+        events = build(db, CANONICAL)
+
+        assert len(events) == 1
+        assert len(events[0].evidence) == 1
+        assert events[0].message_count == 1
+
+    def test_a_correlated_canonical_group_is_evidence_rather_than_a_second_activity(
+        self, db: Session
+    ) -> None:
+        """The no-double-count rule, under the real phrase.
+
+        The Change is the operational activity; the discussion is evidence for
+        it. One event, carrying the Change, not one event plus one activity.
+        """
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body=f"{CANONICAL_PHRASE} - החלנו", minute=1)
+        make_group(db, import_, [message])
+        change_row = make_change(db, seed="1", short=f"{CANONICAL_PHRASE} שלב א")
+        link(db, message, change_row)
+
+        events = build(db, CANONICAL)
+
+        assert len(events) == 1
+        assert events[0].event_kind == "change_backed"
+        assert events[0].related_change is not None
+        assert events[0].related_change.sys_id == change_row.sys_id
+        # And the Change is one activity, not two.
+        _, total = membership.list_activities(db, CANONICAL)
         assert total == 1

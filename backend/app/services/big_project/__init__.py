@@ -2,7 +2,8 @@
 
 Three modules, split by the question each answers:
 
-* `terms` - what the project is called, and how a phrase is compared;
+* `terms` - what the project is called (`CANONICAL_PHRASE`), and how a phrase
+  is compared;
 * `membership` - which ServiceNow Changes belong to it;
 * `timeline` - which WhatsApp discussions are progress on it, and which of
   those are evidence for a Change rather than events of their own.
@@ -22,10 +23,16 @@ from app.services.big_project.membership import (
     list_activities,
     list_dimensions,
 )
-from app.services.big_project.terms import normalize_term, parse_terms
+from app.services.big_project.terms import (
+    CANONICAL_PHRASE,
+    normalize_term,
+    parse_terms,
+    resolve_terms,
+)
 from app.services.big_project.timeline import TimelineEvent, build_timeline
 
 __all__ = [
+    "CANONICAL_PHRASE",
     "DEFAULT_PAGE_SIZE",
     "MAX_PAGE_SIZE",
     "ProjectActivity",
@@ -37,4 +44,5 @@ __all__ = [
     "list_dimensions",
     "normalize_term",
     "parse_terms",
+    "resolve_terms",
 ]

@@ -1,15 +1,17 @@
 """Response shapes for the Big Project page.
 
-Two endpoints, two shapes, and one state both of them can be in: the project
-terms are configuration, and a deployment that has not configured them has no
-project population at all. That is neither an error nor an empty result - it
-is "nobody has told CloudVision what the project is called" - so it is a
-declared field rather than a 500 or a silently empty list.
+Two endpoints, two shapes. Both carry the term set they matched on, so a reader
+can see *why* a record is present without having to know the server's
+configuration.
 
-`configured` is that field. When it is false the lists are empty and the page
-says why; when it is true an empty list means the project genuinely has no
-activity yet. Those two are opposite facts, and a reader must be able to tell
-them apart.
+There is deliberately no `configured` flag. The Big Project phrase is a product
+decision with a canonical default, so the term set is never empty and a flag
+saying so could only ever be true - and a permanently-true field is worse than
+no field, because it invites a reader to write the branch that handles the
+false case. An empty `items` list now means one thing: the project genuinely has
+no matching activity. The timeline keeps `projection_available` for the one
+remaining distinction that is real - no WhatsApp export has been imported at
+all, which is a different fact from an export that never discussed the project.
 """
 
 from __future__ import annotations
@@ -18,16 +20,17 @@ from pydantic import BaseModel, Field
 
 
 class ProjectConfiguration(BaseModel):
-    """What the deployment has been told the project is called.
+    """What this deployment matches on to decide project membership.
 
-    The terms themselves are returned. They are ordinary configuration - a
-    project name, not a credential - and the page uses them to explain why a
-    record is present. Nothing else from `Settings` is exposed here.
+    The terms themselves are returned - by default the single canonical phrase,
+    or whatever a deployment override replaced it with. They are ordinary
+    configuration, a project name rather than a credential, and the page uses
+    them to explain why a record is present. Nothing else from `Settings` is
+    exposed here.
     """
 
-    configured: bool = Field(description="Whether any Big Project term is configured")
     terms: list[str] = Field(
-        default_factory=list, description="The configured terms, in configured order"
+        default_factory=list, description="The effective terms, in match order; never empty"
     )
 
 
@@ -110,9 +113,7 @@ class ProjectActivityModel(BaseModel):
     u_state: int | None = None
     state_label: str
     change_type: str
-    matched_terms: list[str] = Field(
-        description="Which configured terms put this activity in the project"
-    )
+    matched_terms: list[str] = Field(description="Which terms put this activity in the project")
 
 
 class ActivitiesResponse(BaseModel):

@@ -4,14 +4,18 @@ Contract level, with the session and settings substituted: what is pinned here
 is the shape of the endpoints and the states they can be in, not the SQL -
 which is executed against PostgreSQL in `tests/schema/`.
 
-Three states of "empty" exist on this page and they are opposite facts:
+Two states of "empty" exist on this page and they are different facts:
 
-* no configured term - nobody has told CloudVision what the project is called;
 * no imported export - there is no WhatsApp projection to read;
-* a configured project that genuinely has no activity yet.
+* a project that genuinely has no matching activity yet.
 
-A page that rendered all three as an empty list would be lying about two of
-them, so the response distinguishes all three and these assert it does.
+A page that rendered both as an empty list would be lying about one of them, so
+the response distinguishes them and these assert it does.
+
+The third state this file used to cover - "nobody has told CloudVision what the
+project is called" - is gone by product decision. The canonical phrase ships
+with the application, so an absent setting is a deployment that never needed an
+override rather than one that has disowned the phrase.
 """
 
 from __future__ import annotations
@@ -26,8 +30,13 @@ from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.big_project import ActivitiesResponse, TimelineResponse
 from app.services.big_project import membership
+from app.services.big_project.terms import CANONICAL_PHRASE
 
 PREFIX = "/api/big-project"
+
+#: A phrase that is deliberately *not* the canonical one, so an override test
+#: cannot pass by accident when the override is ignored.
+OVERRIDE_PHRASE = "מיזם התשתיות"
 
 
 class _StubSession:
@@ -44,15 +53,21 @@ class _StubSession:
 
 @pytest.fixture
 def configured_app(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
-    """An application whose project terms are configured and whose data is stubbed."""
-    settings = Settings(big_project_terms="Big Project,Project Atlas")
+    """An application that overrides the phrase, and whose data is stubbed.
+
+    Deliberately not the canonical phrase: these tests assert that whatever the
+    effective term set is, it reaches the response and explains the population.
+    `default_app` covers the far more common case of no override at all.
+    """
+    settings = Settings(big_project_terms=f"{OVERRIDE_PHRASE},Project Atlas")
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_db] = lambda: _StubSession()
     return app
 
 
 @pytest.fixture
-def unconfigured_app(app: FastAPI) -> FastAPI:
+def default_app(app: FastAPI) -> FastAPI:
+    """A deployment that has never set `BIG_PROJECT_TERMS` - the normal case."""
     settings = Settings(big_project_terms="")
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_db] = lambda: _StubSession()
@@ -111,44 +126,82 @@ class TestTheEndpointsExist:
                     assert getattr(client, verb)(path).status_code == 405
 
 
-class TestNoConfiguredTerm:
-    def test_the_timeline_says_so_rather_than_returning_an_empty_project(
-        self, unconfigured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+class TestTheCanonicalPhraseIsTheDefault:
+    """A deployment with no override still knows what the project is called.
+
+    This replaces a class that asserted the opposite - that an unset
+    `BIG_PROJECT_TERMS` left the feature configuration-unavailable. The product
+    owner has since named the phrase, so the absent-setting path is now an
+    ordinary working deployment rather than a degraded one.
+    """
+
+    def test_the_timeline_matches_on_the_canonical_phrase(
+        self, default_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _no_projection(monkeypatch)
+        _empty_services(monkeypatch)
 
-        with TestClient(unconfigured_app) as client:
+        with TestClient(default_app) as client:
             body = client.get(f"{PREFIX}/timeline").json()
 
-        assert body["configuration"]["configured"] is False
-        assert body["configuration"]["terms"] == []
-        assert body["items"] == []
-        assert body["total"] == 0
+        assert body["configuration"]["terms"] == [CANONICAL_PHRASE]
 
-    def test_the_activity_list_says_so_too(self, unconfigured_app: FastAPI) -> None:
-        with TestClient(unconfigured_app) as client:
+    def test_the_activity_list_matches_on_it_too(
+        self, default_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _empty_services(monkeypatch)
+
+        with TestClient(default_app) as client:
             body = client.get(f"{PREFIX}/activities").json()
 
-        assert body["configuration"]["configured"] is False
+        assert body["configuration"]["terms"] == [CANONICAL_PHRASE]
+
+    def test_an_empty_result_is_reported_as_empty_not_as_unconfigured(
+        self, default_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The distinction the remediation exists to restore.
+
+        Zero rows is an ordinary answer about the project. It must not be
+        reported as, or be indistinguishable from, "CloudVision does not know
+        what the project is" - and since the response no longer carries a
+        `configured` flag at all, there is nothing left for the page to
+        misreport.
+        """
+        _empty_services(monkeypatch)
+
+        with TestClient(default_app) as client:
+            body = client.get(f"{PREFIX}/activities").json()
+
         assert body["items"] == []
         assert body["total"] == 0
+        assert body["configuration"]["terms"] == [CANONICAL_PHRASE]
+        assert "configured" not in body["configuration"]
 
-    def test_nothing_is_selected_rather_than_everything(
-        self, unconfigured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    def test_the_term_set_handed_to_the_service_is_never_empty(
+        self, default_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The failure this prevents is the whole mirror rendered as a project.
 
-        `_StubSession` raises on any query, so this passes only because the
-        route returns before asking the database anything at all.
+        An empty term set reaching `matches_any` would raise; an empty set
+        reaching a *looser* future predicate would select everything. Capturing
+        what the route actually passes down pins the safe half directly.
         """
-        _no_projection(monkeypatch)
+        seen: list[tuple[str, ...]] = []
 
-        with TestClient(unconfigured_app) as client:
-            assert client.get(f"{PREFIX}/timeline").status_code == 200
+        def _capture(_session: object, terms: tuple[str, ...], **_kw: object) -> tuple[list, int]:
+            seen.append(terms)
+            return ([], 0)
+
+        monkeypatch.setattr(membership, "list_activities", _capture)
+        monkeypatch.setattr(membership, "list_dimensions", lambda *a, **k: ([], []))
+
+        with TestClient(default_app) as client:
             assert client.get(f"{PREFIX}/activities").status_code == 200
 
+        assert seen == [(CANONICAL_PHRASE,)]
 
-class TestTheConfiguredTermsAreReported:
+
+class TestTheEffectiveTermsAreReported:
     def test_the_terms_are_returned_so_the_page_can_explain_itself(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -157,21 +210,35 @@ class TestTheConfiguredTermsAreReported:
         with TestClient(configured_app) as client:
             body = client.get(f"{PREFIX}/activities").json()
 
-        assert body["configuration"]["configured"] is True
-        assert body["configuration"]["terms"] == ["Big Project", "Project Atlas"]
+        assert body["configuration"]["terms"] == [OVERRIDE_PHRASE, "Project Atlas"]
 
-    def test_no_other_setting_is_exposed(
+    def test_an_override_replaces_the_canonical_phrase_rather_than_joining_it(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The configuration block is the project terms and a flag. A response
-        # that serialised `Settings` would publish the database DSN and the
-        # ServiceNow password with it.
+        """An override is a replacement, not an addition.
+
+        A deployment that renamed the project would otherwise keep matching the
+        old phrase too, quietly widening its own population.
+        """
         _empty_services(monkeypatch)
 
         with TestClient(configured_app) as client:
             body = client.get(f"{PREFIX}/activities").json()
 
-        assert set(body["configuration"]) == {"configured", "terms"}
+        assert CANONICAL_PHRASE not in body["configuration"]["terms"]
+
+    def test_no_other_setting_is_exposed(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The configuration block is the project terms and nothing else. A
+        # response that serialised `Settings` would publish the database DSN
+        # and the ServiceNow password with it.
+        _empty_services(monkeypatch)
+
+        with TestClient(configured_app) as client:
+            body = client.get(f"{PREFIX}/activities").json()
+
+        assert set(body["configuration"]) == {"terms"}
 
 
 class TestProjectionAvailability:
@@ -185,7 +252,7 @@ class TestProjectionAvailability:
             body = client.get(f"{PREFIX}/timeline").json()
 
         assert body["projection_available"] is False
-        assert body["configuration"]["configured"] is True
+        assert body["configuration"]["terms"] == [OVERRIDE_PHRASE, "Project Atlas"]
 
     def test_a_present_projection_with_no_events_is_a_different_answer(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch

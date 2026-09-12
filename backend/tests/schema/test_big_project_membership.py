@@ -17,11 +17,18 @@ from sqlalchemy.orm import Session
 
 from app.models.servicenow import ChangeRequest
 from app.services.big_project import membership
+from app.services.big_project.terms import CANONICAL_PHRASE, contains_term, resolve_terms
 from app.services.search.builders import build_change_document
 
 pytestmark = pytest.mark.integration
 
+#: A deliberately synthetic term for the mechanical tests below - escaping,
+#: paging, dedup. Those rules are about the query shape, not about the product
+#: phrase, and using a Latin term keeps their failures readable.
 TERMS = ("Big Project",)
+
+#: The real rule, exercised in `TestTheCanonicalPhraseInSql`.
+CANONICAL = (CANONICAL_PHRASE,)
 
 #: Lifecycle values, named rather than repeated as bare integers.
 U_STATE_OPEN = -5
@@ -381,3 +388,186 @@ class TestDevelopmentIsNotWritten:
 
         assert before == after
         assert not db.new and not db.dirty and not db.deleted
+
+
+class TestTheCanonicalPhraseInSql:
+    """The product rule, executed against PostgreSQL rather than in Python.
+
+    `tests/test_big_project_terms.py` pins the same positive and negative cases
+    against `contains_term`. Both halves are asserted because they are two
+    different implementations of one rule - Python substring matching for
+    WhatsApp bodies, `ILIKE` for the Change mirror - and a page whose two
+    sections disagreed about what the Big Project is would be worse than one
+    that was simply wrong.
+    """
+
+    def test_the_route_default_matches_the_canonical_phrase(self, db: Session) -> None:
+        # Ties the SQL to the accessor the endpoints actually use, so a change
+        # to the default cannot pass by only updating a local constant.
+        populate(db, [change("1", short=f"{CANONICAL_PHRASE} - שלב א")])
+
+        _, total = membership.list_activities(db, resolve_terms(""))
+
+        assert total == 1
+
+    @pytest.mark.parametrize(
+        "short",
+        [
+            f"{CANONICAL_PHRASE} התחיל היום",
+            f"עדכון בנושא {CANONICAL_PHRASE}",
+            f"פעילות עבור {CANONICAL_PHRASE} - שלב ב",
+            f"בדיקה: {CANONICAL_PHRASE}.",
+            "הפרויקט   הגדול",
+        ],
+        ids=[
+            "leading",
+            "trailing",
+            "mid-sentence-with-dash",
+            "followed-by-a-full-stop",
+            "repeated-spaces",
+        ],
+    )
+    def test_a_change_whose_short_description_carries_the_phrase_qualifies(
+        self, db: Session, short: str
+    ) -> None:
+        populate(db, [change("1", short=short)])
+
+        _, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 1
+
+    def test_a_change_whose_description_carries_the_phrase_qualifies(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change(
+                    "2",
+                    short="עבודה",
+                    description=f"חלק מ{CANONICAL_PHRASE}",
+                )
+            ],
+        )
+
+        _, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 1
+
+    @pytest.mark.parametrize(
+        "short",
+        [
+            "הפרויקט החדש הגדול",
+            "פרויקט גדול",
+            "זה פרויקט מאוד גדול",
+            "Big Project",
+            "מיגרציה",
+            "שדרוג",
+            "Atlas",
+            "הגדול הפרויקט",
+        ],
+        ids=[
+            "a-word-between-the-two",
+            "missing-the-definite-article",
+            "the-words-scattered",
+            "the-english-name-is-not-an-alias",
+            "a-near-synonym-is-not-an-alias",
+            "a-change-type-is-not-an-alias",
+            "a-codename-is-not-an-alias",
+            "the-words-in-the-wrong-order",
+        ],
+    )
+    def test_a_change_that_merely_resembles_the_phrase_is_excluded(
+        self, db: Session, short: str
+    ) -> None:
+        populate(db, [change("3", short=short)])
+
+        _, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 0
+
+    def test_a_resembling_change_is_excluded_even_beside_a_real_one(self, db: Session) -> None:
+        """The near neighbours must not ride in on a qualifying neighbour."""
+        populate(
+            db,
+            [
+                change("1", short=f"{CANONICAL_PHRASE} שלב א"),
+                change(
+                    "2",
+                    short="הפרויקט החדש הגדול",
+                ),
+                change("3", short="פרויקט גדול"),
+                change("4", short="Big Project"),
+            ],
+        )
+
+        activities, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 1
+        assert activities[0].number == "CHG1111111"
+
+    def test_the_phrase_in_both_fields_still_yields_one_change(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change(
+                    "1",
+                    short=f"{CANONICAL_PHRASE} שלב א",
+                    description=f"המשך {CANONICAL_PHRASE}",
+                )
+            ],
+        )
+
+        activities, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 1
+        assert len(activities) == 1
+
+    def test_the_phrase_repeated_many_times_still_yields_one_change(self, db: Session) -> None:
+        repeated = " ".join([CANONICAL_PHRASE] * 4)
+        populate(db, [change("1", short=repeated, description=repeated)])
+
+        activities, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 1
+        assert len(activities) == 1
+
+    def test_a_cancelled_matching_change_stays_in_the_history(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change(
+                    "1",
+                    short=f"{CANONICAL_PHRASE} שלב א",
+                    u_state=U_STATE_CANCELED,
+                )
+            ],
+        )
+
+        activities, total = membership.list_activities(db, CANONICAL)
+
+        assert total == 1
+        assert activities[0].u_state == U_STATE_CANCELED
+
+    def test_the_sql_half_agrees_with_the_python_half(self, db: Session) -> None:
+        """One rule, two implementations, asserted against each other.
+
+        Every case is pushed through `ILIKE` and through `contains_term`, and
+        the two verdicts must be identical. This is the test that fails if
+        someone widens one half - say by dropping the whitespace collapse from
+        the SQL - without touching the other.
+        """
+        cases = [
+            f"{CANONICAL_PHRASE} התחיל",
+            f"בדיקה: {CANONICAL_PHRASE}.",
+            "הפרויקט   הגדול",
+            "הפרויקט החדש הגדול",
+            "פרויקט גדול",
+            "Big Project",
+            "שדרוג",
+        ]
+
+        for index, text_value in enumerate(cases):
+            populate(db, [change(f"{index:x}", short=text_value)])
+            _, total = membership.list_activities(db, CANONICAL)
+            in_sql = total == 1
+            in_python = contains_term(text_value, CANONICAL_PHRASE)
+            assert in_sql == in_python, f"halves disagree about {text_value!r}"

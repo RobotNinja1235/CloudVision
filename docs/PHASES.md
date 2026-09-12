@@ -1908,12 +1908,33 @@ The implementation base must contain the accepted Phase 16.1 head `303244f`.
 
 Membership is deterministic and explainable.
 
+### The canonical phrase
+
+**Canonical phrase: `הפרויקט הגדול`. Approved aliases: none.**
+
+Settled by product decision. Source text belongs to the Big Project when it
+contains those two words together as the phrase. Near neighbours are not
+equivalent and must not be admitted: `Big Project`, `פרויקט גדול`,
+`הפרויקט החדש הגדול`, `מיגרציה`, `Atlas`, `שדרוג`. Approving a further phrase
+requires an explicit product decision.
+
+The phrase ships with the application rather than being supplied per
+deployment, so there is no "membership term unknown" state. `BIG_PROJECT_TERMS`
+remains a deployment override that *replaces* the phrase; an override declaring
+no terms falls back to the canonical phrase rather than emptying the
+population.
+
+Matching is literal - substring containment after Unicode normalization, with
+runs of whitespace collapsed on both sides so a stray double space is not an
+artificial miss. No fuzzy matching, embeddings, RAG similarity or model
+classification decides membership.
+
 ### ServiceNow Change membership
 
-A Change qualifies when at least one configured Big Project term/approved alias
-appears in the accepted searchable source fields for `change_request`.
+A Change qualifies when the canonical phrase appears in the accepted searchable
+source fields for `change_request`.
 
-The term set is configuration, not a UI guess and not an AI conclusion.
+The term set is a product decision, not a UI guess and not an AI conclusion.
 
 - Reuse the accepted Phase 10 searchable-field/document contract where
   practical so "searchable fields" does not acquire a second meaning.
@@ -1925,8 +1946,9 @@ The term set is configuration, not a UI guess and not an AI conclusion.
   history.
 - Original ServiceNow values are never changed.
 
-If no configured term exists, the page must report that honestly. Do not
-silently select a phrase from DEVELOPMENT data.
+Do not silently select a phrase from DEVELOPMENT data. If the phrase matches
+nothing, the page reports an ordinary empty result - not a configuration
+problem, because the phrase is never missing.
 
 ### WhatsApp membership
 
@@ -1938,9 +1960,11 @@ WhatsApp operates on the accepted Phase 09 current projection:
 - accepted exact-record correlation evidence;
 - no reimplementation of fuzzy/semantic ServiceNow matching.
 
-A message/conversation qualifies through an explicit configured Big Project
-term/approved alias, plus only the deterministic conversation context that the
-accepted grouping contract can justify.
+A message/conversation qualifies through the canonical Big Project phrase, plus
+only the deterministic conversation context that the accepted grouping contract
+can justify. One meaningful message carrying the phrase brings its accepted
+group in; the surrounding messages are context for that update rather than
+events of their own.
 
 ## Section A — WhatsApp progress timeline
 

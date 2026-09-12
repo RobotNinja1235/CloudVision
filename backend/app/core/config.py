@@ -288,23 +288,30 @@ class Settings(BaseSettings):
         return value
 
     # --- Big Project membership (Phase 17) ---------------------------------
-    #: The phrase, and any approved aliases, that make a record part of the
-    #: Big Project. Comma separated, following `ai_internal_host_allowlist`
-    #: above rather than inventing a second list syntax.
+    #: An **override** for the phrase that makes a record part of the Big
+    #: Project. Comma separated, following `ai_internal_host_allowlist` above
+    #: rather than inventing a second list syntax.
     #:
-    #: **Configuration, never inference.** The alternative - reading whatever
-    #: phrase happens to recur in DEVELOPMENT and treating that as the
-    #: company's project name - would make the page's entire population a
-    #: guess, and a guess that changes silently when the data does. Empty is
-    #: the default and is not an error: Phase 17 reports the configuration as
-    #: absent and selects nothing, because a term set nobody configured must
-    #: never be read as "match everything".
+    #: Blank is the default and means the canonical product phrase,
+    #: `big_project.terms.CANONICAL_PHRASE` - `הפרויקט הגדול`. The phrase is a
+    #: product decision rather than a deployment detail, so a checkout with no
+    #: `.env` entry works correctly and the page never reports that it does not
+    #: know what the project is called. Setting this replaces the phrase for
+    #: one deployment; it does not add aliases to the canonical one, and
+    #: approving a new alias is a product decision made next to that constant.
     #:
-    #: Not a secret. These are ordinary application configuration - a project
-    #: name an operator would say out loud - so they are logged and reported
-    #: like any other setting. They are still not published through
-    #: `/api/ui-config`, because the browser has no use for them: membership
-    #: is decided in SQL, and the page receives the resulting records.
+    #: **Still never inference.** Whatever the effective term set is, it is
+    #: matched literally. Reading whichever phrase happens to recur in
+    #: DEVELOPMENT and treating that as the project name would make the page's
+    #: population a guess that changes silently when the data does, and an
+    #: empty term set is refused outright rather than read as "match
+    #: everything".
+    #:
+    #: Not a secret. This is ordinary application configuration - a project
+    #: name an operator would say out loud - so it is logged and reported like
+    #: any other setting. It is still not published through `/api/ui-config`,
+    #: because the browser has no use for it: membership is decided in SQL, and
+    #: the page receives the resulting records.
     big_project_terms: str = ""
 
     # --- AI gateway and embedding backend (Phase 01 amendment) -------------

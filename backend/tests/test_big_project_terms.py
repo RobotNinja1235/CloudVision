@@ -1,9 +1,13 @@
 """How a Big Project term is parsed, normalised and made safe for `ILIKE`.
 
-Pure value tests - no database, no settings object. The membership query is
-tested against PostgreSQL separately; what is pinned here is the rule that
-decides whether two spellings are the same phrase, and the escaping that stops
-a configured phrase from becoming a wildcard.
+Mostly pure value tests - no database. What is pinned here is the rule that
+decides whether two spellings are the same phrase, the escaping that stops a
+phrase from becoming a wildcard, and - since the product owner named it - the
+canonical phrase itself and the near neighbours it must refuse.
+
+The membership query is tested against PostgreSQL separately. These assert the
+Python half; `tests/schema/test_big_project_membership.py` asserts the SQL half
+answers identically.
 """
 
 from __future__ import annotations
@@ -12,11 +16,13 @@ import pytest
 
 from app.core.config import Settings
 from app.services.big_project.terms import (
+    CANONICAL_PHRASE,
     contains_term,
     escape_for_ilike,
     matching_terms,
     normalize_term,
     parse_terms,
+    resolve_terms,
 )
 
 
@@ -130,12 +136,115 @@ class TestMatchingOneText:
         )
 
 
-class TestTheSetting:
-    def test_the_default_is_no_terms_rather_than_a_guessed_phrase(self) -> None:
-        # The whole membership contract rests on this: a deployment that has
-        # not been told the project's name selects nothing, and says so.
-        assert parse_terms(Settings().big_project_terms) == ()
+class TestTheCanonicalPhrase:
+    """The phrase itself, as the product defines it.
 
-    def test_the_setting_carries_through_to_parsed_terms(self) -> None:
-        settings = Settings(big_project_terms="Big Project, Project Atlas")
-        assert parse_terms(settings.big_project_terms) == ("Big Project", "Project Atlas")
+    `CANONICAL_PHRASE` is asserted against a literal rather than against itself
+    so that editing the constant is a deliberate act with a failing test
+    attached, not a silent redefinition of the entire page's population.
+    """
+
+    def test_the_phrase_is_exactly_the_two_words_the_product_named(self) -> None:
+        assert CANONICAL_PHRASE == "הפרויקט הגדול"
+
+    def test_there_are_no_approved_aliases(self) -> None:
+        # The default term set is one phrase. An alias added here without a
+        # product decision would widen the population silently.
+        assert resolve_terms("") == (CANONICAL_PHRASE,)
+
+
+class TestTheEffectiveTermSet:
+    """`resolve_terms` is the accessor; it is never empty."""
+
+    def test_an_unset_setting_means_the_canonical_phrase(self) -> None:
+        # The remediation in one assertion: a deployment that never configured
+        # anything still knows what the Big Project is.
+        assert resolve_terms(Settings().big_project_terms) == (CANONICAL_PHRASE,)
+
+    def test_an_absent_value_means_the_canonical_phrase(self) -> None:
+        assert resolve_terms(None) == (CANONICAL_PHRASE,)
+        assert resolve_terms("") == (CANONICAL_PHRASE,)
+
+    def test_a_value_that_declares_no_terms_falls_back_rather_than_emptying(self) -> None:
+        # Whitespace and a lone comma are typos, not a deployment disowning the
+        # phrase. Reading them as "no terms" is what produced the bug.
+        assert resolve_terms("   ") == (CANONICAL_PHRASE,)
+        assert resolve_terms(",") == (CANONICAL_PHRASE,)
+        assert resolve_terms(" , , ") == (CANONICAL_PHRASE,)
+
+    def test_an_override_replaces_the_canonical_phrase(self) -> None:
+        settings = Settings(big_project_terms="מיזם התשתיות, Project Atlas")
+        resolved = resolve_terms(settings.big_project_terms)
+        assert resolved == ("מיזם התשתיות", "Project Atlas")
+        assert CANONICAL_PHRASE not in resolved
+
+    def test_the_effective_set_is_never_empty(self) -> None:
+        # `matches_any` raises on an empty tuple precisely so an empty set can
+        # never become "match everything". This is the other half: the accessor
+        # every caller uses cannot produce one.
+        for value in ("", "   ", ",", ",,,", None):
+            assert resolve_terms(value)
+
+
+class TestCanonicalPhraseMembership:
+    """Which text belongs to the Big Project, and which merely resembles it."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "הפרויקט הגדול התחיל היום",
+            "עדכון בנושא הפרויקט הגדול",
+            "פעילות עבור הפרויקט הגדול - שלב ב",
+            "בדיקה: הפרויקט הגדול.",
+            "(הפרויקט הגדול)",
+            "הפרויקט   הגדול",
+            "הפרויקט\nהגדול",
+        ],
+        ids=[
+            "leading",
+            "trailing",
+            "mid-sentence-with-dash",
+            "followed-by-a-full-stop",
+            "parenthesised",
+            "repeated-spaces",
+            "split-by-a-newline",
+        ],
+    )
+    def test_text_containing_the_phrase_belongs(self, text: str) -> None:
+        assert contains_term(text, CANONICAL_PHRASE)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "הפרויקט החדש הגדול",
+            "פרויקט גדול",
+            "זה פרויקט מאוד גדול",
+            "הפרויקט של הגדול",
+            "Big Project",
+            "מיגרציה",
+            "שדרוג",
+            "Atlas",
+            "הגדול הפרויקט",
+        ],
+        ids=[
+            "a-word-between-the-two",
+            "missing-the-definite-article",
+            "the-words-scattered",
+            "joined-by-another-word",
+            "the-english-name-is-not-an-alias",
+            "a-near-synonym-is-not-an-alias",
+            "a-change-type-is-not-an-alias",
+            "a-codename-is-not-an-alias",
+            "the-words-in-the-wrong-order",
+        ],
+    )
+    def test_text_that_merely_resembles_the_phrase_does_not_belong(self, text: str) -> None:
+        assert not contains_term(text, CANONICAL_PHRASE)
+
+    def test_matching_is_literal_rather_than_semantic(self) -> None:
+        """No fuzzy matching, no embeddings, no model deciding membership.
+
+        A phrase one character short of canonical is *not* the Big Project. If
+        this ever starts passing, something has introduced similarity matching.
+        """
+        assert not contains_term("הפרויקט הגדו", CANONICAL_PHRASE)

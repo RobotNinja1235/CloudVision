@@ -12,9 +12,11 @@
 export type EventKind = "change_backed" | "whatsapp_only";
 
 export interface ProjectConfiguration {
-  /** Whether any Big Project term is configured at all. */
-  configured: boolean;
-  /** The configured terms, so the page can explain why a record is present. */
+  /**
+   * The terms membership was decided by, so the page can explain why a record
+   * is present. Never empty: the canonical phrase is a product decision, and a
+   * deployment override replaces it rather than clearing it.
+   */
   terms: string[];
 }
 

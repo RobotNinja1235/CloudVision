@@ -58,7 +58,12 @@ Do not merge it to `main` during implementation.
 
 ### 4.1 Big Project terms
 
-Use existing Settings patterns.
+**Canonical phrase: `הפרויקט הגדול`. Approved aliases: none.**
+
+The phrase is a product decision and belongs in application code as a single
+named constant, not in per-deployment configuration. One module owns it, and
+adding an approved alias means editing that constant with a failing test
+attached.
 
 Preferred semantic type:
 
@@ -66,17 +71,23 @@ Preferred semantic type:
 BigProjectTerms = tuple[str, ...]
 ```
 
-One setting owns the approved phrases/aliases.
-
-Possible environment representation:
+One accessor resolves the effective term set and is the only way callers obtain
+it. It is never empty:
 
 ```text
-BIG_PROJECT_TERMS=Big Project,Approved Alias
+override declares terms  -> those terms
+override declares none   -> (CANONICAL_PHRASE,)
 ```
 
-or an existing repository-standard structured list format.
+`BIG_PROJECT_TERMS` stays as the override, defaulting to blank:
 
-Do not create multiple overlapping settings.
+```text
+BIG_PROJECT_TERMS=
+```
+
+An override replaces the canonical phrase rather than extending it. Do not
+create multiple overlapping settings, and do not reintroduce a
+"terms unknown" state - it cannot occur.
 
 ### 4.2 Normalization
 
@@ -92,9 +103,14 @@ normalize_term(text):
     case-fold where applicable
 ```
 
-Preserve original configured spelling for UI evidence if useful.
+Preserve the original spelling for UI evidence if useful.
 
 Do not remove punctuation in a way that creates false matches.
+
+Apply the same whitespace collapse to the SQL side, so `ILIKE` and the Python
+containment check answer identically for a value carrying a stray double space.
+Collapsing whitespace is the only liberty permitted: the words must still appear
+together, in order, as the phrase.
 
 ### 4.3 SQL matching
 

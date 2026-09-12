@@ -77,8 +77,8 @@ def _state_label(value: int | None) -> str:
     return CHANGE_U_STATE_LABELS.get(value, f"מצב {value}")
 
 
-def _configuration(configured: tuple[str, ...]) -> ProjectConfiguration:
-    return ProjectConfiguration(configured=bool(configured), terms=list(configured))
+def _configuration(terms: tuple[str, ...]) -> ProjectConfiguration:
+    return ProjectConfiguration(terms=list(terms))
 
 
 @router.get(
@@ -96,28 +96,22 @@ def read_timeline(
 ) -> TimelineResponse:
     """The WhatsApp progress timeline.
 
-    Empty in three different circumstances, and the response distinguishes all
-    three: no configured term (`configuration.configured` false), no imported
-    export (`projection_available` false), or a projection that simply never
-    discussed the project (both true, `items` empty).
+    Empty in two different circumstances, and the response distinguishes both:
+    no imported export (`projection_available` false), or a projection that
+    simply never discussed the project (`projection_available` true, `items`
+    empty). There is no third case any more - the phrase is a product decision
+    with a canonical default, so "CloudVision does not know what the project is
+    called" is not a state this endpoint can be in.
     """
-    configured = term_rules.parse_terms(settings.big_project_terms)
+    terms = term_rules.resolve_terms(settings.big_project_terms)
     projection_available = current_whatsapp_boundary(session) is not None
 
-    if not configured:
-        return TimelineResponse(
-            configuration=_configuration(configured),
-            items=[],
-            total=0,
-            projection_available=projection_available,
-        )
-
-    project_sys_ids = membership.activity_sys_ids(session, configured)
+    project_sys_ids = membership.activity_sys_ids(session, terms)
     events = timeline_rules.build_timeline(
-        session, configured, project_sys_ids, newest_first=newest_first
+        session, terms, project_sys_ids, newest_first=newest_first
     )
     return TimelineResponse(
-        configuration=_configuration(configured),
+        configuration=_configuration(terms),
         items=[
             TimelineEventModel(
                 event_id=event.event_id,
@@ -178,30 +172,19 @@ def read_activities(
     completed-only rule the Change dashboard applies to execution-quality
     metrics has no bearing on it.
     """
-    configured = term_rules.parse_terms(settings.big_project_terms)
-    if not configured:
-        return ActivitiesResponse(
-            configuration=_configuration(configured),
-            items=[],
-            total=0,
-            limit=limit,
-            offset=offset,
-            teams=[],
-            services=[],
-        )
-
+    terms = term_rules.resolve_terms(settings.big_project_terms)
     activities, total = membership.list_activities(
         session,
-        configured,
+        terms,
         search=search,
         team=team,
         service=service,
         limit=limit,
         offset=offset,
     )
-    teams, services = membership.list_dimensions(session, configured)
+    teams, services = membership.list_dimensions(session, terms)
     return ActivitiesResponse(
-        configuration=_configuration(configured),
+        configuration=_configuration(terms),
         items=[
             ProjectActivityModel(
                 sys_id=activity.sys_id,

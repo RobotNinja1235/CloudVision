@@ -125,20 +125,24 @@ Do not make any model call merely to perform discovery.
 
 # 4. BIG PROJECT TERM CONFIGURATION
 
-The Big Project phrase/approved aliases are CONFIGURATION.
+> **Superseded in part by the canonical-phrase product decision.** The phrase is
+> no longer an unknown to be configured per deployment. This section is kept for
+> the mechanics it specifies - normalization, escaping, parameterization - which
+> all still stand.
 
-Do not infer them from a random DEVELOPMENT sample and silently treat the guess
-as product authority.
+**Canonical phrase: `הפרויקט הגדול`. Approved aliases: none.**
 
-Search for an existing setting first.
+The phrase is a PRODUCT DECISION and ships with the application. Adding an
+approved alias is another product decision; `Big Project`, `פרויקט גדול`,
+`מיגרציה`, `Atlas` and `שדרוג` are explicitly NOT equivalent.
 
-If none exists, add one through the existing Settings/configuration style.
+Do not infer the phrase from a random DEVELOPMENT sample and silently treat the
+guess as product authority.
 
-Recommended shape:
-
-`BIG_PROJECT_TERMS`
-
-as a non-empty ordered list / comma-or-JSON configured value.
+`BIG_PROJECT_TERMS` remains as a deployment override through the existing
+Settings/configuration style, as a comma-separated ordered value. It replaces
+the canonical phrase rather than extending it, and it defaults to blank -
+meaning the canonical phrase.
 
 Requirements:
 
@@ -151,12 +155,15 @@ Requirements:
 - no secret classification — these terms are normal application configuration;
 - `.env.example` documents the setting with placeholder/example text only.
 
-A development/test default may use the literal documented phrase `Big Project`
-ONLY if that matches repository conventions. Company deployment must be able to
-override it explicitly.
+The built-in default is the canonical phrase `הפרויקט הגדול`. A company
+deployment must still be able to override it explicitly.
 
-If no term is configured at runtime, return a truthful configuration-unavailable
-state. Never match every row.
+An override that declares no terms falls back to the canonical phrase rather
+than emptying the population, so there is no configuration-unavailable state to
+render. An empty effective term set is refused outright - never match every row.
+
+When the phrase matches nothing, that is an ordinary empty result and the page
+says so in those terms, not as a setup problem.
 
 Do not expose internal settings wholesale through `/api/ui-config`.
 

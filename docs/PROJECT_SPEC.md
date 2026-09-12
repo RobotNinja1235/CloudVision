@@ -1899,16 +1899,38 @@ It contains two distinct sections:
 1. WhatsApp progress timeline.
 2. ServiceNow Change activities.
 
-### 14.1 Project membership configuration
+### 14.1 Project membership
 
 "Belongs to the Big Project" must be explainable.
 
-The authoritative membership terms are an explicit configured phrase plus any
-approved aliases. The application must not silently infer the company phrase
-from whatever text happens to be present in DEVELOPMENT.
+**Canonical phrase: `הפרויקט הגדול`.**
 
-For ServiceNow, a Change qualifies when one of those configured terms appears
-in the accepted searchable source fields for `change_request`.
+**Approved aliases: none.**
+
+This is a product decision, not a deployment setting and not something the
+application infers. Source text belongs to the Big Project population when it
+contains those two words together as the phrase. The application must never
+adopt a phrase because it happens to recur in DEVELOPMENT, and must never treat
+a near neighbour - `Big Project`, `פרויקט גדול`, `מיגרציה`, `Atlas`, `שדרוג` -
+as equivalent.
+
+Adding an approved alias requires an explicit product decision. Until one is
+made, the canonical phrase is the entire term set.
+
+The canonical phrase ships with the application, so a deployment that has
+configured nothing still resolves the correct population. `BIG_PROJECT_TERMS`
+remains available as a deployment override; it *replaces* the canonical phrase
+rather than adding to it, and an override that declares no terms falls back to
+the canonical phrase rather than emptying the population. The page therefore
+has no "membership term unknown" state.
+
+Matching is literal: substring containment of the phrase after Unicode
+normalization. Runs of whitespace are collapsed on both sides, so accidental
+repeated whitespace between the two words is not an artificial miss. No fuzzy
+matching, no embeddings, no RAG similarity, no model deciding membership.
+
+For ServiceNow, a Change qualifies when the phrase appears in the accepted
+searchable source fields for `change_request`.
 
 - Reuse the accepted searchable-document/source-field contract where practical.
 - Matching is deterministic and parameterized.
@@ -1918,8 +1940,11 @@ in the accepted searchable source fields for `change_request`.
   explicit rule excludes it.
 - Derived summaries/classifications never overwrite source membership facts.
 
-For WhatsApp, the same configured term set is applied to the accepted Phase 09
-current projection and its deterministic conversation context.
+For WhatsApp, the same canonical phrase is applied to the accepted Phase 09
+current projection and its deterministic conversation context. A canonical
+message carrying the phrase may make its accepted conversation group relevant;
+the remaining messages in that group are context supporting the update, not
+separate events.
 
 ### 14.2 WhatsApp progress timeline
 

@@ -35,21 +35,16 @@ import { ACTIVITIES_AXIS_LABEL, TIMELINE_AXIS_LABEL } from "@/types/bigProject";
 
 const PAGE_SIZE = 25;
 
-/** Said once, where both sections can be told apart by a reader. */
-const NOT_CONFIGURED_TITLE = "טרם הוגדר מונח לפרויקט הגדול";
-
-function NotConfigured() {
-  return (
-    <div className="bp-state bp-state--notice" role="status">
-      <p className="bp-state__title">{NOT_CONFIGURED_TITLE}</p>
-      <p>
-        חברות הפעילויות והשיחות בפרויקט נקבעת לפי מונח מוגדר. כל עוד לא הוגדר מונח, CloudVision אינו
-        בוחר רשומות — הוא אינו מנחש מונח מתוך הנתונים ואינו מציג את כל הפעילויות.
-      </p>
-      <p className="bp-state__hint">ההגדרה נעשית בהגדרת השרת, בשדה BIG_PROJECT_TERMS.</p>
-    </div>
-  );
-}
+/**
+ * The one empty state this page has, said once so both sections say it
+ * identically.
+ *
+ * It replaces a "no term is configured yet" notice. The Big Project phrase is
+ * now a product decision with a canonical default, so the page always knows
+ * what it is looking for - an empty result means the project genuinely has
+ * nothing matching, which is an ordinary answer rather than a setup problem.
+ */
+const NO_DATA_MESSAGE = "לא נמצאו נתונים הקשורים לפרויקט הגדול";
 
 function SectionState({
   isLoading,
@@ -108,9 +103,7 @@ export function BigProjectPage() {
 
   const serviceNowBaseUrl = config?.servicenow_base_url ?? null;
   // Either section can answer first; whichever has, its answer is authoritative
-  // about the configuration, because both read the same setting.
-  const configured =
-    timeline.data?.configuration.configured ?? activities.data?.configuration.configured;
+  // about the terms, because both read the same resolved set.
   const terms = timeline.data?.configuration.terms ?? activities.data?.configuration.terms ?? [];
 
   const total = activities.data?.total ?? 0;
@@ -132,15 +125,13 @@ export function BigProjectPage() {
         <p className="page-head__lead">
           מעקב אחר התקדמות הפרויקט והפעילויות הקשורות אליו, מתוך WhatsApp ומתוך ServiceNow.
         </p>
-        {configured && terms.length > 0 ? (
+        {terms.length > 0 ? (
           <p className="bp-terms">
             {"מונחי הפרויקט: "}
             <span className="bp-terms__value">{terms.join(", ")}</span>
           </p>
         ) : null}
       </header>
-
-      {configured === false ? <NotConfigured /> : null}
 
       <section className="panel bp-section" aria-labelledby="bp-timeline-title">
         <header className="panel__header">
@@ -170,11 +161,11 @@ export function BigProjectPage() {
           onRetry={() => void timeline.refetch()}
           isEmpty={(timeline.data?.items.length ?? 0) === 0}
           emptyMessage={
-            timeline.data && !timeline.data.configuration.configured
-              ? NOT_CONFIGURED_TITLE
-              : timeline.data && !timeline.data.projection_available
-                ? "לא יובא קובץ WhatsApp, ולכן אין ציר התקדמות להציג."
-                : "לא נמצאו עדכוני התקדמות עבור מונחי הפרויקט."
+            // The one distinction still worth drawing: nothing was ever
+            // imported, versus an import that never discussed the project.
+            timeline.data && !timeline.data.projection_available
+              ? "לא יובא קובץ WhatsApp, ולכן אין ציר התקדמות להציג."
+              : NO_DATA_MESSAGE
           }
         >
           <ProgressTimeline
@@ -240,11 +231,7 @@ export function BigProjectPage() {
           error={activities.error}
           onRetry={() => void activities.refetch()}
           isEmpty={shown === 0}
-          emptyMessage={
-            activities.data && !activities.data.configuration.configured
-              ? NOT_CONFIGURED_TITLE
-              : "לא נמצאו פעילויות ServiceNow התואמות למונחי הפרויקט."
-          }
+          emptyMessage={NO_DATA_MESSAGE}
         >
           <>
             <ActivityList

@@ -71,8 +71,7 @@ function strings(value: unknown, what: string): string[] {
 
 function configuration(value: unknown): ProjectConfiguration {
   if (!isRecord(value)) fail("configuration");
-  if (typeof value.configured !== "boolean") fail("configuration.configured");
-  return { configured: value.configured, terms: strings(value.terms, "configuration.terms") };
+  return { terms: strings(value.terms, "configuration.terms") };
 }
 
 function evidence(value: unknown): EvidenceMessage {
