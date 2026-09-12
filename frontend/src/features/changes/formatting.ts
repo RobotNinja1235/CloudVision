@@ -97,3 +97,34 @@ export function formatDateTime(iso: string | null, timeZone: string): string {
   if (!day || !month || !year) return "—";
   return `${day}/${month}/${year} ${hour}:${minute}`;
 }
+
+/**
+ * The date-only half of `formatDateTime`, for a table cell that has no use
+ * for a time of day - a planned start/end column, say.
+ *
+ * Same reasoning, same application timezone, same explicit `Intl` parts. A
+ * caller that wants the browser's zone instead should not exist; every date
+ * on a CloudVision dashboard is bucketed in the application zone so it agrees
+ * with the window every other number on the page was counted in, regardless
+ * of which timezone the workstation viewing it happens to be set to.
+ */
+export function formatDate(iso: string | null, timeZone: string): string {
+  if (!iso) return "—";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "—";
+
+  const parts = new Intl.DateTimeFormat("he-IL", {
+    timeZone,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(parsed);
+  const read = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? "";
+
+  const day = read("day");
+  const month = read("month");
+  const year = read("year");
+  if (!day || !month || !year) return "—";
+  return `${day}/${month}/${year}`;
+}

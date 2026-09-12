@@ -36,6 +36,7 @@ what it says.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 #: The Big Project, as the product defines it. One phrase, two words, in the
@@ -50,16 +51,67 @@ import unicodedata
 #: belongs here beside this constant, never in a looser comparison elsewhere.
 CANONICAL_PHRASE = "הפרויקט הגדול"
 
-#: The whitespace rule, as a POSIX pattern PostgreSQL can apply.
+#: The canonical whitespace contract: every character this rule treats as
+#: equivalent to an ordinary space, and the only ones. Decided once, here, so
+#: Python and PostgreSQL cannot silently drift onto two different definitions
+#: of "the same phrase with different spacing".
 #:
-#: `normalize_term` collapses runs of whitespace in Python. The SQL half has to
-#: collapse them the same way or the two disagree: a Change whose description
-#: says `הפרויקט  הגדול` with a stray double space would be missed by `ILIKE`
-#: while `contains_term` counted the identical WhatsApp message as a match.
-#: Accidental whitespace is a typing artefact, not a different project, and the
-#: product decision says so explicitly - so both halves collapse it, from this
-#: one definition.
-WHITESPACE_RUN = r"\s+"
+#: ASCII space, tab, newline and carriage return cover ordinary typing. NO-BREAK
+#: SPACE (U+00A0) and NARROW NO-BREAK SPACE (U+202F) are the two Unicode space
+#: separators that actually turn up between real words here - phone keyboards
+#: and autocorrect insert them routinely, and a reader cannot see the
+#: difference from an ordinary space on screen.
+#:
+#: This is deliberately a short, enumerated set rather than "everything Unicode
+#: calls whitespace" (`str.isspace()` also accepts EM SPACE, IDEOGRAPHIC SPACE,
+#: LINE SEPARATOR and a dozen others). The project's matching contract is
+#: literal phrase containment, not a general text-normalisation umbrella, and
+#: widening this silently would widen what counts as "the same phrase" right
+#: along with it.
+WHITESPACE_CHARS = " \t\n\r  "
+
+#: Runs of the canonical whitespace set, as a Python regex. Used to collapse a
+#: run of any mix of these characters to exactly one ASCII space - the same
+#: transform `WHITESPACE_RUN` performs in PostgreSQL, from the same source
+#: characters, so the two engines cannot describe two different sets without a
+#: change to this one constant.
+_WHITESPACE_RUN_PATTERN = re.compile("[" + WHITESPACE_CHARS + "]+")
+
+
+def _pg_char_entry(char: str) -> str:
+    """One whitespace character as a PostgreSQL ARE character-entry escape.
+
+    Deliberately not `[:space:]`/`\\s`: PostgreSQL's POSIX character classes are
+    resolved through `LC_CTYPE`, and whether the NO-BREAK SPACE family counts as
+    "space" under a given server's locale is undocumented and not guaranteed -
+    exactly the silent drift this contract exists to rule out. `\\t`/`\\n`/`\\r`
+    and the four-hex-digit `\\uwxyz` form are ARE's own mnemonic and numeric
+    character-entry escapes (PostgreSQL docs, "Regular Expression Escapes"),
+    so the bytes sent to the server are self-describing and independent of any
+    server setting.
+    """
+    mnemonic = {" ": " ", "\t": r"\t", "\n": r"\n", "\r": r"\r"}
+    return mnemonic.get(char) or f"\\u{ord(char):04x}"
+
+
+#: The PostgreSQL ARE equivalent of `_WHITESPACE_RUN_PATTERN`, built from the
+#: identical `WHITESPACE_CHARS` so the two engines cannot drift onto different
+#: character sets - see `_pg_char_entry` and `membership._collapsed`.
+WHITESPACE_RUN = "[" + "".join(_pg_char_entry(c) for c in WHITESPACE_CHARS) + "]+"
+
+
+def collapse_whitespace(text: str) -> str:
+    """Every run of the canonical whitespace set, folded to one ASCII space.
+
+    The one place both matching engines' "these are the same phrase" agrees:
+    `normalize_term` calls this for the Python side, and `membership.py` builds
+    the identical transform in SQL from the same `WHITESPACE_CHARS`. Trimming
+    is deliberately not done here - a run at the very start or end still
+    becomes a single leading/trailing space, and it is `normalize_term`'s job
+    to strip that, not this shared primitive's.
+    """
+    return _WHITESPACE_RUN_PATTERN.sub(" ", text)
+
 
 #: What `ILIKE` treats as special, and therefore what a literal term must
 #: escape. The escape character itself is first: escaping it last would
@@ -85,15 +137,18 @@ def normalize_term(text: str) -> str:
       corpus here is mixed Hebrew and English;
     * **trimming**, because a configured value arrives from an environment
       variable and often carries the space after a comma;
-    * **collapsing internal runs of whitespace**, so "Big  Project" written
-      with two spaces still matches.
+    * **collapsing internal runs of the canonical whitespace set**
+      (`collapse_whitespace`), so "Big  Project", "Big\tProject" and a phrase
+      typed with a NO-BREAK SPACE between its words are all one term - and so
+      that this and the SQL side of `matches_any` cannot drift onto two
+      different ideas of "the same spacing".
 
     Punctuation is deliberately left alone. Stripping it would make "DC-2" and
     "DC2" the same term, which is a guess about the company's naming rather
     than a normalisation, and the false positives it creates are invisible.
     """
     folded = unicodedata.normalize("NFKC", text).casefold()
-    return " ".join(folded.split())
+    return collapse_whitespace(folded).strip()
 
 
 def parse_terms(configured: str) -> tuple[str, ...]:
@@ -187,7 +242,9 @@ def matching_terms(text: str | None, terms: tuple[str, ...]) -> tuple[str, ...]:
 __all__ = [
     "CANONICAL_PHRASE",
     "ILIKE_ESCAPE",
+    "WHITESPACE_CHARS",
     "WHITESPACE_RUN",
+    "collapse_whitespace",
     "contains_term",
     "escape_for_ilike",
     "matching_terms",

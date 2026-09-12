@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { formatDateTime } from "@/features/changes/formatting";
 import { buildServiceNowRecordUrl } from "@/features/changes/serviceNowLinks";
 import type { EvidenceMessage, TimelineEvent } from "@/types/bigProject";
 
@@ -18,23 +19,18 @@ import type { EvidenceMessage, TimelineEvent } from "@/types/bigProject";
  * The digest is labelled as an excerpt rather than a summary, because that is
  * what it is - every character was written by somebody in the conversation.
  * Nothing on this page is model-generated.
+ *
+ * Every timestamp here is rendered in the **application** timezone
+ * (`formatDateTime`, shared with the Change/incident/request dashboards),
+ * never the browser's - a discussion timestamped near midnight Israel time
+ * must show the same date to every reader, wherever their workstation clock
+ * is set.
  */
 
-function formatMoment(value: string | null): string {
-  if (!value) return "—";
-  const when = new Date(value);
-  if (Number.isNaN(when.getTime())) return "—";
-  return `${when.toLocaleDateString("he-IL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  })} ${when.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}`;
-}
-
-function EvidenceRow({ message }: { message: EvidenceMessage }) {
+function EvidenceRow({ message, timeZone }: { message: EvidenceMessage; timeZone: string }) {
   return (
     <li className="bp-evidence__item">
-      <span className="bp-evidence__time">{formatMoment(message.timestamp)}</span>
+      <span className="bp-evidence__time">{formatDateTime(message.timestamp, timeZone)}</span>
       <span className="bp-evidence__text">{message.text}</span>
       {message.is_low_value ? (
         // Said rather than hidden. It is real evidence and it is not a
@@ -49,9 +45,11 @@ function EvidenceRow({ message }: { message: EvidenceMessage }) {
 function TimelineCard({
   event,
   serviceNowBaseUrl,
+  timeZone,
 }: {
   event: TimelineEvent;
   serviceNowBaseUrl: string | null;
+  timeZone: string;
 }) {
   const [open, setOpen] = useState(false);
   const changeUrl = event.related_change
@@ -62,7 +60,7 @@ function TimelineCard({
     <li className="bp-event">
       <header className="bp-event__header">
         <time className="bp-event__time" dateTime={event.occurred_at ?? undefined}>
-          {formatMoment(event.occurred_at)}
+          {formatDateTime(event.occurred_at, timeZone)}
         </time>
         <span className="bp-event__badge">WhatsApp</span>
         {event.related_change ? (
@@ -114,7 +112,7 @@ function TimelineCard({
       {open ? (
         <ul className="bp-evidence">
           {event.evidence.map((message) => (
-            <EvidenceRow key={message.message_id} message={message} />
+            <EvidenceRow key={message.message_id} message={message} timeZone={timeZone} />
           ))}
         </ul>
       ) : null}
@@ -125,14 +123,21 @@ function TimelineCard({
 export function ProgressTimeline({
   events,
   serviceNowBaseUrl,
+  timeZone,
 }: {
   events: TimelineEvent[];
   serviceNowBaseUrl: string | null;
+  timeZone: string;
 }) {
   return (
     <ol className="bp-timeline">
       {events.map((event) => (
-        <TimelineCard key={event.event_id} event={event} serviceNowBaseUrl={serviceNowBaseUrl} />
+        <TimelineCard
+          key={event.event_id}
+          event={event}
+          serviceNowBaseUrl={serviceNowBaseUrl}
+          timeZone={timeZone}
+        />
       ))}
     </ol>
   );

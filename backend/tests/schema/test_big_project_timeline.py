@@ -17,7 +17,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.models.correlation import MessageRecordLink
@@ -192,16 +193,32 @@ def link(
     db.flush()
 
 
-def build(db: Session, terms: tuple[str, ...] = TERMS) -> list[timeline_rules.TimelineEvent]:
+def build(
+    db: Session,
+    terms: tuple[str, ...] = TERMS,
+    *,
+    newest_first: bool = True,
+    limit: int = timeline_rules.MAX_PAGE_SIZE,
+    offset: int = 0,
+) -> list[timeline_rules.TimelineEvent]:
     """The timeline, entered the way the route enters it.
 
     The configuration is checked before the membership query, because
     `matches_any` refuses an empty term set rather than defaulting to one that
     matches nothing - a refusal the route turns into a truthful
     "not configured" response, and which this helper must not step around.
+
+    Defaults `limit` to the page cap rather than the documented default page
+    size, so every existing test written before CV-17-004 - none of which
+    creates anywhere near 100 groups - keeps seeing the whole population
+    without having to know about paging. Tests that exercise paging itself
+    call `build_timeline` directly for the `(events, total)` pair.
     """
     project_sys_ids = membership.activity_sys_ids(db, terms) if terms else set()
-    return timeline_rules.build_timeline(db, terms, project_sys_ids)
+    events, _total = timeline_rules.build_timeline(
+        db, terms, project_sys_ids, newest_first=newest_first, limit=limit, offset=offset
+    )
+    return events
 
 
 class TestRelevance:
@@ -523,7 +540,7 @@ class TestOrdering:
         make_group(db, import_, [first], start_index=0)
         make_group(db, import_, [second], start_index=10)
 
-        events = timeline_rules.build_timeline(
+        events, _total = timeline_rules.build_timeline(
             db, TERMS, membership.activity_sys_ids(db, TERMS), newest_first=False
         )
 
@@ -719,3 +736,561 @@ class TestTheCanonicalPhraseInWhatsApp:
         # And the Change is one activity, not two.
         _, total = membership.list_activities(db, CANONICAL)
         assert total == 1
+
+
+class TestCanonicalEvidenceDedup:
+    """CV-17-001: one canonical message is one evidence item, never two.
+
+    A conversation group is built from `conversation_group_messages` rows, and
+    nothing stops two of those rows - two occurrences, a duplicated export
+    line or a forward - from pointing at the same `whatsapp_messages.id`
+    within one group. Before this fix, `_group_messages` returned one raw row
+    per occurrence, so `evidence` carried the same canonical message twice
+    while `message_count` (built from a `set`) still said one - a visible
+    contradiction, and a duplicate React key on the frontend.
+    """
+
+    def test_one_message_one_occurrence_is_one_evidence_item(self, db: Session) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project wave one", minute=1)
+        make_group(db, import_, [message])
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert len(events[0].evidence) == 1
+        assert events[0].message_count == 1
+
+    def test_two_occurrences_of_one_message_in_one_group_is_still_one_evidence_item(
+        self, db: Session
+    ) -> None:
+        """The direct reproduction: one canonical message, twice in one group."""
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project wave one", minute=1)
+        make_group(db, import_, [message, message])
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert len(events[0].evidence) == 1, "the same canonical message must not be listed twice"
+        assert events[0].message_count == 1
+        # And the identity that survives is the real one, not a placeholder.
+        assert events[0].evidence[0].message_id == message.id
+
+    def test_two_messages_each_repeated_yields_exactly_two_evidence_items(
+        self, db: Session
+    ) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        first = make_message(db, seed="1", body="Big Project wave one begins", minute=1)
+        second = make_message(db, seed="2", body="Big Project wave one finished", minute=2)
+        # Interleaved duplicates: first, first, second, second.
+        make_group(db, import_, [first, first, second, second])
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert len(events[0].evidence) == 2
+        assert {m.message_id for m in events[0].evidence} == {first.id, second.id}
+        assert events[0].message_count == 2
+
+    def test_the_same_message_repeated_across_imports_is_still_one_evidence_item(
+        self, db: Session
+    ) -> None:
+        """Combines occurrence dedup with projection selection.
+
+        The canonical message is repeated *within* the current import's group
+        (two occurrences) and *also* appears in a superseded import - neither
+        axis may add a second evidence entry.
+        """
+        _clean(db)
+        older = make_import(db, finished_minutes=10, identifier="old")
+        newer = make_import(db, finished_minutes=60, identifier="new")
+        message = make_message(db, seed="1", body="Big Project cutover done", minute=1)
+        make_group(db, older, [message])
+        make_group(db, newer, [message, message])
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert len(events[0].evidence) == 1
+        assert events[0].message_count == 1
+
+    def test_ordering_survives_dedup(self, db: Session) -> None:
+        """The kept copy is the message's first position, and order is stable."""
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        first = make_message(db, seed="1", body="Big Project step one", minute=1)
+        second = make_message(db, seed="2", body="Big Project step two", minute=2)
+        third = make_message(db, seed="3", body="Big Project step three", minute=3)
+        # first appears again (duplicate) between second and third.
+        make_group(db, import_, [first, second, first, third])
+
+        events = build(db)
+
+        assert len(events) == 1
+        ids_in_order = [m.message_id for m in events[0].evidence]
+        assert ids_in_order == [first.id, second.id, third.id]
+        assert events[0].message_count == 3
+
+    def test_evidence_ids_are_unique_within_an_event(self, db: Session) -> None:
+        """The frontend renders evidence keyed by `message_id` - proof there
+        is nothing left for a duplicate React key to attach to."""
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project wave one", minute=1)
+        make_group(db, import_, [message, message, message])
+
+        events = build(db)
+
+        ids = [m.message_id for m in events[0].evidence]
+        assert len(ids) == len(set(ids))
+
+
+class TestCorrelationAmbiguity:
+    """CV-17-006: project membership never resolves a correlation ambiguity.
+
+    `_correlated_changes` used to be scoped to Changes that already qualify
+    for the project, which meant a group positively linked to a qualifying
+    Change *and* a non-qualifying one looked like a single clean correlation -
+    membership had silently discarded the second reference before cardinality
+    was ever checked. The fix reads every positive reference first and applies
+    membership only to decide whether the single surviving one may attach.
+
+    Lettered to match the required matrix.
+    """
+
+    def test_a_one_qualifying_change_attaches(self, db: Session) -> None:
+        """A) one positive Change, qualifies -> attach."""
+        _clean(db)
+        change = make_change(db, seed="c", short="Big Project cutover")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project planning", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, change)
+
+        events = build(db)
+
+        assert events[0].event_kind == "change_backed"
+        assert events[0].related_change is not None
+        assert events[0].related_change.sys_id == change.sys_id
+
+    def test_b_one_non_qualifying_change_stays_whatsapp_only(self, db: Session) -> None:
+        """B) one positive Change, does not qualify -> WhatsApp-only."""
+        _clean(db)
+        outsider = make_change(db, seed="c", short="Routine certificate renewal")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project planning call", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, outsider)
+
+        events = build(db)
+
+        assert events[0].event_kind == "whatsapp_only"
+        assert events[0].related_change is None
+
+    def test_c_two_qualifying_changes_stay_ambiguous(self, db: Session) -> None:
+        """C) two positive Changes, both qualify -> ambiguous, attach to neither."""
+        _clean(db)
+        first = make_change(db, seed="a", short="Big Project storage wave")
+        second = make_change(db, seed="b", short="Big Project network wave")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project both waves", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, first)
+        link(db, message, second)
+
+        events = build(db)
+
+        assert events[0].event_kind == "whatsapp_only"
+        assert events[0].related_change is None
+
+    def test_d_mixed_qualification_is_still_ambiguous(self, db: Session) -> None:
+        """D) two positive Changes, only one qualifies -> STILL ambiguous.
+
+        The direct reproduction of CV-17-006: filtering the correlation query
+        by project membership before counting would silently drop the
+        non-qualifying Change, leave exactly one reference, and attach to it -
+        exactly the defect this test exists to catch.
+        """
+        _clean(db)
+        qualifying = make_change(db, seed="a", short="Big Project storage wave")
+        outsider = make_change(db, seed="b", short="Routine certificate renewal")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project discussion", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, qualifying)
+        link(db, message, outsider)
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert events[0].event_kind == "whatsapp_only", (
+            "a non-qualifying second reference must not be discarded before ambiguity is decided"
+        )
+        assert events[0].related_change is None
+
+    def test_e_two_non_qualifying_changes_remain_whatsapp_only(self, db: Session) -> None:
+        """E) two positive Changes, neither qualifies -> relevant WhatsApp-only."""
+        _clean(db)
+        first = make_change(db, seed="a", short="Routine certificate renewal")
+        second = make_change(db, seed="b", short="Unrelated storage cleanup")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project discussion", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, first)
+        link(db, message, second)
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert events[0].event_kind == "whatsapp_only"
+        assert events[0].related_change is None
+
+    def test_f_a_positive_link_beside_a_rejected_one_attaches_to_the_positive(
+        self, db: Session
+    ) -> None:
+        """F) one positive + one rejected, positive qualifies -> attach to positive."""
+        _clean(db)
+        qualifying = make_change(db, seed="a", short="Big Project storage wave")
+        rejected = make_change(db, seed="b", short="Big Project unrelated guess")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project discussion", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, qualifying, status="confirmed")
+        link(db, message, rejected, status="rejected")
+
+        events = build(db)
+
+        assert events[0].event_kind == "change_backed"
+        assert events[0].related_change is not None
+        assert events[0].related_change.sys_id == qualifying.sys_id
+
+    def test_g_two_rejected_links_leave_no_positive_correlation(self, db: Session) -> None:
+        """G) two rejected -> no positive correlation."""
+        _clean(db)
+        first = make_change(db, seed="a", short="Big Project storage wave")
+        second = make_change(db, seed="b", short="Big Project network wave")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body="Big Project discussion", minute=1)
+        make_group(db, import_, [message])
+        link(db, message, first, status="rejected")
+        link(db, message, second, status="rejected")
+
+        events = build(db)
+
+        assert events[0].event_kind == "whatsapp_only"
+        assert events[0].related_change is None
+
+    def test_h_duplicate_links_to_the_same_change_are_not_ambiguous(self, db: Session) -> None:
+        """H) duplicate links to same Change identity -> one unique related Change."""
+        _clean(db)
+        change = make_change(db, seed="c", short="Big Project cutover")
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        first = make_message(db, seed="1", body="Big Project discussion part one", minute=1)
+        second = make_message(db, seed="2", body="Big Project discussion part two", minute=2)
+        make_group(db, import_, [first, second])
+        # Two different messages, both positively linked to the SAME Change.
+        link(db, first, change)
+        link(db, second, change)
+
+        events = build(db)
+
+        assert len(events) == 1
+        assert events[0].event_kind == "change_backed"
+        assert events[0].related_change is not None
+        assert events[0].related_change.sys_id == change.sys_id
+
+
+class TestTimelinePagination:
+    """CV-17-004: `/timeline` supports bounded, server-side paging.
+
+    Before this fix `build_timeline` took no `limit`/`offset` at all - a
+    request shaped like a page request was silently answered with the entire
+    qualifying population, which is both an API-correctness defect (`total`
+    and the returned page were the same number, always) and a performance one
+    (every event's full evidence was always materialised).
+    """
+
+    def _make_events(self, db: Session, count: int) -> list[int]:
+        """`count` distinct, individually-relevant, unlinked whatsapp-only
+        groups, each far enough apart in time to sort deterministically, and
+        returns the message ids in chronological (oldest-first) order."""
+        _clean(db)
+        import_ = make_import(db, finished_minutes=count + 10, identifier="a")
+        message_ids: list[int] = []
+        for index in range(count):
+            message = make_message(
+                db, seed=f"{index:x}", body=f"Big Project update number {index}", minute=index
+            )
+            make_group(db, import_, [message], start_index=index * 2)
+            message_ids.append(message.id)
+        return message_ids
+
+    def test_more_than_one_page_of_events_exist(self, db: Session) -> None:
+        self._make_events(db, 105)
+        events, total = timeline_rules.build_timeline(
+            db, TERMS, set(), limit=timeline_rules.MAX_PAGE_SIZE
+        )
+        assert total == 105
+        assert len(events) == timeline_rules.MAX_PAGE_SIZE
+
+    def test_limit_one_offset_zero_returns_the_first_event_and_the_full_total(
+        self, db: Session
+    ) -> None:
+        self._make_events(db, 105)
+        events, total = timeline_rules.build_timeline(db, TERMS, set(), limit=1, offset=0)
+        assert total == 105
+        assert len(events) == 1
+
+    def test_limit_one_offset_one_hundred_returns_the_101st_event(self, db: Session) -> None:
+        self._make_events(db, 105)
+        events, total = timeline_rules.build_timeline(db, TERMS, set(), limit=1, offset=100)
+        assert total == 105
+        assert len(events) == 1
+
+    def test_a_large_offset_returns_an_empty_page_with_the_correct_total(self, db: Session) -> None:
+        self._make_events(db, 10)
+        events, total = timeline_rules.build_timeline(db, TERMS, set(), limit=25, offset=1000)
+        assert events == []
+        assert total == 10
+
+    def test_no_event_appears_on_two_adjacent_pages(self, db: Session) -> None:
+        self._make_events(db, 55)
+        page_size = 20
+        seen: list[str] = []
+        for offset in (0, page_size, 2 * page_size):
+            events, _total = timeline_rules.build_timeline(
+                db, TERMS, set(), limit=page_size, offset=offset
+            )
+            seen.extend(event.event_id for event in events)
+
+        assert len(seen) == len(set(seen)), "adjacent pages overlapped"
+        assert len(seen) == 55
+
+    def test_concatenated_pages_match_the_single_page_ordering(self, db: Session) -> None:
+        """Paging must not reorder anything relative to the unpaged population."""
+        self._make_events(db, 40)
+        whole, total = timeline_rules.build_timeline(db, TERMS, set(), limit=100)
+        assert total == 40
+
+        paged: list[str] = []
+        page_size = 7
+        offset = 0
+        while offset < total:
+            events, _total = timeline_rules.build_timeline(
+                db, TERMS, set(), limit=page_size, offset=offset
+            )
+            paged.extend(event.event_id for event in events)
+            offset += page_size
+
+        assert paged == [event.event_id for event in whole]
+
+    def test_evidence_belongs_only_to_the_selected_pages_events(self, db: Session) -> None:
+        """A page's response contains evidence for its own events only - proof
+        the wrong page's data cannot leak into a request for a different one."""
+        message_ids = self._make_events(db, 30)
+        page1, _t = timeline_rules.build_timeline(db, TERMS, set(), limit=5, offset=0)
+        page2, _t = timeline_rules.build_timeline(db, TERMS, set(), limit=5, offset=5)
+
+        page1_evidence_ids = {m.message_id for e in page1 for m in e.evidence}
+        page2_evidence_ids = {m.message_id for e in page2 for m in e.evidence}
+        assert not (page1_evidence_ids & page2_evidence_ids)
+        assert page1_evidence_ids | page2_evidence_ids <= set(message_ids)
+
+    def test_the_default_limit_is_the_documented_page_size(self, db: Session) -> None:
+        self._make_events(db, 30)
+        events, total = timeline_rules.build_timeline(db, TERMS, set())
+        assert total == 30
+        assert len(events) == timeline_rules.DEFAULT_PAGE_SIZE
+
+    def test_query_count_does_not_grow_with_the_population(
+        self, db: Session, schema_engine: Engine
+    ) -> None:
+        """The N+1 guard, measured rather than asserted in prose.
+
+        The same bounded number of SELECT statements for 10 relevant groups as
+        for 150 of them: relevance/ordering is necessarily population-wide,
+        but Change *detail* is fetched only for the page, so the statement
+        count must not scale with the number of qualifying events.
+        """
+        self._make_events(db, 10)
+        small_count = self._count_selects(db, schema_engine, limit=5, offset=0)
+
+        self._make_events(db, 150)
+        large_count = self._count_selects(db, schema_engine, limit=5, offset=0)
+
+        assert small_count == large_count, (
+            f"query count grew with population size: {small_count} vs {large_count}"
+        )
+
+    @staticmethod
+    def _count_selects(db: Session, schema_engine: Engine, *, limit: int, offset: int) -> int:
+        statements: list[str] = []
+
+        def record(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+            statements.append(statement)
+
+        event.listen(schema_engine, "before_cursor_execute", record)
+        try:
+            timeline_rules.build_timeline(db, TERMS, set(), limit=limit, offset=offset)
+        finally:
+            event.remove(schema_engine, "before_cursor_execute", record)
+
+        return len([s for s in statements if s.lstrip().upper().startswith("SELECT")])
+
+
+class TestMeaningfulBoilerplateRule:
+    """CV-17-005: a timeline event represents progress, not routine chatter.
+
+    Boilerplate wording glued to the project phrase used to defeat the
+    documented low-value patterns outright - they were anchored to match
+    *nothing else* on the line, and a message only reaches this classifier
+    because it names the project, so the anchored patterns could never match a
+    real message. `is_low_value` now strips the matched term (and a speaker
+    label, and a bare greeting) before judging what remains.
+    """
+
+    def _solo_group_is_low_value(self, db: Session, body: str) -> bool:
+        """Whether a group containing only this one message becomes an event.
+
+        A group with no *meaningful* matching message never becomes an event
+        at all - so "no event" is this classifier's boilerplate verdict, read
+        back through the same path the route uses.
+        """
+        _clean(db)
+        import_ = make_import(db, finished_minutes=10, identifier="a")
+        message = make_message(db, seed="1", body=body, minute=1)
+        make_group(db, import_, [message])
+        events = build(db, CANONICAL)
+        return events == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "מתחילים בפעילות הפרויקט הגדול",
+            "הפעילות הסתיימה - הפרויקט הגדול",
+            '"הפרויקט הגדול"\nמאושרת לשעה 10:00 @רועי',
+            "פתיחת ציר עבור הפרויקט הגדול",
+            "סגירת ציר - הפרויקט הגדול",
+            "הפעילויות להיום: הפרויקט הגדול",
+            (
+                "צוות NOC כתבו:\nבוקר טוב\nהפעילויות להיום:\n"
+                '"הפרויקט הגדול שלב א" \nמאושרת לשעה 09:00 @דנה\n'
+                '"הפרויקט הגדול שלב ב" \nמאושרת לשעה 10:00 @יוסי'
+            ),
+            "הפרויקט הגדול מאושר לשעה 12:00 @דנה",
+        ],
+        ids=[
+            "start-notice",
+            "end-notice",
+            "approved-notice",
+            "bridge-opening",
+            "bridge-closing",
+            "one-line-daily-list",
+            "multiline-noc-daily-list",
+            "phrase-bearing-schedule",
+        ],
+    )
+    def test_boilerplate_only_messages_do_not_become_standalone_events(
+        self, db: Session, body: str
+    ) -> None:
+        assert self._solo_group_is_low_value(db, body), (
+            f"boilerplate-only message wrongly became a standalone event: {body!r}"
+        )
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            (
+                "צוות NOC כתבו:\n"
+                "הפרויקט הגדול - הסתיימה העברת 4 מתוך 6 השירותים, "
+                "שני שירותים ממתינים לאישור אבטחת מידע"
+            ),
+            (
+                "הפעילות התחילה עבור הפרויקט הגדול.\n"
+                "במהלך המעבר זוהתה תקלה בשירות SSO והצוות עבר למסלול חלופי."
+            ),
+            (
+                "הפעילות הסתיימה - הפרויקט הגדול.\n"
+                "ההשפעה על הלקוחות הייתה מינימלית וכל השירותים פעילים."
+            ),
+            (
+                "עדכון הפרויקט הגדול:\n"
+                "הועברו בהצלחה שרתי האחסון לקלאסטר החדש.\n"
+                "בשלב הבא נעביר את שכבת המטמון.\n"
+                "צפי לסיום מלא עד סוף השבוע."
+            ),
+            "הפרויקט הגדול: נתקלנו בחסימה - ספק הרישוי לא אישר את המכסה החדשה, מחכים לתשובה.",
+            (
+                "הפרויקט הגדול: הושלמו 4 מתוך 6 השירותים, "
+                "שני שירותים נותרו בהמתנה לאישור אבטחת מידע."
+            ),
+            (
+                "החלטה טכנית לגבי הפרויקט הגדול: "
+                "עברנו משכפול סינכרוני לאסינכרוני כדי לצמצם את חלון התחזוקה."
+            ),
+        ],
+        ids=[
+            "noc-prefix-plus-substantive-progress",
+            "started-prefix-plus-error-update",
+            "ended-prefix-plus-result-impact",
+            "multiline-migration-progress",
+            "blocker",
+            "completed-subset-remaining-subset",
+            "technical-decision-update",
+        ],
+    )
+    def test_substantive_messages_remain_meaningful(self, db: Session, body: str) -> None:
+        assert not self._solo_group_is_low_value(db, body), (
+            f"a substantive update was wrongly classified as boilerplate: {body!r}"
+        )
+
+    def test_a_noc_prefix_alone_does_not_launder_real_content_into_boilerplate(self) -> None:
+        """The over-filtering guard, stated directly against the classifier.
+
+        `PROJECT_SPEC.md`'s own warning: do not classify the entire message
+        low value just because its first line is a NOC label.
+        """
+        body = (
+            "צוות NOC כתבו:\n"
+            "הפרויקט הגדול - הסתיימה העברת 4 מתוך 6 השירותים, "
+            "שני שירותים ממתינים לאישור אבטחת מידע"
+        )
+        assert timeline_rules.is_low_value(body, CANONICAL) is False
+
+    def test_the_real_development_daily_roll_call_no_longer_heads_the_timeline(
+        self, db: Session
+    ) -> None:
+        """The exact shape Codex reproduced from live DEVELOPMENT data: a
+        greeting, a daily roll-call, and (elsewhere in the same conversation)
+        one real sentence of project progress. The roll-call must not become
+        the event's title once the real sentence is present."""
+        _clean(db)
+        import_ = make_import(db, finished_minutes=30, identifier="a")
+        roll_call = make_message(
+            db,
+            seed="1",
+            body=(
+                "צוות NOC כתבו:\nבוקר נפלא\nהפעילויות להיום:\n\n"
+                '"החלפת תעודת SSL לשירות SSO"\n מאושרת לשעה 12:00 @רועי\n\n'
+                '"שדרוג גרסת OpenShift בסביבת הייצור" \nמאושרת לשעה 10:30 @יובל'
+            ),
+            minute=1,
+        )
+        real_update = make_message(
+            db,
+            seed="2",
+            body="כחלק מהפרויקט הגדול אנחנו משלימים את היעד להפחתת ההשפעה.",
+            minute=2,
+        )
+        make_group(db, import_, [roll_call, real_update])
+
+        events = build(db, CANONICAL)
+
+        assert len(events) == 1
+        assert "הפרויקט הגדול" in events[0].title
+        roll_call_evidence = next(m for m in events[0].evidence if m.message_id == roll_call.id)
+        assert roll_call_evidence.is_low_value is True

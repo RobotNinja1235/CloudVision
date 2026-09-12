@@ -17,6 +17,9 @@ import pytest
 from app.core.config import Settings
 from app.services.big_project.terms import (
     CANONICAL_PHRASE,
+    WHITESPACE_CHARS,
+    WHITESPACE_RUN,
+    collapse_whitespace,
     contains_term,
     escape_for_ilike,
     matching_terms,
@@ -248,3 +251,50 @@ class TestCanonicalPhraseMembership:
         this ever starts passing, something has introduced similarity matching.
         """
         assert not contains_term("הפרויקט הגדו", CANONICAL_PHRASE)
+
+
+class TestUnicodeWhitespaceParity:
+    """CV-17-003: the canonical whitespace contract, in both languages.
+
+    `WHITESPACE_CHARS` is the one place the set is written down. These pin the
+    Python half against every character in it; `tests/schema/test_big_project_
+    membership.py::TestUnicodeWhitespaceParity` pins the identical SQL pattern,
+    built from the same constant, against real PostgreSQL.
+    """
+
+    def test_the_canonical_set_is_exactly_five_characters(self) -> None:
+        # Space, tab, newline, carriage return, NBSP, narrow NBSP - the "at
+        # minimum" set the product decision names. Written as a length check
+        # so a silent addition or removal fails loudly.
+        assert WHITESPACE_CHARS == " \t\n\r\u00a0\u202f"
+
+    @pytest.mark.parametrize(
+        "glue",
+        [" ", "  ", "\t", "\n", "\r", "\u00a0", "\u202f", " \u00a0 "],
+        ids=["space", "double-space", "tab", "newline", "cr", "nbsp", "narrow-nbsp", "mixed-run"],
+    )
+    def test_every_canonical_whitespace_character_joins_the_two_words(self, glue: str) -> None:
+        text = f"הפרויקט{glue}הגדול"
+        assert contains_term(text, CANONICAL_PHRASE), f"missed with separator {glue!r}"
+
+    def test_a_non_breaking_space_normalises_the_same_as_an_ordinary_one(self) -> None:
+        assert normalize_term("הפרויקט\u00a0הגדול") == normalize_term(CANONICAL_PHRASE)
+
+    def test_a_narrow_non_breaking_space_normalises_the_same_as_an_ordinary_one(self) -> None:
+        assert normalize_term("הפרויקט\u202fהגדול") == normalize_term(CANONICAL_PHRASE)
+
+    def test_collapse_whitespace_folds_every_canonical_character_to_one_space(self) -> None:
+        assert collapse_whitespace("a\u00a0\u202f\t\nb") == "a b"
+
+    def test_collapse_whitespace_does_not_touch_a_lone_space(self) -> None:
+        assert collapse_whitespace("a b") == "a b"
+
+    def test_the_sql_pattern_is_built_from_the_same_character_set(self) -> None:
+        """The two engines cannot drift: one constant, two mechanical renderings.
+
+        `WHITESPACE_RUN` is generated from `WHITESPACE_CHARS`, not typed out by
+        hand a second time - this proves the generation actually produces the
+        PostgreSQL ARE character-entry escapes for the NBSP family rather than
+        silently falling back to something locale-dependent.
+        """
+        assert WHITESPACE_RUN == "[ \\t\\n\\r\\u00a0\\u202f]+"

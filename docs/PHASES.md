@@ -1929,6 +1929,17 @@ runs of whitespace collapsed on both sides so a stray double space is not an
 artificial miss. No fuzzy matching, embeddings, RAG similarity or model
 classification decides membership.
 
+The canonical whitespace set is explicit and identical on both sides of the
+match: ASCII space, tab, newline, carriage return, NO-BREAK SPACE (U+00A0) and
+NARROW NO-BREAK SPACE (U+202F) - the separators phone keyboards and
+autocorrect actually insert between two words, indistinguishable from an
+ordinary space on screen. The SQL side builds its collapsing pattern from
+PostgreSQL's own explicit character-entry escapes rather than the
+locale-dependent `[:space:]`/`\s` class, so the same phrase with a NO-BREAK
+SPACE between its words is recognized identically in WhatsApp text and in a
+Change's `short_description`/`description`, regardless of the database
+server's collation.
+
 ### ServiceNow Change membership
 
 A Change qualifies when the canonical phrase appears in the accepted searchable
@@ -1973,12 +1984,22 @@ WhatsApp evidence.
 
 - Group related messages using the existing Phase 09 grouping semantics.
 - Do not turn boilerplate such as "activity started", "activity ended", bridge
-  opening, or a daily list into a standalone milestone merely because it
-  contains a term. It may enrich a real grouped update.
+  opened, bridge closed, or a daily roll-call/schedule into a standalone
+  milestone merely because it contains the project phrase. It may enrich a
+  real grouped update. The classifier strips the matched phrase and a speaker
+  label before judging a message, since a message only reaches it *because* it
+  names the project - an anchored boilerplate template must still match once
+  the phrase is set aside. A NOC/speaker label alone must never launder real
+  progress content into boilerplate.
 - Each timeline item exposes its source timestamp(s), source evidence, and the
-  canonical WhatsApp messages behind it.
+  canonical WhatsApp messages behind it, deduplicated to one entry per
+  canonical message even when a group holds more than one occurrence of it.
 - When accepted Phase 09 correlation points the update to one Change, link the
-  card to that Change and its ServiceNow record.
+  card to that Change and its ServiceNow record. Correlation cardinality is
+  decided before project membership is consulted: a group positively linked to
+  two Changes is ambiguous regardless of whether one, both or neither of those
+  Changes individually qualifies for the project, and membership never gets to
+  resolve that ambiguity down to a single attachment.
 
 ### No-double-count event rule
 
@@ -2048,7 +2069,17 @@ Required:
 - service filter where real service labels exist;
 - source/evidence filter for the timeline;
 - newest/oldest chronological ordering;
-- bounded pagination for the activity list.
+- bounded server-side pagination for **both** the activity list and the
+  timeline. The full qualifying population, its deterministic order and its
+  total are determined before a page is sliced out of it, so `total` always
+  reports the whole population regardless of `limit`/`offset`, and per-event
+  detail (a correlated Change's number/description) is fetched only for the
+  page actually being returned.
+
+Every displayed instant - a WhatsApp discussion timestamp, a Change's planned
+start/end - is rendered in the application timezone, never the viewer's
+workstation timezone. The same instant must read as the same business
+date/time to every reader regardless of where they are sitting.
 
 If the existing route is already opted into the shared Phase 12 time-range
 toolbar, preserve and reuse the accepted `{from,to,timezone}` contract rather
@@ -2098,15 +2129,31 @@ identified, benchmark it before proposing a migration.
 - Canonical WhatsApp identity and selected-projection rules are preserved.
 - A WhatsApp message correlated to a qualifying Change does not become a second
   project event.
-- Repeated WhatsApp import occurrences do not duplicate timeline evidence.
+- Repeated WhatsApp import occurrences do not duplicate timeline evidence, and
+  a canonical message present more than once within one conversation group
+  produces exactly one evidence entry.
 - Uncorrelated relevant conversation groups remain visible as independent,
   source-backed progress events.
+- A group positively correlated to more than one Change stays ambiguous and
+  attaches to none of them, decided before project membership is consulted -
+  membership never reduces two positive references to one by discarding a
+  non-qualifying candidate.
 - ServiceNow activity list is complete, paged and deterministically ordered.
+- The WhatsApp timeline is complete, paged and deterministically ordered on the
+  same terms as the activity list: bounded `limit`/`offset`, a `total` over the
+  whole qualifying population, no event on two pages.
 - Team/service display reuses accepted identity/catalogue seams.
 - ServiceNow links are sanitized, `sys_id`-addressed and contain no credential.
 - ServiceNow remains GET-only.
 - Summary fallback never sends real company content to an unapproved external
   development model.
+- Every rendered instant uses the application timezone, proven stable across
+  more than one browser/process timezone context - never the viewer's
+  workstation clock.
+- The Unicode whitespace contract (space, tab, newline, carriage return,
+  NO-BREAK SPACE, NARROW NO-BREAK SPACE) is identical in the Python and SQL
+  matching paths, proven by a cross-source parity test against real
+  PostgreSQL.
 - Browser verification against DEVELOPMENT is read-only and uses real data or a
   truthful configuration/empty state.
 - Focused + full backend/frontend regressions pass.

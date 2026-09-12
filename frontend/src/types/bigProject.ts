@@ -55,7 +55,10 @@ export interface TimelineEvent {
 export interface TimelineResponse {
   configuration: ProjectConfiguration;
   items: TimelineEvent[];
+  /** Size of the qualifying population, which may exceed `items`. */
   total: number;
+  limit: number;
+  offset: number;
   /** False when no export has been imported - a different fact from "no events". */
   projection_available: boolean;
 }

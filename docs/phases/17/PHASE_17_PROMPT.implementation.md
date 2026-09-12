@@ -977,3 +977,42 @@ If review finds a defect:
 - do not create `17.1`.
 
 This is binding project workflow.
+
+### 37.1 Remediation record: CV-17-001 through CV-17-006
+
+An independent review found six P2 correctness defects, all resolved inside
+this phase per the rule above - no `17.1` file, one remediation commit.
+
+- **CV-17-001** - a canonical message present more than once inside one
+  conversation group produced duplicate evidence entries even though
+  `message_count` correctly deduplicated. `_group_messages` now collapses to
+  one row per `(group, canonical_message_id)` before anything downstream sees
+  it.
+- **CV-17-002** - timeline/activity timestamps rendered in the browser's local
+  timezone rather than the application timezone. Fixed by threading the
+  existing `changes/formatting.ts` timezone authority (`formatDateTime`, and a
+  new `formatDate` for date-only cells) through `ProgressTimeline`/
+  `ActivityList`, sourced from `useUiConfig().timezone`.
+- **CV-17-003** - the SQL side of phrase matching collapsed whitespace via
+  PostgreSQL's locale-dependent `\s`/`[:space:]`, which is not guaranteed to
+  recognize NO-BREAK SPACE (U+00A0)/NARROW NO-BREAK SPACE (U+202F) the way
+  Python's side already did. Both sides now build their whitespace-collapse
+  pattern from one shared `WHITESPACE_CHARS` constant, the SQL side via
+  explicit PostgreSQL ARE character-entry escapes.
+- **CV-17-004** - `/big-project/timeline` accepted no `limit`/`offset` and
+  always returned the entire qualifying population. It now pages the same way
+  `/big-project/activities` does: population determined and ordered first,
+  `total` reported over the whole set, a bounded page sliced out, and Change
+  detail fetched only for that page.
+- **CV-17-005** - boilerplate wording glued to the project phrase defeated the
+  documented low-value patterns, which were anchored to match nothing else on
+  the line - and a message only reaches the classifier because it names the
+  project. `is_low_value` now strips the matched phrase, a speaker label, and
+  a bare greeting before judging what remains, and recognizes a
+  quote-plus-schedule-clause roll-call entry as boilerplate.
+- **CV-17-006** - correlation ambiguity was decided *after* filtering
+  candidate Changes to ones that already qualify for the project, so a group
+  linked to one qualifying and one non-qualifying Change looked like a single
+  clean correlation. `_correlated_changes` now reads every positive reference
+  first, over every Change table row; project membership is consulted only
+  afterward, to decide whether a single surviving reference may attach.

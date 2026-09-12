@@ -40,7 +40,12 @@ from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import ChangeRequest
-from app.services.big_project.terms import WHITESPACE_RUN, escape_for_ilike, matching_terms
+from app.services.big_project.terms import (
+    WHITESPACE_RUN,
+    collapse_whitespace,
+    escape_for_ilike,
+    matching_terms,
+)
 from app.services.changeforge.change_type import effective_change_type_of
 
 #: The Change source fields a configured term may match, and the only ones.
@@ -82,11 +87,18 @@ def _column(field: str) -> ColumnElement[Any]:
 
 
 def _collapsed(field: str) -> ColumnElement[Any]:
-    """One source column with runs of whitespace collapsed, as Python does.
+    """One source column with the canonical whitespace set collapsed.
 
-    Keeps the SQL half of the match rule honest against `contains_term`. A NULL
-    column stays NULL through `regexp_replace`, and `NULL ILIKE ...` is not
-    true, so an empty field is excluded exactly as before.
+    `WHITESPACE_RUN` is built from the exact same `WHITESPACE_CHARS` Python
+    collapses - space, tab, newline, carriage return, NO-BREAK SPACE and
+    NARROW NO-BREAK SPACE - as PostgreSQL ARE character-entry escapes rather
+    than the locale-dependent `[:space:]`/`\\s` class, so a description
+    carrying a NO-BREAK SPACE between the phrase's two words is recognised here
+    exactly as `contains_term` recognises the identical WhatsApp message,
+    regardless of the database server's `LC_CTYPE`.
+
+    A NULL column stays NULL through `regexp_replace`, and `NULL ILIKE ...` is
+    not true, so an empty field is excluded exactly as before.
     """
     return func.regexp_replace(_column(field), WHITESPACE_RUN, " ", "g")
 
@@ -99,10 +111,14 @@ def matches_any(terms: tuple[str, ...]) -> ColumnElement[bool]:
     execution time, so a phrase containing `%` matches a literal percent sign
     rather than every row in the mirror.
 
-    Both sides have their whitespace collapsed first, so `הפרויקט  הגדול` in a
-    description matches the canonical phrase and this predicate agrees with
-    `contains_term` on the WhatsApp side. Collapsing is the *only* liberty
-    taken: the words must still appear together, in order, as the phrase.
+    Both sides have their whitespace collapsed first - the column through
+    `_collapsed`, the term through `collapse_whitespace` (the same function
+    `normalize_term` uses) - so `הפרויקט  הגדול`, `הפרויקט\tהגדול` and a
+    description carrying a NO-BREAK SPACE between the two words all match the
+    canonical phrase, and this predicate agrees with `contains_term` on the
+    WhatsApp side by construction rather than by coincidence. Collapsing is the
+    *only* liberty taken: the words must still appear together, in order, as
+    the phrase.
 
     An empty term set is refused rather than defaulted. Callers get their terms
     from `resolve_terms`, which falls back to the canonical phrase and so can
@@ -117,7 +133,7 @@ def matches_any(terms: tuple[str, ...]) -> ColumnElement[bool]:
         raise ValueError("no Big Project terms; resolve_terms() never returns an empty set")
     return or_(
         *(
-            _collapsed(field).ilike(f"%{escape_for_ilike(' '.join(term.split()))}%", escape="\\")
+            _collapsed(field).ilike(f"%{escape_for_ilike(collapse_whitespace(term))}%", escape="\\")
             for term in terms
             for field in CHANGE_TERM_FIELDS
         )

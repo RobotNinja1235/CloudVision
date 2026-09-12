@@ -128,6 +128,8 @@ export function validateTimeline(body: unknown): TimelineResponse {
     configuration: configuration(body.configuration),
     items: body.items.map(timelineEvent),
     total: num(body.total, "total"),
+    limit: num(body.limit, "limit"),
+    offset: num(body.offset, "offset"),
     projection_available: body.projection_available,
   };
 }
@@ -184,12 +186,14 @@ function activitySearch(filters: ActivityFilters, limit: number): string {
   return params.toString();
 }
 
-export function useProjectTimeline(newestFirst: boolean) {
+export function useProjectTimeline(newestFirst: boolean, limit: number, offset: number) {
   return useQuery({
-    queryKey: [BIG_PROJECT_QUERY_ROOT, "timeline", newestFirst] as const,
+    queryKey: [BIG_PROJECT_QUERY_ROOT, "timeline", newestFirst, limit, offset] as const,
     queryFn: async () =>
       validateTimeline(
-        await apiFetch<unknown>(`/big-project/timeline?newest_first=${newestFirst}`),
+        await apiFetch<unknown>(
+          `/big-project/timeline?newest_first=${newestFirst}&limit=${limit}&offset=${offset}`,
+        ),
       ),
   });
 }

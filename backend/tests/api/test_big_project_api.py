@@ -85,7 +85,7 @@ def _empty_services(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(membership, "list_activities", lambda *a, **k: ([], 0))
     monkeypatch.setattr(membership, "list_dimensions", lambda *a, **k: ([], []))
     monkeypatch.setattr(
-        "app.api.routes.big_project.timeline_rules.build_timeline", lambda *a, **k: []
+        "app.api.routes.big_project.timeline_rules.build_timeline", lambda *a, **k: ([], 0)
     )
 
 
@@ -311,6 +311,60 @@ class TestValidation:
 
         assert body["limit"] == membership.DEFAULT_PAGE_SIZE
         assert body["offset"] == 0
+
+    @pytest.mark.parametrize(
+        ("query", "reason"),
+        [
+            ("limit=0", "below the minimum"),
+            (f"limit={membership.MAX_PAGE_SIZE + 1}", "above the cap"),
+            ("offset=-1", "a negative offset"),
+        ],
+    )
+    def test_the_timeline_page_is_bounded_the_same_way(
+        self, configured_app: FastAPI, query: str, reason: str
+    ) -> None:
+        """CV-17-004: the timeline endpoint accepts and enforces paging.
+
+        Before this endpoint declared `limit`/`offset` parameters at all,
+        FastAPI silently ignored them as unknown query strings and returned
+        every event regardless - this is the guard that a request shaped like
+        a page request is actually treated as one.
+        """
+        with TestClient(configured_app) as client:
+            response = client.get(f"{PREFIX}/timeline?{query}")
+
+        assert response.status_code == 422, reason
+
+    def test_the_timeline_defaults_are_the_documented_page(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_projection(monkeypatch)
+        _empty_services(monkeypatch)
+
+        with TestClient(configured_app) as client:
+            body = client.get(f"{PREFIX}/timeline").json()
+
+        assert body["limit"] == membership.DEFAULT_PAGE_SIZE
+        assert body["offset"] == 0
+
+    def test_the_timeline_limit_and_offset_reach_the_service(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def _capture(*_a: object, **kwargs: object) -> tuple[list, int]:
+            seen.update(kwargs)
+            return [], 0
+
+        _no_projection(monkeypatch)
+        monkeypatch.setattr(membership, "activity_sys_ids", lambda *a, **k: set())
+        monkeypatch.setattr("app.api.routes.big_project.timeline_rules.build_timeline", _capture)
+
+        with TestClient(configured_app) as client:
+            client.get(f"{PREFIX}/timeline?limit=7&offset=14")
+
+        assert seen["limit"] == 7
+        assert seen["offset"] == 14
 
 
 class TestNoTimeContractIsInvented:

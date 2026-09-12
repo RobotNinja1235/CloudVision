@@ -1,3 +1,4 @@
+import { formatDate } from "@/features/changes/formatting";
 import { colourForType } from "@/features/changes/palette";
 import { buildServiceNowRecordUrl } from "@/features/changes/serviceNowLinks";
 import type { ProjectActivity } from "@/types/bigProject";
@@ -18,25 +19,21 @@ import type { ProjectActivity } from "@/types/bigProject";
  * `match_terms` is the explainability seam: every row says which configured
  * term put it in the project, so "why is this here" is answered on the row
  * rather than in a document somebody has to go and find.
+ *
+ * Planned start/end are rendered in the **application** timezone
+ * (`formatDate`, from `changes/formatting`), never the browser's: a Change
+ * planned for 08.09 at 23:30 Israel time must not read as 07.09 to a viewer
+ * whose workstation is set to America/Los_Angeles.
  */
-
-function formatDate(value: string | null): string {
-  if (!value) return "—";
-  const when = new Date(value);
-  if (Number.isNaN(when.getTime())) return "—";
-  return when.toLocaleDateString("he-IL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-}
 
 export function ActivityList({
   activities,
   serviceNowBaseUrl,
+  timeZone,
 }: {
   activities: ProjectActivity[];
   serviceNowBaseUrl: string | null;
+  timeZone: string;
 }) {
   return (
     <div className="bp-table__scroll">
@@ -75,8 +72,8 @@ export function ActivityList({
                 </td>
                 <td>{activity.team}</td>
                 <td>{activity.service}</td>
-                <td>{formatDate(activity.planned_start)}</td>
-                <td>{formatDate(activity.planned_end)}</td>
+                <td>{formatDate(activity.planned_start, timeZone)}</td>
+                <td>{formatDate(activity.planned_end, timeZone)}</td>
                 <td>{activity.state_label}</td>
                 <td>
                   <span className="bp-table__type">

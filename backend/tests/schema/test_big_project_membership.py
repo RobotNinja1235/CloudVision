@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 
 from app.models.servicenow import ChangeRequest
 from app.services.big_project import membership
-from app.services.big_project.terms import CANONICAL_PHRASE, contains_term, resolve_terms
+from app.services.big_project.terms import (
+    CANONICAL_PHRASE,
+    WHITESPACE_RUN,
+    contains_term,
+    resolve_terms,
+)
 from app.services.search.builders import build_change_document
 
 pytestmark = pytest.mark.integration
@@ -568,6 +573,94 @@ class TestTheCanonicalPhraseInSql:
         for index, text_value in enumerate(cases):
             populate(db, [change(f"{index:x}", short=text_value)])
             _, total = membership.list_activities(db, CANONICAL)
+            in_sql = total == 1
+            in_python = contains_term(text_value, CANONICAL_PHRASE)
+            assert in_sql == in_python, f"halves disagree about {text_value!r}"
+
+
+class TestUnicodeWhitespaceParity:
+    """CV-17-003: NBSP/narrow-NBSP recognised identically in SQL and Python.
+
+    Before this fix `membership._collapsed` relied on PostgreSQL's `\\s`, which
+    resolves through `[:space:]`/`LC_CTYPE` and is not guaranteed to include the
+    NO-BREAK SPACE family - so a Change description carrying a real NBSP between
+    the phrase's two words could pass `contains_term` on the WhatsApp side and
+    fail `ILIKE` here, in the same deployment, for the identical text. The fix
+    builds `WHITESPACE_RUN` from explicit ARE character-entry escapes
+    (`\\uwxyz`) instead, so the bytes sent to PostgreSQL are self-describing and
+    independent of any server locale setting.
+    """
+
+    def test_the_pattern_sent_to_postgresql_is_not_the_locale_dependent_class(
+        self,
+    ) -> None:
+        # The regression this whole class exists to prevent: falling back to
+        # `\\s+`/`[:space:]` would pass every OTHER test here on a Unicode-aware
+        # server locale while silently failing on a strict one. Pinning the
+        # literal pattern text is what makes that failure mode impossible rather
+        # than merely improbable.
+        assert WHITESPACE_RUN == "[ \\t\\n\\r\\u00a0\\u202f]+"
+        assert "[:space:]" not in WHITESPACE_RUN
+        assert WHITESPACE_RUN != r"\s+"
+
+    @pytest.mark.parametrize(
+        ("glue", "glue_id"),
+        [
+            (" ", "space"),
+            ("  ", "double-space"),
+            ("\t", "tab"),
+            ("\n", "newline"),
+            ("\u00a0", "nbsp"),
+            ("\u202f", "narrow-nbsp"),
+            (" \u00a0\u202f ", "mixed-run"),
+        ],
+    )
+    def test_a_change_carrying_the_glue_between_the_two_words_qualifies(
+        self, db: Session, glue: str, glue_id: str
+    ) -> None:
+        short = f"הפרויקט{glue}הגדול שלב א"
+        populate(db, [change("1", short=short)])
+
+        _, total = membership.list_activities(db, (CANONICAL_PHRASE,))
+
+        assert total == 1, f"a Change joined by {glue_id} was not recognised"
+
+    def test_a_description_only_field_with_nbsp_still_qualifies(self, db: Session) -> None:
+        # The defect as Codex reproduced it: NBSP inside `description`, not
+        # `short_description` - proves the fix is not specific to one column.
+        populate(
+            db,
+            [change("1", short="עבודה שגרתית", description="חלק מההפרויקט\u00a0הגדול")],
+        )
+
+        _, total = membership.list_activities(db, (CANONICAL_PHRASE,))
+
+        assert total == 1
+
+    def test_full_cross_source_parity_matrix(self, db: Session) -> None:
+        """Every case a WhatsApp message might contain, checked against both
+        implementations and required to agree - percent, underscore, backslash
+        and Hebrew punctuation included, alongside the whitespace variants."""
+        cases = [
+            f"{CANONICAL_PHRASE} התחיל",
+            "הפרויקט  הגדול",
+            "הפרויקט\tהגדול",
+            "הפרויקט\nהגדול",
+            "הפרויקט\u00a0הגדול",
+            "הפרויקט\u202fהגדול",
+            f"בדיקה: {CANONICAL_PHRASE}.",
+            f"({CANONICAL_PHRASE})",
+            "הפרויקט החדש הגדול",
+            "פרויקט גדול",
+            "Big Project",
+            "100%",
+            "a_b",
+            "a\\b",
+        ]
+
+        for index, text_value in enumerate(cases):
+            populate(db, [change(f"{index:x}", short=text_value)])
+            _, total = membership.list_activities(db, (CANONICAL_PHRASE,))
             in_sql = total == 1
             in_python = contains_term(text_value, CANONICAL_PHRASE)
             assert in_sql == in_python, f"halves disagree about {text_value!r}"

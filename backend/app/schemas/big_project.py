@@ -87,7 +87,9 @@ class TimelineEventModel(BaseModel):
 class TimelineResponse(BaseModel):
     configuration: ProjectConfiguration
     items: list[TimelineEventModel]
-    total: int
+    total: int = Field(description="Size of the qualifying population, which may exceed `items`")
+    limit: int
+    offset: int
     #: Whether a WhatsApp projection exists at all. False means no export has
     #: been imported, which is why the timeline is empty - a different fact
     #: from "the project was never discussed".

@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useProjectActivities, useProjectTimeline, type ActivityFilters } from "@/api/bigProject";
-import { useUiConfig } from "@/api/uiConfig";
+import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { ActivityList } from "@/features/big-project/ActivityList";
 import { ProgressTimeline } from "@/features/big-project/ProgressTimeline";
 import { ACTIVITIES_AXIS_LABEL, TIMELINE_AXIS_LABEL } from "@/types/bigProject";
@@ -90,6 +90,7 @@ function SectionState({
 
 export function BigProjectPage() {
   const [newestFirst, setNewestFirst] = useState(true);
+  const [timelineOffset, setTimelineOffset] = useState(0);
   const [filters, setFilters] = useState<ActivityFilters>({
     search: "",
     team: "",
@@ -98,10 +99,14 @@ export function BigProjectPage() {
   });
 
   const { data: config } = useUiConfig();
-  const timeline = useProjectTimeline(newestFirst);
+  const timeline = useProjectTimeline(newestFirst, PAGE_SIZE, timelineOffset);
   const activities = useProjectActivities(filters, PAGE_SIZE);
 
   const serviceNowBaseUrl = config?.servicenow_base_url ?? null;
+  // The application timezone, never the browser's - every instant on this
+  // page (a WhatsApp discussion, a planned Change window) must read the same
+  // business date/time regardless of the viewer's workstation clock.
+  const timeZone = config?.timezone ?? FALLBACK_TIMEZONE;
   // Either section can answer first; whichever has, its answer is authoritative
   // about the terms, because both read the same resolved set.
   const terms = timeline.data?.configuration.terms ?? activities.data?.configuration.terms ?? [];
@@ -110,10 +115,21 @@ export function BigProjectPage() {
   const offset = filters.offset;
   const shown = activities.data?.items.length ?? 0;
 
+  const timelineTotal = timeline.data?.total ?? 0;
+  const timelineShown = timeline.data?.items.length ?? 0;
+
   function narrow(change: Partial<ActivityFilters>) {
     // Any filter change returns to the first page. Staying on page four of a
     // narrower result would show an empty table the reader cannot explain.
     setFilters((current) => ({ ...current, ...change, offset: 0 }));
+  }
+
+  function reorder(next: boolean) {
+    // Reversing the order reshuffles which events land on which page, so
+    // staying on page three of the old order would show the reader an
+    // arbitrary slice of the new one.
+    setNewestFirst(next);
+    setTimelineOffset(0);
   }
 
   return (
@@ -147,7 +163,7 @@ export function BigProjectPage() {
             <select
               className="bp-controls__select"
               value={newestFirst ? "newest" : "oldest"}
-              onChange={(event) => setNewestFirst(event.target.value === "newest")}
+              onChange={(event) => reorder(event.target.value === "newest")}
             >
               <option value="newest">החדש ביותר קודם</option>
               <option value="oldest">הישן ביותר קודם</option>
@@ -168,10 +184,34 @@ export function BigProjectPage() {
               : NO_DATA_MESSAGE
           }
         >
-          <ProgressTimeline
-            events={timeline.data?.items ?? []}
-            serviceNowBaseUrl={serviceNowBaseUrl}
-          />
+          <>
+            <ProgressTimeline
+              events={timeline.data?.items ?? []}
+              serviceNowBaseUrl={serviceNowBaseUrl}
+              timeZone={timeZone}
+            />
+            <div className="bp-paging">
+              <button
+                type="button"
+                className="bp-paging__button"
+                disabled={timelineOffset === 0}
+                onClick={() => setTimelineOffset((current) => Math.max(0, current - PAGE_SIZE))}
+              >
+                הקודם
+              </button>
+              <span className="bp-paging__status">
+                {`מוצגים ${timelineShown} מתוך ${timelineTotal} עדכונים`}
+              </span>
+              <button
+                type="button"
+                className="bp-paging__button"
+                disabled={timelineOffset + timelineShown >= timelineTotal}
+                onClick={() => setTimelineOffset((current) => current + PAGE_SIZE)}
+              >
+                הבא
+              </button>
+            </div>
+          </>
         </SectionState>
       </section>
 
@@ -237,6 +277,7 @@ export function BigProjectPage() {
             <ActivityList
               activities={activities.data?.items ?? []}
               serviceNowBaseUrl={serviceNowBaseUrl}
+              timeZone={timeZone}
             />
             <div className="bp-paging">
               <button

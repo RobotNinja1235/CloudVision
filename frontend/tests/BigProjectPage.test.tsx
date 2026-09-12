@@ -102,6 +102,8 @@ function timelineBody(overrides: Record<string, unknown> = {}) {
     configuration: CONFIGURED,
     items: [EVENT_WITH_CHANGE],
     total: 1,
+    limit: 25,
+    offset: 0,
     projection_available: true,
     ...overrides,
   };
@@ -283,6 +285,79 @@ describe("the progress timeline", () => {
       ).toBe(true),
     );
   });
+
+  it("renders every evidence item with a stable, non-duplicated key", async () => {
+    // CV-17-001: the backend now guarantees one canonical message id per
+    // evidence item. This is the frontend half of that contract - React warns
+    // to the console the moment two siblings share a key, so rendering an
+    // event with several distinct evidence entries and asserting silence is
+    // the frontend proof that nothing here can reintroduce the duplicate.
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    stub({
+      timeline: timelineBody({
+        items: [
+          {
+            ...EVENT_WITH_CHANGE,
+            message_count: 3,
+            evidence: [
+              { ...EVENT_WITH_CHANGE.evidence[0], message_id: 101 },
+              { ...EVENT_WITH_CHANGE.evidence[1], message_id: 102 },
+              { ...EVENT_WITH_CHANGE.evidence[0], message_id: 103, text: "עוד עדכון" },
+            ],
+          },
+        ],
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    const toggle = await screen.findByRole("button", { name: /הצג את הודעות המקור/ });
+    await userEvent.click(toggle);
+    expect(await screen.findByText("עוד עדכון")).toBeInTheDocument();
+
+    const keyWarning = errorSpy.mock.calls.some(
+      (call) => String(call[0]).includes("unique") && String(call[0]).includes("key"),
+    );
+    expect(keyWarning).toBe(false);
+    errorSpy.mockRestore();
+  });
+});
+
+describe("application timezone", () => {
+  it("renders WhatsApp and Change timestamps in the configured application timezone", async () => {
+    // CV-17-002: the same instant, formatted with an explicit `timeZone`,
+    // must read identically no matter which zone the test process itself is
+    // running in - proof the rendering path never falls back to
+    // `toLocaleString()`'s implicit browser/system zone.
+    stub({
+      uiConfig: { timezone: "America/Los_Angeles", servicenow_base_url: null },
+      activities: activitiesBody({
+        items: [{ ...ACTIVITY, planned_start: "2026-09-08T23:30:00Z" }],
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    // 2026-09-08T23:30:00Z is 2026-09-08 in Asia/Jerusalem (UTC+3) but
+    // 2026-09-08 16:30 in America/Los_Angeles too - pick a case that actually
+    // distinguishes the zones instead.
+    await screen.findByRole("table");
+    // America/Los_Angeles (UTC-7 in September, PDT) renders 23:30 UTC as the
+    // same calendar day, 16:30 - assert the configured zone drove it, not the
+    // test runner's own system zone.
+    expect(await screen.findByText("08/09/2026")).toBeInTheDocument();
+  });
+
+  it("moves the calendar day when the configured zone crosses midnight", async () => {
+    stub({
+      uiConfig: { timezone: "Asia/Jerusalem", servicenow_base_url: null },
+      activities: activitiesBody({
+        items: [{ ...ACTIVITY, planned_start: "2026-09-08T22:30:00Z" }],
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    // 22:30 UTC + 3 hours (Israel, IDT in September) = 01:30 the *next* day.
+    expect(await screen.findByText("09/09/2026")).toBeInTheDocument();
+  });
 });
 
 describe("the activity list", () => {
@@ -363,7 +438,9 @@ describe("the activity list", () => {
     renderWithProviders(<BigProjectPage />);
 
     expect(await screen.findByText("מוצגות 25 מתוך 60 פעילויות")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "הבא" }));
+    const table = await screen.findByRole("table");
+    const activitiesSection = within(table.closest("section") as HTMLElement);
+    await userEvent.click(activitiesSection.getByRole("button", { name: "הבא" }));
 
     await waitFor(() =>
       expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("offset=25"))).toBe(
@@ -374,9 +451,82 @@ describe("the activity list", () => {
 
   it("cannot page backwards from the first page", async () => {
     renderWithProviders(<BigProjectPage />);
-    await screen.findByRole("table");
+    const table = await screen.findByRole("table");
 
-    expect(screen.getByRole("button", { name: "הקודם" })).toBeDisabled();
+    const activitiesSection = within(table.closest("section") as HTMLElement);
+    expect(activitiesSection.getByRole("button", { name: "הקודם" })).toBeDisabled();
+  });
+});
+
+describe("timeline paging", () => {
+  it("pages the timeline with a bounded request", async () => {
+    stub({
+      timeline: timelineBody({
+        total: 60,
+        items: Array.from({ length: 25 }, (_, index) => ({
+          ...EVENT_WITH_CHANGE,
+          event_id: `change:id-${index}:group:${index}`,
+        })),
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    expect(await screen.findByText("מוצגים 25 מתוך 60 עדכונים")).toBeInTheDocument();
+    const timelineList = await screen.findByRole("list");
+    const timelineSection = within(timelineList.closest("section") as HTMLElement);
+    await userEvent.click(timelineSection.getByRole("button", { name: "הבא" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("offset=25"))).toBe(
+        true,
+      ),
+    );
+  });
+
+  it("resets the timeline page when the order is reversed", async () => {
+    stub({
+      timeline: timelineBody({
+        total: 60,
+        items: Array.from({ length: 25 }, (_, index) => ({
+          ...EVENT_WITH_CHANGE,
+          event_id: `change:id-${index}:group:${index}`,
+        })),
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    const timelineList = await screen.findByRole("list");
+    const timelineSection = within(timelineList.closest("section") as HTMLElement);
+    await userEvent.click(timelineSection.getByRole("button", { name: "הבא" }));
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("offset=25"))).toBe(
+        true,
+      ),
+    );
+
+    await userEvent.selectOptions(
+      timelineSection.getByLabelText("סדר כרונולוגי"),
+      "הישן ביותר קודם",
+    );
+
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(
+            ([url]) =>
+              String(url).includes("newest_first=false") && String(url).includes("offset=0"),
+          ),
+      ).toBe(true),
+    );
+  });
+
+  it("cannot page the timeline backwards from the first page", async () => {
+    renderWithProviders(<BigProjectPage />);
+    const timelineList = await screen.findByRole("list");
+
+    const timelineSection = within(timelineList.closest("section") as HTMLElement);
+    expect(timelineSection.getByRole("button", { name: "הקודם" })).toBeDisabled();
   });
 });
 

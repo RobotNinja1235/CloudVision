@@ -1929,6 +1929,13 @@ normalization. Runs of whitespace are collapsed on both sides, so accidental
 repeated whitespace between the two words is not an artificial miss. No fuzzy
 matching, no embeddings, no RAG similarity, no model deciding membership.
 
+The whitespace collapsed on both sides is an explicit, identical set in the
+WhatsApp (Python) and ServiceNow (SQL) matching paths - ordinary space, tab,
+newline, carriage return, NO-BREAK SPACE and NARROW NO-BREAK SPACE - built from
+one shared definition rather than PostgreSQL's locale-dependent `[:space:]`
+class, so the same phrase separated by a NO-BREAK SPACE is recognized
+identically by both sources.
+
 For ServiceNow, a Change qualifies when the phrase appears in the accepted
 searchable source fields for `change_request`.
 
@@ -1953,13 +1960,28 @@ current-version projection.
 
 - Group related messages with the accepted Phase 09 conversation semantics.
 - Show meaningful progress updates chronologically.
-- Repeated import occurrences do not create repeated messages or events.
+- Repeated import occurrences do not create repeated messages or events. A
+  canonical message present more than once within one conversation group (a
+  duplicated export line, a forward) still produces exactly one evidence entry
+  and counts once toward the update's message count.
 - Low-value boilerplate such as "activity started", "activity ended", bridge
-  opening, or a daily list may support a grouped update but should not become a
-  standalone milestone solely because it contains a project term.
+  opened, bridge closed, or a daily roll-call/schedule may support a grouped
+  update but should not become a standalone milestone solely because it
+  contains the project phrase. The phrase itself, and a speaker/NOC label, are
+  not content and must not defeat the boilerplate classification merely by
+  being present - and conversely, real progress content beside a boilerplate
+  label or template must still read as meaningful.
 - Each rendered update remains traceable to its canonical source messages.
-- When accepted correlation identifies one related Change, expose that relation
-  and a sanitized ServiceNow link.
+- When accepted correlation identifies exactly one positively-linked Change and
+  that Change itself qualifies for the project, expose that relation and a
+  sanitized ServiceNow link. Correlation cardinality is decided over *every*
+  positive reference before project membership is consulted, so a group
+  linked to two Changes is ambiguous regardless of how many of them qualify,
+  and membership may never resolve that ambiguity down to one attachment.
+- Server-side paging applies to the timeline the same way it applies to the
+  ServiceNow activity list: the full qualifying, ordered population and its
+  total are determined first, and a bounded page is sliced from it - `total`
+  always reflects the whole population, and no event appears on two pages.
 
 #### Canonical no-double-count rule
 
@@ -2031,6 +2053,14 @@ When a range is used, the natural axis must be explicit:
 
 The UI must disclose the applied range/axis when ambiguity would otherwise be
 possible.
+
+Every rendered instant - a WhatsApp discussion timestamp, a Change's planned
+start/end, an evidence message's timestamp - is formatted in the
+**application** timezone (the same authority `changes/formatting.ts` already
+uses for the Change dashboard), explicitly passed to the formatter, never the
+browser's local zone. The same instant must read as the same business
+date/time to a reader in `Asia/Jerusalem` and a reader in
+`America/Los_Angeles`.
 
 ### 14.6 Source labels and links
 

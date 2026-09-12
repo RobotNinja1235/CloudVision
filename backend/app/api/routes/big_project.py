@@ -50,16 +50,19 @@ SearchParam = Annotated[
     Query(max_length=200, description="Free text, inside the already-qualified population"),
 ]
 
+#: Shared by both endpoints. `membership.MAX_PAGE_SIZE` and
+#: `timeline_rules.MAX_PAGE_SIZE` are the same value by convention (100) -
+#: one bound for the page, not two that could drift apart.
 LimitParam = Annotated[
     int,
     Query(
         ge=1,
         le=membership.MAX_PAGE_SIZE,
-        description="How many activities to return; bounded so this stays a list, not an export",
+        description="How many items to return; bounded so this stays a list, not an export",
     ),
 ]
 
-OffsetParam = Annotated[int, Query(ge=0, description="How many activities to skip")]
+OffsetParam = Annotated[int, Query(ge=0, description="How many items to skip")]
 
 
 def _moment(value: datetime | None) -> str | None:
@@ -93,8 +96,10 @@ def read_timeline(
     newest_first: Annotated[
         bool, Query(description="Chronological direction; newest first by default")
     ] = True,
+    limit: LimitParam = timeline_rules.DEFAULT_PAGE_SIZE,
+    offset: OffsetParam = 0,
 ) -> TimelineResponse:
-    """The WhatsApp progress timeline.
+    """One page of the WhatsApp progress timeline, server-side paged.
 
     Empty in two different circumstances, and the response distinguishes both:
     no imported export (`projection_available` false), or a projection that
@@ -102,13 +107,19 @@ def read_timeline(
     empty). There is no third case any more - the phrase is a product decision
     with a canonical default, so "CloudVision does not know what the project is
     called" is not a state this endpoint can be in.
+
+    Paging and ordering are `build_timeline`'s: it determines the full
+    qualifying population, its deterministic order and its total *before*
+    slicing out the requested page, so `total` always reports the whole
+    population regardless of `limit`/`offset`, and evidence is only ever
+    fetched in full for the events actually being returned.
     """
     terms = term_rules.resolve_terms(settings.big_project_terms)
     projection_available = current_whatsapp_boundary(session) is not None
 
     project_sys_ids = membership.activity_sys_ids(session, terms)
-    events = timeline_rules.build_timeline(
-        session, terms, project_sys_ids, newest_first=newest_first
+    events, total = timeline_rules.build_timeline(
+        session, terms, project_sys_ids, newest_first=newest_first, limit=limit, offset=offset
     )
     return TimelineResponse(
         configuration=_configuration(terms),
@@ -145,7 +156,9 @@ def read_timeline(
             )
             for event in events
         ],
-        total=len(events),
+        total=total,
+        limit=limit,
+        offset=offset,
         projection_available=projection_available,
     )
 
