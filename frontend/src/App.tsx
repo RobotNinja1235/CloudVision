@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/layout/AppShell";
 import { routableRoutes } from "@/navigation/routes";
 import { AiHomePage } from "@/pages/AiHomePage";
+import { BigProjectPage } from "@/pages/BigProjectPage";
 import { IncidentsPage } from "@/pages/IncidentsPage";
 import { RequestsPage } from "@/pages/RequestsPage";
 import { ChangeActivityPage } from "@/pages/ChangeActivityPage";
@@ -27,6 +28,7 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/statistics/incidents": <IncidentsPage />,
   "/statistics/requests": <RequestsPage />,
   "/statistics/problems": <ProblemsPage />,
+  "/big-project": <BigProjectPage />,
   "/teams": <CloudTeamsPage />,
 };
 

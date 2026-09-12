@@ -3936,3 +3936,335 @@ body {
     flex-wrap: wrap;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   The Big Project page (Phase 17)
+   ---------------------------------------------------------------------------
+   Two sections, one evidence list and one table. Built from the tokens the
+   rest of the product uses rather than a palette of its own, so the page reads
+   as CloudVision and a theme change reaches it too.
+   --------------------------------------------------------------------------- */
+
+.bp-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.bp-terms {
+  margin: 0.35rem 0 0;
+  font-size: 0.88rem;
+  color: var(--color-text-soft);
+}
+
+.bp-terms__value {
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.bp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+/* --- section states ------------------------------------------------------ */
+
+.bp-state {
+  margin: 0;
+  padding: 0.9rem 0;
+  color: var(--color-text-muted);
+}
+
+.bp-state--notice,
+.bp-state--error {
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-background);
+  color: var(--color-text);
+}
+
+.bp-state--error {
+  border-color: rgba(190, 18, 60, 0.35);
+}
+
+.bp-state__title {
+  margin: 0 0 0.4rem;
+  font-weight: 700;
+}
+
+.bp-state__hint {
+  margin: 0.5rem 0 0;
+  font-size: 0.84rem;
+  color: var(--color-text-muted);
+}
+
+.bp-state__retry {
+  margin-top: 0.6rem;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bp-state__bar {
+  display: block;
+  height: 0.9rem;
+  margin-bottom: 0.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.bp-state__bar--short {
+  width: 55%;
+}
+
+/* --- filters ------------------------------------------------------------- */
+
+.bp-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  align-items: flex-end;
+}
+
+.bp-controls__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.bp-controls__label {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+.bp-controls__select,
+.bp-controls__input {
+  height: 2.4rem;
+  min-width: 12rem;
+  padding-inline: 0.6rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+/* --- the timeline -------------------------------------------------------- */
+
+.bp-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.bp-event {
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  /* The leading edge in RTL is the right one, which is where the eye starts. */
+  border-inline-start: 3px solid var(--color-accent);
+}
+
+.bp-event__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.bp-event__time {
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bp-event__badge {
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background-color: #e8f0fd;
+  color: #1d4ed8;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.bp-event__badge--change {
+  background-color: #e7f6ec;
+  color: #15803d;
+}
+
+.bp-event__title {
+  margin: 0.45rem 0 0.3rem;
+  font-size: 1rem;
+  color: var(--color-heading);
+}
+
+.bp-event__digest {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.bp-event__meta {
+  display: flex;
+  gap: 0.75rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+.bp-event__related {
+  margin: 0.45rem 0 0;
+  font-size: 0.85rem;
+}
+
+.bp-event__related--none {
+  color: var(--color-text-muted);
+}
+
+.bp-event__related-title {
+  color: var(--color-text-soft);
+}
+
+.bp-event__toggle {
+  margin-top: 0.55rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.bp-event__toggle:hover {
+  background-color: var(--color-background);
+}
+
+.bp-evidence {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0.6rem 0 0;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.bp-evidence__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.2rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.bp-evidence__time {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bp-evidence__text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bp-evidence__tag {
+  grid-column: 2;
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+}
+
+/* --- the activity table -------------------------------------------------- */
+
+/* The table scrolls inside its own box rather than making the page scroll
+   sideways: nine columns of Hebrew and dates do not fit a narrow screen, and a
+   page that scrolls horizontally hides the navigation. */
+.bp-table__scroll {
+  overflow-x: auto;
+}
+
+.bp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.bp-table th,
+.bp-table td {
+  padding: 0.5rem 0.6rem;
+  text-align: right;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.bp-table thead th {
+  color: var(--color-text-muted);
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+
+/* The one column that may be long. Two lines, then an ellipsis - the full text
+   stays reachable through the title attribute and the source record. */
+.bp-table__name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  max-width: 22rem;
+}
+
+.bp-table__type {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.bp-table__swatch {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 999px;
+  flex: none;
+}
+
+/* --- paging -------------------------------------------------------------- */
+
+.bp-paging {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.8rem;
+}
+
+.bp-paging__button {
+  padding: 0.35rem 0.9rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.bp-paging__button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.bp-paging__status {
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}

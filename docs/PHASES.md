@@ -67,7 +67,8 @@ the final controlled re-embed.
 
 As of the current repository state:
 
-- **Phases 01–15 are completed and FINAL.**
+- **Phases 01–16 are completed and FINAL for product execution.**
+- **Phase 17 — Big Project Timeline — is the next implementation phase.**
 - Phase 01 AI Gateway Amendment is completed and FINAL.
 - The Incremental RAG Architecture Amendment is completed and FINAL.
 - Phase 07 LiteLLM Classification Backend Amendment is completed and FINAL.
@@ -161,13 +162,23 @@ As of the current repository state:
     `(state) WHERE active IS TRUE`; and
     `(opened_at, sys_id) WHERE active IS TRUE AND opened_at IS NOT NULL`. Each
     must be measured independently before any migration is proposed.
-- **Phase 16 — Problem Dashboard — is IMPLEMENTED ON FEATURE BRANCH
-  `phase-16.1-stabilization`, awaiting the Phase 15 closure gate.** It is not
-  merged into `main`, because the Codex re-review of Phase 15 is still running.
-  Its own status is therefore neither started-and-closed nor unstarted. The
-  16.1 stabilization pass that follows it on that branch closed the remaining
-  Phase 15 findings and the Phase 16 review findings together; see the Phase
-  16 entry below.
+- **Phase 16 — Problem Dashboard — is FINAL for product execution.**
+  - Core Problem implementation: `77e8c5a`.
+  - Consolidated cross-dashboard stabilization and visual remediation landed on
+    `phase-16.1-stabilization`; the final branch cleanup/push is `303244f`.
+  - The stabilization closed the remaining Phase 15 lifecycle/atomicity gaps,
+    both independent Phase 16 correctness findings, the stale-backend runtime
+    fault, Changes ranking/UI defects, cross-dashboard team identity, official
+    source logos, chart-motion consistency, and the accepted AI/Changes visual
+    redesign.
+  - The last independent re-review left only a narrow 900×1000 AI background
+    composition preference. The product owner explicitly accepted the current
+    responsive background and waived another Codex gate for that preference.
+    No backend/data-correctness finding remains open.
+  - **Integration gate for Phase 17:** Phase 17 must be based on a commit that
+    contains `303244f`. If `main` has not yet absorbed it, do not branch Phase 17
+    from stale `main`; use the pushed stabilization head or stop and report the
+    integration gap.
 - **ChangeForge — ServiceNow Change Lifecycle & Intelligence Amendment — is
   ACCEPTED and IMPLEMENTED; development closure is PENDING REMEDIATION, and
   the Change source contract has since been realigned onto the instance's
@@ -1674,11 +1685,17 @@ customer support there was never real.
 
 # Phase 16 — Problem Dashboard
 
-**Status:** IMPLEMENTED ON FEATURE BRANCH — AWAITING PHASE 15 FINAL GATE.
+**Status:** FINAL FOR PRODUCT EXECUTION.
 
-Built on `phase-16-problem-dashboard`, branched from the accepted Phase 15
-remediation baseline `796a1bb`. It is not merged: the final Codex re-review of
-Phase 15 is still running, and `main` must not move under it.
+Core implementation landed at `77e8c5a` and the consolidated stabilization
+continued on `phase-16.1-stabilization`. The final pushed stabilization head is
+`303244f`. Phase 17 may start only from a base that contains that head; a stale
+`main` must not be used as the next-phase base.
+
+The independent review trail closed the Phase 15 lifecycle/atomicity findings
+and both Phase 16 correctness findings. The product owner accepted the final
+AI/Changes visual state, including the remaining narrow-screen AI background
+composition as a design choice rather than a correctness defect.
 
 ## Goal
 
@@ -1861,26 +1878,221 @@ can cover.
 
 # Phase 17 — Big Project Timeline
 
+**Status:** NEXT — implementation package defined by
+`phases/17/PHASE_17_PROMPT.prompt.md` and
+`phases/17/PHASE_17_PROMPT.implementation.md`.
+
 ## Goal
 
-Create one page dedicated to the long-running "Big Project".
+Create one Hebrew RTL page dedicated to the long-running "Big Project" — the
+organizational migration/change initiative described by `PROJECT_SPEC.md` §14.
+
+The page is an evidence-backed history, not another statistics dashboard. It
+has two clearly separated surfaces:
+
+1. a meaningful WhatsApp progress timeline; and
+2. the complete ServiceNow Change activity list that qualifies for the project.
+
+## Phase-entry gate
+
+The implementation base must contain the accepted Phase 16.1 head `303244f`.
+
+- If `main` already contains that commit, branch Phase 17 from `main`.
+- If it does not, do **not** build on stale `main`; branch from the pushed
+  `phase-16.1-stabilization` head or stop and report the integration gap.
+- Use a dedicated branch such as `phase-17-big-project-timeline`.
+- ServiceNow remains GET-only and DEVELOPMENT remains read-only.
+- Do not implement Phase 18+ work.
+
+## Big Project membership authority
+
+Membership is deterministic and explainable.
+
+### ServiceNow Change membership
+
+A Change qualifies when at least one configured Big Project term/approved alias
+appears in the accepted searchable source fields for `change_request`.
+
+The term set is configuration, not a UI guess and not an AI conclusion.
+
+- Reuse the accepted Phase 10 searchable-field/document contract where
+  practical so "searchable fields" does not acquire a second meaning.
+- Parameterize matching; escape wildcard characters correctly.
+- One Change is one activity, keyed by `change_request.sys_id`, regardless of
+  how many fields/aliases match.
+- Include cancelled Changes in the historical activity list unless a future
+  explicit product rule says otherwise: cancellation is still part of project
+  history.
+- Original ServiceNow values are never changed.
+
+If no configured term exists, the page must report that honestly. Do not
+silently select a phrase from DEVELOPMENT data.
+
+### WhatsApp membership
+
+WhatsApp operates on the accepted Phase 09 current projection:
+
+- canonical messages, not import occurrences;
+- the selected successful current-version import;
+- accepted conversation grouping;
+- accepted exact-record correlation evidence;
+- no reimplementation of fuzzy/semantic ServiceNow matching.
+
+A message/conversation qualifies through an explicit configured Big Project
+term/approved alias, plus only the deterministic conversation context that the
+accepted grouping contract can justify.
 
 ## Section A — WhatsApp progress timeline
 
-- Detect relevant mentions.
-- Group related messages.
-- Summarize meaningful updates.
-- Sort chronologically.
-- Link to correlated ServiceNow activity when available.
+Build a chronological project-progress timeline from qualified canonical
+WhatsApp evidence.
+
+- Group related messages using the existing Phase 09 grouping semantics.
+- Do not turn boilerplate such as "activity started", "activity ended", bridge
+  opening, or a daily list into a standalone milestone merely because it
+  contains a term. It may enrich a real grouped update.
+- Each timeline item exposes its source timestamp(s), source evidence, and the
+  canonical WhatsApp messages behind it.
+- When accepted Phase 09 correlation points the update to one Change, link the
+  card to that Change and its ServiceNow record.
+
+### No-double-count event rule
+
+The canonical event identity is source-backed:
+
+- a correlated Change owns `change:<sys_id>`;
+- relevant WhatsApp messages correlated to that Change are evidence on that
+  event, not a second event;
+- an uncorrelated relevant WhatsApp group owns one stable
+  `whatsapp:<group-or-canonical-message-identity>` event;
+- repeated export occurrences never create another event.
+
+The timeline may show several genuine progress updates for the same Change only
+when they are different accepted conversation groups/times and the UI makes the
+single underlying Change explicit. Headline counts, if any are added, count
+canonical events/Changes rather than evidence messages.
+
+## Progress summaries
+
+Event eligibility never depends on a generative model.
+
+A concise progress summary may use the existing approved `LLMGateway` only when
+the active deployment boundary permits the source text to be sent to that
+endpoint. Real operational data is not sent to an external development gateway
+merely to make this page prettier: under `development` that endpoint is
+reachable only behind the `AI_ALLOW_EXTERNAL_DEV` opt-in, and under `company`
+it is not an allowed endpoint at all. The deployment profile decides, as it
+does everywhere else — a data-policy declaration is not a permission.
+
+When model summarization is not permitted or unavailable:
+
+- keep the event;
+- use a deterministic, source-backed digest/excerpt;
+- label it truthfully rather than pretending it is an AI summary.
+
+Do not introduce a Phase-17-specific model alias.
 
 ## Section B — ServiceNow activities
 
-List all relevant change/activity records that contain the configured Big Project phrase in searchable fields.
+Show the full qualifying Change list with server-side paging/filtering.
+
+At minimum expose:
+
+- Change number;
+- activity/title;
+- project match evidence (which configured term matched, without exposing
+  secret configuration);
+- team label using the accepted shared assignment-group resolver;
+- service label using the accepted `cmdb_ci_service` authority where available;
+- planned start/end when present;
+- source state;
+- CloudVision change type;
+- direct sanitized ServiceNow link by `sys_id`.
+
+Unknown/unmapped team/service identities remain truthful and distinguishable.
+Do not invent Phase 21 organization data.
+
+## Filtering and ordering
+
+The Big Project page supports useful filtering without inventing a hidden time
+contract.
+
+Required:
+
+- free-text filter over the already-qualified result set;
+- team filter;
+- service filter where real service labels exist;
+- source/evidence filter for the timeline;
+- newest/oldest chronological ordering;
+- bounded pagination for the activity list.
+
+If the existing route is already opted into the shared Phase 12 time-range
+toolbar, preserve and reuse the accepted `{from,to,timezone}` contract rather
+than creating a second date model. If it is not, do not silently make the
+dashboard time filter global to this page; inspect the existing route metadata
+and document the chosen behavior.
+
+Every time-filtered section must state its natural timestamp axis. WhatsApp
+discussion time and Change planned start are not interchangeable.
+
+## UI
+
+Replace the existing Big Project placeholder on the existing routed destination;
+do not create a duplicate route.
+
+Hebrew RTL, CloudVision design language, responsive desktop-first layout:
+
+- page heading and short explanatory subtitle;
+- clear "ציר זמן התקדמות" section;
+- clear "פעילויות ServiceNow" section;
+- source badges and evidence affordances;
+- loading / error / empty / success states are distinct;
+- keyboard-usable timeline/detail controls;
+- no horizontal page overflow at ~1449×1086 and ~900×1000.
+
+No fake/demo metric is shown as production data.
+
+## Backend shape
+
+Prefer a small read-only Phase 17 API surface, for example:
+
+- `GET /api/big-project/timeline`
+- `GET /api/big-project/activities`
+
+Use repository conventions if a different prefix is already established.
+
+Aggregation, qualification, grouping and paging are backend-owned. The browser
+must not fetch whole mirror tables and reconstruct the project population.
+
+No migration is expected by default. If a real query/index requirement is
+identified, benchmark it before proposing a migration.
 
 ## Acceptance criteria
 
-- No double-counting between WhatsApp and ServiceNow.
-- Users can see recent progress and the full related activity list.
+- Project term/alias configuration is explicit and tested.
+- One Change is returned once even when several fields/aliases match.
+- Canonical WhatsApp identity and selected-projection rules are preserved.
+- A WhatsApp message correlated to a qualifying Change does not become a second
+  project event.
+- Repeated WhatsApp import occurrences do not duplicate timeline evidence.
+- Uncorrelated relevant conversation groups remain visible as independent,
+  source-backed progress events.
+- ServiceNow activity list is complete, paged and deterministically ordered.
+- Team/service display reuses accepted identity/catalogue seams.
+- ServiceNow links are sanitized, `sys_id`-addressed and contain no credential.
+- ServiceNow remains GET-only.
+- Summary fallback never sends real company content to an unapproved external
+  development model.
+- Browser verification against DEVELOPMENT is read-only and uses real data or a
+  truthful configuration/empty state.
+- Focused + full backend/frontend regressions pass.
+- Phase 18+ remains untouched.
+
+## Phase workflow rule
+
+Phase 17 gets these two phase-start files only. Corrections discovered after
+implementation starts are handled with one remediation prompt in chat; do not
+create `17.1`, `17.2`, or additional phase-start `.md` files.
 
 ---
 

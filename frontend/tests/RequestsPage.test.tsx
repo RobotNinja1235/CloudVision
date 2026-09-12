@@ -705,10 +705,11 @@ describe("Request dashboard", () => {
     });
 
     it("leaves an unbuilt destination as a placeholder", async () => {
-      // Was the Problem dashboard until Phase 16 built it. The assertion is
-      // about whatever is still unbuilt, not about that route.
-      renderWithProviders(<App />, { route: "/big-project" });
-      expect(await screen.findByText(/שלב 17/)).toBeInTheDocument();
+      // Was the Problem dashboard until Phase 16 built it, and the Big Project
+      // until Phase 17 built that. The assertion is about whatever is still
+      // unbuilt, not about any particular route.
+      renderWithProviders(<App />, { route: "/coordination" });
+      expect(await screen.findByText(/שלב 18/)).toBeInTheDocument();
     });
   });
 });

@@ -287,6 +287,26 @@ class Settings(BaseSettings):
             raise ValueError("must be at least 1 minute")
         return value
 
+    # --- Big Project membership (Phase 17) ---------------------------------
+    #: The phrase, and any approved aliases, that make a record part of the
+    #: Big Project. Comma separated, following `ai_internal_host_allowlist`
+    #: above rather than inventing a second list syntax.
+    #:
+    #: **Configuration, never inference.** The alternative - reading whatever
+    #: phrase happens to recur in DEVELOPMENT and treating that as the
+    #: company's project name - would make the page's entire population a
+    #: guess, and a guess that changes silently when the data does. Empty is
+    #: the default and is not an error: Phase 17 reports the configuration as
+    #: absent and selects nothing, because a term set nobody configured must
+    #: never be read as "match everything".
+    #:
+    #: Not a secret. These are ordinary application configuration - a project
+    #: name an operator would say out loud - so they are logged and reported
+    #: like any other setting. They are still not published through
+    #: `/api/ui-config`, because the browser has no use for them: membership
+    #: is decided in SQL, and the page receives the resulting records.
+    big_project_terms: str = ""
+
     # --- AI gateway and embedding backend (Phase 01 amendment) -------------
     # Two separate capabilities. A local embedding model must not be forced
     # through LiteLLM merely because the LLMs are.

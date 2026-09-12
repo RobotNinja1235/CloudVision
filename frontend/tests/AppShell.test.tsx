@@ -185,13 +185,13 @@ describe("application shell", () => {
   describe("future destinations are truthful", () => {
     it("names the phase that will build the page", async () => {
       // Change Activity became real in Phase 13, the incident dashboard in
-      // Phase 14, requests in Phase 15 and problems in Phase 16, so the
-      // placeholder contract is demonstrated on whichever destination a later
-      // phase still owns.
-      renderWithProviders(<App />, { route: "/big-project" });
+      // Phase 14, requests in Phase 15, problems in Phase 16 and the Big
+      // Project in Phase 17, so the placeholder contract is demonstrated on
+      // whichever destination a later phase still owns.
+      renderWithProviders(<App />, { route: "/coordination" });
 
-      expect(await screen.findByRole("heading", { name: "הפרויקט הגדול" })).toBeInTheDocument();
-      expect(screen.getByText(/שלב 17/)).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "תיאום פעילויות" })).toBeInTheDocument();
+      expect(screen.getByText(/שלב 18/)).toBeInTheDocument();
     });
 
     it("fetches nothing for a placeholder page", async () => {
@@ -199,13 +199,13 @@ describe("application shell", () => {
       // dashboard that looks built. The only permitted call is the shell's own
       // UI configuration.
       //
-      // Demonstrated on Big Project since Phase 15.5: Cloud Teams used to be
-      // the example here, and it now has a real knowledge-management section
-      // that legitimately fetches. The rule has not changed - the destination
+      // Demonstrated on Activity Coordination since Phase 17: Cloud Teams and
+      // then Big Project were the example here, and both now have real pages
+      // that legitimately fetch. The rule has not changed - the destination
       // that illustrates it has.
-      renderWithProviders(<App />, { route: "/big-project" });
+      renderWithProviders(<App />, { route: "/coordination" });
 
-      await screen.findByRole("heading", { name: "הפרויקט הגדול" });
+      await screen.findByRole("heading", { name: "תיאום פעילויות" });
       const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
       expect(called.every((url) => url.includes("/ui-config"))).toBe(true);
     });
@@ -223,7 +223,7 @@ describe("application shell", () => {
       renderWithProviders(<App />);
 
       const built = await screen.findByRole("link", { name: "AI" });
-      const planned = screen.getByRole("link", { name: /הפרויקט הגדול/ });
+      const planned = screen.getByRole("link", { name: /תיאום פעילויות/ });
 
       expect(built.className).not.toContain("app-nav__link--planned");
       expect(planned.className).toContain("app-nav__link--planned");

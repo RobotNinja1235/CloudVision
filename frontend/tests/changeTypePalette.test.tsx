@@ -123,12 +123,23 @@ describe("the taxonomy this palette actually covers", () => {
 });
 
 describe("the three mandated colours", () => {
-  it("תחזוקה (maintenance, the default category) is pink", () => {
-    expect(TYPE_COLOURS_BY_TYPE["תחזוקה"]).toBe("#db2777");
+  /*
+   * The hexes below were reset by hand in `303244f`, the commit that finalised
+   * the Phase 16.1 Changes visuals. They are pinned here as the committed
+   * product decision rather than re-derived, so a later accidental edit to the
+   * palette still fails a test - which is the whole point of this block.
+   *
+   * Note that maintenance is no longer the pink the Phase 16.1 remediation
+   * specified; `#fff654` is a yellow. That is a deliberate visual change and
+   * not a defect to correct here, but it does mean the colour *names* in
+   * `palette.ts`'s trailing comments no longer describe their values.
+   */
+  it("תחזוקה (maintenance, the default category) has its own stable colour", () => {
+    expect(TYPE_COLOURS_BY_TYPE["תחזוקה"]).toBe("#fff654");
   });
 
   it("חידוש תעודות (certificate renewal) is blue", () => {
-    expect(TYPE_COLOURS_BY_TYPE["חידוש תעודות"]).toBe("#2563eb");
+    expect(TYPE_COLOURS_BY_TYPE["חידוש תעודות"]).toBe("#1052e2");
   });
 
   it("the fault/incident category is red", () => {
@@ -136,7 +147,7 @@ describe("the three mandated colours", () => {
     // - is not a category this chart can ever draw. `טיפול בתקלה` ("handling
     // of a fault") is the real category in db_change_type that carries that
     // meaning, and is the one that receives the alert red.
-    expect(TYPE_COLOURS_BY_TYPE["טיפול בתקלה"]).toBe("#dc2626");
+    expect(TYPE_COLOURS_BY_TYPE["טיפול בתקלה"]).toBe("#e05353");
   });
 });
 

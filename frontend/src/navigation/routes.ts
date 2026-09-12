@@ -101,8 +101,16 @@ export const NAV_ROUTES: readonly NavRoute[] = [
     path: "/big-project",
     label: "הפרויקט הגדול",
     name: "Big Project",
-    implemented: false,
+    implemented: true,
     phase: 17,
+    /*
+     * Deliberately false, and left that way by Phase 17.
+     *
+     * The page has two sections whose natural clocks are different - a
+     * WhatsApp discussion happens when it is written, a Change is planned for
+     * a window that may be months away - so one shared range would have to
+     * mean two things at once. Each section states its own axis instead.
+     */
     usesTimeFilter: false,
   },
   {

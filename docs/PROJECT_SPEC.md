@@ -1889,28 +1889,203 @@ All charts must remain explainable back to source records.
 ## 14. Big Project Page
 
 The "Big Project" is a long-running organizational migration/change initiative.
+Phase 17 owns this page.
 
-The page should contain two distinct sections.
+The page is an evidence-backed project history. It is not an AI-generated
+parallel source of truth and it is not a second Change dashboard.
 
-### 14.1 Timeline updates
+It contains two distinct sections:
 
-Use relevant WhatsApp messages that explicitly or confidently refer to the Big Project.
+1. WhatsApp progress timeline.
+2. ServiceNow Change activities.
 
-Show chronologically ordered meaningful updates.
+### 14.1 Project membership configuration
 
-Avoid duplicate events when a message corresponds to a known ServiceNow activity.
+"Belongs to the Big Project" must be explainable.
 
-### 14.2 ServiceNow activities
+The authoritative membership terms are an explicit configured phrase plus any
+approved aliases. The application must not silently infer the company phrase
+from whatever text happens to be present in DEVELOPMENT.
 
-List all activity/change records whose relevant searchable text includes the Big Project phrase or an approved equivalent.
+For ServiceNow, a Change qualifies when one of those configured terms appears
+in the accepted searchable source fields for `change_request`.
 
-The page should support:
+- Reuse the accepted searchable-document/source-field contract where practical.
+- Matching is deterministic and parameterized.
+- `change_request.sys_id` is the canonical identity.
+- Multiple matching fields or aliases still produce one Change.
+- A cancelled Change remains historical project activity unless a future
+  explicit rule excludes it.
+- Derived summaries/classifications never overwrite source membership facts.
 
-- timeline ordering
-- filtering
-- links to related source records
-- team/service labels
-- summarized recent progress
+For WhatsApp, the same configured term set is applied to the accepted Phase 09
+current projection and its deterministic conversation context.
+
+### 14.2 WhatsApp progress timeline
+
+Use relevant canonical WhatsApp messages from the selected successful
+current-version projection.
+
+- Group related messages with the accepted Phase 09 conversation semantics.
+- Show meaningful progress updates chronologically.
+- Repeated import occurrences do not create repeated messages or events.
+- Low-value boilerplate such as "activity started", "activity ended", bridge
+  opening, or a daily list may support a grouped update but should not become a
+  standalone milestone solely because it contains a project term.
+- Each rendered update remains traceable to its canonical source messages.
+- When accepted correlation identifies one related Change, expose that relation
+  and a sanitized ServiceNow link.
+
+#### Canonical no-double-count rule
+
+When a relevant WhatsApp update is correlated to a ServiceNow Change, the
+Change is the underlying operational event. The WhatsApp content is evidence
+for that event, not a second copy of it.
+
+An uncorrelated relevant conversation group may appear as its own project
+progress event, keyed by one stable grouping/canonical-message identity.
+
+No KPI, count, or timeline population may multiply because one Change has
+several messages or one message has several import occurrences.
+
+### 14.3 Progress summaries
+
+Eligibility and correlation are deterministic. A language model must never
+decide whether an event exists.
+
+A concise progress summary may be generated only through the existing approved
+deployment-profile `LLMGateway` when the active endpoint is permitted to
+receive the underlying source data.
+
+Real company operational text must not be sent to an external development
+gateway merely to produce a summary.
+
+If model summarization is unavailable or not permitted, the UI must still show
+the event with a deterministic source-backed digest/excerpt and label that
+fallback truthfully.
+
+No Phase-17-specific model vendor, URL, or alias may be hard-coded.
+
+### 14.4 ServiceNow activities
+
+List all qualifying `change_request` records.
+
+At minimum the page supports:
+
+- timeline/list ordering;
+- bounded server-side pagination;
+- free-text filtering inside the already-qualified project population;
+- team filtering;
+- service filtering when the accepted `cmdb_ci_service` catalogue can name the
+  reference;
+- direct source-record links;
+- team/service labels through the already accepted resolution seams.
+
+The activity list should expose enough source context to explain why an item is
+present without revealing secrets or turning configuration into a new source
+fact.
+
+The frontend must not fetch the whole Change mirror and qualify/filter it
+locally.
+
+### 14.5 Time semantics
+
+This page is not automatically governed by the statistics-dashboard time
+toolbar simply because a date exists.
+
+If the existing routed Big Project destination is opted into Phase 12's shared
+time filter, reuse its exact `{from,to,timezone}` contract. Otherwise Phase 17
+must not silently make dashboard time state global to this feature.
+
+When a range is used, the natural axis must be explicit:
+
+- WhatsApp progress uses source discussion/message time.
+- ServiceNow project activity uses the selected accepted Change business axis
+  defined by the implementation contract; it must not substitute
+  `sys_updated_on` merely because that field is available.
+
+The UI must disclose the applied range/axis when ambiguity would otherwise be
+possible.
+
+### 14.6 Source labels and links
+
+Team identity reuses the accepted shared assignment-group resolver. Unresolved
+groups remain distinct, for example with the stable short-identity fallback;
+Phase 17 does not create Phase 21 organization rows.
+
+Service names come from the accepted `cmdb_ci_service` catalogue and nowhere
+else. An unresolved service remains unresolved rather than acquiring an
+invented label.
+
+ServiceNow links use the sanitized configured public host and canonical
+`sys_id`. No credential, Basic Auth material, or private integration setting is
+sent to the browser.
+
+ServiceNow is GET-only.
+
+### 14.7 Presentation contract
+
+The existing Big Project navigation destination is replaced with the real Phase
+17 page; no duplicate route is created.
+
+The page is Hebrew RTL and uses CloudVision's existing shell/design language.
+
+Required surfaces:
+
+- a clear project heading/subtitle;
+- `ציר זמן התקדמות` timeline;
+- `פעילויות ServiceNow` list/table;
+- source/provenance badges;
+- evidence/detail affordances;
+- distinct loading, loaded-empty, failure, and unavailable-summary states;
+- keyboard-usable controls;
+- responsive desktop-first behavior with no horizontal page overflow.
+
+No fake row, count, timeline event, service, team or summary may be introduced
+to make the page look populated.
+
+### 14.8 Phase 17 implementation boundary
+
+Phase 17 may reuse:
+
+- Phase 08 canonical WhatsApp identity;
+- Phase 09 current projection, grouping and correlation evidence;
+- Phase 10 searchable-field/document boundaries;
+- Phase 12 shared shell/runtime timezone/time contract when the route uses it;
+- ChangeForge's current Change source contract;
+- accepted shared team/service resolution and ServiceNow-link helpers.
+
+Phase 17 must not:
+
+- change Phase 09 correlation into fuzzy/semantic matching;
+- create a second Change/WhatsApp source of truth;
+- write to ServiceNow;
+- create organization data owned by Phase 21;
+- implement the Phase 18 weekly calendar;
+- implement Grafana/DCI work;
+- add cross-dashboard analytics owned by Phase 22.
+
+A schema migration is not assumed. Any proposed index/schema change must be
+justified by real repository evidence and benchmarked where it is a performance
+choice.
+
+### 14.9 Acceptance criteria
+
+- Configured Big Project terms/aliases are explicit and validated.
+- Qualifying Changes are unique by `sys_id`.
+- WhatsApp timeline reads canonical messages from the accepted current
+  projection.
+- Correlated WhatsApp evidence does not double-count a Change.
+- Repeated import occurrences cannot multiply a timeline event.
+- Uncorrelated relevant groups remain visible with source provenance.
+- ServiceNow activity list is complete, bounded and deterministic.
+- Team/service labels are truthful.
+- Source links are safe and explainable.
+- Summary generation obeys the deployment AI/data boundary and has a truthful
+  no-model fallback.
+- All relevant API/UI states are tested.
+- DEVELOPMENT verification is read-only.
+
 
 ---
 

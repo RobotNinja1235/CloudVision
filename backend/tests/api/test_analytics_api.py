@@ -816,7 +816,7 @@ class TestLifecycleDocumentationIsTruthful:
     def test_the_live_status_block_states_phase_13_is_final(self) -> None:
         block = DocumentationFiles.live_status_block().lower()
         assert "phase 13" in block
-        assert "phases 01–15 are completed and final" in block, (
+        assert "phases 01–16 are completed and final" in block, (
             "the live status block does not declare Phase 13 FINAL"
         )
         # Scoped to Phase 13's own entry. Read over the whole block this
@@ -961,27 +961,39 @@ class TestLifecycleDocumentationIsTruthful:
         # The contradiction check, in the direction that now matters.
         assert "not final" not in entry, "the Phase 15 entry still says the phase is NOT FINAL"
 
-    def test_the_live_status_block_places_phase_16_on_a_feature_branch(self) -> None:
-        """The next phase's boundary, asserted on its own terms.
+    def test_the_live_status_block_states_phase_16_is_final(self) -> None:
+        """Phase 16 closed, and the block must say so about Phase 16.
 
-        Separate from every Phase 15 claim on purpose: Phase 15's status and
-        Phase 16's are independent facts, and proving one with the other's
-        wording is what went wrong before.
+        This replaces a guard that asserted Phase 16 was "implemented on
+        feature branch" and explicitly *not* FINAL. That was true while the
+        Phase 16.1 stabilization branch was open and stopped being true when it
+        was accepted at `303244f` - the same way the Phase 14 guard before it
+        outlived its phase.
 
-        Phase 16 is built and unmerged, which is neither "not started" nor
-        FINAL. Both halves are asserted: the positive claim, so an entry that
-        simply stopped mentioning the phase would fail, and the negative one,
-        so work still sitting on a branch cannot be recorded as closed.
+        Separate from every Phase 15 claim on purpose: the two are independent
+        facts, and proving one with the other's wording is what went wrong
+        before. Both halves are still asserted - the positive claim, so an
+        entry that simply stopped mentioning the phase would fail, and the
+        negative one, so a closed phase cannot be recorded as unstarted.
         """
         block = DocumentationFiles.live_status_block()
-        assert _declares(block, 16, "implemented on feature branch"), (
-            "the live status block does not place Phase 16 on a feature branch"
+        assert _declares(block, 16, "final"), (
+            "the live status block does not declare Phase 16 FINAL"
         )
-        assert not _declares(block, 16, "final"), "the live status block claims Phase 16 is FINAL"
+        for marker in NOT_STARTED_MARKERS:
+            assert not _declares(block, 16, re.escape(marker)), (
+                f"the live status block still calls Phase 16 {marker!r}"
+            )
 
     def test_the_earlier_phases_are_still_declared_final(self) -> None:
-        """Closing Phase 14 must not disturb the phases behind it."""
-        assert "Phases 01–15 are completed and FINAL" in DocumentationFiles.live_status_block()
+        """Closing a phase must not disturb the phases behind it.
+
+        The range moves forward as each one closes - 01-15 while Phase 16 was
+        still on its branch, 01-16 now that it is FINAL for product execution.
+        What is pinned is that the closed phases are still *declared* closed,
+        not the particular number.
+        """
+        assert "Phases 01–16 are completed and FINAL" in DocumentationFiles.live_status_block()
 
     def test_the_contract_header_is_not_a_planning_header(self) -> None:
         header = DocumentationFiles.contract_header().lower()
