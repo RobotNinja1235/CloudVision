@@ -65,7 +65,7 @@ export function ChangeActivityPage() {
               <LinkIcon className="change-dashboard__mark" />
             )}
           </h1>
-          <p className="page-head__lead">מעקב וניהול פעילויות הענן של הארגון</p>
+          <p className="page-head__lead">מעקב וניהול פעילויות הארגון</p>
         </div>
         <ChangeDashboardFilters filters={filters} />
       </div>

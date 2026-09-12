@@ -63,13 +63,13 @@ export const CHANGE_TYPES: readonly ChangeType[] = [
  * every other entry at legend-swatch size and in a thin stacked-bar segment.
  */
 export const TYPE_COLOURS_BY_TYPE: Readonly<Record<ChangeType, string>> = {
-  תחזוקה: "#db2777", // pink-600 - the default category; the most common colour in the chart
-  שדרוג: "#7c3aed", // violet-600
-  "גיבוי ושחזור": "#16a34a", // green-600
-  מיגרציה: "#0891b2", // cyan-600
-  גריטה: "#d97706", // amber-600 - "being retired"
-  "חידוש תעודות": "#2563eb", // blue-600
-  "טיפול בתקלה": "#dc2626", // red-600 - the fault/incident category
+  תחזוקה: "#fff654", // pink-600 - the default category; the most common colour in the chart
+  שדרוג: "#8f4ffd", // violet-600
+  "גיבוי ושחזור": "#11b44d", // green-600
+  מיגרציה: "#1dd5d2", // cyan-600
+  גריטה: "#ff9e2e", // amber-600 - "being retired"
+  "חידוש תעודות": "#1052e2", // blue-600
+  "טיפול בתקלה": "#e05353", // red-600 - the fault/incident category
 };
 
 /** A colour a genuinely unrecognised label gets, so a taxonomy drift is a visibly odd grey bar rather than a silently reused colour. */

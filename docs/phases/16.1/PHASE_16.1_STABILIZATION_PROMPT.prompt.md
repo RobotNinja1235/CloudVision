@@ -215,7 +215,7 @@ On `/statistics/changes`, keep ALL of the following visible while scrolling:
 
 - title `פעילויות`,
 - link icon beside the title,
-- subtitle `מעקב וניהול פעילויות הענן של הארגון`,
+- subtitle `מעקב וניהול פעילויות הארגון`,
 - `טווח זמן`,
 - `שם צוות`.
 
@@ -317,7 +317,7 @@ Add a regression test that verifies category→color mapping after reversal.
 For both:
 
 - `הפעילויות עם האיחור הגדול ביותר`
-- `הפעילויות עם אחוז החריגה ביותר`
+- `הפעילויות עם החריגה הגדולה ביותר`
 
 when collapsed with the small arrow:
 
@@ -395,7 +395,7 @@ Do not add a heavy dependency merely for simple bar/area transitions.
 This rule is final and applies IDENTICALLY to BOTH tables:
 
 - `הפעילויות עם האיחור הגדול ביותר`
-- `הפעילויות עם אחוז החריגה ביותר`
+- `הפעילויות עם החריגה הגדולה ביותר`
 
 Canonical population:
 

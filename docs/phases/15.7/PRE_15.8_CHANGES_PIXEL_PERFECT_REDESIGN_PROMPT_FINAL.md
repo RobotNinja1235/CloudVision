@@ -137,7 +137,7 @@ On the upper-right:
 - blue link/chain-style page icon
 - large bold title: פעילויות
 - smaller muted-blue subtitle directly below:
-  מעקב וניהול פעילויות הענן של הארגון
+  מעקב וניהול פעילויות הארגון
 
 The title block must be visually separate from the filter card.
 
@@ -258,7 +258,7 @@ Do not hard-code screenshot teams.
 
 Immediately below the right chart, inside the same card:
 
-הפעילויות עם אחוז החריגה ביותר
+הפעילויות עם החריגה הגדולה ביותר
 
 Use real existing top-overrun data.
 

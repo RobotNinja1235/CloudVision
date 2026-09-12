@@ -9,7 +9,7 @@
 /** Panel headings and Top-table titles, named once so tests can bind them. */
 export const OVERRUN_TITLE = "חריגה ממוצעת מהזמן לפי צוות";
 export const OVERRUN_SUBTITLE = "הצוותים שהפעילויות שלהם נמשכו הכי הרבה מהזמן המתוכנן.";
-export const TOP_OVERRUN_TITLE = "הפעילויות עם אחוז החריגה ביותר";
+export const TOP_OVERRUN_TITLE = "הפעילויות עם החריגה הגדולה ביותר";
 
 export const DELAY_TITLE = "איחור ממוצע לפי צוות";
 export const DELAY_SUBTITLE = "הצוותים שסיימו את הפעילויות הכי הרבה זמן אחרי השעה המתוכננת.";

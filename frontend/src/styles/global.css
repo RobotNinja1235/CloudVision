@@ -3663,6 +3663,7 @@ body {
   background-color: #f4f8feee;
   backdrop-filter: blur(8px);
   border-bottom: 1px solid rgba(120, 160, 215, 0.28);
+  border-radius: 0 0 18px 18px;
 }
 
 /* The page's own top padding is now the sticky region's, so the first card
