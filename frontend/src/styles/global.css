@@ -1173,7 +1173,7 @@ body {
    Everything resolves to the tokens above rather than introducing a second
    visual language, and every rule is scoped to this page's own block classes.
    The one shared component the page mounts - `TimeRangeSelector` - is styled
-   from here under `.change-filters`, never edited, because four dashboards
+   from here under `.stats-filters`, never edited, because four dashboards
    depend on it behaving identically.
 */
 
@@ -1182,16 +1182,54 @@ body {
    the lifecycle strip stranded in the middle with the tables squeezed beside
    it. Widened here only; every other page keeps the shared measure. */
 .change-dashboard {
+  /* This page's gutter, narrower than the shared `--page-pad`. Declared as the
+     variable the sticky header bleeds by, and then used for the padding itself,
+     so the surface that escapes and the space reserved for it are one value
+     rather than two that have to be kept equal by hand. */
+  --page-gutter: 1.25rem;
   max-width: 96rem;
-  padding: 1.1rem 1.25rem 2.5rem;
+  padding: 1.1rem var(--page-gutter) 2.5rem;
   display: flex;
   flex-direction: column;
   gap: 0.95rem;
 }
 
-/* Title on the leading edge, filter card on the trailing one. In RTL that is
-   the reference exactly: heading top-right, controls top-left. */
-.change-dashboard__top {
+/* --- the shared statistics header ---------------------------------------- */
+
+/* One header for all four dashboards, sticky under the global navigation.
+   Following `visual-references/sticky-header-changes.png`: a full-width band
+   carrying the page background, with the content held to the page's own gutter
+   inside it - so the band reaches the window edges and the text still lines up
+   with everything below it.
+
+   `top` is the navbar's height, not zero: sticking at zero would park the
+   header *under* the navigation, which is opaque, and the title would vanish
+   the moment the page scrolled. The two together are the only fixed chrome, so
+   `z-index` sits above the panels and below the navigation.
+
+   The bleed is `--page-gutter`, which defaults to the shared `--page-pad` but
+   is the *mounting page's* gutter wherever that page sets its own. The band
+   escapes exactly as far as its parent already reserves and no further: a
+   header that always assumed `--page-pad` would hang past the edge of any page
+   with a narrower gutter, and the Change dashboard - which caps at 96rem and so
+   fills the window below that width - paid precisely that debt once before, at
+   eight pixels of horizontal overflow per side. One value, read from the
+   parent, is what keeps the two from drifting apart again. */
+.stats-header {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 20;
+  margin-inline: calc(var(--page-gutter, var(--page-pad)) * -1);
+  padding-inline: var(--page-gutter, var(--page-pad));
+  padding-block: 0.85rem 0.75rem;
+  background-color: var(--color-background);
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 0 0 20px 20px;
+}
+
+/* Title on the leading edge, controls on the trailing one. In RTL that is the
+   reference exactly: heading top-right, controls top-left. */
+.stats-header__inner {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1199,18 +1237,59 @@ body {
   flex-wrap: wrap;
 }
 
-.change-dashboard .page-head {
-  margin-bottom: 0;
+.stats-header__identity {
+  min-width: 0;
 }
 
-.change-dashboard .page__title {
+.stats-header__title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
   font-size: 2.35rem;
+  line-height: 1.15;
+  color: var(--color-heading);
 }
 
-/* Bare, not the tinted chip the other dashboards put their emoji in: the
-   reference draws a plain blue glyph, and it sits after the word so it lands on
-   the far edge of the line. */
-.change-dashboard__mark {
+.stats-header__lead {
+  margin: 0.25rem 0 0;
+  color: var(--color-text-soft);
+  font-size: 1rem;
+}
+
+/* The controls row. The filter card below is the only child on every page but
+   Changes, which adds the team field inside it. */
+.stats-header__controls {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex: 1 1 26rem;
+  max-width: 44rem;
+  justify-content: flex-end;
+}
+
+/* At narrow widths the two halves stack rather than squeezing the controls to
+   an unusable width, and the header stops being sticky: on a short viewport a
+   sticky header large enough to hold both would eat most of the screen. */
+@media (max-width: 820px) {
+  .stats-header {
+    position: static;
+  }
+
+  .stats-header__title {
+    font-size: 1.9rem;
+  }
+
+  .stats-header__controls {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+}
+
+/* Bare, not the tinted chip the other dashboards used to put their emoji in:
+   the reference draws a plain blue glyph, and it sits after the word so it
+   lands on the far edge of the line. */
+.stats-header__mark {
   width: 1.85rem;
   height: 1.85rem;
   color: var(--color-accent);
@@ -1219,42 +1298,40 @@ body {
 
 /* The mark is the affordance, so the link is exactly its size - a larger hit
    area would be an invisible target beside the heading. */
-.change-dashboard__mark-link {
+.stats-header__mark-link {
   display: inline-flex;
   color: var(--color-accent);
   border-radius: var(--radius-sm);
 }
 
-.change-dashboard__mark-link:hover {
+.stats-header__mark-link:hover {
   color: var(--color-accent-strong);
 }
 
-.change-dashboard__mark-link:focus-visible {
+.stats-header__mark-link:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 3px;
 }
 
-.change-dashboard .page-head__lead {
-  color: var(--color-text-soft);
-  font-size: 1rem;
-}
-
 /* --- the filter card ----------------------------------------------------- */
 
-/* Two columns of exactly equal width. A flex row with `flex: 1 1 0` looked
-   equal and was not: the shared `.time-range` sets `align-items: center`, and
-   in the column direction this card imposes that centres the control on its
-   cross axis - so the select shrank to the width of whichever preset happened
-   to be selected while the team field filled its share. `minmax(0, 1fr)`
-   twice, and `stretch` on the wrappers, makes the geometry independent of the
-   text inside it. */
-.change-filters {
+/* Columns of exactly equal width. A flex row with `flex: 1 1 0` looked equal
+   and was not: the shared `.time-range` sets `align-items: center`, and in the
+   column direction this card imposes that centres the control on its cross
+   axis - so the select shrank to the width of whichever preset happened to be
+   selected while the team field filled its share. `minmax(0, 1fr)` and
+   `stretch` on the wrappers makes the geometry independent of the text inside.
+
+   `auto-fit` rather than a fixed two: the Change dashboard puts a team field
+   beside the range and the other three do not, and a hardcoded second column
+   would leave them with a permanent empty half. */
+.stats-filters {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   align-items: start;
   gap: 0.85rem;
-  flex: 1 1 26rem;
-  max-width: 44rem;
+  flex: 1 1 auto;
+  min-width: 0;
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -1268,8 +1345,8 @@ body {
   --field-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 9l7 7 7-7'/%3E%3C/svg%3E");
 }
 
-.change-filters .time-range,
-.change-filters__field {
+.stats-filters .time-range,
+.stats-filters__field {
   width: 100%;
   min-width: 0;
   max-width: none;
@@ -1280,8 +1357,8 @@ body {
   margin: 0;
 }
 
-.change-filters .time-range__presets,
-.change-filters .time-range__custom {
+.stats-filters .time-range__presets,
+.stats-filters .time-range__custom {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1289,16 +1366,16 @@ body {
   margin: 0;
 }
 
-.change-filters .time-range__label,
-.change-filters__label {
+.stats-filters .time-range__label,
+.stats-filters__label {
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--color-heading);
   text-align: start;
 }
 
-.change-filters__select,
-.change-filters .time-range__select {
+.stats-filters__select,
+.stats-filters .time-range__select {
   appearance: none;
   width: 100%;
   height: 2.55rem;
@@ -1319,26 +1396,26 @@ body {
     0.8rem 0.8rem;
 }
 
-.change-filters .time-range__select {
+.stats-filters .time-range__select {
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='2'/%3E%3Cpath d='M3 10h18M8 3v4M16 3v4'/%3E%3C/svg%3E"),
     var(--field-chevron);
 }
 
-.change-filters__select--team {
+.stats-filters__select--team {
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3.5 19a5.5 5.5 0 0 1 11 0'/%3E%3Cpath d='M16.5 6.6a3 3 0 0 1 0 5.8M17.5 14.6A5.5 5.5 0 0 1 21 19'/%3E%3C/svg%3E"),
     var(--field-chevron);
 }
 
-.change-filters__select:focus-visible,
-.change-filters .time-range__select:focus-visible,
-.change-filters .time-range__date:focus-visible {
+.stats-filters__select:focus-visible,
+.stats-filters .time-range__select:focus-visible,
+.stats-filters .time-range__date:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
 
-.change-filters .time-range__date {
+.stats-filters .time-range__date {
   height: 2.55rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
@@ -1351,7 +1428,7 @@ body {
    draw this line, and it is kept anyway: a filter that silently means something
    other than what the reader assumes is the failure the whole time-range
    contract exists to prevent. Compact enough that the card stays shallow. */
-.change-filters .time-range__applied {
+.stats-filters .time-range__applied {
   display: flex;
   flex-wrap: wrap;
   gap: 0.15rem 0.45rem;
@@ -1363,7 +1440,7 @@ body {
 /* Plain text inside the card. Elsewhere the zone is a pill on a toolbar; here
    it sits under a control in a compact card, and a second pill beside the
    filters would read as a third one of them. */
-.change-filters .time-range__zone {
+.stats-filters .time-range__zone {
   background: none;
   border: 0;
   padding: 0;
@@ -1371,7 +1448,7 @@ body {
   font-size: inherit;
 }
 
-.change-filters .time-range__error {
+.stats-filters .time-range__error {
   margin: 0;
   font-size: 0.78rem;
 }
@@ -1948,7 +2025,7 @@ body {
 }
 
 @media (max-width: 56rem) {
-  .change-filters {
+  .stats-filters {
     flex-direction: column;
     max-width: none;
   }
@@ -3633,38 +3710,11 @@ body {
   background-color: var(--color-surface);
 }
 
-/* --- the sticky title and filter region ---------------------------------- */
-
-/* One region, carrying the title, its link mark, the subtitle and both
-   filters. It sticks directly under the global navigation so an operator
-   comparing rows far down the page keeps the controls that produced them.
-
-   The offset is the shell's own header token rather than a measured number, so
-   the two cannot drift apart. The z-index sits below the navigation's 40 and
-   above the cards, which have none. */
-.change-dashboard__top {
-  position: sticky;
-  top: var(--header-height);
-  z-index: 25;
-  /* Full-bleed to the dashboard's own edges, not the viewport's. A negative
-     margin was tried once before to reach past that - out to the viewport
-     itself - and cost eight pixels of horizontal overflow for content that
-     was not there to show through: past `.change-dashboard`'s own box there
-     is nothing, since the page centres under `max-width: 96rem`.
-
-     This is narrower and safe because it only escapes as far as the parent's
-     own padding, which the parent already reserves: `margin-inline` pulls the
-     box out to `.change-dashboard`'s edge, `padding-inline` of the same size
-     puts the title and filters back where they were. The sticky *surface*
-     reaches the edge; the sticky *content* does not move. The two values are
-     `.change-dashboard`'s own horizontal padding and must stay equal to it. */
-  margin-inline: -1.25rem;
-  padding: 0.85rem 1.25rem 0.9rem;
-  background-color: #f4f8feee;
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid rgba(120, 160, 215, 0.28);
-  border-radius: 0 0 18px 18px;
-}
+/* The sticky title and filter region this page used to own is now
+   `.stats-header`, the one component all four dashboards mount. Its rule lives
+   with the other three, up beside `--page-gutter`, which is where the lesson it
+   learned here - bleed only as far as the parent already reserves - is now
+   written down and enforced for every page rather than for this one. */
 
 /* The page's own top padding is now the sticky region's, so the first card
    does not sit under a double gap. */
@@ -3680,15 +3730,15 @@ body {
    become grid items of the filter card directly - which is what lets the date
    pair sit beside the range select without copying the shared component or
    changing its markup. */
-.change-filters .time-range {
+.stats-filters .time-range {
   display: contents;
 }
 
 /* The selector's messages are full-width rows, not columns: they belong to the
    control above them, and as grid items they would otherwise take a column of
    their own and push the team field off the row. */
-.change-filters .time-range__error,
-.change-filters .time-range__applied {
+.stats-filters .time-range__error,
+.stats-filters .time-range__applied {
   grid-column: 1 / -1;
   margin: 0;
 }
@@ -3696,7 +3746,7 @@ body {
 /* Three columns while a custom range is active, and the card widens to take
    them. The date pair is the narrow one: the two main fields keep the width
    they have. */
-.change-filters:has(.time-range__custom) {
+.stats-filters:has(.time-range__custom) {
   max-width: 58rem;
   grid-template-columns: minmax(0, 0.78fr) minmax(0, 1fr) minmax(0, 1fr);
 }
@@ -3704,7 +3754,7 @@ body {
 /* Visually to the right of the range select in RTL, without touching the
    source order - the labels stay attached to the inputs they name, which is
    what keeps the wrap on narrow screens from reordering anything semantically. */
-.change-filters .time-range__custom {
+.stats-filters .time-range__custom {
   order: -1;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3716,7 +3766,7 @@ body {
 
 /* The date inputs carry their own calendar mark and are narrower than the
    selects beside them, as the contract asks. */
-.change-filters .time-range__date {
+.stats-filters .time-range__date {
   width: 100%;
   min-width: 0;
   height: 2.55rem;
@@ -3732,92 +3782,51 @@ body {
 @media (max-width: 72rem) {
   /* Below this the three columns have no room; the date pair wraps onto its
      own full-width row rather than squeezing the two main fields. */
-  .change-filters:has(.time-range__custom) {
+  .stats-filters:has(.time-range__custom) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .change-filters .time-range__custom {
+  .stats-filters .time-range__custom {
     order: 0;
     grid-column: 1 / -1;
   }
 }
 
 /* ---------------------------------------------------------------------------
-   AI page atmosphere and bottom dock (Phase 16.1)
+   AI page atmosphere and bottom dock (Phase 16.1, artwork replaced in 17.1)
    ---------------------------------------------------------------------------
-   Following `visual-references/page-ai2.png`: a broad diffused wash across the
-   whole pane - warm pink toward the top, lavender through the middle, a deeper
-   blue at the foot - with the hero and the dock as soft white surfaces on top
-   of it. CSS gradients rather than an image: the reference is smooth colour
-   with no texture in it, which is exactly what a few radial stops describe,
-   and a raster would cost a download and pin the design to one viewport.
-   --------------------------------------------------------------------------- */
+   The background is now the owner-approved artwork itself:
+   `visual-references/new-background-ai.png`, copied byte-for-byte to
+   `src/assets/backgrounds/ai-background.png`.
 
-/* The colours here are sampled from `visual-references/background-ai2.png`
-   rather than chosen by eye. The first attempt at this wash was authored from
-   the full-page screenshot, where the cards cover most of the strong colour,
-   and it came out a flat pastel: the review measured the pane centre at
-   rgb(200,194,238) against the reference's rgb(128,129,239), and the foot of
-   the pane at rgb(250,251,254) where the reference is a deep blue.
+   Phase 16.1 built this wash out of five stacked gradients because the previous
+   reference was smooth colour with no texture in it, and a few radial stops
+   describe that more cheaply than a download. That reasoning does not survive
+   the owner supplying a specific image: an approximation is only as good as the
+   sampling behind it, and this phase exists partly because the last one drifted
+   - the review had to measure the pane centre at rgb(200,194,238) against a
+   reference's rgb(128,129,239) to notice. There is no drift to measure when the
+   file on the page is the file that was approved.
 
-   Percentages are the unit throughout, so the composition stretches with the
-   pane instead of drifting at a different window size the way the `rem`-sized
-   radials did.
-
-   `--ai-*` names the four anchors the reference is built from, so the parity
-   check and this rule quote the same numbers. */
+   `cover` with a centred anchor and `no-repeat`, so the artwork fills the pane
+   at any viewport with no tiled seam, cropping rather than stretching. The
+   `background-color` beneath it is sampled from the artwork's own foot, so the
+   pane is never white for the moment before the image decodes and never shows a
+   pale band if a very tall viewport outruns the crop. Nothing is layered over
+   the image: a translucent wash on top would mute exactly the colours the owner
+   picked. The hero and dock below remain soft white surfaces *on* it. */
 .page--ai {
-  --ai-coral: 253, 147, 117;
-  --ai-orchid: 235, 183, 251;
-  --ai-violet: 142, 104, 240;
-  --ai-deep: 10, 62, 176;
-
-  background-color: rgb(var(--ai-deep));
-  background-image:
-    /* The warm corner. Reaching past the top edge keeps it a glow rather than
-       a circle somebody placed in the corner. */
-    radial-gradient(
-      62% 44% at 101% -4%,
-      rgba(var(--ai-coral), 0.97) 0%,
-      rgba(253, 156, 140, 0.6) 36%,
-      rgba(252, 168, 176, 0) 68%
-    ),
-    /* Pink spilling along the top edge, joining the corner to the left glow. */
-    radial-gradient(
-        72% 30% at 56% -8%,
-        rgba(253, 154, 182, 0.9) 0%,
-        rgba(249, 165, 200, 0.45) 44%,
-        rgba(245, 178, 216, 0) 76%
-      ),
-    /* Orchid, upper left. */
-    radial-gradient(
-        56% 42% at -5% -5%,
-        rgba(var(--ai-orchid), 0.96) 0%,
-        rgba(216, 162, 251, 0.52) 42%,
-        rgba(202, 152, 251, 0) 74%
-      ),
-    /* The violet heart, sitting where the reference's purple mass sits. */
-    radial-gradient(
-        68% 44% at 33% 38%,
-        rgba(var(--ai-violet), 0.8) 0%,
-        rgba(126, 98, 238, 0.36) 50%,
-        rgba(112, 96, 238, 0) 78%
-      ),
-    /* The spine: warm at the crown, violet through the middle, royal then deep
-       blue at the foot. This is what stops the pane going white under the
-       dock. */
-    linear-gradient(
-        180deg,
-        #eaa6d6 0%,
-        #c98ae9 12%,
-        #a179f0 26%,
-        #7a70f3 39%,
-        #5466ef 51%,
-        #2f58de 63%,
-        #1850cb 76%,
-        #0e46bb 89%,
-        #0a3eb0 100%
-      );
+  /* The artwork's deepest tone, for the pre-decode paint and any overscroll. */
+  background-color: #4b3f8f;
+  background-image: url("../assets/backgrounds/ai-background.png");
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  /* `scroll`, not `local`: the pane scrolls its own content, and `local` would
+     anchor the artwork to that content and slide it away, leaving the flat
+     fallback colour under the dock. `scroll` anchors it to the pane itself, so
+     it stays put behind whatever is scrolling. */
+  background-attachment: scroll;
 }
 
 /* The hero, as a translucent soft-white surface rather than an opaque card:
@@ -4040,19 +4049,44 @@ body {
   font-size: 0.9rem;
 }
 
-/* --- the timeline -------------------------------------------------------- */
+/* --- the two columns ----------------------------------------------------- */
 
-.bp-timeline {
+/* Side by side on the desktop viewport this page is designed against, because
+   the two halves are read against each other - "we said we were blocked, is
+   there a Change for that?" should not be a scroll. Equal columns rather than a
+   dominant one: neither section is the subordinate of the other.
+
+   `minmax(0, 1fr)` rather than `1fr`: a grid track's automatic minimum is its
+   content, so a long unbroken message or a wide table would push the column
+   past its share and take the page into horizontal overflow. */
+.bp-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+/* Below the desktop breakpoint two columns make both unusable rather than one,
+   so they stack. This is the 900x1000 viewport the phase verifies at. */
+@media (max-width: 1100px) {
+  .bp-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* --- the message list ---------------------------------------------------- */
+
+.bp-messages {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.7rem;
 }
 
-.bp-event {
-  padding: 0.9rem 1rem;
+.bp-message {
+  padding: 0.8rem 0.95rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background-color: var(--color-surface);
@@ -4060,115 +4094,90 @@ body {
   border-inline-start: 3px solid var(--color-accent);
 }
 
-.bp-event__header {
+.bp-message__header {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 0.5rem;
   flex-wrap: wrap;
+  margin-bottom: 0.4rem;
 }
 
-.bp-event__time {
+.bp-message__time {
   font-size: 0.82rem;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.bp-event__badge {
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  background-color: #e8f0fd;
-  color: #1d4ed8;
-  font-size: 0.75rem;
+.bp-message__sender {
+  font-size: 0.82rem;
   font-weight: 600;
-}
-
-.bp-event__badge--change {
-  background-color: #e7f6ec;
-  color: #15803d;
-}
-
-.bp-event__title {
-  margin: 0.45rem 0 0.3rem;
-  font-size: 1rem;
   color: var(--color-heading);
 }
 
-.bp-event__digest {
+/* A label, not a warning. A routine message is ordinary operational traffic and
+   is styled as a quiet aside rather than as a problem. */
+.bp-message__tag {
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background-color: var(--color-background);
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+}
+
+/* `pre-wrap` so the source's own line breaks survive: a roll-call is a list,
+   and reflowing it into a paragraph changes what it says. `break-word` so a
+   long URL or identifier cannot widen the column. */
+.bp-message__text {
   margin: 0;
   color: var(--color-text);
   font-size: 0.9rem;
-  line-height: 1.5;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
-.bp-event__meta {
-  display: flex;
-  gap: 0.75rem;
-  margin: 0.5rem 0 0;
-  font-size: 0.78rem;
-  color: var(--color-text-muted);
+/* Clamped, never truncated: the full text stays in the DOM for search and for a
+   screen reader, and only its height is limited. */
+.bp-message__text--clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
-.bp-event__related {
-  margin: 0.45rem 0 0;
-  font-size: 0.85rem;
-}
-
-.bp-event__related--none {
-  color: var(--color-text-muted);
-}
-
-.bp-event__related-title {
-  color: var(--color-text-soft);
-}
-
-.bp-event__toggle {
-  margin-top: 0.55rem;
-  padding: 0.3rem 0.7rem;
+.bp-message__expand {
+  margin-top: 0.4rem;
+  padding: 0.25rem 0.6rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   background-color: transparent;
   color: var(--color-accent);
   font: inherit;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   cursor: pointer;
 }
 
-.bp-event__toggle:hover {
+.bp-message__expand:hover {
   background-color: var(--color-background);
 }
 
-.bp-evidence {
-  list-style: none;
-  margin: 0.6rem 0 0;
-  padding: 0.6rem 0 0;
-  border-top: 1px solid var(--color-border);
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+.bp-message__related {
+  margin: 0.45rem 0 0;
+  font-size: 0.84rem;
 }
 
-.bp-evidence__item {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.2rem 0.6rem;
-  font-size: 0.85rem;
-}
-
-.bp-evidence__time {
+.bp-message__related--none {
   color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
-.bp-evidence__text {
-  white-space: pre-wrap;
-  word-break: break-word;
+/* Stated rather than styled as an error: an ambiguous correlation is a correct,
+   deliberate outcome, not a fault. */
+.bp-message__related--ambiguous {
+  color: var(--color-text-soft);
 }
 
-.bp-evidence__tag {
-  grid-column: 2;
-  font-size: 0.74rem;
-  color: var(--color-text-muted);
+.bp-message__related-title {
+  color: var(--color-text-soft);
 }
 
 /* --- the activity table -------------------------------------------------- */

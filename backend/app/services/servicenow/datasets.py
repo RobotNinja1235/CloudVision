@@ -412,6 +412,43 @@ SERVICE_FIELDS: tuple[FieldSpec, ...] = (
 )
 
 
+#: What CloudVision asks `sys_user_group` for. Three fields, and no more.
+#:
+#: Deliberately *not* built from :data:`CORE_FIELDS`, for the same reason
+#: :data:`SERVICE_FIELDS` is not: that tuple requires `state` and asks for
+#: `number`, `short_description`, `description` and `assignment_group`, and
+#: `sys_user_group` has none of them. Reusing the core would request five
+#: columns the source cannot supply.
+#:
+#: The set is the minimum the authorisation permits: the identity to join on,
+#: the watermark incremental sync needs, and the name that is the entire reason
+#: the mirror exists. Read-only discovery confirmed all three on the instance,
+#: alongside `active`, `description`, `email`, `manager`, `parent`, `roles`,
+#: `cost_center`, `default_assignee` and `type`. None of those has a CloudVision
+#: consumer, and several of them are Phase 21's subject matter, so none is
+#: requested - the authorisation is for display-name resolution, and the field
+#: list is what holds it to that.
+USER_GROUP_FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("sys_id", ("sys_id",), required=True, description="Stable source identity"),
+    FieldSpec(
+        "sys_updated_on",
+        ("sys_updated_on",),
+        required=True,
+        description="Source update timestamp; drives the sync watermark",
+    ),
+    FieldSpec(
+        "name",
+        ("name",),
+        required=True,
+        description=(
+            "The authoritative group name. Required: a mirror of this table "
+            "that resolved no name would have no reason to exist, and would "
+            "leave every unresolved team silently unresolved."
+        ),
+    ),
+)
+
+
 DATASET_SPECS: dict[LogicalDataset, DatasetSpec] = {
     LogicalDataset.PROBLEMS: DatasetSpec(
         dataset=LogicalDataset.PROBLEMS,
@@ -470,6 +507,27 @@ DATASET_SPECS: dict[LogicalDataset, DatasetSpec] = {
             "service.",
         ),
     ),
+    LogicalDataset.USER_GROUPS: DatasetSpec(
+        dataset=LogicalDataset.USER_GROUPS,
+        table_candidates=("sys_user_group",),
+        fields=USER_GROUP_FIELDS,
+        # `name` alone matches most of the `sys_` namespace. Pairing it with
+        # `manager` rejects a table that merely has names: discovery verified
+        # `manager` exists here, and requiring it as a *marker* costs nothing
+        # because a marker is checked for presence and never mirrored.
+        semantic_markers=("name", "manager"),
+        # This table has no lifecycle. `active` exists and is a boolean flag on
+        # the group, not a state ladder; pointing discovery at it would record
+        # a two-value "enumeration" nothing reads.
+        state_field_candidates=(),
+        notes=(
+            "sys_user_group is mirrored for display-name resolution only, "
+            "under the Phase 17.1 product-owner authorisation. It is not "
+            "organisation management: no membership, manager, role or "
+            "hierarchy field is requested, and Phase 21 remains the authority "
+            "for all of those.",
+        ),
+    ),
 }
 
 
@@ -492,6 +550,7 @@ __all__ = [
     "INCIDENT_FIELDS",
     "PROBLEM_FIELDS",
     "REQUEST_ITEM_FIELDS",
+    "USER_GROUP_FIELDS",
     "DatasetSpec",
     "FieldSpec",
     "dataset_spec",

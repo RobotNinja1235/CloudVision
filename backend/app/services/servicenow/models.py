@@ -40,6 +40,14 @@ class LogicalDataset(StrEnum):
     #: not events - they are the things events happen *to*, and Phase 15.3's
     #: knowledge graph hangs off their identity.
     SERVICES = "services"
+    #: The assignment groups every operational record points at. Reference data,
+    #: like SERVICES: not an event, and mirrored for exactly one reason - three
+    #: of the four event mirrors store ``assignment_group`` as a ``sys_id``, and
+    #: without the authoritative name every team on those dashboards renders as
+    #: "unmapped". This is a display-identity source, never organisation
+    #: management: CloudVision reads the group's name and nothing about who is
+    #: in it.
+    USER_GROUPS = "user_groups"
 
 
 class StateChoice(BaseModel):

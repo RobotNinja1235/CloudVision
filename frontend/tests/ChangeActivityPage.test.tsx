@@ -595,7 +595,7 @@ describe("the reference composition", () => {
 
     expect(await screen.findByRole("heading", { name: "פעילויות", level: 1 })).toBeVisible();
     // Labels above their controls, both inside one card.
-    const card = await screen.findByTestId("change-filters");
+    const card = await screen.findByTestId("stats-filters");
     expect(within(card).getByLabelText("טווח זמן")).toBeVisible();
     expect(within(card).getByLabelText("שם צוות")).toBeVisible();
   });
@@ -792,7 +792,7 @@ describe("the pre-15.8 corrections", () => {
   it("drops the applied-window sentence from the filter card", async () => {
     open("/statistics/changes/today");
 
-    const card = await screen.findByTestId("change-filters");
+    const card = await screen.findByTestId("stats-filters");
     // The window is what the preset's own label says. The zone stays correct
     // internally and is not narrated under the control.
     expect(card.querySelector(".time-range__applied")).toBeNull();
@@ -857,9 +857,9 @@ describe("the pre-15.8 corrections", () => {
     // expressed: two equal columns, and children that fill them.
     open("/statistics/changes/today");
 
-    const card = await screen.findByTestId("change-filters");
+    const card = await screen.findByTestId("stats-filters");
     expect(card.querySelector(".time-range")).not.toBeNull();
-    expect(card.querySelector(".change-filters__field")).not.toBeNull();
+    expect(card.querySelector(".stats-filters__field")).not.toBeNull();
     // Both controls are direct children of the same grid, so neither can be
     // sized by the length of the option it happens to be showing.
     expect(card.children).toHaveLength(2);

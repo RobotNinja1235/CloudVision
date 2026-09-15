@@ -19,6 +19,12 @@ import {
   formatCoverage,
   formatResolutionAverage,
 } from "@/features/incidents/formatting";
+import { useUiConfig } from "@/api/uiConfig";
+import { StatisticsHeader } from "@/features/statistics/StatisticsHeader";
+import {
+  STATISTICS_SOURCE_LABELS,
+  buildStatisticsTableUrl,
+} from "@/features/statistics/serviceNowTables";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
 import { incidentTeamLabel } from "@/types/incidents";
 
@@ -54,6 +60,8 @@ const PRIORITY_NOTE =
 
 export function IncidentsPage() {
   const { range, error: rangeError } = useTimeRange();
+  const { data: config } = useUiConfig();
+  const allIncidents = buildStatisticsTableUrl(config?.servicenow_base_url ?? null, "tickets");
 
   const summary = useIncidentSummary(range);
   const byTeam = useIncidentsByTeam(range);
@@ -104,18 +112,13 @@ export function IncidentsPage() {
 
   return (
     <main className="page-frame dashboard" aria-labelledby="incidents-title">
-      <header className="dashboard__header">
-        <div className="page-head">
-          <h1 id="incidents-title" className="page-frame__title">
-            <span className="page-head__mark" aria-hidden="true">
-              ⚠
-            </span>
-            טיקטים
-          </h1>
-          <p className="page-head__lead">פניות לקוחות שנפתחו מול צוותי הענן</p>
-        </div>
-        <p className="dashboard__range">{range ? `הטווח שהוחל: ${range.label}` : ""}</p>
-      </header>
+      <StatisticsHeader
+        titleId="incidents-title"
+        title="טיקטים"
+        lead="פניות לקוחות שנפתחו מול צוותי הענן"
+        sourceUrl={allIncidents}
+        sourceLabel={STATISTICS_SOURCE_LABELS.tickets}
+      />
 
       <section aria-labelledby="incidents-range-heading">
         <h2 id="incidents-range-heading" className="dashboard__section-title">

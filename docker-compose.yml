@@ -27,6 +27,52 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    # Compose's default 10s was not enough: `compose stop` was killing the
+    # server (exit 137) before it finished its shutdown checkpoint, so every
+    # ordinary shutdown left the next start doing WAL crash recovery. No data
+    # was lost - that is what the WAL is for - but a clean checkpoint is both
+    # faster to start and much easier to tell apart from a real crash in the
+    # log. PostgreSQL's fast shutdown finishes well inside this.
+    stop_grace_period: 60s
+
+  embeddings:
+    # The E5 text-embeddings server. Declared here so the topology is
+    # reproducible on a fresh machine rather than living only in one operator's
+    # shell history - every value below was read from the container that has
+    # been running since 2026-09-05, not invented.
+    #
+    # **The running container is not recreated to adopt this.** It predates the
+    # declaration and carries no compose labels, so `compose up` would replace
+    # rather than adopt it. `start-cloudvision.ps1` therefore starts an existing
+    # `cloudvision-e5` directly and only falls back to compose when none exists.
+    # Recreating it would be safe for the model - the cache is a host bind mount,
+    # not an anonymous volume - but it would still interrupt a working service to
+    # make a file look tidier.
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+    container_name: cloudvision-e5
+    restart: unless-stopped
+    command:
+      - --model-id
+      - ${EMBEDDING_MODEL:-intfloat/multilingual-e5-large-instruct}
+      - --served-model-name
+      - ${EMBEDDING_MODEL:-intfloat/multilingual-e5-large-instruct}
+    environment:
+      # The model cache. Pointing it at the bind mount below is what keeps a
+      # 2.1 GB download from happening again on every recreate.
+      HUGGINGFACE_HUB_CACHE: /data
+      PORT: "80"
+      MKL_ENABLE_INSTRUCTIONS: AVX512_E4
+      RAYON_NUM_THREADS: "8"
+    ports:
+      - "${EMBEDDING_HOST_PORT:-8081}:80"
+    volumes:
+      # A host bind, deliberately kept as one: it is where the model already is,
+      # and moving it into a named volume would mean downloading it again.
+      - ${EMBEDDING_CACHE_DIR:-C:\CloudVisionAI\e5-data}:/data
+    # No container healthcheck: the image carries no shell HTTP client, so a
+    # naive test would mark a perfectly healthy server unhealthy. Readiness is
+    # polled over HTTP from the host by the startup script, which can actually
+    # make the request.
 
 volumes:
   cloudvision-db-data:

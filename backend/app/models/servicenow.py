@@ -53,6 +53,8 @@ PROBLEM_TABLE = "problem"
 REQUEST_ITEM_TABLE = "sc_req_item"
 #: The physical ServiceNow name is kept, as it is for every other mirror.
 SERVICE_TABLE = "cmdb_ci_service"
+#: Likewise. The assignment groups the operational mirrors reference.
+USER_GROUP_TABLE = "sys_user_group"
 
 #: Every table CloudVision mirrors from ServiceNow.
 SERVICENOW_MIRROR_TABLES = (
@@ -61,6 +63,7 @@ SERVICENOW_MIRROR_TABLES = (
     INCIDENT_TABLE,
     REQUEST_ITEM_TABLE,
     SERVICE_TABLE,
+    USER_GROUP_TABLE,
 )
 
 #: The mirrors the search index covers and the assistant may plan over.
@@ -72,6 +75,11 @@ SERVICENOW_MIRROR_TABLES = (
 #: every existing generation incompatible and forces a rebuild. That is a
 #: decision a phase has to take on purpose, with the retrieval semantics
 #: thought through, rather than something a table acquires by being mirrored.
+#:
+#: ``sys_user_group`` is absent for the same reason and one more of its own: a
+#: group name is a *label* for records that are already indexed, not a document
+#: anybody would retrieve. Indexing it would add 56 near-contentless documents
+#: and invalidate every existing generation to do it.
 #:
 #: Until then the catalogue is queryable as data and absent from retrieval, and
 #: the two tuples are what say so.
@@ -555,6 +563,52 @@ class CmdbCiService(Base):
     assignment_group: Mapped[str | None] = _display_name()
 
 
+class SysUserGroup(Base):
+    """Mirror of ``sys_user_group`` - the assignment groups records point at.
+
+    Mirrored for exactly one fact: the group's **name**. Incident, Problem and
+    Request Item all store ``assignment_group`` as the referenced ``sys_id``,
+    and until this table existed there was nothing on the instance side to
+    resolve those identities against - ``teams`` is CloudVision's own mapping
+    and is empty, so every owning group on three of the four statistics pages
+    rendered as "צוות לא ממופה". The names are ServiceNow's; CloudVision reads
+    them and authors none.
+
+    **This is display identity, not organisation management.** Phase 21 owns
+    people, org units, memberships and roles. Nothing here touches them: the
+    table has no member list, no manager, no hierarchy, and mirroring it grants
+    no permission to create any of those. ``sys_user_group`` exposes
+    ``manager``, ``parent``, ``roles``, ``cost_center``, ``default_assignee``,
+    ``email``, ``type`` and more - all verified present by discovery, all
+    deliberately unmirrored, because no CloudVision consumer reads them and a
+    field nothing reads has no business being fetched. That is the same rule
+    ChangeForge applied when it stopped requesting ``active`` and
+    ``assigned_to`` for Change.
+
+    **It does not inherit :class:`ServiceNowMirrorCore`.** That mixin is for the
+    four *event* tables: it carries ``number``, ``short_description`` and
+    ``description``, and ``sys_user_group`` has none of the three. Inheriting it
+    would mirror three columns the source cannot fill, which is the same reason
+    ``cmdb_ci_service`` declares its own columns.
+
+    ``name`` is ``String(80)`` rather than unbounded ``Text``: discovery read
+    the width off the instance's own dictionary entry, so unlike a reference
+    *label* copied into another table's column, this one has a real declared
+    maximum and the constraint is a source fact rather than a guess.
+    """
+
+    __tablename__ = USER_GROUP_TABLE
+    __table_args__ = (Index("ix_sys_user_group_name", "name"),)
+
+    sys_id: Mapped[str] = _sys_id()
+    sys_updated_on: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    #: The authoritative group name - "Network", "Software", "Observability".
+    #: The one fact this mirror exists for.
+    name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
 class RequestItem(
     ServiceNowMirrorCore,
     ServiceNowReferenceIdentityMixin,
@@ -614,11 +668,13 @@ __all__ = [
     "SERVICENOW_MIRROR_TABLES",
     "SERVICENOW_INDEXED_TABLES",
     "SERVICE_TABLE",
+    "USER_GROUP_TABLE",
     "CmdbCiService",
     "ChangeRequest",
     "Incident",
     "Problem",
     "RequestItem",
+    "SysUserGroup",
     "ServiceNowMirror",
     "ServiceNowBuiltInStateMixin",
     "ServiceNowMirrorCore",

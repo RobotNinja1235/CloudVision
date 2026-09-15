@@ -259,7 +259,6 @@ class TestPopulationCleanup:
             message_timestamp=NOW,
             sender_raw="someone",
             message_text="CHG0000001 is done",
-            extra={},
         )
         db.add(message)
         db.flush()

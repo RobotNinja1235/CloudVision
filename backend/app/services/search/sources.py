@@ -156,6 +156,28 @@ class SourceBoundary:
         )
 
 
+def _resolve_whatsapp_boundary(session: Session) -> WhatsAppBoundary | None:
+    """Whichever import Phase 09 would select, with the versions that describe it.
+
+    Phase 09's own rule, called rather than reimplemented. No eligible import is
+    not a failure: a deployment that has never imported an export still has a
+    perfectly valid ServiceNow index.
+
+    Extracted so the two callers can ask for exactly what they need - see
+    `current_whatsapp_boundary`.
+    """
+    try:
+        record = select_snapshot(session)
+    except (NoEligibleImportError, ImportNotEligibleError):
+        return None
+    return WhatsAppBoundary(
+        source_import_id=record.id,
+        grouping_version=GROUPING_VERSION,
+        parser_version=PARSER_VERSION,
+        fingerprint_version=FINGERPRINT_VERSION,
+    )
+
+
 def capture_boundary(session: Session, *, include_whatsapp: bool = True) -> SourceBoundary:
     """Freeze what this build is responsible for.
 
@@ -164,29 +186,15 @@ def capture_boundary(session: Session, *, include_whatsapp: bool = True) -> Sour
     records the mirror has not synchronised yet, and every generation would
     then be incomplete until a later sync cycle happened to catch up.
 
-    The WhatsApp half is whichever import Phase 09 would select, resolved by
-    Phase 09's own rule rather than a second implementation of it. No eligible
-    import is not a failure: a deployment that has never imported an export
-    still has a perfectly valid ServiceNow index.
+    The WhatsApp half is whichever import Phase 09 would select. Both halves
+    together are what a generation is responsible for, which is why this
+    function still computes both.
     """
     servicenow = {
         table: session.execute(select(func.max(SERVICENOW_MODELS[table].sys_updated_on))).scalar()
         for table in SERVICENOW_INDEXED_TABLES
     }
-
-    whatsapp: WhatsAppBoundary | None = None
-    if include_whatsapp:
-        try:
-            record = select_snapshot(session)
-        except (NoEligibleImportError, ImportNotEligibleError):
-            whatsapp = None
-        else:
-            whatsapp = WhatsAppBoundary(
-                source_import_id=record.id,
-                grouping_version=GROUPING_VERSION,
-                parser_version=PARSER_VERSION,
-                fingerprint_version=FINGERPRINT_VERSION,
-            )
+    whatsapp = _resolve_whatsapp_boundary(session) if include_whatsapp else None
     return SourceBoundary(servicenow=servicenow, whatsapp=whatsapp)
 
 
@@ -198,8 +206,18 @@ def current_whatsapp_boundary(session: Session) -> WhatsAppBoundary | None:
     the conversations of the previous one have to stop being retrievable.
     Reading the frozen boundary here would make the index defend the very
     projection that was superseded.
+
+    Resolves the WhatsApp half **directly** rather than through
+    `capture_boundary`. It used to call it and discard the rest, which meant
+    every caller wanting "which export is current" also ran four
+    `max(sys_updated_on)` aggregates over the Problem, Change, Incident and
+    Request mirrors and threw all four away. That was invisible while the only
+    caller was a periodic reconciliation pass; the Big Project page asks this
+    question on every request, and the four aggregates were most of its
+    statement count. The resolver is shared, so the answer is byte-for-byte the
+    one `capture_boundary` would have produced.
     """
-    return capture_boundary(session).whatsapp
+    return _resolve_whatsapp_boundary(session)
 
 
 # -- ServiceNow -------------------------------------------------------------

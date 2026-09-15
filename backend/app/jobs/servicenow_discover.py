@@ -21,6 +21,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
+from app.core.paths import REPO_ROOT
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.discovery import DiscoveryEngine
@@ -35,7 +36,6 @@ from app.services.servicenow.sanitizer import sanitize_message
 
 logger = get_logger(__name__)
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "docs" / "servicenow"
 
 EXIT_OK = 0
@@ -48,6 +48,7 @@ _DATASET_LABELS = {
     LogicalDataset.INCIDENTS: "Incidents",
     LogicalDataset.REQUEST_ITEMS: "Request items",
     LogicalDataset.SERVICES: "Cloud services",
+    LogicalDataset.USER_GROUPS: "Assignment groups",
 }
 
 

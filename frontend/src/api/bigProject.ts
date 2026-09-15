@@ -2,11 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 
 import type {
   ActivitiesResponse,
-  EvidenceMessage,
   ProjectActivity,
   ProjectConfiguration,
-  TimelineEvent,
-  TimelineResponse,
+  ProjectMessage,
+  ProjectMessagesResponse,
 } from "@/types/bigProject";
 
 import { apiFetch } from "./client";
@@ -16,8 +15,8 @@ import { apiFetch } from "./client";
  *
  * Two, one per section, and deliberately independent. A WhatsApp projection
  * that was never imported must not blank the ServiceNow activity list, and a
- * slow activity query must not hold up the timeline - so one failing panel is
- * one failing panel, never an empty page.
+ * slow activity query must not hold up the message list - so one failing panel
+ * is one failing panel, never an empty page.
  *
  * No time range in either key. The Big Project route is not opted into the
  * shared dashboard filter, and giving it one here would invent a second date
@@ -74,35 +73,18 @@ function configuration(value: unknown): ProjectConfiguration {
   return { terms: strings(value.terms, "configuration.terms") };
 }
 
-function evidence(value: unknown): EvidenceMessage {
-  if (!isRecord(value)) fail("evidence entry");
-  if (typeof value.is_low_value !== "boolean") fail("evidence.is_low_value");
-  return {
-    message_id: num(value.message_id, "evidence.message_id"),
-    timestamp: nullableStr(value.timestamp, "evidence.timestamp"),
-    text: str(value.text, "evidence.text"),
-    is_low_value: value.is_low_value,
-    matched_terms: strings(value.matched_terms, "evidence.matched_terms"),
-  };
-}
-
-function timelineEvent(value: unknown): TimelineEvent {
-  if (!isRecord(value)) fail("timeline event");
-  const kind = str(value.event_kind, "event_kind");
-  if (kind !== "change_backed" && kind !== "whatsapp_only") fail(`event_kind ${kind}`);
-  if (!Array.isArray(value.evidence)) fail("event.evidence");
+function projectMessage(value: unknown): ProjectMessage {
+  if (!isRecord(value)) fail("message entry");
+  if (typeof value.is_routine !== "boolean") fail("message.is_routine");
 
   const related = value.related_change;
   return {
-    event_id: str(value.event_id, "event_id"),
-    event_kind: kind,
-    occurred_at: nullableStr(value.occurred_at, "occurred_at"),
-    started_at: nullableStr(value.started_at, "started_at"),
-    ended_at: nullableStr(value.ended_at, "ended_at"),
-    title: str(value.title, "title"),
-    digest: str(value.digest, "digest"),
-    digest_kind: str(value.digest_kind, "digest_kind"),
-    message_count: num(value.message_count, "message_count"),
+    message_id: num(value.message_id, "message.message_id"),
+    occurred_at: nullableStr(value.occurred_at, "message.occurred_at"),
+    sender: nullableStr(value.sender, "message.sender"),
+    text: str(value.text, "message.text"),
+    is_routine: value.is_routine,
+    matched_terms: strings(value.matched_terms, "message.matched_terms"),
     related_change:
       related === null || related === undefined
         ? null
@@ -116,17 +98,17 @@ function timelineEvent(value: unknown): TimelineEvent {
               ),
             }
           : fail("related_change"),
-    evidence: value.evidence.map(evidence),
+    correlation_count: num(value.correlation_count, "message.correlation_count"),
   };
 }
 
-export function validateTimeline(body: unknown): TimelineResponse {
-  if (!isRecord(body)) fail("timeline body");
+export function validateMessages(body: unknown): ProjectMessagesResponse {
+  if (!isRecord(body)) fail("messages body");
   if (typeof body.projection_available !== "boolean") fail("projection_available");
-  if (!Array.isArray(body.items)) fail("timeline items");
+  if (!Array.isArray(body.items)) fail("message items");
   return {
     configuration: configuration(body.configuration),
-    items: body.items.map(timelineEvent),
+    items: body.items.map(projectMessage),
     total: num(body.total, "total"),
     limit: num(body.limit, "limit"),
     offset: num(body.offset, "offset"),
@@ -186,13 +168,13 @@ function activitySearch(filters: ActivityFilters, limit: number): string {
   return params.toString();
 }
 
-export function useProjectTimeline(newestFirst: boolean, limit: number, offset: number) {
+export function useProjectMessages(newestFirst: boolean, limit: number, offset: number) {
   return useQuery({
-    queryKey: [BIG_PROJECT_QUERY_ROOT, "timeline", newestFirst, limit, offset] as const,
+    queryKey: [BIG_PROJECT_QUERY_ROOT, "messages", newestFirst, limit, offset] as const,
     queryFn: async () =>
-      validateTimeline(
+      validateMessages(
         await apiFetch<unknown>(
-          `/big-project/timeline?newest_first=${newestFirst}&limit=${limit}&offset=${offset}`,
+          `/big-project/messages?newest_first=${newestFirst}&limit=${limit}&offset=${offset}`,
         ),
       ),
   });

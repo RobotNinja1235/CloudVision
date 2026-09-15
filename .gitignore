@@ -39,3 +39,7 @@ Thumbs.db
 input-export/*
 !input-export/.gitkeep
 !input-export/README.md
+
+# Local process records written by start-cloudvision.ps1. Machine-specific
+# process ids; useful only to the machine that wrote them.
+.runtime/

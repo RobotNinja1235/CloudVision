@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -27,11 +26,13 @@ from app.core.ai_policy import (
     validate_ai_endpoint,
     validate_embedding_endpoint,
 )
+
+# Re-exported, not recomputed. `app.core.paths` is the one module that decides
+# where the repository is; several others used to derive it independently, which
+# is how the same constant comes to mean two things after a directory moves.
+from app.core.paths import BACKEND_DIR, REPO_ROOT
 from app.services.ai.embedding_types import BACKEND_DISABLED
 from app.services.search.embedding import FAKE_BACKEND
-
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-REPO_ROOT = BACKEND_DIR.parent
 
 AppEnv = Literal["development", "test", "production"]
 
@@ -247,7 +248,21 @@ class Settings(BaseSettings):
     # --- WhatsApp export ingestion ------------------------------------------
     #: Canonical directory, relative to the repository root. Exports are
     #: git-ignored; only this directory is ever read.
+    #:
+    #: "Relative to the repository root" is enforced by `app.core.paths`, not
+    #: merely documented here: resolving it against the process working
+    #: directory made the same configuration mean `backend/input-export` when a
+    #: scheduler was started from `backend/`, and a missing directory silently
+    #: disables ingestion.
     whatsapp_export_dir: str = "input-export"
+    #: How often the scheduler looks at the watched export.
+    #:
+    #: Defaults to the ServiceNow cadence because that is the frequency the
+    #: monitor effectively had when it ran inside the ServiceNow cycle; giving
+    #: it a job of its own should not also change how often it runs. It reaches
+    #: no external system - a local file, the database and a local embedding
+    #: endpoint - so this is not an external request-rate decision.
+    whatsapp_monitor_interval_minutes: int = 10
     #: Explicit, never inferred. `05/06/2026` is the fifth of June or the
     #: sixth of May depending on who exported it, and guessing would shift a
     #: whole conversation by months.
@@ -614,8 +629,16 @@ class Settings(BaseSettings):
                 raise ValueError(str(exc)) from None
         return self
 
+    #: Read by nothing that ingests, today. There is no Grafana client, dataset
+    #: specification, importer or observation persistence contract in this
+    #: repository - see `app.jobs.domains.grafana_job`, which reports the domain
+    #: as disabled rather than pretending credentials are a pipeline.
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
+    #: Cadence the Grafana domain job *would* use. Inert while the job is
+    #: disabled; present so enabling it later is a configuration change rather
+    #: than a code change.
+    grafana_sync_interval_minutes: int = 60
 
     #: Below this the model's answer is recorded but not accepted. A wrongly
     #: categorised change silently corrupts every dashboard that groups by

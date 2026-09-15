@@ -16,6 +16,12 @@ import {
   RequestUrgencyChart,
 } from "@/features/requests/charts";
 import { formatAge, formatCapturedAt, requestTeamLabel } from "@/features/requests/formatting";
+import { useUiConfig } from "@/api/uiConfig";
+import { StatisticsHeader } from "@/features/statistics/StatisticsHeader";
+import {
+  STATISTICS_SOURCE_LABELS,
+  buildStatisticsTableUrl,
+} from "@/features/statistics/serviceNowTables";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
 
 /**
@@ -59,6 +65,8 @@ const STATE_NOTE =
 
 export function RequestsPage() {
   const { range, error: rangeError } = useTimeRange();
+  const { data: config } = useUiConfig();
+  const allRequests = buildStatisticsTableUrl(config?.servicenow_base_url ?? null, "requests");
 
   const summary = useRequestSummary(range);
   const byTeam = useRequestsByTeam(range);
@@ -112,18 +120,13 @@ export function RequestsPage() {
 
   return (
     <main className="page-frame dashboard" aria-labelledby="requests-title">
-      <header className="dashboard__header">
-        <div className="page-head">
-          <h1 id="requests-title" className="page-frame__title">
-            <span className="page-head__mark" aria-hidden="true">
-              📄
-            </span>
-            בקשות
-          </h1>
-          <p className="page-head__lead">בקשות שירות שהוגשו לצוותי הענן</p>
-        </div>
-        <p className="dashboard__range">{range ? `הטווח שהוחל: ${range.label}` : ""}</p>
-      </header>
+      <StatisticsHeader
+        titleId="requests-title"
+        title="בקשות"
+        lead="בקשות שירות שהוגשו לצוותי הענן"
+        sourceUrl={allRequests}
+        sourceLabel={STATISTICS_SOURCE_LABELS.requests}
+      />
 
       <section aria-labelledby="requests-range-heading">
         <h2 id="requests-range-heading" className="dashboard__section-title">

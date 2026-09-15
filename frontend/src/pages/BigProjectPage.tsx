@@ -1,36 +1,42 @@
 import { useState } from "react";
 
-import { useProjectActivities, useProjectTimeline, type ActivityFilters } from "@/api/bigProject";
+import { useProjectActivities, useProjectMessages, type ActivityFilters } from "@/api/bigProject";
 import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { ActivityList } from "@/features/big-project/ActivityList";
-import { ProgressTimeline } from "@/features/big-project/ProgressTimeline";
-import { ACTIVITIES_AXIS_LABEL, TIMELINE_AXIS_LABEL } from "@/types/bigProject";
+import { MessageList } from "@/features/big-project/MessageList";
+import { ACTIVITIES_SECTION_TITLE, MESSAGES_SECTION_TITLE } from "@/types/bigProject";
 
 /**
  * The Big Project page.
  *
  * An evidence-backed history of one long-running initiative, in two sections
- * that answer different questions from different sources:
+ * that answer different questions from different sources, side by side:
  *
- * **`ציר התקדמות`** - what was discussed, from the accepted Phase 09 WhatsApp
- * projection, grouped into conversations by Phase 09's own rule.
+ * **`הודעות WhatsApp על הפרויקט הגדול`** - what was said, from the accepted
+ * Phase 09 projection. Each message once, in its own words.
  *
- * **`פעילויות ServiceNow`** - what was planned and executed, from the Change
+ * **`פעילויות על הפרויקט הגדול`** - what was planned and executed, from the Change
  * mirror.
+ *
+ * Side by side rather than stacked, because the two are read against each
+ * other: a reader asking "we said we were blocked on security - is there a
+ * Change for that?" should not have to scroll between the halves of the answer.
+ * They stack below the desktop breakpoint, where two columns would make both
+ * unusable rather than one.
  *
  * The sections are separate requests on purpose. A deployment that has never
  * imported a WhatsApp export still has a complete activity list, and a slow
- * activity query must not hold up the timeline. One failure is one failure.
+ * activity query must not hold up the messages. One failure is one failure.
  *
  * **There is no date filter, and that is a decision rather than an omission.**
  * This route is not opted into the Phase 12 shared toolbar, and adding one
  * because every other statistics page has one would impose a single time
  * contract on two sections whose natural clocks are genuinely different: a
- * conversation happens when it is written, and a Change is planned for a
- * window that may be months away. Each section states its own axis instead.
+ * message happens when it is written, and a Change is planned for a window that
+ * may be months away.
  *
- * Nothing here is model-generated. A timeline card's text is an excerpt of the
- * messages behind it, labelled as one.
+ * Nothing here is model-generated, and nothing is summarised: a message card
+ * shows the message.
  */
 
 const PAGE_SIZE = 25;
@@ -90,7 +96,7 @@ function SectionState({
 
 export function BigProjectPage() {
   const [newestFirst, setNewestFirst] = useState(true);
-  const [timelineOffset, setTimelineOffset] = useState(0);
+  const [messageOffset, setMessageOffset] = useState(0);
   const [filters, setFilters] = useState<ActivityFilters>({
     search: "",
     team: "",
@@ -99,24 +105,24 @@ export function BigProjectPage() {
   });
 
   const { data: config } = useUiConfig();
-  const timeline = useProjectTimeline(newestFirst, PAGE_SIZE, timelineOffset);
+  const messages = useProjectMessages(newestFirst, PAGE_SIZE, messageOffset);
   const activities = useProjectActivities(filters, PAGE_SIZE);
 
   const serviceNowBaseUrl = config?.servicenow_base_url ?? null;
   // The application timezone, never the browser's - every instant on this
-  // page (a WhatsApp discussion, a planned Change window) must read the same
+  // page (a WhatsApp message, a planned Change window) must read the same
   // business date/time regardless of the viewer's workstation clock.
   const timeZone = config?.timezone ?? FALLBACK_TIMEZONE;
   // Either section can answer first; whichever has, its answer is authoritative
   // about the terms, because both read the same resolved set.
-  const terms = timeline.data?.configuration.terms ?? activities.data?.configuration.terms ?? [];
+  const terms = messages.data?.configuration.terms ?? activities.data?.configuration.terms ?? [];
 
   const total = activities.data?.total ?? 0;
   const offset = filters.offset;
   const shown = activities.data?.items.length ?? 0;
 
-  const timelineTotal = timeline.data?.total ?? 0;
-  const timelineShown = timeline.data?.items.length ?? 0;
+  const messageTotal = messages.data?.total ?? 0;
+  const messageShown = messages.data?.items.length ?? 0;
 
   function narrow(change: Partial<ActivityFilters>) {
     // Any filter change returns to the first page. Staying on page four of a
@@ -125,11 +131,11 @@ export function BigProjectPage() {
   }
 
   function reorder(next: boolean) {
-    // Reversing the order reshuffles which events land on which page, so
+    // Reversing the order reshuffles which messages land on which page, so
     // staying on page three of the old order would show the reader an
     // arbitrary slice of the new one.
     setNewestFirst(next);
-    setTimelineOffset(0);
+    setMessageOffset(0);
   }
 
   return (
@@ -149,168 +155,168 @@ export function BigProjectPage() {
         ) : null}
       </header>
 
-      <section className="panel bp-section" aria-labelledby="bp-timeline-title">
-        <header className="panel__header">
-          <h2 id="bp-timeline-title" className="panel__title">
-            ציר התקדמות
-          </h2>
-          <span className="panel__axis">{TIMELINE_AXIS_LABEL}</span>
-        </header>
+      <div className="bp-columns">
+        <section className="panel bp-section" aria-labelledby="bp-messages-title">
+          <header className="panel__header">
+            <h2 id="bp-messages-title" className="panel__title">
+              {MESSAGES_SECTION_TITLE}
+            </h2>
+          </header>
 
-        <div className="bp-controls">
-          <label className="bp-controls__field">
-            <span className="bp-controls__label">סדר כרונולוגי</span>
-            <select
-              className="bp-controls__select"
-              value={newestFirst ? "newest" : "oldest"}
-              onChange={(event) => reorder(event.target.value === "newest")}
-            >
-              <option value="newest">החדש ביותר קודם</option>
-              <option value="oldest">הישן ביותר קודם</option>
-            </select>
-          </label>
-        </div>
-
-        <SectionState
-          isLoading={timeline.isPending}
-          error={timeline.error}
-          onRetry={() => void timeline.refetch()}
-          isEmpty={(timeline.data?.items.length ?? 0) === 0}
-          emptyMessage={
-            // The one distinction still worth drawing: nothing was ever
-            // imported, versus an import that never discussed the project.
-            timeline.data && !timeline.data.projection_available
-              ? "לא יובא קובץ WhatsApp, ולכן אין ציר התקדמות להציג."
-              : NO_DATA_MESSAGE
-          }
-        >
-          <>
-            <ProgressTimeline
-              events={timeline.data?.items ?? []}
-              serviceNowBaseUrl={serviceNowBaseUrl}
-              timeZone={timeZone}
-            />
-            <div className="bp-paging">
-              <button
-                type="button"
-                className="bp-paging__button"
-                disabled={timelineOffset === 0}
-                onClick={() => setTimelineOffset((current) => Math.max(0, current - PAGE_SIZE))}
+          <div className="bp-controls">
+            <label className="bp-controls__field">
+              <span className="bp-controls__label">סדר כרונולוגי</span>
+              <select
+                className="bp-controls__select"
+                value={newestFirst ? "newest" : "oldest"}
+                onChange={(event) => reorder(event.target.value === "newest")}
               >
-                הקודם
-              </button>
-              <span className="bp-paging__status">
-                {`מוצגים ${timelineShown} מתוך ${timelineTotal} עדכונים`}
-              </span>
-              <button
-                type="button"
-                className="bp-paging__button"
-                disabled={timelineOffset + timelineShown >= timelineTotal}
-                onClick={() => setTimelineOffset((current) => current + PAGE_SIZE)}
-              >
-                הבא
-              </button>
-            </div>
-          </>
-        </SectionState>
-      </section>
+                <option value="newest">החדש ביותר קודם</option>
+                <option value="oldest">הישן ביותר קודם</option>
+              </select>
+            </label>
+          </div>
 
-      <section className="panel bp-section" aria-labelledby="bp-activities-title">
-        <header className="panel__header">
-          <h2 id="bp-activities-title" className="panel__title">
-            פעילויות ServiceNow
-          </h2>
-          <span className="panel__axis">{ACTIVITIES_AXIS_LABEL}</span>
-        </header>
+          <SectionState
+            isLoading={messages.isPending}
+            error={messages.error}
+            onRetry={() => void messages.refetch()}
+            isEmpty={(messages.data?.items.length ?? 0) === 0}
+            emptyMessage={
+              // The one distinction still worth drawing: nothing was ever
+              // imported, versus an import that never discussed the project.
+              messages.data && !messages.data.projection_available
+                ? "לא יובא קובץ WhatsApp, ולכן אין הודעות להציג."
+                : NO_DATA_MESSAGE
+            }
+          >
+            <>
+              <MessageList
+                messages={messages.data?.items ?? []}
+                serviceNowBaseUrl={serviceNowBaseUrl}
+                timeZone={timeZone}
+              />
+              <div className="bp-paging">
+                <button
+                  type="button"
+                  className="bp-paging__button"
+                  disabled={messageOffset === 0}
+                  onClick={() => setMessageOffset((current) => Math.max(0, current - PAGE_SIZE))}
+                >
+                  הקודם
+                </button>
+                <span className="bp-paging__status">
+                  {`מוצגות ${messageShown} מתוך ${messageTotal} הודעות`}
+                </span>
+                <button
+                  type="button"
+                  className="bp-paging__button"
+                  disabled={messageOffset + messageShown >= messageTotal}
+                  onClick={() => setMessageOffset((current) => current + PAGE_SIZE)}
+                >
+                  הבא
+                </button>
+              </div>
+            </>
+          </SectionState>
+        </section>
 
-        <div className="bp-controls">
-          <label className="bp-controls__field">
-            <span className="bp-controls__label">חיפוש חופשי</span>
-            <input
-              type="search"
-              className="bp-controls__input"
-              value={filters.search}
-              placeholder="בתוך פעילויות הפרויקט"
-              onChange={(event) => narrow({ search: event.target.value })}
-            />
-          </label>
-          <label className="bp-controls__field">
-            <span className="bp-controls__label">צוות</span>
-            <select
-              className="bp-controls__select"
-              value={filters.team}
-              onChange={(event) => narrow({ team: event.target.value })}
-            >
-              <option value="">כל הצוותים</option>
-              {(activities.data?.teams ?? []).map((team) => (
-                <option key={team} value={team}>
-                  {team}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="bp-controls__field">
-            <span className="bp-controls__label">שירות</span>
-            <select
-              className="bp-controls__select"
-              value={filters.service}
-              onChange={(event) => narrow({ service: event.target.value })}
-            >
-              <option value="">כל השירותים</option>
-              {(activities.data?.services ?? []).map((service) => (
-                <option key={service} value={service}>
-                  {service}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <section className="panel bp-section" aria-labelledby="bp-activities-title">
+          <header className="panel__header">
+            <h2 id="bp-activities-title" className="panel__title">
+              {ACTIVITIES_SECTION_TITLE}
+            </h2>
+          </header>
 
-        <SectionState
-          isLoading={activities.isPending}
-          error={activities.error}
-          onRetry={() => void activities.refetch()}
-          isEmpty={shown === 0}
-          emptyMessage={NO_DATA_MESSAGE}
-        >
-          <>
-            <ActivityList
-              activities={activities.data?.items ?? []}
-              serviceNowBaseUrl={serviceNowBaseUrl}
-              timeZone={timeZone}
-            />
-            <div className="bp-paging">
-              <button
-                type="button"
-                className="bp-paging__button"
-                disabled={offset === 0}
-                onClick={() =>
-                  setFilters((current) => ({
-                    ...current,
-                    offset: Math.max(0, current.offset - PAGE_SIZE),
-                  }))
-                }
+          <div className="bp-controls">
+            <label className="bp-controls__field">
+              <span className="bp-controls__label">חיפוש חופשי</span>
+              <input
+                type="search"
+                className="bp-controls__input"
+                value={filters.search}
+                placeholder="בתוך פעילויות הפרויקט"
+                onChange={(event) => narrow({ search: event.target.value })}
+              />
+            </label>
+            <label className="bp-controls__field">
+              <span className="bp-controls__label">צוות</span>
+              <select
+                className="bp-controls__select"
+                value={filters.team}
+                onChange={(event) => narrow({ team: event.target.value })}
               >
-                הקודם
-              </button>
-              <span className="bp-paging__status">{`מוצגות ${shown} מתוך ${total} פעילויות`}</span>
-              <button
-                type="button"
-                className="bp-paging__button"
-                disabled={offset + shown >= total}
-                onClick={() =>
-                  setFilters((current) => ({
-                    ...current,
-                    offset: current.offset + PAGE_SIZE,
-                  }))
-                }
+                <option value="">כל הצוותים</option>
+                {(activities.data?.teams ?? []).map((team) => (
+                  <option key={team} value={team}>
+                    {team}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="bp-controls__field">
+              <span className="bp-controls__label">שירות</span>
+              <select
+                className="bp-controls__select"
+                value={filters.service}
+                onChange={(event) => narrow({ service: event.target.value })}
               >
-                הבא
-              </button>
-            </div>
-          </>
-        </SectionState>
-      </section>
+                <option value="">כל השירותים</option>
+                {(activities.data?.services ?? []).map((service) => (
+                  <option key={service} value={service}>
+                    {service}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <SectionState
+            isLoading={activities.isPending}
+            error={activities.error}
+            onRetry={() => void activities.refetch()}
+            isEmpty={shown === 0}
+            emptyMessage={NO_DATA_MESSAGE}
+          >
+            <>
+              <ActivityList
+                activities={activities.data?.items ?? []}
+                serviceNowBaseUrl={serviceNowBaseUrl}
+                timeZone={timeZone}
+              />
+              <div className="bp-paging">
+                <button
+                  type="button"
+                  className="bp-paging__button"
+                  disabled={offset === 0}
+                  onClick={() =>
+                    setFilters((current) => ({
+                      ...current,
+                      offset: Math.max(0, current.offset - PAGE_SIZE),
+                    }))
+                  }
+                >
+                  הקודם
+                </button>
+                <span className="bp-paging__status">{`מוצגות ${shown} מתוך ${total} פעילויות`}</span>
+                <button
+                  type="button"
+                  className="bp-paging__button"
+                  disabled={offset + shown >= total}
+                  onClick={() =>
+                    setFilters((current) => ({
+                      ...current,
+                      offset: current.offset + PAGE_SIZE,
+                    }))
+                  }
+                >
+                  הבא
+                </button>
+              </div>
+            </>
+          </SectionState>
+        </section>
+      </div>
     </main>
   );
 }

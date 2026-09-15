@@ -30,6 +30,7 @@ _DATASET_TITLES: dict[LogicalDataset, str] = {
     LogicalDataset.CHANGES: "Change activities",
     LogicalDataset.INCIDENTS: "Incidents",
     LogicalDataset.REQUEST_ITEMS: "Request items",
+    LogicalDataset.USER_GROUPS: "Assignment groups",
 }
 
 #: Planning-document names that Phase 02 exists to disambiguate.

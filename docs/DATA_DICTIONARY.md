@@ -1239,6 +1239,23 @@ Persisted per-source, per-table synchronisation watermark.
 
 - `last_successful_run_id` -> `sync_runs.id`
 
+### `sys_user_group`
+
+**Ownership:** ServiceNow mirror
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin | CloudVision logical name |
+|---|---|---|---|---|
+| `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
+| `name` | VARCHAR(80) | yes | ServiceNow source field | name |
+
+**Indexes:**
+
+- `ix_sys_user_group_name` on `name`
+- `ix_sys_user_group_sys_updated_on` on `sys_updated_on`
+
 ### `team_memberships`
 
 **Ownership:** CloudVision local
@@ -1358,10 +1375,9 @@ One canonical logical WhatsApp message, identified by fingerprint.
 | `sender_normalized` | TEXT | yes | WhatsApp source |
 | `message_text` | TEXT | no | WhatsApp source |
 | `normalized_text` | TEXT | yes | WhatsApp source |
-| `reply_to_message_id` | BIGINT | yes | WhatsApp source |
-| `metadata` | JSONB | no | WhatsApp source |
+| `edited` | BOOLEAN | no | WhatsApp source |
+| `noc_origin` | BOOLEAN | no | WhatsApp source |
 | `created_at` | TIMESTAMP WITH TIME ZONE | no | WhatsApp source |
-| `updated_at` | TIMESTAMP WITH TIME ZONE | no | WhatsApp source |
 
 **Unique constraints:**
 
@@ -1376,6 +1392,35 @@ One canonical logical WhatsApp message, identified by fingerprint.
 - `ix_whatsapp_messages_message_timestamp` on `message_timestamp`
 - `ix_whatsapp_messages_sender_normalized` on `sender_normalized`
 
+### `whatsapp_monitor_state`
+
+**Ownership:** CloudVision local
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `monitored_path` | TEXT | no | CloudVision local |
+| `signature_mtime_ns` | BIGINT | yes | CloudVision local |
+| `signature_size` | BIGINT | yes | CloudVision local |
+| `content_hash` | VARCHAR(64) | yes | CloudVision local |
+| `semantics` | VARCHAR(200) | yes | CloudVision local |
+| `source_import_id` | BIGINT | yes | CloudVision local |
+| `stage` | VARCHAR(32) | no | CloudVision local |
+| `verified_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `last_outcome` | VARCHAR(64) | yes | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_whatsapp_monitor_path` on `monitored_path`
+
+**Check constraints:**
+
+- `ck_whatsapp_monitor_state_monitor_stage_allowed`: `stage IN ('imported', 'projected', 'indexed')`
+
 **Foreign keys:**
 
-- `reply_to_message_id` -> `whatsapp_messages.id`
+- `source_import_id` -> `source_imports.id`

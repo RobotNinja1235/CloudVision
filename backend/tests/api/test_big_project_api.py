@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
-from app.schemas.big_project import ActivitiesResponse, TimelineResponse
+from app.schemas.big_project import ActivitiesResponse, ProjectMessagesResponse
 from app.services.big_project import membership
 from app.services.big_project.terms import CANONICAL_PHRASE
 
@@ -85,22 +85,31 @@ def _empty_services(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(membership, "list_activities", lambda *a, **k: ([], 0))
     monkeypatch.setattr(membership, "list_dimensions", lambda *a, **k: ([], []))
     monkeypatch.setattr(
-        "app.api.routes.big_project.timeline_rules.build_timeline", lambda *a, **k: ([], 0)
+        "app.api.routes.big_project.message_rules.list_project_messages", lambda *a, **k: ([], 0)
     )
 
 
 class TestTheEndpointsExist:
-    def test_the_timeline_is_served(
+    def test_the_message_list_is_served(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _no_projection(monkeypatch)
         _empty_services(monkeypatch)
 
         with TestClient(configured_app) as client:
-            response = client.get(f"{PREFIX}/timeline")
+            response = client.get(f"{PREFIX}/messages")
 
         assert response.status_code == 200
-        TimelineResponse.model_validate(response.json())
+        ProjectMessagesResponse.model_validate(response.json())
+
+    def test_the_superseded_timeline_endpoint_is_gone(self, app: FastAPI) -> None:
+        """Removed rather than retained beside its replacement.
+
+        A compatibility route nothing renders is a second, heavier way to ask
+        for this data that no test exercises and nobody maintains - and it was
+        the one carrying the unbounded materialisation CV-17-004 named.
+        """
+        assert f"{PREFIX}/timeline" not in app.openapi()["paths"]
 
     def test_the_activity_list_is_served(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
@@ -116,12 +125,12 @@ class TestTheEndpointsExist:
     def test_both_are_registered_in_the_schema(self, app: FastAPI) -> None:
         paths = app.openapi()["paths"]
 
-        assert f"{PREFIX}/timeline" in paths
+        assert f"{PREFIX}/messages" in paths
         assert f"{PREFIX}/activities" in paths
 
     def test_neither_accepts_a_write(self, configured_app: FastAPI) -> None:
         with TestClient(configured_app) as client:
-            for path in (f"{PREFIX}/timeline", f"{PREFIX}/activities"):
+            for path in (f"{PREFIX}/messages", f"{PREFIX}/activities"):
                 for verb in ("post", "put", "patch", "delete"):
                     assert getattr(client, verb)(path).status_code == 405
 
@@ -135,14 +144,14 @@ class TestTheCanonicalPhraseIsTheDefault:
     ordinary working deployment rather than a degraded one.
     """
 
-    def test_the_timeline_matches_on_the_canonical_phrase(
+    def test_the_message_list_matches_on_the_canonical_phrase(
         self, default_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _no_projection(monkeypatch)
         _empty_services(monkeypatch)
 
         with TestClient(default_app) as client:
-            body = client.get(f"{PREFIX}/timeline").json()
+            body = client.get(f"{PREFIX}/messages").json()
 
         assert body["configuration"]["terms"] == [CANONICAL_PHRASE]
 
@@ -249,7 +258,7 @@ class TestProjectionAvailability:
         _empty_services(monkeypatch)
 
         with TestClient(configured_app) as client:
-            body = client.get(f"{PREFIX}/timeline").json()
+            body = client.get(f"{PREFIX}/messages").json()
 
         assert body["projection_available"] is False
         assert body["configuration"]["terms"] == [OVERRIDE_PHRASE, "Project Atlas"]
@@ -264,7 +273,7 @@ class TestProjectionAvailability:
         _empty_services(monkeypatch)
 
         with TestClient(configured_app) as client:
-            body = client.get(f"{PREFIX}/timeline").json()
+            body = client.get(f"{PREFIX}/messages").json()
 
         assert body["projection_available"] is True
         assert body["items"] == []
@@ -320,34 +329,34 @@ class TestValidation:
             ("offset=-1", "a negative offset"),
         ],
     )
-    def test_the_timeline_page_is_bounded_the_same_way(
+    def test_the_message_page_is_bounded_the_same_way(
         self, configured_app: FastAPI, query: str, reason: str
     ) -> None:
-        """CV-17-004: the timeline endpoint accepts and enforces paging.
+        """CV-17-004: the message endpoint accepts and enforces paging.
 
         Before this endpoint declared `limit`/`offset` parameters at all,
         FastAPI silently ignored them as unknown query strings and returned
-        every event regardless - this is the guard that a request shaped like
+        every item regardless - this is the guard that a request shaped like
         a page request is actually treated as one.
         """
         with TestClient(configured_app) as client:
-            response = client.get(f"{PREFIX}/timeline?{query}")
+            response = client.get(f"{PREFIX}/messages?{query}")
 
         assert response.status_code == 422, reason
 
-    def test_the_timeline_defaults_are_the_documented_page(
+    def test_the_message_defaults_are_the_documented_page(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _no_projection(monkeypatch)
         _empty_services(monkeypatch)
 
         with TestClient(configured_app) as client:
-            body = client.get(f"{PREFIX}/timeline").json()
+            body = client.get(f"{PREFIX}/messages").json()
 
         assert body["limit"] == membership.DEFAULT_PAGE_SIZE
         assert body["offset"] == 0
 
-    def test_the_timeline_limit_and_offset_reach_the_service(
+    def test_the_message_limit_and_offset_reach_the_service(
         self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen: dict[str, object] = {}
@@ -358,10 +367,12 @@ class TestValidation:
 
         _no_projection(monkeypatch)
         monkeypatch.setattr(membership, "activity_sys_ids", lambda *a, **k: set())
-        monkeypatch.setattr("app.api.routes.big_project.timeline_rules.build_timeline", _capture)
+        monkeypatch.setattr(
+            "app.api.routes.big_project.message_rules.list_project_messages", _capture
+        )
 
         with TestClient(configured_app) as client:
-            client.get(f"{PREFIX}/timeline?limit=7&offset=14")
+            client.get(f"{PREFIX}/messages?limit=7&offset=14")
 
         assert seen["limit"] == 7
         assert seen["offset"] == 14
@@ -377,6 +388,6 @@ class TestNoTimeContractIsInvented:
         and a Change is planned for a window that may be months away.
         """
         paths = app.openapi()["paths"]
-        for path in (f"{PREFIX}/timeline", f"{PREFIX}/activities"):
+        for path in (f"{PREFIX}/messages", f"{PREFIX}/activities"):
             declared = {parameter["name"] for parameter in paths[path]["get"].get("parameters", [])}
             assert not ({"from", "to", "timezone"} & declared)

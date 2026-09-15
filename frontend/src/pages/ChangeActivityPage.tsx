@@ -3,11 +3,11 @@ import {
   AverageOverrunChart,
   ChangeTypeByTeamChart,
 } from "@/features/changes/ChangeCharts";
-import { ChangeDashboardFilters } from "@/features/changes/ChangeDashboardFilters";
+import { ChangeTeamFilter } from "@/features/changes/ChangeDashboardFilters";
 import { ChangeLifecycleFlow } from "@/features/changes/ChangeLifecycleFlow";
-import { LinkIcon } from "@/features/changes/icons";
 import { buildServiceNowTableUrl } from "@/features/changes/serviceNowLinks";
 import { useChangeFilters } from "@/features/changes/useChangeFilters";
+import { StatisticsHeader } from "@/features/statistics/StatisticsHeader";
 import { useUiConfig } from "@/api/uiConfig";
 
 /**
@@ -38,37 +38,20 @@ export function ChangeActivityPage() {
 
   return (
     <section className="page change-dashboard" aria-labelledby="change-dashboard-title">
-      <div className="change-dashboard__top">
-        <div className="page-head">
-          <h1 id="change-dashboard-title" className="page__title">
-            פעילויות
-            {/* After the text, so the mark sits at the far edge of the line as
-                it does in the reference - and bare, not in the tinted chip the
-                other dashboards give their emoji, because the reference draws
-                a plain blue glyph.
-
-                It is a link to the whole `change_request` list, unfiltered.
-                Without a configured instance it stays what it was, a mark:
-                the product's convention throughout is that a link to nowhere
-                is worse than no link, because it looks like it should work. */}
-            {allActivities ? (
-              <a
-                className="change-dashboard__mark-link"
-                href={allActivities}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={ALL_ACTIVITIES_LABEL}
-              >
-                <LinkIcon className="change-dashboard__mark" />
-              </a>
-            ) : (
-              <LinkIcon className="change-dashboard__mark" />
-            )}
-          </h1>
-          <p className="page-head__lead">מעקב וניהול פעילויות הארגון</p>
-        </div>
-        <ChangeDashboardFilters filters={filters} />
-      </div>
+      {/* The shared header, which this page's own design became. The mark is a
+          link to the whole `change_request` list, unfiltered; without a
+          configured instance the header renders no mark at all, because the
+          product's convention throughout is that a link to nowhere is worse
+          than no link - it looks like it should work. */}
+      <StatisticsHeader
+        titleId="change-dashboard-title"
+        title="פעילויות"
+        lead="מעקב וניהול פעילויות הארגון"
+        sourceUrl={allActivities}
+        sourceLabel={ALL_ACTIVITIES_LABEL}
+        rangeState={filters}
+        team={<ChangeTeamFilter filters={filters} />}
+      />
 
       {/* The unresolvable-range message is the selector's, not the page's.
           Both used to render it and a reader saw the same sentence twice; it

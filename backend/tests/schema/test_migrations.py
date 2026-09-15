@@ -16,7 +16,13 @@ from alembic.config import Config
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-from app.models.servicenow import CHANGE_TABLE, INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE
+from app.models.servicenow import (
+    CHANGE_TABLE,
+    INCIDENT_TABLE,
+    PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
+    USER_GROUP_TABLE,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -26,6 +32,9 @@ EXPECTED_TABLES = {
     CHANGE_TABLE,
     INCIDENT_TABLE,
     REQUEST_ITEM_TABLE,
+    # The assignment-group mirror, added by Phase 17.1 so the three mirrors
+    # above can render a team name instead of a bare identity.
+    USER_GROUP_TABLE,
     # Derived / classification
     "change_state_history",
     "change_classifications",
@@ -344,6 +353,147 @@ class TestChangeForgeDowngradeOnAPopulatedDatabase:
                 ).scalar_one()
                 == 7
             )
+
+
+class TestWhatsAppColumnSimplificationOnPopulatedData:
+    """0026, exercised against rows rather than an empty table.
+
+    The migration replaces a JSONB payload with two typed booleans and drops two
+    columns. What has to survive is not the schema shape - that is easy to
+    check - but the *facts*: every canonical identity unchanged, and both
+    provenance booleans still saying what the JSONB said.
+
+    A data-carrying migration that survives an empty schema by accident is
+    exactly the case `TestChangeForgeDowngradeOnAPopulatedDatabase` exists for,
+    and this is the same reasoning applied to the same risk.
+    """
+
+    #: Four rows covering every combination of the two booleans, so a backfill
+    #: that transposed them, or defaulted one, fails rather than looking right.
+    ROWS = (
+        ("a", True, True),
+        ("b", True, False),
+        ("c", False, True),
+        ("d", False, False),
+    )
+
+    @pytest.fixture
+    def populated(self, schema_engine: Engine) -> Iterator[list[str]]:
+        fingerprints = [f"phase171-{seed}-{'0' * 40}" for seed, _, _ in self.ROWS]
+        with schema_engine.begin() as connection:
+            for (seed, edited, noc), fingerprint in zip(self.ROWS, fingerprints, strict=True):
+                connection.execute(
+                    text(
+                        "INSERT INTO whatsapp_messages "
+                        "(fingerprint, fingerprint_version, kind, message_timestamp, "
+                        " sender_raw, sender_normalized, message_text, normalized_text, "
+                        " edited, noc_origin) "
+                        "VALUES (:f, 'whatsapp-message-v2', 'authored', now(), "
+                        " :s, :s, :b, :b, :edited, :noc)"
+                    ),
+                    {
+                        "f": fingerprint,
+                        "s": f"sender-{seed}",
+                        "b": f"body {seed}",
+                        "edited": edited,
+                        "noc": noc,
+                    },
+                )
+        try:
+            yield fingerprints
+        finally:
+            with schema_engine.begin() as connection:
+                connection.execute(
+                    text("DELETE FROM whatsapp_messages WHERE fingerprint LIKE 'phase171-%'")
+                )
+
+    def test_the_round_trip_preserves_identity_and_both_facts(
+        self, schema_engine: Engine, alembic_config: Any, populated: list[str]
+    ) -> None:
+        def canonical() -> list[Any]:
+            with schema_engine.connect() as connection:
+                return connection.execute(
+                    text(
+                        "SELECT fingerprint, fingerprint_version, kind, sender_normalized, "
+                        "normalized_text FROM whatsapp_messages "
+                        "WHERE fingerprint LIKE 'phase171-%' ORDER BY fingerprint"
+                    )
+                ).all()
+
+        def facts() -> list[Any]:
+            with schema_engine.connect() as connection:
+                return connection.execute(
+                    text(
+                        "SELECT fingerprint, edited, noc_origin FROM whatsapp_messages "
+                        "WHERE fingerprint LIKE 'phase171-%' ORDER BY fingerprint"
+                    )
+                ).all()
+
+        before_identity = canonical()
+        before_facts = facts()
+        assert len(before_identity) == 4
+
+        command.downgrade(alembic_config, "0025_whatsapp_monitor_state")
+        try:
+            with schema_engine.connect() as connection:
+                # Downgraded: the JSONB is back, rebuilt from the booleans.
+                restored = connection.execute(
+                    text(
+                        "SELECT fingerprint, metadata FROM whatsapp_messages "
+                        "WHERE fingerprint LIKE 'phase171-%' ORDER BY fingerprint"
+                    )
+                ).all()
+                assert [
+                    (row.fingerprint, row.metadata["edited"], row.metadata["noc_origin"])
+                    for row in restored
+                ] == [tuple(row) for row in before_facts]
+
+                # And the dropped columns are back, with the only value
+                # `updated_at` could ever have held.
+                assert (
+                    connection.execute(
+                        text(
+                            "SELECT count(*) FROM whatsapp_messages "
+                            "WHERE fingerprint LIKE 'phase171-%' "
+                            "AND updated_at = created_at AND reply_to_message_id IS NULL"
+                        )
+                    ).scalar_one()
+                    == 4
+                )
+        finally:
+            command.upgrade(alembic_config, "head")
+
+        assert canonical() == before_identity, "a canonical identity changed"
+        assert facts() == before_facts, "a provenance fact was lost or transposed"
+
+    def test_the_removed_columns_are_gone(self, schema_engine: Engine) -> None:
+        columns = {
+            column["name"] for column in inspect(schema_engine).get_columns("whatsapp_messages")
+        }
+
+        assert {"edited", "noc_origin"} <= columns
+        assert "metadata" not in columns
+        assert "updated_at" not in columns
+        assert "reply_to_message_id" not in columns
+
+    def test_the_five_blocked_columns_remain(self, schema_engine: Engine) -> None:
+        """The other half of the answer, asserted so it cannot be quietly lost.
+
+        Each of these carries a guarantee documented in
+        `docs/architecture/WHATSAPP_COLUMN_REVIEW.md`; removing one later
+        without revisiting that document should fail here first.
+        """
+        columns = {
+            column["name"] for column in inspect(schema_engine).get_columns("whatsapp_messages")
+        }
+
+        assert {
+            "fingerprint",
+            "fingerprint_version",
+            "kind",
+            "sender_normalized",
+            "normalized_text",
+        } <= columns
 
 
 class TestSeedData:

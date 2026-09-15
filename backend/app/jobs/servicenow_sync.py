@@ -78,8 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--table",
         action="append",
         metavar="DATASET",
-        help="Sync only this dataset (problems, changes, incidents, request_items) "
-        "or its internal ServiceNow table name. Repeatable.",
+        help="Sync only this dataset (problems, changes, incidents, request_items, "
+        "services, user_groups) or its internal ServiceNow table name. Repeatable.",
     )
     parser.add_argument(
         "--page-size",

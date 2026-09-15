@@ -132,8 +132,13 @@ class World:
     ) -> int:
         self._imports += 1
         digest = f"{self._imports:064x}"
+        # Built by the production helper rather than by restating its format.
+        # The literal that used to be here drifted the moment Phase 17.1 added
+        # the noise version to the identifier: every import this fixture wrote
+        # became invisible to the selector, and forty tests failed describing
+        # symptoms of a fixture rather than of the code under test.
         identifier = source_identifier or (
-            f"{parser_version}+{fingerprint_version}:{digest}"
+            f"{ingestion.source_identifier_prefix(parser_version, fingerprint_version)}{digest}"
             if source_name == ingestion.SOURCE_WHATSAPP
             else digest
         )
@@ -176,8 +181,8 @@ class World:
                 text(
                     "INSERT INTO whatsapp_messages (fingerprint, fingerprint_version, kind, "
                     "message_timestamp, sender_raw, sender_normalized, message_text, "
-                    "normalized_text, metadata) "
-                    "VALUES (:f, :fv, :k, :ts, :s, :s, :b, :b, '{}') RETURNING id"
+                    "normalized_text) "
+                    "VALUES (:f, :fv, :k, :ts, :s, :s, :b, :b) RETURNING id"
                 ),
                 {
                     "f": f"fingerprint-{self._messages:04}",
@@ -348,6 +353,50 @@ def linked_records(db: Session, message_id: int) -> set[int]:
 
 
 class TestSnapshotSelection:
+    def test_an_import_under_an_older_noise_policy_stays_eligible(
+        self, session_factory: sessionmaker[Session], world: World, db: Session
+    ) -> None:
+        """Eligibility is about message *identity*, not about the noise policy.
+
+        This is a real regression, caught on live data. Phase 17.1 added the
+        ingestion-noise version to the import identifier - correctly, so that a
+        deliberate policy change can reprocess identical bytes. The selector
+        matched imports on that whole identifier, so the moment the constant
+        existed, every previously-imported export stopped matching: a perfectly
+        healthy projection was orphaned and the page reading it went empty
+        without a single row moving.
+
+        A different noise policy does not corrupt identity. A different parser
+        or fingerprint scheme does, which is what the check is for and what
+        `test_an_import_under_other_semantics_is_never_selected` pins.
+        """
+        legacy = world.whatsapp_import(
+            # The two-part form written before the noise version existed.
+            source_identifier=f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{'a' * 64}",
+        )
+        world.say(legacy, 0, 0, "written under the old ingestion policy")
+
+        outcome = run(session_factory)
+
+        assert outcome.source_import_id == legacy
+        assert outcome.counters.occurrences_scanned == 1
+
+    def test_a_version_that_merely_shares_a_prefix_is_not_eligible(
+        self, session_factory: sessionmaker[Session], world: World, db: Session
+    ) -> None:
+        """`whatsapp-message-v20` is not `whatsapp-message-v2`.
+
+        Accepting both prefix forms is what makes the legacy identifier
+        eligible; requiring the separator after the stem is what stops that
+        widening into a substring match on a version number.
+        """
+        world.whatsapp_import(
+            source_identifier=f"{PARSER_VERSION}+{FINGERPRINT_VERSION}0:{'b' * 64}",
+        )
+
+        with pytest.raises(NoEligibleImportError):
+            run(session_factory)
+
     def test_the_newest_eligible_import_is_selected(
         self, session_factory: sessionmaker[Session], world: World, db: Session
     ) -> None:
@@ -483,7 +532,10 @@ class TestSnapshotSelection:
         world.whatsapp_import(
             source_name="servicenow",
             finished_minutes=600,
-            source_identifier=f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{'f' * 64}",
+            source_identifier=(
+                f"{ingestion.source_identifier_prefix(PARSER_VERSION, FINGERPRINT_VERSION)}"
+                f"{'f' * 64}"
+            ),
         )
 
         assert run(session_factory).source_import_id == whatsapp
@@ -1440,8 +1492,14 @@ class TestIsolation:
         def snapshot() -> list[Any]:
             return db.execute(
                 text(
+                    # `created_at` rather than the `updated_at` Phase 17.1
+                    # removed, and the two provenance booleans that replaced the
+                    # JSONB payload. A stricter snapshot than before: a row
+                    # re-inserted rather than reused would show a new
+                    # `created_at`, which `updated_at` could not have revealed.
                     "SELECT m.id, m.fingerprint, m.fingerprint_version, m.kind, "
-                    "m.message_text, m.normalized_text, m.updated_at, o.id, "
+                    "m.message_text, m.normalized_text, m.created_at, "
+                    "m.edited, m.noc_origin, o.id, "
                     "o.source_message_index FROM whatsapp_messages m "
                     "JOIN whatsapp_message_occurrences o ON o.whatsapp_message_id = m.id "
                     "ORDER BY o.source_message_index"

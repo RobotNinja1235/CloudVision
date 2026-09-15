@@ -26,6 +26,7 @@ from app.services.whatsapp.exceptions import (
     UnsupportedExportError,
 )
 from app.services.whatsapp.importer import WhatsAppExportImporter
+from app.services.whatsapp.noise import NOISE_VERSION
 from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
 
 pytestmark = pytest.mark.integration
@@ -213,9 +214,17 @@ class TestBasicIngestion:
     def test_a_system_event_has_no_sender(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
+        """A line the parser read with the system grammar keeps no sender.
+
+        The fixture used to be "Alice added Carol". Phase 17.1's ingestion noise
+        policy refuses to store membership notices at all, so that line no longer
+        produces a row - see `TestIngestionNoise` below, which pins that
+        directly. This one needs a system event that is *not* noise, because the
+        rule it exists for is about senders rather than about membership.
+        """
         ingest(
             session_factory,
-            write_export(export_dir, "chat.txt", ["[13/08/2026, 10:05] Alice added Carol"]),
+            write_export(export_dir, "chat.txt", ["[13/08/2026, 10:05] Alice pinned a message"]),
         )
 
         stored = messages(db)[0]
@@ -233,6 +242,95 @@ class TestBasicIngestion:
         assert (rows[0].source_line_start, rows[0].source_line_end) == (1, 2)
         assert rows[0].raw_timestamp_text == "13/08/2026, 09:00"
         assert rows[0].raw_sender_text == "Alice"
+
+
+class TestIngestionNoise:
+    """Three classes of line that are artefacts of the medium, not messages.
+
+    Filtered before canonical persistence, because a row that exists is a row a
+    group membership, a correlation or the search index can already point at.
+
+    The other half of this contract - and the one that is easy to get wrong - is
+    everything that must **not** be filtered. Operational routine is evidence:
+    "we are starting", "the activity ended", a bridge notice, a NOC roll-call
+    and any authored sentence containing left/removed/added are real things real
+    people wrote, and the Big Project page shows them.
+    """
+
+    NOISE = (
+        ("[13/08/2026, 10:05] Alice added Carol", "membership"),
+        ("[13/08/2026, 10:05] Carol left", "membership"),
+        ("[13/08/2026, 10:05] Dana joined using this group's invite link", "membership"),
+        ("[13/08/2026, 10:05] You deleted this message", "deleted"),
+        (
+            "[13/08/2026, 10:05] Messages and calls are end-to-end encrypted. "
+            "No one outside of this chat can read them.",
+            "banner",
+        ),
+    )
+
+    KEPT = (
+        ("[13/08/2026, 10:05] Alice: מתחילים בפעילות הפרויקט הגדול", "routine operational"),
+        ("[13/08/2026, 10:05] Alice: הפעילות הסתיימה - הפרויקט הגדול", "routine operational"),
+        ("[13/08/2026, 10:05] Alice: I left the bridge, handing over to Roi", "authored"),
+        ("[13/08/2026, 10:05] Alice: Roi removed the stale ACL rule", "authored"),
+        ("[13/08/2026, 10:05] Alice: נשמח לפתיחת ציר", "routine operational"),
+        ("[13/08/2026, 10:05] Alice: צוות NOC כתבו: השירות הועבר", "NOC evidence"),
+    )
+
+    @pytest.mark.parametrize(("line", "category"), NOISE, ids=[c for _, c in NOISE])
+    def test_noise_is_not_stored(
+        self,
+        session_factory: sessionmaker[Session],
+        export_dir: Path,
+        db: Session,
+        line: str,
+        category: str,
+    ) -> None:
+        ingest(session_factory, write_export(export_dir, "chat.txt", [line]))
+
+        assert count(db, "whatsapp_messages") == 0, f"{category} noise was stored"
+        assert count(db, "whatsapp_message_occurrences") == 0
+
+    @pytest.mark.parametrize(("line", "reason"), KEPT, ids=[r for _, r in KEPT])
+    def test_real_messages_survive_the_filter(
+        self,
+        session_factory: sessionmaker[Session],
+        export_dir: Path,
+        db: Session,
+        line: str,
+        reason: str,
+    ) -> None:
+        """The over-filtering direction, which has no visible symptom."""
+        ingest(session_factory, write_export(export_dir, "chat.txt", [line]))
+
+        assert count(db, "whatsapp_messages") == 1, f"a {reason} message was filtered away"
+
+    def test_the_arithmetic_is_recorded(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        """parsed = retained + filtered, answerable from the audit row alone."""
+        result = ingest(
+            session_factory,
+            write_export(
+                export_dir,
+                "chat.txt",
+                [M1, "[13/08/2026, 10:05] Alice added Carol", M2],
+            ),
+        )
+
+        assert result.stats.parser.logical_messages == 3
+        assert result.stats.filtered_total == 1
+        assert result.stats.filtered == {"membership_notice": 1}
+        assert result.stats.occurrences_total == 2
+        assert result.stats.reconciles(), "every parsed line must be stored or counted"
+
+        # `imports` selects the raw columns, so the JSONB payload arrives under
+        # its database name `metadata` rather than the ORM's `extra`.
+        stored = imports(db)[0].metadata
+        assert stored["filtered_total"] == 1
+        assert stored["filtered_by_category"] == {"membership_notice": 1}
+        assert stored["noise_version"] == NOISE_VERSION
 
 
 # --------------------------------------------------------------------------
@@ -285,7 +383,7 @@ class TestExactFileIdentity:
         # version, so a future semantic bump is not blocked forever.
         assert row.content_hash == result.export.sha256
         assert row.source_identifier == (
-            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{result.export.sha256}"
+            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}+{NOISE_VERSION}:{result.export.sha256}"
         )
         assert row.file_name == "chat.txt"
 
@@ -762,7 +860,7 @@ class TestIngestionSemanticsContract:
 
         row = imports(db)[0]
         assert row.source_identifier == (
-            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{result.export.sha256}"
+            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}+{NOISE_VERSION}:{result.export.sha256}"
         )
         # The raw digest stays unversioned, so file identity is still
         # answerable on its own.

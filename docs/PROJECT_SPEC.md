@@ -1448,6 +1448,37 @@ resolution must be de-duplicated: joining before aggregating would multiply
 rows and inflate every count and average whenever two team rows map to one
 group.
 
+> **Amended in Phase 17.1: a second, authoritative source of names.** `teams` is
+> CloudVision's own mapping table and Phase 21 owns filling it; it is empty, so
+> this resolver alone reported *every* group on Problems, Tickets and Requests as
+> `unmapped` - ten distinct owning teams on the Tickets page rendering as the
+> same sentence with different identities appended.
+>
+> CloudVision now mirrors ServiceNow's `sys_user_group` read-only, for one fact:
+> the group's name. Resolution order is
+>
+> 1. an unambiguous local `teams` mapping, which is somebody having decided what
+>    this group should be called here and outranks the source's own label;
+> 2. otherwise the authoritative `sys_user_group.name`;
+> 3. otherwise `unmapped`, with the identity that distinguishes it.
+>
+> A **local conflict is deliberately not rescued by the mirror.** Two active
+> teams claiming one group under differing names stays `ambiguous` and unnamed:
+> it is a local data problem whose only symptom is that it is visible, and
+> quietly substituting ServiceNow's name would remove the symptom and leave the
+> conflict.
+>
+> This is display identity, not organisation management. The mirror carries
+> `sys_id`, `name` and `sys_updated_on` and nothing else - no membership, no
+> manager, no hierarchy - and Phase 21 remains the authority for all of those.
+> Change is unaffected: it stores display text and still resolves nothing.
+>
+> Reference data has no historical window. The baseline import for this dataset
+> reads the whole table rather than the previous year, because a group nobody has
+> edited since 2018 is still the current answer to what a record's
+> `assignment_group` means - on the live instance three of the twelve referenced
+> groups predate a one-year window.
+
 Every bucket carries how its identity resolved, in four states rather than one
 boolean.
 
@@ -1953,47 +1984,66 @@ message carrying the phrase may make its accepted conversation group relevant;
 the remaining messages in that group are context supporting the update, not
 separate events.
 
-### 14.2 WhatsApp progress timeline
+### 14.2 WhatsApp messages about the project
 
-Use relevant canonical WhatsApp messages from the selected successful
-current-version projection.
+**Amended in Phase 17.1.** Phase 17 built this section as a timeline of
+synthesised progress events: Phase 09 conversation groups promoted to cards, each
+with a generated excerpt as its headline and the whole group attached as
+expandable evidence. The section now shows **the messages themselves**.
 
-- Group related messages with the accepted Phase 09 conversation semantics.
-- Show meaningful progress updates chronologically.
-- Repeated import occurrences do not create repeated messages or events. A
-  canonical message present more than once within one conversation group (a
-  duplicated export line, a forward) still produces exactly one evidence entry
-  and counts once toward the update's message count.
-- Low-value boilerplate such as "activity started", "activity ended", bridge
-  opened, bridge closed, or a daily roll-call/schedule may support a grouped
-  update but should not become a standalone milestone solely because it
-  contains the project phrase. The phrase itself, and a speaker/NOC label, are
-  not content and must not defeat the boilerplate classification merely by
-  being present - and conversely, real progress content beside a boilerplate
-  label or template must still read as meaningful.
-- Each rendered update remains traceable to its canonical source messages.
+The group model answered the wrong question. A Phase 09 group is a burst of
+messages separated by silence, so a group qualifying on one sentence dragged in
+every unrelated message beside it as "evidence", and the card's headline was an
+excerpt of a conversation that was mostly about something else. On real
+DEVELOPMENT data the page's headline was a NOC daily roll-call.
+
+Use canonical WhatsApp messages from the selected successful current-version
+projection.
+
+- **One canonical message is one item.** A message carried by several exports,
+  occupying several positions, or belonging to more than one group of the
+  selected import, appears exactly once. The deduplication is in SQL, before the
+  page is sliced.
+- **Every message naming the project is shown, once, in its own words.** Nothing
+  is summarised, excerpted, truncated server-side or model-generated.
+- **Context messages are not dragged in.** A message that does not itself name
+  the project is not shown here. Phase 09 grouping and correlation still read
+  the whole conversation; the *visible* population is the direct matches.
+- **Routine is a label, not a filter.** Documented operational boilerplate -
+  activity started, activity ended, bridge opened, bridge closed, a daily
+  roll-call or schedule - is shown like any other message and marked as routine.
+  It decides how much weight a reader gives the message, never whether the
+  message exists. Phase 17 used the same verdict for both, so a day whose only
+  project message was routine vanished from the project's own history.
+- The project phrase itself, and a speaker/NOC label, are not content: they must
+  not defeat the routine classification merely by being present, and conversely
+  real progress content beside a boilerplate label or template must still read as
+  meaningful.
 - When accepted correlation identifies exactly one positively-linked Change and
   that Change itself qualifies for the project, expose that relation and a
   sanitized ServiceNow link. Correlation cardinality is decided over *every*
-  positive reference before project membership is consulted, so a group
-  linked to two Changes is ambiguous regardless of how many of them qualify,
-  and membership may never resolve that ambiguity down to one attachment.
-- Server-side paging applies to the timeline the same way it applies to the
-  ServiceNow activity list: the full qualifying, ordered population and its
-  total are determined first, and a bounded page is sliced from it - `total`
-  always reflects the whole population, and no event appears on two pages.
+  positive reference before project membership is consulted, so a message linked
+  to two Changes is ambiguous regardless of how many of them qualify, and
+  membership may never resolve that ambiguity down to one attachment. An
+  ambiguous message reports how many references it holds rather than rendering
+  identically to one holding none.
+- Server-side paging applies the same way it applies to the ServiceNow activity
+  list: the qualifying, ordered population and its total are determined first,
+  and a bounded page is sliced from it - `total` always reflects the whole
+  population, and no message appears on two pages. `total` counts distinct
+  canonical **messages**; under Phase 17 it counted promoted conversation groups.
+- **Heavy work is bounded by the page.** Matching runs in PostgreSQL through the
+  shared containment predicate, so no message body is transferred in order to be
+  matched and discarded. Bodies, senders, correlations and Change detail are
+  fetched only for the identities on the requested page, each in one query.
 
 #### Canonical no-double-count rule
 
-When a relevant WhatsApp update is correlated to a ServiceNow Change, the
-Change is the underlying operational event. The WhatsApp content is evidence
-for that event, not a second copy of it.
+When a message is correlated to a ServiceNow Change, the Change is the underlying
+operational event and the message is evidence for it, not a second copy.
 
-An uncorrelated relevant conversation group may appear as its own project
-progress event, keyed by one stable grouping/canonical-message identity.
-
-No KPI, count, or timeline population may multiply because one Change has
-several messages or one message has several import occurrences.
+No KPI, count or population may multiply because one Change has several messages
+or one message has several import occurrences.
 
 ### 14.3 Progress summaries
 

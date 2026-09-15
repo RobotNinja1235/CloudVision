@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
-from app.services.whatsapp import repository, selector
+from app.services.whatsapp import noise, repository, selector
 from app.services.whatsapp.exceptions import (
     ExportDecodeError,
     FingerprintVersionMismatchError,
@@ -220,6 +220,12 @@ class WhatsAppExportImporter:
     ) -> None:
         seen: set[str] = set()
         for parsed in parser.parse(read_lines(Path(export.path))):
+            # The same exclusion the real path applies, so a dry run reports
+            # the counts the real run would produce rather than a larger set.
+            category = noise.classify(parsed)
+            if category is not None:
+                stats.record_filtered(category)
+                continue
             fingerprint = self._fingerprint(parsed)[0]
             if fingerprint in seen:
                 stats.same_import_fingerprint_repeats += 1
@@ -239,6 +245,14 @@ class WhatsAppExportImporter:
         seen: set[str] = set()
 
         for parsed in parser.parse(read_lines(Path(export.path))):
+            # Before persistence, and before fingerprinting: a noise line must
+            # never acquire a canonical identity, because a row that exists is a
+            # row a group membership or a correlation can already point at.
+            category = noise.classify(parsed)
+            if category is not None:
+                stats.record_filtered(category)
+                continue
+
             fingerprint, sender, body = self._fingerprint(parsed)
             if fingerprint in seen:
                 stats.same_import_fingerprint_repeats += 1
@@ -329,6 +343,12 @@ class WhatsAppExportImporter:
                     "occurrences_inserted": stats.occurrences_inserted,
                     "occurrences_existing": stats.occurrences_existing,
                     "same_import_fingerprint_repeats": stats.same_import_fingerprint_repeats,
+                    # The noise arithmetic, per category, so
+                    # parsed = retained + filtered is checkable from the audit
+                    # row alone rather than by re-reading the export.
+                    "noise_version": noise.NOISE_VERSION,
+                    "filtered_total": stats.filtered_total,
+                    "filtered_by_category": dict(stats.filtered),
                 },
             )
             session.commit()

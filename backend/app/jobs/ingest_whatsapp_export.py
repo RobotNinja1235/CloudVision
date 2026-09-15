@@ -31,6 +31,7 @@ from pathlib import Path
 
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
+from app.core.paths import resolve_export_directory
 from app.db.session import get_session_factory
 from app.services.whatsapp import selector
 from app.services.whatsapp.exceptions import (
@@ -106,7 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_export(args: argparse.Namespace, settings: Settings) -> Path:
-    directory = Path(settings.whatsapp_export_dir)
+    # The shared resolver, so this command and the scheduler cannot disagree
+    # about which directory `input-export` names.
+    directory = resolve_export_directory(settings.whatsapp_export_dir)
     if args.file:
         return selector.resolve_explicit(Path(args.file), directory)
     chosen = selector.select_newest(directory)

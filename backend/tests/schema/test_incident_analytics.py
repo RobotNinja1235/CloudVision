@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db
 from app.main import create_app
 from app.models.organization import Team
-from app.models.servicenow import Incident
+from app.models.servicenow import Incident, SysUserGroup
 from app.schemas.time_range import TimeRange
 from app.services.analytics import incident_activity
 
@@ -38,6 +38,10 @@ TEAM_B = "b" * 32
 WEEK_START = datetime(2026, 8, 8, 21, 0, tzinfo=UTC)
 
 AUGUST = (datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
+
+#: Far from every range boundary these tests use, so a figure that mistakenly
+#: read it would be visibly wrong rather than accidentally right.
+NEVER_AN_AXIS = datetime(2026, 12, 31, tzinfo=UTC)
 
 
 def window(start: datetime, end: datetime, timezone: str = TZ) -> TimeRange:
@@ -57,7 +61,9 @@ def _clean(schema_engine: Engine) -> Iterator[None]:
             database = connection.execute(text("SELECT current_database()")).scalar_one()
             if "test" not in database.lower():
                 raise RuntimeError(f"refusing to truncate {database!r}")
-            connection.execute(text("TRUNCATE incident, teams RESTART IDENTITY CASCADE"))
+            connection.execute(
+                text("TRUNCATE incident, sys_user_group, teams RESTART IDENTITY CASCADE")
+            )
 
     empty()
     try:
@@ -703,6 +709,60 @@ class TestTeamGrouping:
         record = incident_activity.oldest_open(db)["incidents"][0]
         assert record["mapping_status"] == "ambiguous"
         assert record["team_name"] is None
+
+
+class TestAuthoritativeGroupNames:
+    """Phase 17.1: the Tickets page names its owning teams.
+
+    This is the page the defect was most visible on - ten distinct owning
+    groups, every one of them rendering as "צוות לא ממופה" with a different
+    identity appended, because `teams` is empty and nothing else could name
+    them.
+    """
+
+    def test_a_group_in_the_source_mirror_is_named(self, db: Session) -> None:
+        db.add(SysUserGroup(sys_id=TEAM_A, name="Network", sys_updated_on=NEVER_AN_AXIS))
+        db.flush()
+        add_incident(db, "1" * 32, team=TEAM_A, opened_at=datetime(2026, 8, 10, tzinfo=UTC))
+
+        teams, _ = incident_activity.opened_by_team(db, august())
+        assert teams[0]["team_name"] == "Network"
+        assert teams[0]["mapping_status"] == "mapped"
+
+    def test_an_inactive_local_team_falls_through_to_the_source_name(self, db: Session) -> None:
+        """An inactive row is not a claim, so the authoritative name applies.
+
+        The pre-17.1 behaviour - `unmapped` - is asserted directly above in
+        ``test_an_inactive_team_supplies_no_name``; that test keeps passing
+        because its group is in neither source.
+        """
+        add_team(db, "old", "ישן", TEAM_A, active=False)
+        db.add(SysUserGroup(sys_id=TEAM_A, name="Storage", sys_updated_on=NEVER_AN_AXIS))
+        db.flush()
+        add_incident(db, "1" * 32, team=TEAM_A, opened_at=datetime(2026, 8, 10, tzinfo=UTC))
+
+        teams, _ = incident_activity.opened_by_team(db, august())
+        assert teams[0]["mapping_status"] == "mapped"
+        assert teams[0]["team_name"] == "Storage"
+
+    def test_the_oldest_list_uses_the_same_authority(self, db: Session) -> None:
+        db.add(SysUserGroup(sys_id=TEAM_A, name="Observability", sys_updated_on=NEVER_AN_AXIS))
+        db.flush()
+        add_incident(
+            db, "1" * 32, team=TEAM_A, active=True, opened_at=datetime(2026, 1, 1, tzinfo=UTC)
+        )
+
+        record = incident_activity.oldest_open(db)["incidents"][0]
+        assert record["mapping_status"] == "mapped"
+        assert record["team_name"] == "Observability"
+
+    def test_distinct_unresolved_groups_do_not_collapse(self, db: Session) -> None:
+        add_incident(db, "1" * 32, team=TEAM_A, opened_at=datetime(2026, 8, 10, tzinfo=UTC))
+        add_incident(db, "2" * 32, team=TEAM_B, opened_at=datetime(2026, 8, 10, tzinfo=UTC))
+
+        teams, total = incident_activity.opened_by_team(db, august())
+        assert total == 2
+        assert {bucket["team_id"] for bucket in teams} == {TEAM_A, TEAM_B}
 
 
 class TestRangeBoundaries:

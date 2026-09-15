@@ -55,13 +55,19 @@ def select_snapshot(
             fingerprint_version=fingerprint_version,
         )
 
-    prefix = ingestion.source_identifier_prefix(parser_version, fingerprint_version)
     record = session.execute(
         select(SourceImport)
         .where(
             SourceImport.source_name == ingestion.SOURCE_WHATSAPP,
             SourceImport.status == ingestion.STATUS_SUCCEEDED,
-            SourceImport.source_identifier.startswith(prefix),
+            # Compatible *identities*, not identical semantics. An import made
+            # under an older ingestion-noise policy holds valid canonical
+            # identities and stays eligible; only a different parser or
+            # fingerprint scheme is disqualifying, which is what this check has
+            # always been about.
+            ingestion.identity_semantics_clause(
+                SourceImport.source_identifier, parser_version, fingerprint_version
+            ),
         )
         # Most recently *completed*, not most recently started: a long import
         # that began first can finish second, and the later conversation is
@@ -103,8 +109,9 @@ def _validate_explicit(
             "in-flight one would group whatever happened to be committed."
         )
 
-    expected = ingestion.source_identifier_prefix(parser_version, fingerprint_version)
-    if not (record.source_identifier or "").startswith(expected):
+    if not ingestion.identifier_has_identity_semantics(
+        record.source_identifier, parser_version, fingerprint_version
+    ):
         raise ImportNotEligibleError(
             f"Source import {source_import_id} was written under different ingestion "
             f"semantics ({record.source_identifier}); this run uses parser "

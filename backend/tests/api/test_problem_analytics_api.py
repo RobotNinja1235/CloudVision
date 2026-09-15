@@ -154,6 +154,7 @@ class _EmptyResult:
                     opened_at=None,
                     age_seconds=None,
                     team_names=None,
+                    source_team_name=None,
                 )
             ]
         return []
@@ -190,6 +191,7 @@ class _EmptyResult:
             business_service=None,
             service_name=None,
             team_names=None,
+            source_team_name=None,
         )
 
     def scalar_one(self):  # noqa: ANN201

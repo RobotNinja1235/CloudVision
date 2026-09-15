@@ -45,15 +45,12 @@ from app.models.organization import Team
 from app.models.servicenow import RequestItem
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import (
-    MAPPING_AMBIGUOUS,
-    MAPPING_MAPPED,
-    MAPPING_NONE,
-    MAPPING_UNMAPPED,
-    TeamMapping,
     bucket_expression,
     bucket_series,
     bucket_size,
+    mapping_from_claimants,
     resolve_team,
+    source_group_name,
     team_resolution,
 )
 
@@ -299,25 +296,6 @@ def _snapshot_row(rows: list[Any], endpoint: str) -> Any:
     return rows[0]
 
 
-def _mapping_from_claimants(group: str | None, names: list[str] | None) -> TeamMapping:
-    """The four-state mapping rule, from names collected in the same statement.
-
-    Identical semantics to ``resolve_team``, which the grouped endpoints use:
-    one active claimant maps; several claimants sharing one name map to it,
-    because the answer does not depend on which row is chosen; differing names
-    are ambiguous and carry **no** name, since nothing in the data makes one row
-    the true owner; a NULL assignment group is not a mapping failure at all.
-    """
-    if group is None:
-        return TeamMapping(MAPPING_NONE, None)
-    unique = {name for name in (names or []) if name is not None}
-    if len(unique) == 1:
-        return TeamMapping(MAPPING_MAPPED, next(iter(unique)))
-    if len(unique) > 1:
-        return TeamMapping(MAPPING_AMBIGUOUS, None)
-    return TeamMapping(MAPPING_UNMAPPED, None)
-
-
 def open_by_state(session: Session) -> dict[str, Any]:
     """S1 - a current-state snapshot, in exactly one database statement.
 
@@ -455,6 +433,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
             RequestItem.opened_at.label("opened_at"),
             _seconds(capture.c.captured_at - RequestItem.opened_at).label("age_seconds"),
             claimants.c.names.label("team_names"),
+            source_group_name(RequestItem.assignment_group).label("source_team_name"),
         )
         .select_from(RequestItem.__table__)
         .join(capture, true())
@@ -481,6 +460,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
             eligible.c.opened_at,
             eligible.c.age_seconds,
             eligible.c.team_names,
+            eligible.c.source_team_name,
         )
         .select_from(capture)
         .join(counts, true())
@@ -497,7 +477,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
         if row.sys_id is None:
             # The outer join's placeholder: nothing eligible to rank.
             continue
-        mapping = _mapping_from_claimants(row.assignment_group, row.team_names)
+        mapping = mapping_from_claimants(row.assignment_group, row.team_names, row.source_team_name)
         requests.append(
             {
                 "sys_id": row.sys_id,

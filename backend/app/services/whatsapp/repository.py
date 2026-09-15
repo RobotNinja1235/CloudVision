@@ -12,12 +12,13 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.sync import SourceImport
 from app.models.whatsapp import WhatsAppMessage, WhatsAppMessageOccurrence
+from app.services.whatsapp.noise import NOISE_VERSION
 from app.services.whatsapp.types import ExportFile, ParsedWhatsAppMessage
 
 SOURCE_WHATSAPP = "whatsapp"
@@ -48,28 +49,92 @@ def build_source_identifier(file_sha256: str, parser_version: str, fingerprint_v
         reprocessing the same file under ``v2`` - the versioning would exist
         but could never be acted on.
 
-    **Both** semantic versions participate. Parsing decides what the messages
-    *are*; fingerprinting decides what makes two of them the *same*. Either
-    can change independently, and leaving one out would make that change
-    impossible to apply to an already-imported file - the exact-file no-op
-    would win forever.
+    **All three** semantic versions participate. Parsing decides what the
+    messages *are*; fingerprinting decides what makes two of them the *same*;
+    and the noise policy decides which lines become messages at all. Each can
+    change independently, and leaving one out would make that change impossible
+    to apply to an already-imported file - the exact-file no-op would win
+    forever.
 
-    Composing all three keeps every guarantee: the same file under the same
+    The noise version joined in Phase 17.1 for exactly that reason. Tightening
+    or relaxing the ingestion filter changes which lines an export yields, so an
+    export already imported under the old policy has to be re-importable under
+    the new one. Without this, the policy could be changed and would then be
+    unreachable for every file already processed.
+
+    Composing them keeps every guarantee: the same file under the same
     semantics is still one row (no-op after success, resumable after
-    failure), while a deliberate bump of either version becomes a genuinely
+    failure), while a deliberate bump of any version becomes a genuinely
     new interpretation that an operator can choose to import.
     """
     return f"{source_identifier_prefix(parser_version, fingerprint_version)}{file_sha256}"
 
 
-def source_identifier_prefix(parser_version: str, fingerprint_version: str) -> str:
+def source_identifier_prefix(
+    parser_version: str,
+    fingerprint_version: str,
+    noise_version: str = NOISE_VERSION,
+) -> str:
     """The semantics half of the identifier, digest excluded.
 
     Lets a consumer ask "which imports were made under these exact
     semantics" without re-deriving the format, which is the sort of
     duplication that drifts.
+
+    ``noise_version`` defaults to the current policy rather than being required,
+    so every existing caller keeps working and picks up the correct value; it is
+    a parameter at all so a test can pin an older policy without monkeypatching
+    a module constant.
+
+    **This is the "exact semantics" prefix, not the eligibility one.** Use
+    :func:`identity_semantics_clause` to ask which imports a correlation run may
+    read - see the note there for why the two questions are different.
     """
-    return f"{parser_version}+{fingerprint_version}{IDENTIFIER_SEPARATOR}"
+    return f"{parser_version}+{fingerprint_version}+{noise_version}{IDENTIFIER_SEPARATOR}"
+
+
+def identity_semantics_clause(column: Any, parser_version: str, fingerprint_version: str) -> Any:
+    """Which imports carry *compatible message identities*, as a SQL predicate.
+
+    Deliberately a weaker question than "which imports match the current
+    semantics exactly", and the difference is the whole point.
+
+    The snapshot selector refuses imports written under a different scheme
+    because *"correlating across fingerprint schemes would mix incompatible
+    message identities"*. That is a statement about `parser_version` and
+    `fingerprint_version`: they decide what a message **is** and what makes two
+    of them the **same**. A different **noise** policy does not: an import made
+    under an older policy holds perfectly valid canonical identities, it may
+    merely also hold a few rows the newer policy would have excluded.
+
+    Conflating the two had a real cost. Adding the noise version to the
+    identifier made every previously-imported export stop matching the
+    selector's prefix, so an entirely healthy projection was orphaned the moment
+    the policy constant changed - and the page reading it went empty without a
+    single row moving.
+
+    So the identifier keeps all three versions, which is what lets a deliberate
+    policy change produce a genuinely new import of identical bytes, and
+    eligibility is matched on the first two. Both the legacy two-part form
+    (``parser+fingerprint:digest``) and the current three-part form
+    (``parser+fingerprint+noise:digest``) are accepted; the separator is
+    required so that a longer version string merely sharing a prefix -
+    ``whatsapp-message-v20`` against ``whatsapp-message-v2`` - does not match.
+    """
+    stem = f"{parser_version}+{fingerprint_version}"
+    return or_(
+        column.startswith(f"{stem}{IDENTIFIER_SEPARATOR}"),
+        column.startswith(f"{stem}+"),
+    )
+
+
+def identifier_has_identity_semantics(
+    identifier: str | None, parser_version: str, fingerprint_version: str
+) -> bool:
+    """The Python half of :func:`identity_semantics_clause`, for one value."""
+    stem = f"{parser_version}+{fingerprint_version}"
+    rest = (identifier or "")[len(stem) :] if (identifier or "").startswith(stem) else None
+    return rest is not None and rest.startswith((IDENTIFIER_SEPARATOR, "+"))
 
 
 def distinct_fingerprint_versions(session: Session) -> set[str]:
@@ -275,7 +340,12 @@ def build_message_row(
         # rather than interpretations of it: one says WhatsApp reported an
         # edit, the other says the body opened with the NOC attribution line.
         # Neither is derived from who sent it.
-        "metadata": {"edited": parsed.edited, "noc_origin": parsed.noc_origin},
+        #
+        # Two real columns since Phase 17.1. They were a JSONB payload holding
+        # exactly this pair, which is neither queryable nor indexable and was
+        # never actually used as a flexible field.
+        "edited": parsed.edited,
+        "noc_origin": parsed.noc_origin,
     }
 
 

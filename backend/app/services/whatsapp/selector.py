@@ -13,6 +13,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.core.paths import resolve_export_directory, resolve_export_request
 from app.services.whatsapp.exceptions import (
     ExportChangedError,
     ExportPathError,
@@ -24,7 +25,12 @@ from app.services.whatsapp.types import ExportFile
 
 #: The canonical directory. Not `export-input/`, which appears in older
 #: planning text and is not the name the repository uses.
-DEFAULT_EXPORT_DIR = Path("input-export")
+#:
+#: Anchored to the repository root rather than left relative. A bare
+#: ``Path("input-export")`` is resolved against the *process* working directory,
+#: so the same configuration meant two different directories depending on where
+#: a command was started from - and the wrong one simply looked absent.
+DEFAULT_EXPORT_DIR = resolve_export_directory("input-export")
 
 #: Archived exports live here and are never selected: re-importing them would
 #: be a no-op, but scanning them makes "newest" meaningless.
@@ -100,10 +106,14 @@ def select_newest(directory: Path = DEFAULT_EXPORT_DIR) -> Path:
 def resolve_explicit(path: Path, directory: Path = DEFAULT_EXPORT_DIR) -> Path:
     """Validate an operator-supplied ``--file``.
 
-    Containment is checked on the *resolved* path, so a relative argument
-    cannot walk out of the canonical directory with ``../..``.
+    The argument is interpreted through the shared resolver, so the two forms
+    the runbooks use - ``_chat.txt`` and ``input-export/_chat.txt`` - both mean
+    the same file from any working directory. That is a convenience about
+    *spelling*, not about reach: containment is still checked below on the
+    resolved path, so no spelling walks out of the canonical directory with
+    ``../..`` and no symlink smuggles a target from outside it.
     """
-    resolved = path.resolve()
+    resolved = resolve_export_request(path, directory)
     root = directory.resolve()
     if not resolved.is_relative_to(root):
         raise ExportPathError(

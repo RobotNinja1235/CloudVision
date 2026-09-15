@@ -2159,11 +2159,147 @@ identified, benchmark it before proposing a migration.
 - Focused + full backend/frontend regressions pass.
 - Phase 18+ remains untouched.
 
+> **Superseded in part by Phase 17.1.** The acceptance criteria above describe
+> the *timeline* shape - conversation groups promoted to progress events, with a
+> `total` counting those events. Phase 17.1 replaced that section of the page
+> with the direct message list described below, so the criteria about event
+> population and event paging now read against messages. Everything else above
+> is unchanged and still binding: canonical identity, selected projection, the
+> correlation-before-membership rule, the whitespace contract, the timezone
+> contract, GET-only and the alias policy.
+
+## Phase 17.1 — Site, source-data and efficiency stabilization
+
+An explicitly authorized decimal phase. Not a correction to Phase 17: most of
+its scope is work Phase 17 never covered.
+
+### What shipped
+
+**Statistics team identity.** `assignment_group` on Incident, Problem and
+Request Item holds ServiceNow reference identities, and CloudVision had nothing
+to resolve them against - `teams` is Phase 21's table and is empty, so every
+owning team on three of the four dashboards rendered as `צוות לא ממופה`.
+CloudVision now mirrors `sys_user_group` read-only for one fact, the group's
+name, under the product owner's explicit authorization. Display identity only:
+no membership, manager or hierarchy is mirrored, and Phase 21 remains the
+organisation authority. Reference data is imported without a historical window,
+because a group nobody has edited since 2018 is still the current answer.
+
+**One statistics header.** Four dashboards had four headers that had drifted in
+every way a header can. There is now one sticky `StatisticsHeader` carrying the
+title, the source-link mark, the subtitle and the range control, with the team
+filter on the one dashboard whose API supports one. The redundant
+`הטווח שהוחל: …` line is gone - it restated the control directly above it.
+
+**The exact AI background.** The owner-approved artwork replaces the Phase 16.1
+CSS approximation. The rendered-background guard was re-derived from the new
+artwork's own measured pixels rather than having its thresholds relaxed.
+
+**Big Project: messages, not a timeline.** See `PROJECT_SPEC.md` §14.2. The page
+shows the messages themselves, once each, in their own words; routine
+boilerplate is labelled rather than hidden; and matching happens in PostgreSQL,
+so the work a request does no longer grows with the corpus.
+
+**The watched export.** The ordinary scheduler now notices that
+`input-export/_chat.txt` was replaced in place - the owner's real workflow,
+which produces no new filename. A cheap `(mtime_ns, size)` signature decides
+whether to hash; the hash and the parser/fingerprint/grouping semantics decide
+whether to import; and the import, projection and index stages are recorded
+separately so a failure resumes on the next cycle instead of waiting for the
+file to change again.
+
+**A narrow noise policy, and a way to apply it backwards.** Three kinds of line
+that are artefacts of the medium rather than anything a person said - the
+encryption banner, the deletion tombstone and group membership notices - are
+dropped before canonical persistence. Operational routine is explicitly *not*
+noise; whether a real message is a meaningful progress update is a separate,
+later question that labels rather than removes.
+
+Because the policy arrived after data already existed, it ships with a
+reconciliation: `whatsapp_reconcile_noise` re-runs the shipped classifier over
+the stored rows, rather than trusting counters recorded before the policy
+existed, and removes what today's policy would have refused. It refuses to
+delete a message carrying a correlation link - the foreign key would cascade it
+away silently, and a cleanup pass is not entitled to destroy a judgement about
+what a message referred to. Running it against DEVELOPMENT found one such row: a
+real, pre-policy encryption banner stored as an authored message, present in the
+current conversation-group projection and in the search index.
+
+**Read-only resource diagnostics.** `resource_report` answers "what is actually
+deployed, how big is the corpus, where is the disk going" without improvising a
+`psql` session. It prints connection *shapes* rather than DSNs, reads
+`pg_stat_activity` for counts and never for query text, and starts, changes and
+prunes nothing. `docs/operations/RESOURCE_DIAGNOSTICS.md` documents the real
+five-process topology (API, database, TEI embeddings, Ollama, scheduler) and
+which of them failing means what.
+
+**One scheduler, three domain jobs.** `app.jobs.cloudvision_scheduler` replaced
+`servicenow_sync_scheduler`, which remains as a delegating wrapper rather than a
+second loop. ServiceNow, WhatsApp and Grafana are now independent jobs with
+their own intervals, their own `max_instances=1` and their own failure handling:
+a WhatsApp export that fails to parse cannot roll back a committed ServiceNow
+cycle, and an unconfigured Grafana cannot stop either. The WhatsApp monitor
+previously ran *inside* the ServiceNow cycle, which meant it was also skipped
+whenever the ServiceNow advisory lock was held elsewhere - the moment noticing a
+replaced export matters most. Every ServiceNow guarantee was deliberately left
+in the service and wrapped, not restated: the refactor moves scheduling, not
+synchronisation logic.
+
+**The export path stopped depending on where you stood.** `WHATSAPP_EXPORT_DIR`
+was resolved against the process working directory, so starting the scheduler
+from `backend/` logged `whatsapp_monitor_disabled | no_export_directory` and
+silently ingested nothing, behind a message that reads like ordinary
+configuration. `app.core.paths` is now the one module that decides where the
+repository is; three others had each derived it with their own `parents[N]`
+arithmetic. Proven identical from the repository root, from `backend/` and from
+an unrelated directory - and the startup script deliberately starts the
+scheduler from `backend/`, which is exactly the case that used to fail.
+
+**Grafana, honestly disabled.** Audited rather than assumed: two settings, a
+source-name constant and the DCI foundations, whose own docstring says Grafana
+becomes authoritative in a later phase. No client, query contract, importer or
+observation persistence exists. The domain job reports `disabled` with the
+precise missing contract and never reports success, because credentials are not
+a pipeline.
+
+**One predictable startup.** `start-cloudvision.ps1` and `stop-cloudvision.ps1`
+are idempotent, resolve the repository from their own location, adopt processes
+that are already running instead of duplicating them, and prove readiness by
+asking each component rather than sleeping. Shutdown stops only what startup
+recorded, and only after confirming the recorded process is still that process -
+no `Stop-Process -Name python`, no `taskkill /IM node.exe`, on a machine that
+runs other Python and Node workloads. Containers are stopped, never removed.
+
+### Boundaries this phase kept
+
+- ServiceNow stayed GET-only; the new mirror uses the existing discovery,
+  registry, importer, cursor and scheduler framework rather than a one-off
+  client.
+- No organisation-management data was created.
+- No fabricated teams, services or knowledge.
+- The active search generation was not rebuilt: no document format changed, and
+  the new mirror is deliberately not an indexed source.
+- Phase 18+ remains untouched.
+
 ## Phase workflow rule
 
-Phase 17 gets these two phase-start files only. Corrections discovered after
-implementation starts are handled with one remediation prompt in chat; do not
-create `17.1`, `17.2`, or additional phase-start `.md` files.
+Phase 17 got these two phase-start files only. Corrections discovered while it
+was being implemented were handled with remediation prompts in chat rather than
+with further phase-start files, and the rule as written forbade `17.1` outright.
+
+**The product owner superseded that rule after Phase 17 closed.** Phase 17.1 is
+an explicitly authorized decimal stabilization phase with its own phase-start
+pair under `docs/phases/17.1/`, covering work that is not a correction to Phase
+17 at all: the statistics team-identity source, the shared statistics shell, the
+`_chat.txt` monitor, the WhatsApp noise policy and schema simplification, and the
+database/AI utilization audits.
+
+The rule is recorded as superseded rather than deleted, because the reasoning
+behind it still holds for everything it was written about: a *correction* to a
+shipped phase is a remediation prompt, not a new phase file. What changed is that
+a decimal phase may now exist when the owner authorizes one for genuinely new
+scope. It does not authorize `17.1.1`, `17.2`, or a phase file created because an
+implementation ran long.
 
 ---
 

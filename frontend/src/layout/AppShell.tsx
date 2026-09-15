@@ -1,9 +1,7 @@
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet } from "react-router-dom";
 
 import { KnowledgeSourcesButton } from "@/features/ai/KnowledgeSources";
 import { TimeRangeProvider } from "@/features/time-range/TimeRangeProvider";
-import { TimeRangeSelector } from "@/features/time-range/TimeRangeSelector";
-import { findRoute } from "@/navigation/routes";
 
 import { AppNav } from "./AppNav";
 
@@ -14,22 +12,20 @@ import { AppNav } from "./AppNav";
  * page importing a header for itself. That is what makes the shell one thing
  * to change instead of one thing per page.
  *
- * **The toolbar is opt-in.** A route declares `usesTimeFilter` and the shell
- * mounts the shared filter above it; every other page gets none. Forcing the
- * dashboard filter onto every route would put a time control on AI/Home - where
- * it means nothing and would invite exactly the confusion Phase 11's per-turn
- * timezone contract exists to avoid - and onto Activity Coordination, which
- * owns its own week navigation in Phase 18.
+ * **The provider wraps the outlet; the control does not live here.** Selection
+ * has to survive navigation between dashboards - mounting the provider per page
+ * would reset the range every time the user moved between two that share it -
+ * but since Phase 17.1 the *control* belongs to each statistics page's own
+ * sticky header (`StatisticsHeader`), beside the title it filters.
  *
- * The provider wraps the outlet regardless, so selection survives navigation
- * between dashboards. Mounting it per page would reset the range every time
- * the user moved between two dashboards that share it.
+ * The shell used to render a floating toolbar above the outlet for routes
+ * declaring `usesTimeFilter`. Keeping it would now show two range selectors on
+ * every dashboard: one in the strip and one in the header. The flag survives
+ * because it still says which routes take part in the shared range - it is read
+ * by the pages and by the navigation - it simply no longer summons a second
+ * control.
  */
 export function AppShell() {
-  const { pathname } = useLocation();
-  const route = findRoute(pathname);
-  const showTimeFilter = route?.usesTimeFilter ?? false;
-
   return (
     <TimeRangeProvider>
       <div className="app-shell" dir="rtl" lang="he">
@@ -55,12 +51,6 @@ export function AppShell() {
           */}
           <KnowledgeSourcesButton />
         </header>
-
-        {showTimeFilter ? (
-          <div className="app-shell__toolbar">
-            <TimeRangeSelector />
-          </div>
-        ) : null}
 
         {/*
           A div, not a <main>. Every routed page already provides its own main

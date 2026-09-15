@@ -194,16 +194,41 @@ const evaluate = async (expression) =>
  *
  * Chrome is the decoder: the image goes in as a data: URL, which keeps the
  * canvas untainted and needs no image library in the repository.
+ *
+ * `fit: "cover"` first redraws the image into a viewport-sized canvas using the
+ * same rule `background-size: cover` applies - scale to fill, crop the overflow,
+ * centred. Without it, a reference whose aspect ratio differs from the viewport
+ * is sampled at the wrong pixels: the AI artwork is 1344x752 against a 1449x1086
+ * viewport, so `cover` scales it by height and crops a quarter off each side,
+ * and fraction 0.988 across the *page* is nowhere near fraction 0.988 across the
+ * *file*. Comparing those two would be comparing different parts of the picture
+ * and calling the difference a regression.
+ *
+ * A screenshot is already viewport-shaped, so it is sampled directly.
  */
-async function samplePng(bytes, points) {
+async function samplePng(bytes, points, fit = null) {
   const value = await evaluate(`new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
+      const fit = ${JSON.stringify(fit)};
+      const view = ${JSON.stringify(VIEWPORT)};
       const c = document.createElement("canvas");
-      c.width = img.naturalWidth;
-      c.height = img.naturalHeight;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0);
+      const ctx0 = () => c.getContext("2d", { willReadFrequently: true });
+      let ctx;
+      if (fit === "cover") {
+        c.width = view.width;
+        c.height = view.height;
+        ctx = ctx0();
+        const scale = Math.max(view.width / img.naturalWidth, view.height / img.naturalHeight);
+        const w = img.naturalWidth * scale;
+        const h = img.naturalHeight * scale;
+        ctx.drawImage(img, (view.width - w) / 2, (view.height - h) / 2, w, h);
+      } else {
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        ctx = ctx0();
+        ctx.drawImage(img, 0, 0);
+      }
       const out = {};
       for (const [name, [fx, fy]] of Object.entries(${JSON.stringify(points)})) {
         const x = Math.min(c.width - 1, Math.round(fx * c.width));
@@ -266,7 +291,7 @@ async function checkPage(page) {
   for (const file of page.references) {
     const path = join(REFERENCES, file);
     if (!existsSync(path)) bail(2, `missing golden reference: ${path}`);
-    references.push(await samplePng(readFileSync(path), page.points));
+    references.push(await samplePng(readFileSync(path), page.points, page.fit ?? null));
   }
 
   report(page, live, references);

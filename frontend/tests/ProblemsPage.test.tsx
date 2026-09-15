@@ -273,10 +273,17 @@ describe("Problem dashboard", () => {
       expect(await screen.findByText(SUBTITLE)).toBeInTheDocument();
     });
 
-    it("says which range it applied", async () => {
+    it("carries the shared statistics header with its range control", async () => {
+      // Phase 17.1 replaced a "הטווח שהוחל: …" sentence with the control
+      // itself. The sentence restated, in prose and one line lower, exactly
+      // what the preset beside it already said - and it said it on three of the
+      // four dashboards, which is how a reader came to wonder whether the
+      // fourth was filtered at all. The range is now named by the control.
       renderWithProviders(<App />, { route: ROUTE });
 
-      expect(await screen.findByText(/הטווח שהוחל:/)).toBeInTheDocument();
+      expect(await screen.findByLabelText("טווח זמן")).toBeVisible();
+      expect(document.querySelector(".stats-header")).not.toBeNull();
+      expect(screen.queryByText(/הטווח שהוחל:/)).toBeNull();
     });
   });
 

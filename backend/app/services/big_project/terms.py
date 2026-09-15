@@ -38,6 +38,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import ColumnElement, func, or_
 
 #: The Big Project, as the product defines it. One phrase, two words, in the
 #: order the company says them.
@@ -228,6 +232,56 @@ def contains_term(text: str | None, term: str) -> bool:
     return normalize_term(term) in normalize_term(text)
 
 
+def collapsed_column(column: ColumnElement[Any]) -> ColumnElement[Any]:
+    """One SQL column with the canonical whitespace set collapsed to spaces.
+
+    `WHITESPACE_RUN` is built from the same `WHITESPACE_CHARS` `collapse_whitespace`
+    uses, as PostgreSQL ARE character-entry escapes rather than the
+    locale-dependent `[:space:]`/`\\s` class - so a field carrying a NO-BREAK
+    SPACE between the phrase's two words is recognised here exactly as
+    `contains_term` recognises the identical text in Python, regardless of the
+    server's `LC_CTYPE`.
+
+    A NULL column stays NULL through `regexp_replace`, and `NULL ILIKE ...` is
+    not true, so an empty field is excluded rather than matched.
+    """
+    return func.regexp_replace(column, WHITESPACE_RUN, " ", "g")
+
+
+def sql_contains_any(
+    columns: Sequence[ColumnElement[Any]], terms: tuple[str, ...]
+) -> ColumnElement[bool]:
+    """The SQL half of `contains_term`, over one or more columns.
+
+    The single implementation of the containment contract in SQL, so the Change
+    mirror and the WhatsApp mirror cannot drift onto two spellings of the same
+    rule. Both sides have their whitespace collapsed first - the column through
+    `collapsed_column`, the term through `collapse_whitespace` - and every term
+    is escaped and bound as a parameter, so a phrase containing `%` matches a
+    literal percent sign rather than every row in the table.
+
+    Collapsing is the *only* liberty taken: the words must still appear
+    together, in order, as the phrase.
+
+    An empty term set is refused rather than defaulted. `resolve_terms` can
+    never produce one, and `or_()` of nothing is false in SQLAlchemy - the safe
+    answer by accident - but a future caller that inverted the predicate would
+    silently select an entire mirror. Failing loudly keeps that a crash rather
+    than a plausible-looking page.
+    """
+    if not terms:
+        raise ValueError("no Big Project terms; resolve_terms() never returns an empty set")
+    return or_(
+        *(
+            collapsed_column(column).ilike(
+                f"%{escape_for_ilike(collapse_whitespace(term))}%", escape=ILIKE_ESCAPE
+            )
+            for term in terms
+            for column in columns
+        )
+    )
+
+
 def matching_terms(text: str | None, terms: tuple[str, ...]) -> tuple[str, ...]:
     """Every term present in one piece of text, in term order.
 
@@ -245,10 +299,12 @@ __all__ = [
     "WHITESPACE_CHARS",
     "WHITESPACE_RUN",
     "collapse_whitespace",
+    "collapsed_column",
     "contains_term",
     "escape_for_ilike",
     "matching_terms",
     "normalize_term",
     "parse_terms",
     "resolve_terms",
+    "sql_contains_any",
 ]

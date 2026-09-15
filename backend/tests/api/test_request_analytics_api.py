@@ -143,6 +143,7 @@ class _EmptyResult:
                     opened_at=None,
                     age_seconds=None,
                     team_names=None,
+                    source_team_name=None,
                 )
             ]
         return []

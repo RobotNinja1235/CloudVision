@@ -44,7 +44,42 @@ ignored — "nothing happened" is a poor answer to "I put the export in the
 folder". Export the chat *without media* and supply the `.txt`.
 
 `--file` is checked on the **resolved** path, so a relative argument cannot
-walk out of the directory with `../..`.
+walk out of the directory with `../..`, and a symlink is judged by its target.
+
+### The directory is relative to the repository, not to you
+
+`WHATSAPP_EXPORT_DIR` is resolved against the **repository root** by
+`app.core.paths`, which is the one place that decides it. This is enforced
+rather than documented: it used to be resolved against the process working
+directory, so the same configuration meant two different directories —
+
+```
+cd CloudVision         && python -m app.jobs...   # monitor ran
+cd CloudVision\backend && python -m app.jobs...   # "no_export_directory"
+```
+
+— and the second form silently disabled ingestion behind a message that looked
+like ordinary configuration. An absolute `WHATSAPP_EXPORT_DIR` is still honoured
+exactly as written.
+
+The same resolver accepts either spelling of `--file`, from any directory:
+
+```powershell
+python -m app.jobs.ingest_whatsapp_export --confirm --file _chat.txt
+python -m app.jobs.ingest_whatsapp_export --confirm --file input-export/_chat.txt
+```
+
+That widens the accepted *spelling*, never the reach: containment is still
+checked on the resolved path.
+
+### The automatic path
+
+Day to day, nothing above is typed. `python -m app.jobs.cloudvision_scheduler`
+owns a WhatsApp domain job that watches `input-export/_chat.txt` and runs the
+whole pipeline — import, noise filtering, projection, correlation, search
+publication — when, and only when, the file actually changed or work is owed.
+See [RUNTIME_ORCHESTRATION.md](RUNTIME_ORCHESTRATION.md). The commands in this
+runbook are operator recovery tools.
 
 ## 2. Timestamps
 
@@ -148,6 +183,79 @@ plausible and is wrong.
 
 Diagnostics carry a line number and a reason code only — never the line's
 text, which is chat content.
+
+### The noise policy — lines that are never stored as messages
+
+Three kinds of line in an export are artefacts of the medium rather than
+anything a person said, and the importer drops them **before** canonical
+persistence:
+
+| Category | What it is |
+|---|---|
+| `encryption_banner` | The client's own end-to-end-encryption notice |
+| `deleted_message` | The tombstone left where somebody deleted a message |
+| `membership_notice` | Joined / left / added / removed / subject-changed notices |
+
+Stored as messages they inflate every count, become "evidence" inside a
+conversation group, and land in the search index as retrievable company text.
+The drop happens before the row exists because a row that exists is a row
+something can already have pointed at.
+
+The policy is **narrow and deliberately hard to widen**:
+
+- The deletion tombstone is matched as an *exact* normalised string, not a
+  substring — "you deleted this message from the runbook" is somebody talking
+  about a runbook.
+- The encryption banner is anchored to the start of the line, so a message
+  *quoting* it is a person talking about encryption.
+- Membership notices require the **parser's own verdict**: only a line read with
+  the system grammar (no sender before the delimiter) can match them. Somebody
+  typing "Dana left" is authored text and can never reach those patterns, which
+  is what makes a keyword list safe here and unsafe anywhere else.
+
+Operational routine is **not** noise. `מתחילים בפעילות`, `הפעילות הסתיימה`, a
+bridge notice and a NOC roll-call are all real things real people wrote, and
+every one of them is evidence. Whether such a message is a meaningful *progress
+update* is a separate, later question answered by
+`big_project.messages.is_routine`, which labels and never removes.
+
+`NOISE_VERSION` participates in the import's semantic identity, so tightening a
+rule means the same bytes are deliberately reprocessed under the new policy
+rather than skipped as already imported.
+
+### Reconciling data imported before the policy
+
+The filter protects everything imported after it shipped. It can do nothing
+about rows that were already canonical — and nothing in a later import mentions
+them, so no ordinary code path will ever revisit them.
+
+```bash
+python -m app.jobs.whatsapp_reconcile_noise --dry-run
+python -m app.jobs.whatsapp_reconcile_noise --confirm
+python -m app.jobs.reconcile_search_index --confirm   # then retire the vectors
+```
+
+It re-runs the shipped classifier over the stored rows — rather than trusting a
+counter recorded at import time, which cannot report on a policy that did not
+exist yet — and deletes what today's policy would have refused, together with
+the occurrence and conversation-group rows that pointed at it.
+
+It **refuses to delete a message carrying a correlation link**, reporting it and
+exiting `3` instead. Those links are a judgement about what a message referred
+to, the foreign key would cascade them away silently, and a cleanup pass is not
+entitled to destroy them. A surviving banner is one visible row somebody can
+report; a destroyed correlation has no symptom at all.
+
+Removing the row is what makes its indexed representation ineligible; the search
+index's own reverse reconciliation is what retires the vectors. Run it after any
+`NOISE_VERSION` change.
+
+| Exit | Meaning |
+|---|---|
+| 0 | the pass ran; nothing remains that can be removed |
+| 1 | the pass failed |
+| 2 | confirmation missing — nothing read or written |
+| 3 | rows were found that must not be removed automatically |
 
 ## 7. Two identities
 

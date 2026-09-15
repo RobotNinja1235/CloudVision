@@ -9,9 +9,15 @@ decision with a canonical default, so the term set is never empty and a flag
 saying so could only ever be true - and a permanently-true field is worse than
 no field, because it invites a reader to write the branch that handles the
 false case. An empty `items` list now means one thing: the project genuinely has
-no matching activity. The timeline keeps `projection_available` for the one
+no matching activity. The message list keeps `projection_available` for the one
 remaining distinction that is real - no WhatsApp export has been imported at
 all, which is a different fact from an export that never discussed the project.
+
+Phase 17.1 replaced the timeline shape with the message shape. `total` used to
+count conversation *groups* promoted to progress events; it now counts distinct
+canonical *messages* naming the project, which is a larger and much more direct
+number. That change is intentional and is why the endpoint was renamed rather
+than quietly given different contents.
 """
 
 from __future__ import annotations
@@ -35,64 +41,60 @@ class ProjectConfiguration(BaseModel):
 
 
 class RelatedChangeRef(BaseModel):
-    """The Change a timeline event is evidence for."""
+    """The Change a message is evidence for."""
 
     sys_id: str
     number: str | None = None
     short_description: str | None = None
 
 
-class EvidenceMessageModel(BaseModel):
-    """One canonical WhatsApp message behind an event.
+class ProjectMessageModel(BaseModel):
+    """One canonical WhatsApp message that names the project.
 
-    `message_id` is the canonical identity, never an import occurrence: the
-    same message carried by three exports is one evidence item here.
+    `message_id` is the canonical identity, never an import occurrence: the same
+    message carried by three exports is one item here.
+
+    `text` is the source text, unchanged. Nothing on this page is summarised,
+    excerpted or model-generated - Phase 17 returned a `digest` built from the
+    surrounding group, and Phase 17.1 returns what was written.
+
+    `is_routine` labels documented operational boilerplate. It does **not**
+    decide whether the message is shown: every message naming the project is
+    returned, once, and routineness is a badge on it.
+
+    `correlation_count` is how many distinct positive Phase 09 Change references
+    this message holds. `related_change` is populated only when that count is
+    exactly one *and* that Change qualifies for the project, so a count above
+    one with no `related_change` is the ambiguity being reported rather than
+    hidden.
     """
 
     message_id: int = Field(description="Canonical message identity, not an import occurrence")
-    timestamp: str | None = None
-    text: str
-    is_low_value: bool = Field(
-        description="Whether this is documented boilerplate rather than a progress update"
+    occurred_at: str | None = None
+    sender: str | None = None
+    text: str = Field(description="The source text, unchanged and never summarised")
+    is_routine: bool = Field(
+        description="Documented operational boilerplate; a label, never a reason to hide it"
     )
     matched_terms: list[str] = Field(default_factory=list)
-
-
-class TimelineEventModel(BaseModel):
-    """One progress update.
-
-    `event_kind` is the no-double-count contract made visible. A
-    `change_backed` event is a Change that WhatsApp discussed; a
-    `whatsapp_only` event is a discussion no accepted correlation points at a
-    qualifying Change. There is deliberately no third kind: a group correlated
-    to two Changes stays `whatsapp_only`, because choosing between them would
-    be a resolution Phase 09 declined to make.
-    """
-
-    event_id: str
-    event_kind: str = Field(description="`change_backed` or `whatsapp_only`")
-    occurred_at: str | None = None
-    started_at: str | None = None
-    ended_at: str | None = None
-    title: str
-    digest: str
-    digest_kind: str = Field(
-        description="`deterministic` - a source-backed excerpt, never model-generated"
-    )
-    message_count: int = Field(description="Distinct canonical messages, not occurrences")
     related_change: RelatedChangeRef | None = None
-    evidence: list[EvidenceMessageModel]
+    correlation_count: int = Field(
+        default=0,
+        description="Distinct positive Change references; above one means ambiguous",
+    )
 
 
-class TimelineResponse(BaseModel):
+class ProjectMessagesResponse(BaseModel):
     configuration: ProjectConfiguration
-    items: list[TimelineEventModel]
-    total: int = Field(description="Size of the qualifying population, which may exceed `items`")
+    items: list[ProjectMessageModel]
+    total: int = Field(
+        description="Distinct canonical messages naming the project; may exceed `items`"
+    )
     limit: int
     offset: int
     #: Whether a WhatsApp projection exists at all. False means no export has
-    #: been imported, which is why the timeline is empty - a different fact
-    #: from "the project was never discussed".
+    #: been imported, which is why the list is empty - a different fact from
+    #: "the project was never discussed".
     projection_available: bool
 
 
@@ -130,10 +132,9 @@ class ActivitiesResponse(BaseModel):
 
 __all__ = [
     "ActivitiesResponse",
-    "EvidenceMessageModel",
     "ProjectActivityModel",
     "ProjectConfiguration",
+    "ProjectMessageModel",
+    "ProjectMessagesResponse",
     "RelatedChangeRef",
-    "TimelineEventModel",
-    "TimelineResponse",
 ]

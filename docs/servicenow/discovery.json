@@ -1,7 +1,7 @@
 {
   "discovery_schema_version": 1,
   "source_mapping_version": 1,
-  "generated_at": "2026-09-09T05:48:20.062313Z",
+  "generated_at": "2026-09-14T07:33:46.917826Z",
   "instance_host": "dev285329.service-now.com",
   "connection_ok": true,
   "tables": {
@@ -2005,6 +2005,96 @@
       ],
       "notes": [
         "cmdb_ci_service is the authoritative catalogue of the company's cloud services. CloudVision mirrors it read-only and attaches its own knowledge to the mirrored identity; it never authors a service."
+      ]
+    },
+    "user_groups": {
+      "logical_dataset": "user_groups",
+      "internal_name": "sys_user_group",
+      "status": "verified",
+      "candidates": [
+        "sys_user_group"
+      ],
+      "rejected_candidates": {},
+      "fields": {
+        "sys_id": {
+          "logical_name": "sys_id",
+          "internal_name": "sys_id",
+          "label": "Sys ID",
+          "internal_type": "GUID",
+          "internal_type_label": "Sys ID (GUID)",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 32,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_id"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Stable source identity"
+          ],
+          "raw_shape": "sys_id"
+        },
+        "sys_updated_on": {
+          "logical_name": "sys_updated_on",
+          "internal_name": "sys_updated_on",
+          "label": "Updated",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "sys_updated_on"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Source update timestamp; drives the sync watermark"
+          ],
+          "raw_shape": "display_string"
+        },
+        "name": {
+          "logical_name": "name",
+          "internal_name": "name",
+          "label": "Name",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 80,
+          "required": true,
+          "status": "verified",
+          "candidates": [
+            "name"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "The authoritative group name. Required: a mirror of this table that resolved no name would have no reason to exist, and would leave every unresolved team silently unresolved."
+          ],
+          "raw_shape": "display_string"
+        }
+      },
+      "state_field": null,
+      "state_choices": [],
+      "evidence": [
+        "table_api_accessible",
+        "dictionary_metadata_read",
+        "sample_record_retrieved"
+      ],
+      "notes": [
+        "sys_user_group is mirrored for display-name resolution only, under the Phase 17.1 product-owner authorisation. It is not organisation management: no membership, manager, role or hierarchy field is requested, and Phase 21 remains the authority for all of those."
       ]
     }
   },

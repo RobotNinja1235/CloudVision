@@ -53,15 +53,15 @@ from app.models.sync import SourceRecord
 from app.models.whatsapp import WhatsAppMessage
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import (
-    MAPPING_AMBIGUOUS,
     MAPPING_MAPPED,
     MAPPING_NONE,
     MAPPING_UNMAPPED,
-    TeamMapping,
     bucket_expression,
     bucket_series,
     bucket_size,
+    mapping_from_claimants,
     resolve_team,
+    source_group_name,
     team_resolution,
 )
 
@@ -394,25 +394,6 @@ def opened_by_service(session: Session, range_: TimeRange) -> tuple[list[dict[st
     return buckets, total
 
 
-def _mapping_from_claimants(group: str | None, names: list[str] | None) -> TeamMapping:
-    """The four-state mapping rule, from names collected in the same statement.
-
-    Identical semantics to ``resolve_team``, which the grouped endpoints use:
-    one active claimant maps; several claimants sharing one name map to it,
-    because the answer does not depend on which row is chosen; differing names
-    are ambiguous and carry **no** name; a NULL group is not a mapping failure
-    at all, but work ServiceNow never assigned.
-    """
-    if group is None:
-        return TeamMapping(MAPPING_NONE, None)
-    unique = {name for name in (names or []) if name is not None}
-    if len(unique) == 1:
-        return TeamMapping(MAPPING_MAPPED, next(iter(unique)))
-    if len(unique) > 1:
-        return TeamMapping(MAPPING_AMBIGUOUS, None)
-    return TeamMapping(MAPPING_UNMAPPED, None)
-
-
 def _claimants_lateral() -> Any:
     """Every active team display name claiming this row's assignment group.
 
@@ -474,6 +455,7 @@ def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict
             Problem.opened_at.label("opened_at"),
             _seconds(capture.c.captured_at - Problem.opened_at).label("age_seconds"),
             claimants.c.names.label("team_names"),
+            source_group_name(Problem.assignment_group).label("source_team_name"),
         )
         .select_from(Problem.__table__)
         .join(capture, true())
@@ -504,6 +486,7 @@ def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict
             eligible.c.opened_at,
             eligible.c.age_seconds,
             eligible.c.team_names,
+            eligible.c.source_team_name,
         )
         .select_from(capture)
         .join(counts, true())
@@ -564,6 +547,7 @@ def longest_resolution(
             Problem.resolved_at,
             duration.label("resolution_seconds"),
             claimants.c.names.label("team_names"),
+            source_group_name(Problem.assignment_group).label("source_team_name"),
         )
         .select_from(Problem.__table__)
         .outerjoin(claimants, true())
@@ -587,7 +571,7 @@ def _ranked_row(
     The same shape for both tables, so the frontend renders one row component
     and neither list can quietly grow a field the other lacks.
     """
-    mapping = _mapping_from_claimants(row.assignment_group, row.team_names)
+    mapping = mapping_from_claimants(row.assignment_group, row.team_names, row.source_team_name)
     label, display = state_label(int(row.state) if row.state is not None else None)
     return {
         "sys_id": row.sys_id,
@@ -672,6 +656,7 @@ def records(
             Problem.opened_at,
             Problem.resolved_at,
             claimants.c.names.label("team_names"),
+            source_group_name(Problem.assignment_group).label("source_team_name"),
         )
         .select_from(Problem.__table__)
         .outerjoin(claimants, true())
@@ -775,6 +760,7 @@ def detail(session: Session, sys_id: str) -> dict[str, Any] | None:
             Problem.business_service,
             CmdbCiService.name.label("service_name"),
             claimants.c.names.label("team_names"),
+            source_group_name(Problem.assignment_group).label("source_team_name"),
             # The same rule as everywhere else, from the same helper: a
             # second copy of this expression is a second place for zero to go
             # missing.
@@ -789,7 +775,7 @@ def detail(session: Session, sys_id: str) -> dict[str, Any] | None:
     if row is None:
         return None
 
-    mapping = _mapping_from_claimants(row.assignment_group, row.team_names)
+    mapping = mapping_from_claimants(row.assignment_group, row.team_names, row.source_team_name)
     label, display = state_label(int(row.state) if row.state is not None else None)
     return {
         "sys_id": row.sys_id,

@@ -41,10 +41,9 @@ from sqlalchemy.orm import Session
 
 from app.models.servicenow import ChangeRequest
 from app.services.big_project.terms import (
-    WHITESPACE_RUN,
-    collapse_whitespace,
     escape_for_ilike,
     matching_terms,
+    sql_contains_any,
 )
 from app.services.changeforge.change_type import effective_change_type_of
 
@@ -86,58 +85,17 @@ def _column(field: str) -> ColumnElement[Any]:
     return getattr(ChangeRequest, field)
 
 
-def _collapsed(field: str) -> ColumnElement[Any]:
-    """One source column with the canonical whitespace set collapsed.
-
-    `WHITESPACE_RUN` is built from the exact same `WHITESPACE_CHARS` Python
-    collapses - space, tab, newline, carriage return, NO-BREAK SPACE and
-    NARROW NO-BREAK SPACE - as PostgreSQL ARE character-entry escapes rather
-    than the locale-dependent `[:space:]`/`\\s` class, so a description
-    carrying a NO-BREAK SPACE between the phrase's two words is recognised here
-    exactly as `contains_term` recognises the identical WhatsApp message,
-    regardless of the database server's `LC_CTYPE`.
-
-    A NULL column stays NULL through `regexp_replace`, and `NULL ILIKE ...` is
-    not true, so an empty field is excluded exactly as before.
-    """
-    return func.regexp_replace(_column(field), WHITESPACE_RUN, " ", "g")
-
-
 def matches_any(terms: tuple[str, ...]) -> ColumnElement[bool]:
-    """The membership predicate for one term set.
+    """The membership predicate for one term set, over the declared fields.
 
-    `ILIKE` with an explicit `ESCAPE`, over each declared field. Every term is
-    bound as a parameter - the pattern is built from an escaped term at
-    execution time, so a phrase containing `%` matches a literal percent sign
-    rather than every row in the mirror.
-
-    Both sides have their whitespace collapsed first - the column through
-    `_collapsed`, the term through `collapse_whitespace` (the same function
-    `normalize_term` uses) - so `הפרויקט  הגדול`, `הפרויקט\tהגדול` and a
-    description carrying a NO-BREAK SPACE between the two words all match the
-    canonical phrase, and this predicate agrees with `contains_term` on the
-    WhatsApp side by construction rather than by coincidence. Collapsing is the
-    *only* liberty taken: the words must still appear together, in order, as
-    the phrase.
-
-    An empty term set is refused rather than defaulted. Callers get their terms
-    from `resolve_terms`, which falls back to the canonical phrase and so can
-    never hand this an empty tuple; the guard stays because it is cheap and
-    because the failure it prevents is the bad one. `or_()` of nothing is false
-    in SQLAlchemy - the safe answer by accident - but a future caller that
-    inverted it, or built the disjunction differently, would silently select
-    the entire change mirror as the Big Project. Refusing loudly means that bug
-    surfaces as an exception rather than as a page that looks plausible.
+    The rule itself lives in `terms.sql_contains_any`, which is also what the
+    WhatsApp message list matches with - one implementation of "this column
+    contains this phrase", so the two mirrors cannot drift onto two spellings
+    of it. This function's remaining job is naming *which* columns membership
+    is allowed to look at, which is a Change-specific decision and is exactly
+    what `CHANGE_TERM_FIELDS` documents.
     """
-    if not terms:
-        raise ValueError("no Big Project terms; resolve_terms() never returns an empty set")
-    return or_(
-        *(
-            _collapsed(field).ilike(f"%{escape_for_ilike(collapse_whitespace(term))}%", escape="\\")
-            for term in terms
-            for field in CHANGE_TERM_FIELDS
-        )
-    )
+    return sql_contains_any([_column(field) for field in CHANGE_TERM_FIELDS], terms)
 
 
 def _qualified(terms: tuple[str, ...]) -> Select[Any]:

@@ -159,7 +159,14 @@ class DiscoveryEngine:
             )
         for missing in table.missing_required_fields:
             warnings.append(f"{table.logical_dataset.value}: required field {missing} unresolved")
-        if table.internal_name and not table.state_choices:
+        # Only a dataset that *has* a lifecycle can be missing its values. A
+        # dataset declaring no state field candidates has none by design - the
+        # assignment-group mirror is reference data, and `sys_user_group.active`
+        # is a boolean flag, not a ladder. Warning there described a deliberate
+        # decision as an instance problem, which is the same mistake the
+        # hardcoded `"state"` lookup made for Change before it was fixed below.
+        declares_lifecycle = bool(DATASET_SPECS[table.logical_dataset].state_field_candidates)
+        if table.internal_name and declares_lifecycle and not table.state_choices:
             warnings.append(f"{table.logical_dataset.value}: state values could not be enumerated")
         return warnings
 

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.core.paths import REPO_ROOT
 from app.services.servicenow.datasets import dataset_spec
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.models import (
@@ -29,7 +30,6 @@ from app.services.servicenow.models import (
     ServiceNowDiscoveryResult,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_DISCOVERY_PATH = REPO_ROOT / "docs" / "servicenow" / "discovery.json"
 DEFAULT_OVERRIDES_PATH = REPO_ROOT / "config" / "servicenow_source_overrides.toml"
 
@@ -47,6 +47,31 @@ DEFAULT_BASELINE_DATE_FIELD = "sys_updated_on"
 BASELINE_DATE_FIELD_BY_DATASET: dict[str, str] = {
     LogicalDataset.CHANGES.value: "sys_created_on",
 }
+
+#: Datasets whose historical baseline is the **whole table**, not a time window.
+#:
+#: The window exists because event tables are unbounded history: a year of
+#: Changes is a deliberate scope decision, and importing all of it would pull
+#: records nothing will ever ask about. Reference data is the opposite. A group
+#: is not "old news" because nobody edited it recently - it is the current
+#: authoritative answer to what a record's `assignment_group` means, and its
+#: `sys_updated_on` says when the row was last *edited*, not when it was last
+#: relevant.
+#:
+#: This is not hypothetical. On the live instance 42 of 56 groups were last
+#: touched more than a year ago, and three of them - `Database`, `Openspace` and
+#: `Hardware` - are referenced by current Incident, Problem and Request Item
+#: rows. A windowed baseline imports 14 groups, resolves nine of the twelve
+#: identities the mirrors actually hold, and leaves the other three rendering as
+#: "צוות לא ממופה" - the exact defect the mirror was added to fix, fixed for
+#: three quarters of the data.
+#:
+#: `services` is deliberately **not** here. It has the same shape of exposure -
+#: one of its 26 rows predates the window - but that row is `All`, a 2014
+#: umbrella configuration item rather than a cloud service, and the accepted
+#: Phase 15.3 population is the other 25. Adding it would change the indexed
+#: company-knowledge corpus to gain a service that is not one.
+UNWINDOWED_DATASETS: frozenset[str] = frozenset({LogicalDataset.USER_GROUPS.value})
 
 
 @dataclass(frozen=True)
@@ -75,6 +100,13 @@ class ResolvedTable:
     #: because the incremental sync must keep using `sys_updated_on`: it asks
     #: "what may have changed", which creation time cannot answer.
     baseline_date_field: str = DEFAULT_BASELINE_DATE_FIELD
+    #: Whether the historical baseline is bounded by a time window at all.
+    #:
+    #: True for every event dataset. False for reference data, where the whole
+    #: table *is* the baseline - see :data:`UNWINDOWED_DATASETS`. This affects
+    #: the one-time baseline only: incremental sync afterwards is driven by the
+    #: watermark and is identical either way.
+    windowed_baseline: bool = True
 
     def column(self, logical_name: str) -> str:
         """Return the internal column for a logical field, or raise."""
@@ -291,6 +323,7 @@ def resolve_schema(
             state_values=state_values,
             import_date_field=import_date_field,
             baseline_date_field=baseline_date_field,
+            windowed_baseline=dataset.value not in UNWINDOWED_DATASETS,
         )
 
     if problems:
@@ -323,6 +356,7 @@ __all__ = [
     "DEFAULT_DISCOVERY_PATH",
     "DEFAULT_IMPORT_DATE_FIELD",
     "DEFAULT_OVERRIDES_PATH",
+    "UNWINDOWED_DATASETS",
     "ResolvedServiceNowSchema",
     "ResolvedTable",
     "load_discovery_result",

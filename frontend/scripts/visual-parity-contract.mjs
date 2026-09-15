@@ -32,7 +32,26 @@ export const PAGES = [
     path: "/ai",
     /** The element whose background is under test; absence is a hard failure. */
     root: ".page--ai",
-    references: ["page-ai2.png", "background-ai2.png"],
+    /**
+     * The owner-approved artwork, and only it.
+     *
+     * Phase 16.1 compared against two references because the page *approximated*
+     * a design with stacked gradients, and the pair bracketed how much the
+     * approximation was allowed to differ. Phase 17.1 paints the file itself, so
+     * there is nothing to bracket: the page either renders this artwork or it
+     * does not. `page-ai2.png` and `background-ai2.png` describe the previous
+     * design and would now fail a correct page.
+     */
+    references: ["new-background-ai.png"],
+    /**
+     * Sample the reference the way the page draws it.
+     *
+     * The artwork is 1344x752 and the viewport is 1449x1086, so `cover` scales
+     * by height and crops the sides. Without this the check would read fraction
+     * 0.988 of the *file* and compare it to fraction 0.988 of the *page*, which
+     * are different parts of the picture.
+     */
+    fit: "cover",
     points: {
       "warm-upper-right": [0.988, 0.11],
       "pane-mid-left": [0.25, 0.5],
@@ -44,21 +63,42 @@ export const PAGES = [
     /**
      * The failures that are worth naming, rather than leaving to the envelope.
      *
-     * Each was a real state of this page: a centre that had gone pale
-     * grey-lavender, a foot that had gone white, and a top-right that had lost
-     * the warm corner entirely.
+     * Re-derived in Phase 17.1 from the new artwork's own measured pixels, not
+     * carried over: the previous set encoded a blue-footed design and three of
+     * its four assertions describe colours this artwork does not contain. What
+     * is preserved is their *purpose* - each still fails for the states that
+     * actually went wrong before: a centre drained to pale grey-lavender, a foot
+     * gone white, a crown that lost its warmth.
+     *
+     * Measured on `new-background-ai.png` under `cover` at this viewport:
+     *   warm-upper-right rgb(253,207,155)  pane-centre     rgb(238,149,157)
+     *   pane-mid-left    rgb(201,117,162)  lower-band      rgb(111, 75,150)
+     *   right-gutter-low rgb(118, 71,142)  below-dock      rgb( 47, 43,129)
      */
     assertions: [
       {
-        id: "centre-is-not-pale",
-        describe: "the pane centre is saturated, not pale grey-lavender",
-        check: ({ points, luminance }) =>
-          luminance(points["pane-centre"]) <= 165 ||
-          `pane centre luminance ${luminance(points["pane-centre"])} > 165 (was 197 when washed out)`,
+        id: "centre-is-warm-not-pale",
+        describe: "the pane centre keeps its warm pink, not a pale lavender",
+        /**
+         * Warmth rather than luminance. The old rule capped centre luminance at
+         * 165 because the washed-out build measured 197; this artwork's centre
+         * is a bright warm pink at 168, so the same cap would fail a correct
+         * page. What separates the two is hue, not brightness: the artwork
+         * measures r-b = +81 and the washed-out build measured r-b = -38.
+         */
+        check: ({ points }) => {
+          const [r, g, b] = points["pane-centre"];
+          return (
+            r - b >= 30 ||
+            `pane centre rgb(${r},${g},${b}) has lost its warmth ` +
+              `(needs r-b >= 30, artwork measures +81, the washed-out build measured -38)`
+          );
+        },
       },
       {
-        id: "lower-region-is-blue",
-        describe: "the lower region is a real blue, not near-white",
+        id: "lower-region-stays-deep",
+        describe: "the lower region stays deep, not near-white",
+        /** Unchanged threshold: the artwork measures 88, 86 and 50 against it. */
         check: ({ points, luminance }) => {
           const bad = ["lower-band", "right-gutter-low", "below-dock"].filter(
             (p) => luminance(points[p]) > 150,
@@ -67,22 +107,47 @@ export const PAGES = [
         },
       },
       {
-        id: "deep-blue-foot",
-        describe: "the foot of the pane keeps its deep blue",
-        check: ({ points }) => {
+        id: "deep-indigo-foot",
+        describe: "the foot of the pane keeps its deep indigo",
+        /**
+         * The artwork's foot is rgb(47,43,129) - indigo, not the previous
+         * design's royal blue rgb(0,58,178). The bounds are set around what is
+         * there, and a white or pale foot still fails every one of them.
+         */
+        check: ({ points, luminance }) => {
           const [r, g, b] = points["below-dock"];
           return (
-            (b - r >= 90 && b >= 140 && r <= 110) ||
-            `foot rgb(${r},${g},${b}) is not a deep blue (needs b-r >= 90, b >= 140, r <= 110)`
+            (b - r >= 50 && b >= 100 && r <= 90 && luminance([r, g, b]) <= 90) ||
+            `foot rgb(${r},${g},${b}) is not a deep indigo ` +
+              `(needs b-r >= 50, b >= 100, r <= 90, luminance <= 90)`
           );
         },
       },
       {
-        id: "warm-corner-survives",
-        describe: "the upper-right corner is warm",
+        id: "warm-crown-survives",
+        describe: "the upper-right stays warm",
         check: ({ points }) => {
           const [r, g, b] = points["warm-upper-right"];
           return r > b || `upper-right rgb(${r},${g},${b}) is not warm (needs r > b)`;
+        },
+      },
+      {
+        id: "the-page-runs-warm-to-deep",
+        describe: "the crown is far lighter than the foot",
+        /**
+         * The artwork's defining structure: warm and bright at the top, deep and
+         * cool at the bottom. Measured span is 213 - 50 = 163. A flat fill, a
+         * missing image or an inverted one all fail this even if every point
+         * happens to land inside its own envelope.
+         */
+        check: ({ points, luminance }) => {
+          const top = luminance(points["warm-upper-right"]);
+          const foot = luminance(points["below-dock"]);
+          return (
+            top - foot >= 90 ||
+            `crown ${top} is not meaningfully lighter than foot ${foot} ` +
+              `(needs a span of 90, artwork measures 163)`
+          );
         },
       },
     ],

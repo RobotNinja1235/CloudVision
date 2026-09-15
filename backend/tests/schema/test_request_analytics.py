@@ -21,7 +21,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from app.models.organization import Team
-from app.models.servicenow import RequestItem
+from app.models.servicenow import RequestItem, SysUserGroup
 from app.schemas.time_range import TimeRange
 from app.services.analytics import request_activity
 
@@ -59,7 +59,9 @@ def _clean(schema_engine: Engine) -> Iterator[None]:
             database = connection.execute(text("SELECT current_database()")).scalar_one()
             if "test" not in database.lower():
                 raise RuntimeError(f"refusing to truncate {database!r}")
-            connection.execute(text("TRUNCATE sc_req_item, teams RESTART IDENTITY CASCADE"))
+            connection.execute(
+                text("TRUNCATE sc_req_item, sys_user_group, teams RESTART IDENTITY CASCADE")
+            )
 
     empty()
     try:
@@ -417,6 +419,52 @@ class TestTeamResolution:
         [bucket], _ = request_activity.opened_by_team(db, august())
         assert bucket["mapping_status"] == "none"
         assert bucket["team_id"] is None
+
+
+class TestAuthoritativeGroupNames:
+    """Phase 17.1: the Requests page names its owning teams too.
+
+    Same resolver, same authority, asserted here because "we fixed it on one
+    page" is exactly the kind of change that turns out to have been fixed on
+    one page.
+    """
+
+    @staticmethod
+    def _group(db: Session, sys_id: str, name: str | None) -> None:
+        db.add(
+            SysUserGroup(
+                sys_id=sys_id, name=name, sys_updated_on=datetime(2026, 12, 31, tzinfo=UTC)
+            )
+        )
+        db.flush()
+
+    def test_a_group_in_the_source_mirror_is_named(self, db: Session) -> None:
+        self._group(db, TEAM_A, "Compute")
+        add_request(db, "1" * 32, opened_at=datetime(2026, 8, 5, tzinfo=UTC), team=TEAM_A)
+
+        [bucket], _ = request_activity.opened_by_team(db, august())
+        assert bucket["mapping_status"] == "mapped"
+        assert bucket["team_name"] == "Compute"
+
+    def test_a_local_conflict_still_wins_over_the_source(self, db: Session) -> None:
+        add_team(db, "one", "צוות א", TEAM_A)
+        add_team(db, "two", "צוות ב", TEAM_A)
+        self._group(db, TEAM_A, "Compute")
+        add_request(db, "1" * 32, opened_at=datetime(2026, 8, 5, tzinfo=UTC), team=TEAM_A)
+
+        [bucket], _ = request_activity.opened_by_team(db, august())
+        assert bucket["mapping_status"] == "ambiguous"
+        assert bucket["team_name"] is None
+
+    def test_naming_leaves_the_totals_alone(self, db: Session) -> None:
+        self._group(db, TEAM_A, "Compute")
+        add_request(db, "1" * 32, opened_at=datetime(2026, 8, 5, tzinfo=UTC), team=TEAM_A)
+        add_request(db, "2" * 32, opened_at=datetime(2026, 8, 5, tzinfo=UTC), team=TEAM_A)
+
+        buckets, total = request_activity.opened_by_team(db, august())
+        assert total == 2
+        assert buckets[0]["count"] == 2
+        assert buckets[0]["team_id"] == TEAM_A
 
 
 class TestTrend:

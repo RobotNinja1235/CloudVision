@@ -23,6 +23,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -43,12 +44,20 @@ from app.models.common import TimestampMixin, TimestampTZ, metadata_column, utc_
 WHATSAPP_MESSAGE_KINDS: tuple[str, ...] = ("authored", "system")
 
 
-class WhatsAppMessage(Base, TimestampMixin):
+class WhatsAppMessage(Base):
     """One canonical logical WhatsApp message.
 
     Deliberately not tied to any export file: the same message may have
     arrived through several exports. ``fingerprint`` is the logical identity
     and is unique.
+
+    **Not :class:`TimestampMixin`.** It carries ``created_at`` and
+    ``updated_at``, and the second one cannot mean anything here:
+    ``repository.upsert_messages`` uses ``ON CONFLICT DO NOTHING`` on purpose, so
+    a canonical row is never updated after insert and ``updated_at`` could only
+    ever repeat ``created_at``. ``created_at`` is declared directly instead - when
+    a row was first stored is a real fact. See
+    ``docs/architecture/WHATSAPP_COLUMN_REVIEW.md``.
     """
 
     __tablename__ = "whatsapp_messages"
@@ -78,11 +87,20 @@ class WhatsAppMessage(Base, TimestampMixin):
     sender_normalized: Mapped[str | None] = mapped_column(Text, nullable=True)
     message_text: Mapped[str] = mapped_column(Text, nullable=False)
     normalized_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    #: Optional: WhatsApp exports do not always preserve reply identifiers.
-    reply_to_message_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("whatsapp_messages.id", ondelete="SET NULL"), nullable=True
-    )
-    extra: Mapped[dict[str, Any]] = metadata_column()
+    #: The export said this message had been edited. A source fact, worth
+    #: knowing; nothing is recorded about what it said before, because a
+    #: WhatsApp export only carries the current text.
+    #:
+    #: A real column since Phase 17.1. Both this and `noc_origin` lived in a
+    #: JSONB `metadata` payload that held exactly these two booleans, fixed
+    #: since the schema was written - unqueryable without a JSON operator,
+    #: not usefully indexable, and not flexible in any way that was ever used.
+    edited: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    #: The body opened with the export's NOC attribution line. Textual, and
+    #: deliberately so: sender identity does not establish NOC origin, because
+    #: in this deployment one person relays everything.
+    noc_origin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    created_at: Mapped[datetime] = utc_now_column()
 
 
 class WhatsAppMessageOccurrence(Base):
@@ -224,10 +242,94 @@ class ConversationGroupMessage(Base):
     created_at: Mapped[datetime] = utc_now_column()
 
 
+#: The stages one monitored export passes through, in order.
+#:
+#: Separate rather than one "done" flag, because they fail independently and
+#: recover independently. An import can succeed and its projection fail; a
+#: projection can publish and the search refresh be owed for hours. Collapsing
+#: them would make "the file is unchanged" mean "there is no work to do", which
+#: is exactly the shortcut that leaves a half-published projection in place.
+MONITOR_STAGE_IMPORTED = "imported"
+MONITOR_STAGE_PROJECTED = "projected"
+MONITOR_STAGE_INDEXED = "indexed"
+
+MONITOR_STAGES: tuple[str, ...] = (
+    MONITOR_STAGE_IMPORTED,
+    MONITOR_STAGE_PROJECTED,
+    MONITOR_STAGE_INDEXED,
+)
+
+
+class WhatsAppMonitorState(Base, TimestampMixin):
+    """What the scheduler knows about one watched export path.
+
+    One row per monitored path, so the answer to "has this file changed since we
+    last looked" survives a restart rather than being rediscovered by hashing
+    every cycle.
+
+    **The signature is a cheap candidate, never proof.** ``mtime_ns`` and
+    ``size`` together are what a filesystem can answer without reading the file,
+    and a changed signature is a reason to hash. An *unchanged* signature is not
+    proof the bytes are unchanged: a replacement that preserves the timestamp and
+    happens to be the same length looks identical, and some copy tools preserve
+    timestamps deliberately. ``verified_at`` is what bounds that - past a
+    configured age the file is rehashed regardless of its signature, and a
+    restart always rehashes.
+
+    **``semantics`` is part of the identity.** It carries the parser, fingerprint
+    and grouping versions that were current when this state was recorded. Bumping
+    any of them means the same bytes would now be read differently, so a
+    semantics change must defeat the no-op even though the filesystem signature
+    has not moved.
+
+    **The stages are durable and separate.** ``stage`` records how far this
+    content actually got. A cycle that finds unchanged bytes still checks the
+    stage, so a projection that failed after a successful import is retried
+    without inventing a new import.
+    """
+
+    __tablename__ = "whatsapp_monitor_state"
+    __table_args__ = (
+        UniqueConstraint("monitored_path", name="uq_whatsapp_monitor_path"),
+        CheckConstraint(
+            "stage IN ('" + "', '".join(MONITOR_STAGES) + "')",
+            name="monitor_stage_allowed",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    #: The absolute path being watched. The identity of the row.
+    monitored_path: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The cheap candidate signature. Nullable because a path can be known and
+    #: currently absent, which is a truthful no-input state rather than an error.
+    signature_mtime_ns: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    signature_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: The proof. SHA-256 of the bytes that produced the recorded stage.
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Parser + fingerprint + grouping versions, as one comparable string.
+    semantics: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    #: The import this state describes, so a stage can be resumed against the
+    #: right row rather than against whatever import is newest.
+    source_import_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("source_imports.id", ondelete="SET NULL"), nullable=True
+    )
+    stage: Mapped[str] = mapped_column(String(32), nullable=False, default=MONITOR_STAGE_IMPORTED)
+    #: When the content hash was last actually computed, bounding how long an
+    #: unchanged signature is trusted.
+    verified_at: Mapped[datetime | None] = mapped_column(TimestampTZ, nullable=True)
+    #: Why the last cycle did what it did. Operator-facing, never message content.
+    last_outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 __all__ = [
+    "MONITOR_STAGES",
+    "MONITOR_STAGE_IMPORTED",
+    "MONITOR_STAGE_INDEXED",
+    "MONITOR_STAGE_PROJECTED",
     "WHATSAPP_MESSAGE_KINDS",
     "ConversationGroup",
     "ConversationGroupMessage",
     "WhatsAppMessage",
     "WhatsAppMessageOccurrence",
+    "WhatsAppMonitorState",
 ]

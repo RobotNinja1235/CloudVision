@@ -28,6 +28,7 @@ from sqlalchemy import Integer, func, select
 from sqlalchemy.orm import Session
 
 from app.models.organization import Team
+from app.models.servicenow import SysUserGroup
 from app.schemas.time_range import TimeRange
 
 #: Trend granularity, decided from the span so a frontend label and a backend
@@ -77,7 +78,7 @@ def build_average(value: Any, qualifying: int, contributing: int) -> Average:
 
 
 def team_resolution(session: Session) -> dict[str, TeamMapping]:
-    """ServiceNow assignment-group sys_id to how it resolves locally.
+    """ServiceNow assignment-group sys_id to how it resolves.
 
     Read as a small dictionary and applied **after** aggregation, on purpose.
     ``teams.servicenow_group_sys_id`` carries no unique constraint, so joining
@@ -85,20 +86,41 @@ def team_resolution(session: Session) -> dict[str, TeamMapping]:
     count and average whenever two team rows map to the same group. A duplicate
     mapping can then only affect a label, never a number.
 
-    What that label may be is the harder question, and it is answered here
-    rather than papered over.
+    Two sources answer the question, in a deliberate order.
+
+    **The local mapping wins where it exists.** ``teams`` is CloudVision's own
+    table: a row there is somebody having decided what this group should be
+    called here, and a curated decision outranks the source's own label.
 
     Two active teams claiming one assignment group is a local data problem with
-    no correct answer in the data. Picking the lower ``teams.id`` would produce
-    a stable label, but stability is not correctness: nothing makes the older
-    row the true owner, and a confident team name shown against another team's
-    work is worse than admitting the mapping is broken - it is wrong in a way
-    the reader cannot see.
+    no correct answer in the *local* data. Picking the lower ``teams.id`` would
+    produce a stable label, but stability is not correctness: nothing makes the
+    older row the true owner, and a confident team name shown against another
+    team's work is worse than admitting the mapping is broken - it is wrong in a
+    way the reader cannot see. So a conflict is still reported as a conflict,
+    and deliberately **not** quietly resolved by falling through to the mirror:
+    two rows disagreeing about how to label a group is a thing an operator has
+    to fix, and silently papering over it with ServiceNow's name would remove
+    the only symptom. The single exception is objective: if every active
+    claimant carries the *same* display name, the answer does not depend on
+    which row is chosen, so there is nothing to be ambiguous about.
 
-    So a conflict is reported as a conflict. The single exception is objective:
-    if every active claimant carries the *same* display name, the answer does
-    not depend on which row is chosen, so there is nothing to be ambiguous
-    about and the shared name is used.
+    **Otherwise the authoritative group name is used.** This is what Phase 17.1
+    added, and it is the whole reason ``sys_user_group`` is mirrored. Before it,
+    a group with no local team row was simply ``unmapped`` - and since ``teams``
+    is empty, that was *every* group on Problems, Tickets and Requests: ten
+    distinct owning teams on the Tickets page all rendering as
+    "צוות לא ממופה · <short id>", truthfully distinguished and none of them
+    named. The names existed the whole time, on the other side of a reference
+    CloudVision did not mirror.
+
+    A group that is in neither source stays ``unmapped`` with its identity, and
+    a NULL group is not a mapping failure at all. Both states are preserved
+    exactly as before: this widens what can be *named*, and narrows nothing.
+
+    Two small SELECTs, both bounded and neither per-row. The caller resolves
+    every bucket against the returned dictionary, so adding the second source
+    costs one query per request and never one per team.
     """
     rows = session.execute(
         select(Team.servicenow_group_sys_id, Team.display_name)
@@ -119,7 +141,74 @@ def team_resolution(session: Session) -> dict[str, TeamMapping]:
             # Deliberately no name. There is no basis for choosing one, and
             # every candidate would be an assertion the data does not support.
             resolved[group] = TeamMapping(MAPPING_AMBIGUOUS, None)
+
+    # The authoritative source, for every group the local table did not claim.
+    # A blank or whitespace-only name is not a name: it would render as an empty
+    # label that looks like a rendering bug, and "unresolved, here is the
+    # identity" is the more useful truth.
+    authoritative = session.execute(
+        select(SysUserGroup.sys_id, SysUserGroup.name).where(SysUserGroup.name.isnot(None))
+    ).all()
+    for group, name in authoritative:
+        if group in resolved or not (name or "").strip():
+            continue
+        resolved[group] = TeamMapping(MAPPING_MAPPED, name.strip())
+
     return resolved
+
+
+def mapping_from_claimants(
+    group: str | None,
+    names: list[str] | None,
+    source_name: str | None = None,
+) -> TeamMapping:
+    """The four-state rule, from names collected inside one SQL statement.
+
+    The snapshot endpoints - "oldest open", "open by state" - answer a question
+    about a single instant, so they resolve everything in one statement rather
+    than reading the team table separately. That makes this the SQL-side twin of
+    :func:`resolve_team`, and the two must agree exactly.
+
+    They must agree so exactly that this lived as three byte-identical private
+    copies, one per dashboard, until Phase 17.1 added the authoritative source
+    and updated only the copy a test happened to cover. The other two kept
+    reporting groups as unmapped that the same request had just named elsewhere
+    on the page. Three copies of a rule that must not diverge is the exact
+    condition this module exists for, so there is now one.
+
+    ``names`` are the active local claimants, aggregated per row.
+    ``source_name`` is the authoritative ServiceNow group name, or None. The
+    precedence matches :func:`team_resolution` exactly: one local claimant wins;
+    several claimants sharing a name win, because the answer does not depend on
+    which row is chosen; differing names are ambiguous, carry **no** name, and
+    are deliberately *not* rescued by the source, because a local conflict is a
+    local problem whose only symptom is that it is visible; with no local
+    claimant the authoritative name applies; with neither, the group is
+    unmapped and keeps its identity. A NULL group is not a mapping failure at
+    all, but work ServiceNow never assigned.
+    """
+    if group is None:
+        return TeamMapping(MAPPING_NONE, None)
+    unique = {name for name in (names or []) if name is not None}
+    if len(unique) == 1:
+        return TeamMapping(MAPPING_MAPPED, next(iter(unique)))
+    if len(unique) > 1:
+        return TeamMapping(MAPPING_AMBIGUOUS, None)
+    if source_name and source_name.strip():
+        return TeamMapping(MAPPING_MAPPED, source_name.strip())
+    return TeamMapping(MAPPING_UNMAPPED, None)
+
+
+def source_group_name(group_column: Any) -> Any:
+    """Scalar subquery: the authoritative name for this row's assignment group.
+
+    For the single-statement snapshot endpoints, which cannot read the mirror
+    separately without describing two different instants. Correlated on the
+    caller's own column, and scalar by construction - ``sys_id`` is the primary
+    key, so it yields at most one row and can never multiply the outer result
+    the way a join to an unconstrained mapping table would.
+    """
+    return select(SysUserGroup.name).where(SysUserGroup.sys_id == group_column).scalar_subquery()
 
 
 def resolve_team(group: str | None, resolution: dict[str, TeamMapping]) -> TeamMapping:
@@ -224,6 +313,8 @@ __all__ = [
     "bucket_series",
     "bucket_size",
     "build_average",
+    "mapping_from_claimants",
     "resolve_team",
+    "source_group_name",
     "team_resolution",
 ]

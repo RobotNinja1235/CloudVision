@@ -1,11 +1,10 @@
 /**
  * The Big Project page.
  *
- * What is pinned here is what the page *claims*. Two sections that fail
- * independently, a configuration state that is distinguishable from an empty
- * project, an event that names the Change it is evidence for rather than
- * becoming a second one, and a malformed response that costs one panel rather
- * than the page.
+ * What is pinned here is what the page *claims*. Two sections side by side that
+ * fail independently, a configuration state distinguishable from an empty
+ * project, a message shown in its own words rather than summarised, and a
+ * malformed response that costs one panel rather than the page.
  *
  * The last is worth stating: a shape error discovered during render throws
  * inside React and unmounts everything, so a body that does not match the
@@ -32,55 +31,52 @@ const NO_DATA_MESSAGE = "לא נמצאו נתונים הקשורים לפרוי�
 
 const CONFIGURED = { terms: [CANONICAL_PHRASE] };
 
-const EVENT_WITH_CHANGE = {
-  event_id: "change:abc:group:1",
-  event_kind: "change_backed",
+const MESSAGE_WITH_CHANGE = {
+  message_id: 1,
   occurred_at: "2026-06-10T09:00:00+00:00",
-  started_at: "2026-06-10T09:00:00+00:00",
-  ended_at: "2026-06-10T09:20:00+00:00",
-  title: "Big Project cutover complete",
-  digest: "Big Project cutover complete · replication caught up",
-  digest_kind: "deterministic",
-  message_count: 3,
+  sender: "דנה",
+  text: "Big Project cutover complete, replication caught up",
+  is_routine: false,
+  matched_terms: ["Big Project"],
   related_change: {
     sys_id: "abc",
     number: "CHG0030099",
     short_description: "Big Project database cutover",
   },
-  evidence: [
-    {
-      message_id: 1,
-      timestamp: "2026-06-10T09:00:00+00:00",
-      text: "Big Project cutover complete",
-      is_low_value: false,
-      matched_terms: ["Big Project"],
-    },
-    {
-      message_id: 2,
-      timestamp: "2026-06-10T09:10:00+00:00",
-      text: "מתחילים",
-      is_low_value: true,
-      matched_terms: [],
-    },
-  ],
+  correlation_count: 1,
 };
 
-const EVENT_WITHOUT_CHANGE = {
-  ...EVENT_WITH_CHANGE,
-  event_id: "whatsapp:7",
-  event_kind: "whatsapp_only",
-  title: "Big Project planning call",
+const MESSAGE_WITHOUT_CHANGE = {
+  message_id: 2,
+  occurred_at: "2026-06-09T09:00:00+00:00",
+  sender: "רועי",
+  text: "Big Project planning call",
+  is_routine: false,
+  matched_terms: ["Big Project"],
   related_change: null,
-  message_count: 1,
-  evidence: [
-    {
-      message_id: 9,
-      timestamp: "2026-06-09T09:00:00+00:00",
-      text: "Big Project planning call",
-      is_low_value: false,
-      matched_terms: ["Big Project"],
-    },
-  ],
+  correlation_count: 0,
+};
+
+const ROUTINE_MESSAGE = {
+  message_id: 3,
+  occurred_at: "2026-06-08T09:00:00+00:00",
+  sender: "צוות NOC",
+  text: "מתחילים בפעילות הפרויקט הגדול",
+  is_routine: true,
+  matched_terms: [CANONICAL_PHRASE],
+  related_change: null,
+  correlation_count: 0,
+};
+
+const AMBIGUOUS_MESSAGE = {
+  message_id: 4,
+  occurred_at: "2026-06-07T09:00:00+00:00",
+  sender: "דנה",
+  text: "Big Project - שני שינויים רצים במקביל",
+  is_routine: false,
+  matched_terms: ["Big Project"],
+  related_change: null,
+  correlation_count: 2,
 };
 
 const ACTIVITY = {
@@ -97,10 +93,10 @@ const ACTIVITY = {
   matched_terms: ["Big Project"],
 };
 
-function timelineBody(overrides: Record<string, unknown> = {}) {
+function messagesBody(overrides: Record<string, unknown> = {}) {
   return {
     configuration: CONFIGURED,
-    items: [EVENT_WITH_CHANGE],
+    items: [MESSAGE_WITH_CHANGE],
     total: 1,
     limit: 25,
     offset: 0,
@@ -123,7 +119,7 @@ function activitiesBody(overrides: Record<string, unknown> = {}) {
 }
 
 /** Answer each endpoint from its own body, so one can fail alone. */
-function stub(options: { timeline?: unknown; activities?: unknown; uiConfig?: unknown } = {}) {
+function stub(options: { messages?: unknown; activities?: unknown; uiConfig?: unknown } = {}) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: unknown) => {
@@ -136,8 +132,8 @@ function stub(options: { timeline?: unknown; activities?: unknown; uiConfig?: un
           },
         );
       }
-      if (url.includes("/big-project/timeline")) {
-        const body = options.timeline ?? timelineBody();
+      if (url.includes("/big-project/messages")) {
+        const body = options.messages ?? messagesBody();
         return body === "error" ? jsonResponse({ detail: "boom" }, 500) : jsonResponse(body);
       }
       if (url.includes("/big-project/activities")) {
@@ -147,6 +143,18 @@ function stub(options: { timeline?: unknown; activities?: unknown; uiConfig?: un
       return jsonResponse({});
     }),
   );
+}
+
+/** The messages section, as an element to scope queries to. */
+async function messagesSection() {
+  const list = await screen.findByRole("list");
+  return within(list.closest("section") as HTMLElement);
+}
+
+/** The activities section, likewise. */
+async function activitiesSection() {
+  const table = await screen.findByRole("table");
+  return within(table.closest("section") as HTMLElement);
 }
 
 beforeEach(() => {
@@ -163,7 +171,6 @@ describe("the route", () => {
     const route = NAV_ROUTES.find((entry) => entry.path === ROUTE);
 
     expect(route?.implemented).toBe(true);
-    expect(route?.phase).toBe(17);
     // One destination, and the same one the navigation already pointed at.
     expect(NAV_ROUTES.filter((entry) => entry.path === ROUTE)).toHaveLength(1);
   });
@@ -189,90 +196,158 @@ describe("the page frame", () => {
     renderWithProviders(<BigProjectPage />);
 
     expect(
-      await screen.findByRole("heading", { name: "ציר התקדמות", level: 2 }),
+      await screen.findByRole("heading", {
+        name: "הודעות WhatsApp על הפרויקט הגדול",
+        level: 2,
+      }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "פעילויות ServiceNow", level: 2 }),
+      screen.getByRole("heading", { name: "פעילויות על הפרויקט הגדול", level: 2 }),
     ).toBeInTheDocument();
   });
 
-  it("states each section's own timestamp axis", async () => {
+  it("places the two sections side by side rather than stacked", async () => {
     renderWithProviders(<BigProjectPage />);
+    await screen.findByRole("table");
 
-    expect(await screen.findByText("לפי מועד הדיון ב-WhatsApp")).toBeInTheDocument();
-    expect(screen.getByText("לפי מועד ההתחלה המתוכנן")).toBeInTheDocument();
+    // The layout is a two-column grid in CSS; what is asserted here is that the
+    // page actually puts both sections inside it, which is the part a component
+    // change can silently undo.
+    const columns = document.querySelector(".bp-columns");
+    expect(columns).not.toBeNull();
+    expect(columns?.querySelectorAll(":scope > section.bp-section")).toHaveLength(2);
+  });
+
+  it("no longer shows the axis chips", async () => {
+    renderWithProviders(<BigProjectPage />);
+    await screen.findByRole("table");
+
+    expect(screen.queryByText("לפי מועד הדיון ב-WhatsApp")).toBeNull();
+    expect(screen.queryByText("לפי מועד ההתחלה המתוכנן")).toBeNull();
   });
 
   it("reports the terms it matched on so the page can explain itself", async () => {
     renderWithProviders(<BigProjectPage />);
 
-    // Scoped to the header. The phrase also appears in the evidence and in the
-    // table, which is the point of it but not what this asserts.
     await waitFor(() =>
       expect(document.querySelector(".bp-terms__value")).toHaveTextContent(CANONICAL_PHRASE),
     );
   });
 });
 
-describe("the progress timeline", () => {
-  it("renders an event with its source count", async () => {
+describe("the message list", () => {
+  it("renders the message's own text", async () => {
     renderWithProviders(<BigProjectPage />);
 
-    expect(await screen.findByText("Big Project cutover complete")).toBeInTheDocument();
-    expect(screen.getByText("3 הודעות מקור")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Big Project cutover complete, replication caught up"),
+    ).toBeInTheDocument();
   });
 
   it("is an ordered list, because it is a chronology", async () => {
     renderWithProviders(<BigProjectPage />);
 
-    await screen.findByText("Big Project cutover complete");
-    expect(document.querySelector("ol.bp-timeline")).not.toBeNull();
+    await screen.findByText(/Big Project cutover complete/);
+    expect(document.querySelector("ol.bp-messages")).not.toBeNull();
   });
 
-  it("names the related Change rather than presenting a second event", async () => {
+  it("names the sender", async () => {
     renderWithProviders(<BigProjectPage />);
 
-    await screen.findByText("Big Project cutover complete");
-    const timeline = document.querySelector("ol.bp-timeline") as HTMLElement;
-    const link = within(timeline).getByRole("link", { name: "CHG0030099" });
+    const section = await messagesSection();
+    expect(section.getByText("דנה")).toBeInTheDocument();
+  });
+
+  it("shows no digest, excerpt label or group dump control", async () => {
+    // The three affordances Phase 17.1 removed. Each was a way of showing
+    // something other than what somebody wrote.
+    renderWithProviders(<BigProjectPage />);
+    await screen.findByText(/Big Project cutover complete/);
+
+    expect(document.querySelector(".bp-event__digest")).toBeNull();
+    expect(screen.queryByText("ציטוט מהמקור")).toBeNull();
+    expect(screen.queryByRole("button", { name: /הצג את הודעות המקור/ })).toBeNull();
+    expect(screen.queryByText(/סיכום AI/)).toBeNull();
+  });
+
+  it("names the related Change rather than presenting a second item", async () => {
+    renderWithProviders(<BigProjectPage />);
+
+    await screen.findByText(/Big Project cutover complete/);
+    const section = await messagesSection();
+    const link = section.getByRole("link", { name: "CHG0030099" });
     expect(link).toHaveAttribute("href", expect.stringContaining("sys_id=abc"));
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
   it("says plainly when no Change is correlated", async () => {
-    stub({ timeline: timelineBody({ items: [EVENT_WITHOUT_CHANGE] }) });
+    stub({ messages: messagesBody({ items: [MESSAGE_WITHOUT_CHANGE] }) });
     renderWithProviders(<BigProjectPage />);
 
     expect(await screen.findByText("לא אותרה פעילות ServiceNow מקושרת")).toBeInTheDocument();
   });
 
-  it("labels its text as an excerpt rather than an AI summary", async () => {
+  it("reports an ambiguous correlation rather than hiding it", async () => {
+    // CV-17-006's visible half. Two positive references and no attachment must
+    // not look identical to having found none.
+    stub({ messages: messagesBody({ items: [AMBIGUOUS_MESSAGE] }) });
     renderWithProviders(<BigProjectPage />);
 
-    expect(await screen.findByText("ציטוט מהמקור")).toBeInTheDocument();
-    expect(screen.queryByText(/סיכום AI/)).toBeNull();
+    expect(await screen.findByText("שויכו 2 פעילויות אפשריות — לא נבחרה אחת")).toBeInTheDocument();
+    expect(screen.queryByText("לא אותרה פעילות ServiceNow מקושרת")).toBeNull();
   });
 
-  it("opens the source messages behind an event", async () => {
+  it("shows a routine message and labels it", async () => {
+    // CV-17-005: routine decides a label, not visibility. Phase 17 removed this
+    // message from the page entirely.
+    stub({ messages: messagesBody({ items: [ROUTINE_MESSAGE] }) });
     renderWithProviders(<BigProjectPage />);
 
-    const toggle = await screen.findByRole("button", { name: /הצג את הודעות המקור/ });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByText("מתחילים בפעילות הפרויקט הגדול")).toBeInTheDocument();
+    expect(screen.getByText("הודעת תפעול שגרתית")).toBeInTheDocument();
+  });
 
-    await userEvent.click(toggle);
+  it("does not label a substantive message as routine", async () => {
+    renderWithProviders(<BigProjectPage />);
+    await screen.findByText(/Big Project cutover complete/);
 
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const evidence = document.querySelector("ul.bp-evidence") as HTMLElement;
-    expect(within(evidence).getByText("Big Project cutover complete")).toBeInTheDocument();
-    // Boilerplate is shown as evidence and marked, never deleted.
-    expect(within(evidence).getByText("מתחילים")).toBeInTheDocument();
-    expect(within(evidence).getByText("הודעת תפעול שגרתית")).toBeInTheDocument();
+    expect(screen.queryByText("הודעת תפעול שגרתית")).toBeNull();
+  });
+
+  it("keeps a long message's full text in the document behind an expander", async () => {
+    const long = "הפרויקט הגדול: " + "שירות הועבר בהצלחה, ".repeat(40);
+    stub({
+      messages: messagesBody({
+        items: [{ ...MESSAGE_WITH_CHANGE, text: long }],
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    const expander = await screen.findByRole("button", { name: "הצג את ההודעה המלאה" });
+    expect(expander).toHaveAttribute("aria-expanded", "false");
+
+    // Clamped for height, never truncated: the whole string is already in the
+    // DOM while collapsed, which is what keeps it findable and readable to a
+    // screen reader. Asserted on `textContent` rather than through a text
+    // matcher, because the matcher normalises whitespace and would compare a
+    // trimmed copy against the original.
+    const body = document.getElementById(
+      expander.getAttribute("aria-controls") as string,
+    ) as HTMLElement;
+    expect(body).not.toBeNull();
+    expect(body.textContent).toBe(long);
+    expect(body.className).toContain("bp-message__text--clamped");
+
+    await userEvent.click(expander);
+    expect(body.className).not.toContain("bp-message__text--clamped");
+    expect(expander).toHaveAttribute("aria-expanded", "true");
+    expect(expander).toHaveAccessibleName("הצג פחות");
   });
 
   it("can be reversed chronologically", async () => {
     renderWithProviders(<BigProjectPage />);
-    await screen.findByText("Big Project cutover complete");
+    await screen.findByText(/Big Project cutover complete/);
 
     await userEvent.selectOptions(
       screen.getByRole("combobox", { name: /סדר כרונולוגי/ }),
@@ -286,32 +361,23 @@ describe("the progress timeline", () => {
     );
   });
 
-  it("renders every evidence item with a stable, non-duplicated key", async () => {
-    // CV-17-001: the backend now guarantees one canonical message id per
-    // evidence item. This is the frontend half of that contract - React warns
-    // to the console the moment two siblings share a key, so rendering an
-    // event with several distinct evidence entries and asserting silence is
-    // the frontend proof that nothing here can reintroduce the duplicate.
+  it("renders every message with a stable, non-duplicated key", async () => {
+    // One canonical message id is one item. React warns to the console the
+    // moment two siblings share a key, so rendering several distinct messages
+    // and asserting silence is the frontend half of that contract.
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     stub({
-      timeline: timelineBody({
+      messages: messagesBody({
+        total: 3,
         items: [
-          {
-            ...EVENT_WITH_CHANGE,
-            message_count: 3,
-            evidence: [
-              { ...EVENT_WITH_CHANGE.evidence[0], message_id: 101 },
-              { ...EVENT_WITH_CHANGE.evidence[1], message_id: 102 },
-              { ...EVENT_WITH_CHANGE.evidence[0], message_id: 103, text: "עוד עדכון" },
-            ],
-          },
+          { ...MESSAGE_WITH_CHANGE, message_id: 101 },
+          { ...MESSAGE_WITH_CHANGE, message_id: 102 },
+          { ...MESSAGE_WITH_CHANGE, message_id: 103, text: "עוד עדכון" },
         ],
       }),
     });
     renderWithProviders(<BigProjectPage />);
 
-    const toggle = await screen.findByRole("button", { name: /הצג את הודעות המקור/ });
-    await userEvent.click(toggle);
     expect(await screen.findByText("עוד עדכון")).toBeInTheDocument();
 
     const keyWarning = errorSpy.mock.calls.some(
@@ -323,30 +389,39 @@ describe("the progress timeline", () => {
 });
 
 describe("application timezone", () => {
-  it("renders WhatsApp and Change timestamps in the configured application timezone", async () => {
-    // CV-17-002: the same instant, formatted with an explicit `timeZone`,
-    // must read identically no matter which zone the test process itself is
-    // running in - proof the rendering path never falls back to
-    // `toLocaleString()`'s implicit browser/system zone.
+  it("renders message timestamps in the configured application timezone", async () => {
+    // CV-17-002: the same instant, formatted with an explicit `timeZone`, must
+    // read identically whichever zone the test process itself runs in - proof
+    // the rendering path never falls back to `toLocaleString()`'s implicit
+    // browser zone.
     stub({
-      uiConfig: { timezone: "America/Los_Angeles", servicenow_base_url: null },
-      activities: activitiesBody({
-        items: [{ ...ACTIVITY, planned_start: "2026-09-08T23:30:00Z" }],
+      uiConfig: { timezone: "Asia/Jerusalem", servicenow_base_url: null },
+      messages: messagesBody({
+        items: [{ ...MESSAGE_WITH_CHANGE, occurred_at: "2026-09-08T22:30:00Z" }],
       }),
     });
     renderWithProviders(<BigProjectPage />);
 
-    // 2026-09-08T23:30:00Z is 2026-09-08 in Asia/Jerusalem (UTC+3) but
-    // 2026-09-08 16:30 in America/Los_Angeles too - pick a case that actually
-    // distinguishes the zones instead.
-    await screen.findByRole("table");
-    // America/Los_Angeles (UTC-7 in September, PDT) renders 23:30 UTC as the
-    // same calendar day, 16:30 - assert the configured zone drove it, not the
-    // test runner's own system zone.
-    expect(await screen.findByText("08/09/2026")).toBeInTheDocument();
+    // 22:30 UTC + 3 hours (Israel, IDT in September) = 01:30 the *next* day.
+    const section = await messagesSection();
+    expect(section.getByText(/09\/09\/2026/)).toBeInTheDocument();
   });
 
-  it("moves the calendar day when the configured zone crosses midnight", async () => {
+  it("renders the same instant differently under a different configured zone", async () => {
+    stub({
+      uiConfig: { timezone: "America/Los_Angeles", servicenow_base_url: null },
+      messages: messagesBody({
+        items: [{ ...MESSAGE_WITH_CHANGE, occurred_at: "2026-09-08T22:30:00Z" }],
+      }),
+    });
+    renderWithProviders(<BigProjectPage />);
+
+    // 22:30 UTC - 7 hours (PDT) = 15:30 the same day.
+    const section = await messagesSection();
+    expect(section.getByText(/08\/09\/2026/)).toBeInTheDocument();
+  });
+
+  it("moves the activity calendar day when the configured zone crosses midnight", async () => {
     stub({
       uiConfig: { timezone: "Asia/Jerusalem", servicenow_base_url: null },
       activities: activitiesBody({
@@ -355,7 +430,6 @@ describe("application timezone", () => {
     });
     renderWithProviders(<BigProjectPage />);
 
-    // 22:30 UTC + 3 hours (Israel, IDT in September) = 01:30 the *next* day.
     expect(await screen.findByText("09/09/2026")).toBeInTheDocument();
   });
 });
@@ -382,7 +456,6 @@ describe("the activity list", () => {
     renderWithProviders(<BigProjectPage />);
 
     const table = await screen.findByRole("table");
-    // The configured term that qualified the row, on the row.
     expect(within(table).getAllByText("Big Project").length).toBeGreaterThan(0);
   });
 
@@ -438,9 +511,8 @@ describe("the activity list", () => {
     renderWithProviders(<BigProjectPage />);
 
     expect(await screen.findByText("מוצגות 25 מתוך 60 פעילויות")).toBeInTheDocument();
-    const table = await screen.findByRole("table");
-    const activitiesSection = within(table.closest("section") as HTMLElement);
-    await userEvent.click(activitiesSection.getByRole("button", { name: "הבא" }));
+    const section = await activitiesSection();
+    await userEvent.click(section.getByRole("button", { name: "הבא" }));
 
     await waitFor(() =>
       expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("offset=25"))).toBe(
@@ -451,63 +523,68 @@ describe("the activity list", () => {
 
   it("cannot page backwards from the first page", async () => {
     renderWithProviders(<BigProjectPage />);
-    const table = await screen.findByRole("table");
 
-    const activitiesSection = within(table.closest("section") as HTMLElement);
-    expect(activitiesSection.getByRole("button", { name: "הקודם" })).toBeDisabled();
+    const section = await activitiesSection();
+    expect(section.getByRole("button", { name: "הקודם" })).toBeDisabled();
   });
 });
 
-describe("timeline paging", () => {
-  it("pages the timeline with a bounded request", async () => {
-    stub({
-      timeline: timelineBody({
-        total: 60,
-        items: Array.from({ length: 25 }, (_, index) => ({
-          ...EVENT_WITH_CHANGE,
-          event_id: `change:id-${index}:group:${index}`,
-        })),
-      }),
-    });
+describe("message paging", () => {
+  const manyMessages = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      ...MESSAGE_WITH_CHANGE,
+      message_id: 1000 + index,
+    }));
+
+  it("pages the messages with a bounded request", async () => {
+    stub({ messages: messagesBody({ total: 60, items: manyMessages(25) }) });
     renderWithProviders(<BigProjectPage />);
 
-    expect(await screen.findByText("מוצגים 25 מתוך 60 עדכונים")).toBeInTheDocument();
-    const timelineList = await screen.findByRole("list");
-    const timelineSection = within(timelineList.closest("section") as HTMLElement);
-    await userEvent.click(timelineSection.getByRole("button", { name: "הבא" }));
+    expect(await screen.findByText("מוצגות 25 מתוך 60 הודעות")).toBeInTheDocument();
+    const section = await messagesSection();
+    await userEvent.click(section.getByRole("button", { name: "הבא" }));
 
     await waitFor(() =>
-      expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("offset=25"))).toBe(
-        true,
-      ),
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(
+            ([url]) =>
+              String(url).includes("/big-project/messages") && String(url).includes("offset=25"),
+          ),
+      ).toBe(true),
     );
   });
 
-  it("resets the timeline page when the order is reversed", async () => {
-    stub({
-      timeline: timelineBody({
-        total: 60,
-        items: Array.from({ length: 25 }, (_, index) => ({
-          ...EVENT_WITH_CHANGE,
-          event_id: `change:id-${index}:group:${index}`,
-        })),
-      }),
-    });
+  it("never asks for more than one page at a time", async () => {
+    // The browser must not be handed the whole population to slice for itself.
+    stub({ messages: messagesBody({ total: 4000, items: manyMessages(25) }) });
+    renderWithProviders(<BigProjectPage />);
+    await screen.findByText("מוצגות 25 מתוך 4000 הודעות");
+
+    const requested = vi
+      .mocked(fetch)
+      .mock.calls.map(([url]) => String(url))
+      .filter((url) => url.includes("/big-project/messages"));
+    expect(requested.length).toBeGreaterThan(0);
+    for (const url of requested) {
+      expect(url).toContain("limit=25");
+    }
+  });
+
+  it("resets the message page when the order is reversed", async () => {
+    stub({ messages: messagesBody({ total: 60, items: manyMessages(25) }) });
     renderWithProviders(<BigProjectPage />);
 
-    const timelineList = await screen.findByRole("list");
-    const timelineSection = within(timelineList.closest("section") as HTMLElement);
-    await userEvent.click(timelineSection.getByRole("button", { name: "הבא" }));
+    const section = await messagesSection();
+    await userEvent.click(section.getByRole("button", { name: "הבא" }));
     await waitFor(() =>
       expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("offset=25"))).toBe(
         true,
       ),
     );
 
-    await userEvent.selectOptions(
-      timelineSection.getByLabelText("סדר כרונולוגי"),
-      "הישן ביותר קודם",
-    );
+    await userEvent.selectOptions(section.getByLabelText("סדר כרונולוגי"), "הישן ביותר קודם");
 
     await waitFor(() =>
       expect(
@@ -521,23 +598,26 @@ describe("timeline paging", () => {
     );
   });
 
-  it("cannot page the timeline backwards from the first page", async () => {
+  it("cannot page the messages backwards from the first page", async () => {
     renderWithProviders(<BigProjectPage />);
-    const timelineList = await screen.findByRole("list");
 
-    const timelineSection = within(timelineList.closest("section") as HTMLElement);
-    expect(timelineSection.getByRole("button", { name: "הקודם" })).toBeDisabled();
+    const section = await messagesSection();
+    expect(section.getByRole("button", { name: "הקודם" })).toBeDisabled();
+  });
+
+  it("disables next on the last page", async () => {
+    stub({ messages: messagesBody({ total: 1, items: [MESSAGE_WITH_CHANGE] }) });
+    renderWithProviders(<BigProjectPage />);
+
+    const section = await messagesSection();
+    expect(section.getByRole("button", { name: "הבא" })).toBeDisabled();
   });
 });
 
 describe("the states", () => {
   it("reports an empty project as empty, never as unconfigured", async () => {
-    // This replaces a test that asserted the opposite - that an unconfigured
-    // deployment said so. The canonical phrase is now a product decision, so
-    // there is no configuration-missing state left to render and zero rows is
-    // an ordinary answer about the project.
     stub({
-      timeline: timelineBody({ items: [], total: 0 }),
+      messages: messagesBody({ items: [], total: 0 }),
       activities: activitiesBody({ items: [], total: 0 }),
     });
     renderWithProviders(<BigProjectPage />);
@@ -547,7 +627,7 @@ describe("the states", () => {
 
   it("never mentions a missing configuration", async () => {
     stub({
-      timeline: timelineBody({ items: [], total: 0 }),
+      messages: messagesBody({ items: [], total: 0 }),
       activities: activitiesBody({ items: [], total: 0 }),
     });
     renderWithProviders(<BigProjectPage />);
@@ -557,7 +637,7 @@ describe("the states", () => {
     expect(screen.queryByText(/BIG_PROJECT_TERMS/)).toBeNull();
   });
 
-  it("still names the project in the heading and the navigation label", async () => {
+  it("still names the project in the heading", async () => {
     renderWithProviders(<BigProjectPage />);
 
     expect(
@@ -567,28 +647,28 @@ describe("the states", () => {
 
   it("distinguishes a missing WhatsApp export from a quiet project", async () => {
     stub({
-      timeline: timelineBody({ items: [], total: 0, projection_available: false }),
+      messages: messagesBody({ items: [], total: 0, projection_available: false }),
     });
     renderWithProviders(<BigProjectPage />);
 
     expect(
-      await screen.findByText("לא יובא קובץ WhatsApp, ולכן אין ציר התקדמות להציג."),
+      await screen.findByText("לא יובא קובץ WhatsApp, ולכן אין הודעות להציג."),
     ).toBeInTheDocument();
   });
 
   it("says a project with an import but no discussion simply has nothing", async () => {
-    stub({ timeline: timelineBody({ items: [], total: 0 }) });
+    stub({ messages: messagesBody({ items: [], total: 0 }) });
     renderWithProviders(<BigProjectPage />);
 
-    const timelineSection = document.querySelector(".bp-section");
-    await waitFor(() => expect(timelineSection).toHaveTextContent(NO_DATA_MESSAGE));
+    const section = document.querySelector(".bp-section");
+    await waitFor(() => expect(section).toHaveTextContent(NO_DATA_MESSAGE));
   });
 
   it("fails one section without blanking the other", async () => {
-    stub({ timeline: "error" });
+    stub({ messages: "error" });
     renderWithProviders(<BigProjectPage />);
 
-    // The timeline reports its own failure...
+    // The message list reports its own failure...
     expect(await screen.findByRole("alert")).toHaveTextContent("לא הצלחתי לטעון את הנתונים.");
     // ...and the activity table is still there.
     expect(await screen.findByRole("table")).toBeInTheDocument();
@@ -606,7 +686,6 @@ describe("the states", () => {
     renderWithProviders(<BigProjectPage />);
 
     await screen.findByRole("alert");
-    // A failure must not be dressed up as "the project has nothing".
     expect(screen.queryByText(NO_DATA_MESSAGE)).toBeNull();
   });
 
@@ -614,10 +693,20 @@ describe("the states", () => {
     stub({ activities: { configuration: CONFIGURED, items: [{ sys_id: 42 }], total: "lots" } });
     renderWithProviders(<BigProjectPage />);
 
-    // The heading is still mounted, and the broken section says so.
     expect(
       await screen.findByRole("heading", { name: "הפרויקט הגדול", level: 1 }),
     ).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("rejects a message body missing its routine flag", async () => {
+    // The flag drives a visible label, so a body without it must fail the panel
+    // rather than render as "not routine" and quietly mislabel the message.
+    const withoutFlag: Record<string, unknown> = { ...MESSAGE_WITH_CHANGE };
+    delete withoutFlag.is_routine;
+    stub({ messages: messagesBody({ items: [withoutFlag] }) });
+    renderWithProviders(<BigProjectPage />);
+
     expect(await screen.findByRole("alert")).toBeInTheDocument();
   });
 
@@ -625,7 +714,6 @@ describe("the states", () => {
     stub();
     renderWithProviders(<BigProjectPage />);
 
-    // Before anything resolves there are no zeroes and no placeholder rows.
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
   });

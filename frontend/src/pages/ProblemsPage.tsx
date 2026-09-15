@@ -28,6 +28,8 @@ import {
   recordName,
 } from "@/features/problems/formatting";
 import { buildProblemRecordUrl, buildProblemTableUrl } from "@/features/problems/serviceNowLinks";
+import { StatisticsHeader } from "@/features/statistics/StatisticsHeader";
+import { STATISTICS_SOURCE_LABELS } from "@/features/statistics/serviceNowTables";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
 import type { RecordSelection } from "@/api/problems";
 import type { Narrowing, ProblemRecord } from "@/types/problems";
@@ -139,30 +141,13 @@ export function ProblemsPage() {
 
   return (
     <main className="page-frame dashboard" aria-labelledby="problems-title">
-      <header className="dashboard__header">
-        <div className="page-head">
-          <h1 id="problems-title" className="page-frame__title">
-            <span className="page-head__mark" aria-hidden="true">
-              ⚠
-            </span>
-            תקלות
-          </h1>
-          <p className="page-head__lead">מעקב אחר נתוני תקלות פנימיות והשפעתן על שירותי הענן</p>
-        </div>
-        <div className="dashboard__header-side">
-          <p className="dashboard__range">{range ? `הטווח שהוחל: ${range.label}` : ""}</p>
-          {allProblems ? (
-            <a
-              className="dashboard__source-link"
-              href={allProblems}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              כל התקלות ב-ServiceNow
-            </a>
-          ) : null}
-        </div>
-      </header>
+      <StatisticsHeader
+        titleId="problems-title"
+        title="תקלות"
+        lead="מעקב אחר נתוני תקלות פנימיות והשפעתן על שירותי הענן"
+        sourceUrl={allProblems}
+        sourceLabel={STATISTICS_SOURCE_LABELS.problems}
+      />
 
       <section aria-labelledby="problems-range-heading">
         <h2 id="problems-range-heading" className="dashboard__section-title">

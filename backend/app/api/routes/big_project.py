@@ -1,9 +1,15 @@
-"""Big Project endpoints (Phase 17).
+"""Big Project endpoints (Phase 17, message model since 17.1).
 
 Two read-only endpoints, one per section of the page. Thin by design: parse,
 delegate, serialise. Membership, deduplication, filtering and paging are the
 service layer's and PostgreSQL's - the browser receives a bounded page and a
 total, never a mirror to qualify for itself.
+
+`/timeline` is gone rather than kept alongside `/messages`. It answered a
+different question - conversation groups promoted to synthesised progress
+events, each carrying its whole group as evidence - and leaving it in place
+would have left a second, heavier way to ask for this data that nothing renders
+and nobody would maintain.
 
 Deliberately no time-range parameter. The Big Project route is not opted into
 the Phase 12 shared toolbar (`usesTimeFilter: false` in the frontend's route
@@ -29,16 +35,15 @@ from app.api.deps import SessionDep, SettingsDep
 from app.models.servicenow import CHANGE_U_STATE_LABELS
 from app.schemas.big_project import (
     ActivitiesResponse,
-    EvidenceMessageModel,
     ProjectActivityModel,
     ProjectConfiguration,
+    ProjectMessageModel,
+    ProjectMessagesResponse,
     RelatedChangeRef,
-    TimelineEventModel,
-    TimelineResponse,
 )
 from app.services.big_project import membership
+from app.services.big_project import messages as message_rules
 from app.services.big_project import terms as term_rules
-from app.services.big_project import timeline as timeline_rules
 from app.services.search.sources import current_whatsapp_boundary
 
 router = APIRouter(prefix="/big-project")
@@ -51,7 +56,7 @@ SearchParam = Annotated[
 ]
 
 #: Shared by both endpoints. `membership.MAX_PAGE_SIZE` and
-#: `timeline_rules.MAX_PAGE_SIZE` are the same value by convention (100) -
+#: `message_rules.MAX_PAGE_SIZE` are the same value by convention (100) -
 #: one bound for the page, not two that could drift apart.
 LimitParam = Annotated[
     int,
@@ -85,76 +90,68 @@ def _configuration(terms: tuple[str, ...]) -> ProjectConfiguration:
 
 
 @router.get(
-    "/timeline",
-    response_model=TimelineResponse,
+    "/messages",
+    response_model=ProjectMessagesResponse,
     status_code=status.HTTP_200_OK,
-    summary="Project progress events from the current WhatsApp projection",
+    summary="The WhatsApp messages that name the project, from the current projection",
 )
-def read_timeline(
+def read_messages(
     session: SessionDep,
     settings: SettingsDep,
     newest_first: Annotated[
         bool, Query(description="Chronological direction; newest first by default")
     ] = True,
-    limit: LimitParam = timeline_rules.DEFAULT_PAGE_SIZE,
+    limit: LimitParam = message_rules.DEFAULT_PAGE_SIZE,
     offset: OffsetParam = 0,
-) -> TimelineResponse:
-    """One page of the WhatsApp progress timeline, server-side paged.
+) -> ProjectMessagesResponse:
+    """One page of direct project messages, server-side paged.
+
+    Every canonical message in the selected projection that names the project,
+    once each, in the source's own words. Routine operational messages are
+    included and labelled rather than filtered: this is a source record, not a
+    curated selection.
 
     Empty in two different circumstances, and the response distinguishes both:
     no imported export (`projection_available` false), or a projection that
     simply never discussed the project (`projection_available` true, `items`
-    empty). There is no third case any more - the phrase is a product decision
-    with a canonical default, so "CloudVision does not know what the project is
-    called" is not a state this endpoint can be in.
+    empty). There is no third case - the phrase is a product decision with a
+    canonical default, so "CloudVision does not know what the project is called"
+    is not a state this endpoint can be in.
 
-    Paging and ordering are `build_timeline`'s: it determines the full
-    qualifying population, its deterministic order and its total *before*
-    slicing out the requested page, so `total` always reports the whole
-    population regardless of `limit`/`offset`, and evidence is only ever
-    fetched in full for the events actually being returned.
+    Paging, ordering and the total are PostgreSQL's, and bodies are fetched only
+    for the page being returned - so `total` always describes the whole
+    population regardless of `limit`/`offset`, and the work this endpoint does
+    does not grow with how many messages exist.
     """
     terms = term_rules.resolve_terms(settings.big_project_terms)
     projection_available = current_whatsapp_boundary(session) is not None
 
     project_sys_ids = membership.activity_sys_ids(session, terms)
-    events, total = timeline_rules.build_timeline(
+    items, total = message_rules.list_project_messages(
         session, terms, project_sys_ids, newest_first=newest_first, limit=limit, offset=offset
     )
-    return TimelineResponse(
+    return ProjectMessagesResponse(
         configuration=_configuration(terms),
         items=[
-            TimelineEventModel(
-                event_id=event.event_id,
-                event_kind=event.event_kind,
-                occurred_at=_moment(event.occurred_at),
-                started_at=_moment(event.started_at),
-                ended_at=_moment(event.ended_at),
-                title=event.title,
-                digest=event.digest,
-                digest_kind=event.digest_kind,
-                message_count=event.message_count,
+            ProjectMessageModel(
+                message_id=message.message_id,
+                occurred_at=_moment(message.occurred_at),
+                sender=message.sender,
+                text=message.text,
+                is_routine=message.is_routine,
+                matched_terms=list(message.matched_terms),
                 related_change=(
                     RelatedChangeRef(
-                        sys_id=event.related_change.sys_id,
-                        number=event.related_change.number,
-                        short_description=event.related_change.short_description,
+                        sys_id=message.related_change.sys_id,
+                        number=message.related_change.number,
+                        short_description=message.related_change.short_description,
                     )
-                    if event.related_change
+                    if message.related_change
                     else None
                 ),
-                evidence=[
-                    EvidenceMessageModel(
-                        message_id=message.message_id,
-                        timestamp=_moment(message.timestamp),
-                        text=message.text,
-                        is_low_value=message.is_low_value,
-                        matched_terms=list(message.matched_terms),
-                    )
-                    for message in event.evidence
-                ],
+                correlation_count=message.correlation_count,
             )
-            for event in events
+            for message in items
         ],
         total=total,
         limit=limit,

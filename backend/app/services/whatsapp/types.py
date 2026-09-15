@@ -118,13 +118,17 @@ MAX_DIAGNOSTICS = 50
 class ImportStats:
     """What the importer did, on top of what the parser saw.
 
-    Two dimensions that deliberately do not sum together:
+    Three dimensions that deliberately do not sum together:
 
     * **Occurrences** - ``occurrences_inserted + occurrences_existing`` equals
-      ``logical_messages`` for a completed import. Every appearance is
-      provenance and none is discarded.
+      ``logical_messages - filtered_total`` for a completed import. Every
+      *retained* appearance is provenance and none is discarded.
     * **Canonical** - ``canonical_inserted + canonical_reused`` counts logical
       *identities*. Overlapping exports reuse rows, so this is smaller.
+    * **Filtered** - lines the noise policy refused to store at all, by
+      category. Counted rather than silently dropped, because "the export had
+      23 messages and we stored 21" is a question an operator must be able to
+      answer without re-reading the file.
     """
 
     parser: ParseStats = field(default_factory=ParseStats)
@@ -135,14 +139,28 @@ class ImportStats:
     #: The same fingerprint at two positions in one export. Expected source
     #: ambiguity at minute precision, not database corruption.
     same_import_fingerprint_repeats: int = 0
+    #: Noise category -> how many lines it excluded. See `whatsapp.noise`.
+    filtered: dict[str, int] = field(default_factory=dict)
 
     @property
     def occurrences_total(self) -> int:
         return self.occurrences_inserted + self.occurrences_existing
 
+    @property
+    def filtered_total(self) -> int:
+        return sum(self.filtered.values())
+
+    def record_filtered(self, category: str) -> None:
+        self.filtered[category] = self.filtered.get(category, 0) + 1
+
     def reconciles(self) -> bool:
-        """Whether every parsed message ended up with an occurrence row."""
-        return self.occurrences_total == self.parser.logical_messages
+        """Whether every parsed message was either stored or explicitly excluded.
+
+        The arithmetic the noise policy has to satisfy: nothing may vanish
+        without being counted. A line is retained as an occurrence or it is in
+        ``filtered``, and there is no third outcome.
+        """
+        return self.occurrences_total + self.filtered_total == self.parser.logical_messages
 
 
 @dataclass(frozen=True)

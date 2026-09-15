@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.models.correlation import MessageRecordLink
 from app.models.organization import Team
-from app.models.servicenow import CmdbCiService, Incident, Problem
+from app.models.servicenow import CmdbCiService, Incident, Problem, SysUserGroup
 from app.models.sync import SourceRecord
 from app.models.whatsapp import WhatsAppMessage
 from app.schemas.time_range import TimeRange
@@ -54,6 +54,7 @@ TRUNCATED = (
     "problem",
     "incident",
     "cmdb_ci_service",
+    "sys_user_group",
     "teams",
 )
 
@@ -127,6 +128,12 @@ def add_team(db: Session, key: str, name: str, group: str | None, *, active: boo
     team = Team(team_key=key, display_name=name, servicenow_group_sys_id=group)
     team.active = active
     db.add(team)
+    db.flush()
+
+
+def add_source_group(db: Session, sys_id: str, name: str | None) -> None:
+    """One row in the authoritative ServiceNow assignment-group mirror."""
+    db.add(SysUserGroup(sys_id=sys_id, name=name, sys_updated_on=NEVER_AN_AXIS))
     db.flush()
 
 
@@ -660,6 +667,132 @@ class TestTeamResolution:
         teams, _ = problem_activity.opened_by_team(db, august())
         assert [bucket["count"] for bucket in teams] == [2, 1]
         assert teams[0]["team_id"] == TEAM_B
+
+
+class TestAuthoritativeGroupNames:
+    """Phase 17.1: a group ServiceNow can name is no longer "unmapped".
+
+    Every assertion here fails against the pre-17.1 resolver, which read
+    ``teams`` alone. With ``teams`` empty - the live state - that resolver
+    called *every* owning group unmapped, so eight distinct teams on this page
+    rendered as the same sentence with different identities appended.
+    """
+
+    def test_a_group_in_the_source_mirror_is_named_without_any_local_team(
+        self, db: Session
+    ) -> None:
+        add_source_group(db, TEAM_A, "Network")
+        add_problem(db, "1" * 32, team=TEAM_A)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert teams[0]["team_name"] == "Network"
+        assert teams[0]["mapping_status"] == "mapped"
+
+    def test_a_local_team_still_outranks_the_source_name(self, db: Session) -> None:
+        """A curated local decision is a decision; the mirror is the fallback."""
+        add_team(db, "storage", "צוות אחסון", TEAM_A)
+        add_source_group(db, TEAM_A, "Storage")
+        add_problem(db, "1" * 32, team=TEAM_A)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert teams[0]["team_name"] == "צוות אחסון"
+
+    def test_a_local_conflict_is_not_silently_resolved_by_the_source(self, db: Session) -> None:
+        """Ambiguity is a local data problem, and the symptom must survive.
+
+        Falling through to ServiceNow's name here would produce a confident,
+        correct-looking label and remove the only sign that two local rows
+        disagree - so the conflict would never get fixed.
+        """
+        add_team(db, "one", "צוות א", TEAM_A)
+        add_team(db, "two", "צוות ב", TEAM_A)
+        add_source_group(db, TEAM_A, "Network")
+        add_problem(db, "1" * 32, team=TEAM_A)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert teams[0]["mapping_status"] == "ambiguous"
+        assert teams[0]["team_name"] is None
+
+    def test_a_group_absent_from_both_sources_stays_unmapped(self, db: Session) -> None:
+        add_source_group(db, TEAM_A, "Network")
+        add_problem(db, "1" * 32, team=TEAM_B)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert teams[0]["team_id"] == TEAM_B
+        assert teams[0]["team_name"] is None
+        assert teams[0]["mapping_status"] == "unmapped"
+
+    def test_a_blank_source_name_is_not_a_name(self, db: Session) -> None:
+        """An empty label renders as a rendering bug; unresolved is the truth."""
+        add_source_group(db, TEAM_A, "   ")
+        add_problem(db, "1" * 32, team=TEAM_A)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert teams[0]["team_name"] is None
+        assert teams[0]["mapping_status"] == "unmapped"
+
+    def test_naming_a_group_does_not_change_any_count(self, db: Session) -> None:
+        """Label resolution is presentation; the aggregate is decided before it."""
+        add_problem(db, "1" * 32, team=TEAM_A)
+        add_problem(db, "2" * 32, team=TEAM_A)
+        before, before_total = problem_activity.opened_by_team(db, august())
+
+        add_source_group(db, TEAM_A, "Network")
+        after, after_total = problem_activity.opened_by_team(db, august())
+
+        assert before_total == after_total == 2
+        assert [b["count"] for b in before] == [b["count"] for b in after] == [2]
+        assert before[0]["team_id"] == after[0]["team_id"] == TEAM_A
+
+    def test_two_unresolved_groups_remain_two_distinct_buckets(self, db: Session) -> None:
+        """The property that made the old labels survivable, kept intact."""
+        add_problem(db, "1" * 32, team=TEAM_A)
+        add_problem(db, "2" * 32, team=TEAM_B)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert {bucket["team_id"] for bucket in teams} == {TEAM_A, TEAM_B}
+        assert all(bucket["mapping_status"] == "unmapped" for bucket in teams)
+
+    def test_null_is_still_not_unresolved(self, db: Session) -> None:
+        add_source_group(db, TEAM_A, "Network")
+        add_problem(db, "1" * 32, team=None)
+
+        teams, _ = problem_activity.opened_by_team(db, august())
+        assert teams[0]["mapping_status"] == "none"
+        assert teams[0]["team_id"] is None
+
+    def test_resolution_is_batched_rather_than_one_query_per_group(self, db: Session) -> None:
+        """No N+1: the cost of naming must not scale with the number of teams.
+
+        Counted rather than asserted structurally, because "it looks batched"
+        is exactly what a per-row lookup inside a comprehension also looks like.
+        """
+        from sqlalchemy import event
+
+        for index in range(12):
+            group = f"{index:x}" + "e" * 31
+            add_source_group(db, group, f"Team {index}")
+            add_problem(db, f"{index:x}" + "1" * 31, team=group)
+        db.commit()
+
+        statements: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+            statements.append(statement)
+
+        bind = db.get_bind()
+        event.listen(bind, "before_cursor_execute", record)
+        try:
+            teams, _ = problem_activity.opened_by_team(db, august())
+        finally:
+            event.remove(bind, "before_cursor_execute", record)
+
+        assert len(teams) == 12
+        assert all(bucket["mapping_status"] == "mapped" for bucket in teams)
+        group_reads = [s for s in statements if "sys_user_group" in s]
+        assert len(group_reads) == 1, (
+            f"expected one batched group read, got {len(group_reads)}: {group_reads}"
+        )
 
 
 class TestServiceResolution:

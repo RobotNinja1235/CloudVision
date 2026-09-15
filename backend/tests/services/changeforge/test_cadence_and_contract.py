@@ -52,21 +52,52 @@ class TestGlobalCadence:
     def test_the_interval_is_ten_minutes(self) -> None:
         assert _settings().servicenow_sync_interval_minutes == 10
 
-    def test_there_is_exactly_one_interval_setting(self) -> None:
-        """No per-dataset interval exists, so none can drift from the others."""
-        interval_fields = [
-            name for name in Settings.model_fields if "sync" in name and "interval" in name
-        ]
-        assert interval_fields == ["servicenow_sync_interval_minutes"]
+    def test_there_is_exactly_one_servicenow_interval_setting(self) -> None:
+        """No per-*dataset* interval exists, so none can drift from the others.
+
+        The rule this guards has always been about datasets: every ServiceNow
+        table moves on one cadence, so none can quietly fall onto a schedule of
+        its own. Phase 17.1 gave each *domain* - ServiceNow, WhatsApp, Grafana -
+        its own interval, which is a different axis and is deliberate: they are
+        separate sources with separate costs, and WhatsApp reaches no external
+        system at all.
+
+        So the assertion is stated on both axes rather than relaxed. The known
+        per-domain intervals are listed explicitly, which means adding a fourth
+        domain interval - or, far more importantly, a per-dataset one - still
+        fails here rather than slipping past.
+        """
+        interval_fields = {name for name in Settings.model_fields if "interval" in name}
+
+        servicenow = {name for name in interval_fields if name.startswith("servicenow_")}
+        assert servicenow == {"servicenow_sync_interval_minutes"}, (
+            "a second ServiceNow interval would let one dataset drift from the rest"
+        )
+
+        assert interval_fields == {
+            "servicenow_sync_interval_minutes",
+            "whatsapp_monitor_interval_minutes",
+            "grafana_sync_interval_minutes",
+        }, "one interval per domain, and no others"
+
+    def test_no_dataset_has_an_interval_of_its_own(self) -> None:
+        """Named datasets must not appear in any interval setting."""
+        dataset_names = {dataset.value for dataset in LogicalDataset}
+        for name in Settings.model_fields:
+            if "interval" not in name:
+                continue
+            for dataset in dataset_names:
+                assert dataset not in name, f"{name} gives {dataset} its own cadence"
 
     def test_one_cycle_still_covers_every_dataset(self) -> None:
-        """The four event tables, and since Phase 15.3 the service catalogue.
+        """The four event tables, the service catalogue, and the group mirror.
 
         ChangeForge made the cadence global so no dataset could quietly fall
-        onto a schedule of its own, and that is exactly why adding a fifth had
-        to fail this test rather than slip past it: `cmdb_ci_service` is
-        mirrored on the same interval, in the same cycle, through the same
-        importer. A dataset absent from this set is one nothing keeps current.
+        onto a schedule of its own, and that is exactly why adding one has to
+        fail this test rather than slip past it. `cmdb_ci_service` joined in
+        Phase 15.3 and `sys_user_group` in Phase 17.1; both are mirrored on the
+        same interval, in the same cycle, through the same importer. A dataset
+        absent from this set is one nothing keeps current.
         """
         assert set(SYNC_ORDER) == {
             LogicalDataset.CHANGES,
@@ -74,6 +105,7 @@ class TestGlobalCadence:
             LogicalDataset.INCIDENTS,
             LogicalDataset.REQUEST_ITEMS,
             LogicalDataset.SERVICES,
+            LogicalDataset.USER_GROUPS,
         }
 
     def test_the_sync_order_is_still_the_import_order(self) -> None:

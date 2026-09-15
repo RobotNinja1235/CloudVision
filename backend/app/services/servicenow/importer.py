@@ -64,10 +64,12 @@ logger = get_logger(__name__)
 #: Deterministic order. No cross-table dependency exists, but a stable order
 #: makes a partial failure reproducible.
 IMPORT_ORDER: tuple[LogicalDataset, ...] = (
-    # The catalogue first. The four event tables reference services, and while
-    # no foreign key expresses that, loading what things *are* before what
-    # happened to them makes a partial failure read the right way round.
+    # Reference data first. The four event tables reference both services and
+    # assignment groups, and while no foreign key expresses either, loading what
+    # things *are* before what happened to them makes a partial failure read the
+    # right way round.
     LogicalDataset.SERVICES,
+    LogicalDataset.USER_GROUPS,
     LogicalDataset.PROBLEMS,
     LogicalDataset.CHANGES,
     LogicalDataset.INCIDENTS,
@@ -162,18 +164,30 @@ def resolve_initial_import_window(now: datetime, years: int = 1) -> ImportWindow
 def build_initial_import_query(
     date_field: str,
     window: ImportWindow,
+    *,
+    windowed: bool = True,
 ) -> str:
-    """Build the bounded, stably ordered historical query.
+    """Build the stably ordered historical query, bounded unless told otherwise.
 
     ``>=`` and ``<=`` are both inclusive - verified on the instance. The
     ordering is what makes offset pagination safe: without it ServiceNow may
     return rows in an order that shifts between pages, silently skipping or
     repeating records.
+
+    ``windowed=False`` drops the two date bounds and keeps the ordering, which
+    is what reference data needs: the whole table is the baseline, because a
+    row nobody has edited for five years is still the current answer rather than
+    old news. See :data:`~app.services.servicenow.source_schema.UNWINDOWED_DATASETS`
+    for which datasets that applies to and why. The ordering is retained in both
+    modes - it is what makes pagination safe, and it is not part of the bound.
     """
+    order = f"ORDERBY{date_field}^ORDERBYsys_id"
+    if not windowed:
+        return order
     return (
         f"{date_field}>={format_servicenow_timestamp(window.from_timestamp)}"
         f"^{date_field}<={format_servicenow_timestamp(window.to_timestamp)}"
-        f"^ORDERBY{date_field}^ORDERBYsys_id"
+        f"^{order}"
     )
 
 
@@ -357,7 +371,7 @@ class InitialServiceNowImporter:
     def _dry_run_table(self, dataset: LogicalDataset, window: ImportWindow) -> TableImportResult:
         resolved = self._schema.table(dataset)
         date_field = resolved.baseline_date_field
-        query = build_initial_import_query(date_field, window)
+        query = build_initial_import_query(date_field, window, windowed=resolved.windowed_baseline)
         outcome = TableImportResult(
             dataset=dataset,
             internal_table=resolved.internal_name,
@@ -393,7 +407,7 @@ class InitialServiceNowImporter:
     ) -> TableImportResult:
         resolved = self._schema.table(dataset)
         date_field = resolved.baseline_date_field
-        query = build_initial_import_query(date_field, window)
+        query = build_initial_import_query(date_field, window, windowed=resolved.windowed_baseline)
         outcome = TableImportResult(
             dataset=dataset,
             internal_table=resolved.internal_name,
