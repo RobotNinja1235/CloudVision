@@ -731,7 +731,7 @@ class TestGenerationLifecycle:
         It is reported instead, because a conversation that silently cannot be
         searched is exactly the kind of gap this phase exists to surface.
         """
-        record, _group = add_whatsapp_projection(
+        record, group = add_whatsapp_projection(
             db, identifier_suffix="mixed", bodies=["The payments migration is starting"]
         )
         db.add(
@@ -740,6 +740,12 @@ class TestGenerationLifecycle:
                 algorithm_version=GROUPING_VERSION,
                 source_import_id=record.id,
                 effective_gap_seconds=1800,
+                # Inside the published projection - one below the real group's
+                # start - but with no conversation key. That is the malformation
+                # worth surfacing: a conversation the projection claims and the
+                # index cannot represent. A group *outside* the boundary is not
+                # part of the projection at all and is nobody's gap.
+                start_source_key=group.start_source_key - 1,
                 start_source_message_index=9,
                 end_source_message_index=9,
                 started_at=NOW,
@@ -1061,6 +1067,7 @@ class TestWhatsAppProjection:
         )
         _, current = add_whatsapp_projection(
             db,
+            supersede=True,
             identifier_suffix="newer",
             bodies=["The payments migration is starting", "and it finished cleanly"],
             finished_at=NOW,
@@ -1097,6 +1104,7 @@ class TestWhatsAppProjection:
 
         add_whatsapp_projection(
             db,
+            supersede=True,
             identifier_suffix="second",
             bodies=["A completely different afternoon"],
             finished_at=NOW,
@@ -1161,6 +1169,7 @@ class TestWhatsAppProjection:
 
         # Phase 09 deletes and rewrites its groups; the key is deterministic.
         key = group.extra["conversation_key"]
+        start_key = group.start_source_key
         message_ids = [
             row[0]
             for row in db.execute(
@@ -1176,6 +1185,10 @@ class TestWhatsAppProjection:
             algorithm_version=GROUPING_VERSION,
             source_import_id=record.id,
             effective_gap_seconds=1800,
+            # The same conversation, so the same identity - which is the whole
+            # point being tested, and is now a column rather than only a string
+            # in the metadata.
+            start_source_key=start_key,
             start_source_message_index=0,
             end_source_message_index=0,
             started_at=NOW,

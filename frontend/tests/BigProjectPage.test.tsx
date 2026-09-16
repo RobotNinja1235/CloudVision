@@ -101,6 +101,7 @@ function messagesBody(overrides: Record<string, unknown> = {}) {
     limit: 25,
     offset: 0,
     projection_available: true,
+    senders: ["דנה", "רועי", "צוות NOC"],
     ...overrides,
   };
 }
@@ -149,6 +150,20 @@ function stub(options: { messages?: unknown; activities?: unknown; uiConfig?: un
 async function messagesSection() {
   const list = await screen.findByRole("list");
   return within(list.closest("section") as HTMLElement);
+}
+
+/**
+ * The messages section, found by its heading rather than by its list.
+ *
+ * `messagesSection` needs an `<ol>`, which an empty section does not render -
+ * so the empty-state cases need this one.
+ */
+async function messagesPanel() {
+  const heading = await screen.findByRole("heading", {
+    name: "הודעות WhatsApp על הפרויקט הגדול",
+    level: 2,
+  });
+  return within(heading.closest("section") as HTMLElement);
 }
 
 /** The activities section, likewise. */
@@ -218,6 +233,81 @@ describe("the page frame", () => {
     expect(columns?.querySelectorAll(":scope > section.bp-section")).toHaveLength(2);
   });
 
+  it("offers a sender filter listing every sender in the population", async () => {
+    renderWithProviders(<BigProjectPage />);
+    const section = await messagesSection();
+
+    const select = section.getByLabelText("שולח");
+
+    expect(select).toBeInTheDocument();
+    // "All senders" plus the three the response reported. The options come
+    // from the whole qualifying population, not from the current page, so
+    // paging cannot change them.
+    expect(within(select as HTMLElement).getAllByRole("option")).toHaveLength(4);
+    expect(within(select as HTMLElement).getByRole("option", { name: "רועי" })).toBeInTheDocument();
+  });
+
+  it("asks the server for one sender, encoded", async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/ui-config")) {
+        return jsonResponse({ timezone: "Asia/Jerusalem", servicenow_base_url: null });
+      }
+      if (url.includes("/big-project/messages")) return jsonResponse(messagesBody());
+      if (url.includes("/big-project/activities")) return jsonResponse(activitiesBody());
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<BigProjectPage />);
+    const section = await messagesSection();
+    await userEvent.selectOptions(section.getByLabelText("שולח"), "צוות NOC");
+
+    await waitFor(() => {
+      // Read back through the parser rather than matched as a substring: what
+      // matters is that the name survives the round trip intact, whichever
+      // legal encoding of a space the builder chose.
+      const senders = fetchMock.mock.calls
+        .map((call) => String(call[0]))
+        .filter((url) => url.includes("/big-project/messages"))
+        .map((url) => new URL(url, "http://localhost").searchParams.get("sender"));
+      expect(senders).toContain("צוות NOC");
+    });
+  });
+
+  it("returns to the first page when the sender changes", async () => {
+    // Page four of a narrower population is an empty list the reader cannot
+    // explain.
+    stub({ messages: messagesBody({ total: 100 }) });
+    renderWithProviders(<BigProjectPage />);
+    const section = await messagesSection();
+
+    await userEvent.click(section.getByRole("button", { name: "הבא" }));
+    await waitFor(() => expect(section.getByRole("button", { name: "הקודם" })).toBeEnabled());
+
+    await userEvent.selectOptions(section.getByLabelText("שולח"), "דנה");
+
+    await waitFor(() => expect(section.getByRole("button", { name: "הקודם" })).toBeDisabled());
+  });
+
+  it("says a sender has nothing rather than that the project has nothing", async () => {
+    stub({ messages: messagesBody({ items: [], total: 0 }) });
+    renderWithProviders(<BigProjectPage />);
+    // The options come from the response, so the filter cannot be used until
+    // the first one has arrived.
+    expect(await screen.findByText(NO_DATA_MESSAGE)).toBeInTheDocument();
+
+    const section = await messagesPanel();
+    await userEvent.selectOptions(section.getByLabelText("שולח"), "רועי");
+
+    // The reader's own filter did this; sending them to look for a data problem
+    // would be wrong.
+    expect(
+      await screen.findByText(/לא נמצאו הודעות על הפרויקט הגדול מאת רועי/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(NO_DATA_MESSAGE)).toBeNull();
+  });
+
   it("no longer shows the axis chips", async () => {
     renderWithProviders(<BigProjectPage />);
     await screen.findByRole("table");
@@ -254,8 +344,10 @@ describe("the message list", () => {
   it("names the sender", async () => {
     renderWithProviders(<BigProjectPage />);
 
-    const section = await messagesSection();
-    expect(section.getByText("דנה")).toBeInTheDocument();
+    // Scoped to the list rather than the whole section: the same name is also
+    // an option in the sender filter, which is a control rather than a card.
+    const list = await screen.findByRole("list");
+    expect(within(list).getByText("דנה")).toBeInTheDocument();
   });
 
   it("shows no digest, excerpt label or group dump control", async () => {
@@ -452,11 +544,43 @@ describe("the activity list", () => {
     expect(within(table).getByText("הסתיים")).toBeInTheDocument();
   });
 
-  it("explains why each row is present", async () => {
+  it("shows the activity name in full rather than clamping it", async () => {
+    // A truncated activity name is the one thing this table exists to show, and
+    // the `title` tooltip the clamp relied on is unreachable by touch and
+    // absent from a printed page.
+    const long = "שדרוג מסד הנתונים הראשי באתר הצפוני, כולל העברת שירותים והרצת בדיקות קבלה מלאות";
+    stub({ activities: activitiesBody({ items: [{ ...ACTIVITY, short_description: long }] }) });
     renderWithProviders(<BigProjectPage />);
 
     const table = await screen.findByRole("table");
-    expect(within(table).getAllByText("Big Project").length).toBeGreaterThan(0);
+    const name = within(table).getByText(long);
+
+    expect(name).toBeInTheDocument();
+    // The whole name is the text, not a prefix of it with the rest in `title`.
+    expect(name.textContent).toBe(long);
+    expect(name.getAttribute("title")).toBeNull();
+  });
+
+  it("does not put the table in a scrolling box of its own", async () => {
+    renderWithProviders(<BigProjectPage />);
+    const table = await screen.findByRole("table");
+
+    // A second scrolling context inside a page that already scrolls is how the
+    // last two columns became undiscoverable.
+    expect(table.closest(".bp-table__scroll")).toBeNull();
+  });
+
+  it("explains why the rows are present, once, rather than on every row", async () => {
+    // This used to read the `מקור ההתאמה` column, which printed the matched
+    // term on each row. With one canonical phrase that was the same value in
+    // every cell, taking width from the activity name for no added
+    // information. The explanation moved to the page's terms line, which is
+    // where a fact that is identical for every row belongs.
+    renderWithProviders(<BigProjectPage />);
+
+    const table = await screen.findByRole("table");
+    expect(within(table).queryByRole("columnheader", { name: "מקור ההתאמה" })).toBeNull();
+    expect(screen.getByText(/מונחי הפרויקט/)).toBeInTheDocument();
   });
 
   it("links each record to ServiceNow safely", async () => {

@@ -4,6 +4,8 @@ import type {
   KnowledgeSources,
   SessionDetail,
   SessionListResponse,
+  WhatsAppImportResult,
+  WhatsAppValidationResult,
 } from "@/types/sessions";
 
 import { apiFetch } from "./client";
@@ -110,5 +112,57 @@ export function useKnowledgeSources(enabled: boolean) {
     queryFn: () => apiFetch<KnowledgeSources>("/knowledge/sources"),
     enabled,
     staleTime: 60_000,
+  });
+}
+
+/**
+ * Step one: offer a candidate export and be told what importing it would do.
+ *
+ * **Changes nothing.** The bytes are staged beside the live export, parsed and
+ * counted; the canonical file is untouched and no row is written. What comes
+ * back is what a confirmation *would* do.
+ *
+ * The `File` is sent as the request body itself rather than wrapped in a
+ * `FormData`. A `File` is a `Blob`, so the browser streams it and sets the
+ * length; multipart would add an encoding on this side and a parser on the
+ * other to carry bytes that need neither.
+ *
+ * No filename is sent, and the server would not read one: the destination is
+ * the canonical export, computed from configuration.
+ */
+export async function validateWhatsAppExport(file: File): Promise<WhatsAppValidationResult> {
+  return apiFetch<WhatsAppValidationResult>("/knowledge/whatsapp/validate", {
+    method: "POST",
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+    body: file,
+  });
+}
+
+/**
+ * Step two: the operator has seen the candidate and said yes.
+ *
+ * The token is the digest the validation returned. It is not decoration - the
+ * server refuses a confirmation whose token does not match what is staged - so
+ * a confirmation can only ever apply to the bytes the operator was shown.
+ */
+export async function confirmWhatsAppExport(token: string): Promise<WhatsAppImportResult> {
+  return apiFetch<WhatsAppImportResult>(
+    `/knowledge/whatsapp/import?token=${encodeURIComponent(token)}`,
+    { method: "POST" },
+  );
+}
+
+export function useValidateWhatsAppExport() {
+  return useMutation({ mutationFn: (file: File) => validateWhatsAppExport(file) });
+}
+
+export function useConfirmWhatsAppExport() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (token: string) => confirmWhatsAppExport(token),
+    onSuccess: () => {
+      // The freshness card is now wrong - it was read before this import.
+      void client.invalidateQueries({ queryKey: [KNOWLEDGE_SOURCES_QUERY_KEY] });
+    },
   });
 }

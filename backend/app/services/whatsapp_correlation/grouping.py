@@ -1,4 +1,4 @@
-"""Deterministic temporal grouping of one import's occurrences.
+"""Deterministic temporal grouping of the canonical conversation.
 
 A conversation here is a *burst*: messages separated by less silence than the
 configured gap. That is the whole rule. No topic detection, no sender
@@ -7,14 +7,23 @@ the next exchange hours later is a different discussion.
 
 Two properties this buys, both of which a smarter rule would cost:
 
-* **Determinism.** The same import and the same gap always produce the same
+* **Determinism.** The same messages and the same gap always produce the same
   groups, which is what makes a rebuild idempotent.
 * **Explainability.** "These messages are one conversation because none of
   them is more than 30 minutes after the last" is a sentence an operator can
   check against the export.
 
 Grouping is streaming: a group can be closed the moment a message arrives
-that is too far away, so a large export never has to be held in memory.
+that is too far away, so a large corpus never has to be held in memory.
+
+**The stream is the whole corpus, not one import.** It was one import's
+occurrences until Phase 17.1, which was the same thing back when every import
+carried the entire export. Incremental ingestion made an import the *new*
+messages only, so grouping one import would have produced a conversation
+consisting of the last upload - see `repository.read_timeline_batch`. The
+grouper itself did not have to change: it consumes an ordered stream and does
+not care where the order came from. `source_import_id` is still carried, and
+still means "the run that produced these groups".
 """
 
 from __future__ import annotations

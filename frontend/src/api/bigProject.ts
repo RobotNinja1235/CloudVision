@@ -113,6 +113,10 @@ export function validateMessages(body: unknown): ProjectMessagesResponse {
     limit: num(body.limit, "limit"),
     offset: num(body.offset, "offset"),
     projection_available: body.projection_available,
+    // Tolerated as absent, unlike the fields above. An older backend that does
+    // not send it should leave the reader with a page that has no sender
+    // filter, not a panel that refuses to render.
+    senders: body.senders === undefined ? [] : strings(body.senders, "senders"),
   };
 }
 
@@ -168,13 +172,36 @@ function activitySearch(filters: ActivityFilters, limit: number): string {
   return params.toString();
 }
 
-export function useProjectMessages(newestFirst: boolean, limit: number, offset: number) {
+function messageSearch(
+  newestFirst: boolean,
+  limit: number,
+  offset: number,
+  sender: string,
+): string {
+  const params = new URLSearchParams({
+    newest_first: String(newestFirst),
+    limit: String(limit),
+    offset: String(offset),
+  });
+  // Encoded rather than interpolated: a sender is a person's name as the export
+  // wrote it, and one containing `&`, `#` or a space would otherwise change the
+  // query rather than be part of it.
+  if (sender) params.set("sender", sender);
+  return params.toString();
+}
+
+export function useProjectMessages(
+  newestFirst: boolean,
+  limit: number,
+  offset: number,
+  sender = "",
+) {
   return useQuery({
-    queryKey: [BIG_PROJECT_QUERY_ROOT, "messages", newestFirst, limit, offset] as const,
+    queryKey: [BIG_PROJECT_QUERY_ROOT, "messages", newestFirst, limit, offset, sender] as const,
     queryFn: async () =>
       validateMessages(
         await apiFetch<unknown>(
-          `/big-project/messages?newest_first=${newestFirst}&limit=${limit}&offset=${offset}`,
+          `/big-project/messages?${messageSearch(newestFirst, limit, offset, sender)}`,
         ),
       ),
   });

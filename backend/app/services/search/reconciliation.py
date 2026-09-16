@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -31,7 +32,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.logging import get_logger
 from app.models.search import SearchIndexGeneration
 from app.models.servicenow import SERVICENOW_INDEXED_TABLES
-from app.models.whatsapp import ConversationGroup
+from app.models.whatsapp import DEFAULT_STREAM, ConversationGroup, WhatsAppSyncState
 from app.services.search import repository
 from app.services.search.authority import WriteAuthority
 from app.services.search.exceptions import SearchIndexError
@@ -42,8 +43,9 @@ from app.services.search.locks import writer_barrier
 from app.services.search.sources import (
     SERVICENOW_MODELS,
     WhatsAppBoundary,
+    current_whatsapp_boundary,
     load_servicenow_documents,
-    load_whatsapp_page,
+    load_whatsapp_documents,
 )
 from app.services.whatsapp_correlation.types import GROUP_TYPE
 
@@ -191,24 +193,38 @@ def _forward(
                 totals.merge(indexer.index(generation, documents))
 
     if whatsapp_boundary is not None:
-        with session_factory() as read:
-            statement = whatsapp_candidates(generation.id, whatsapp_boundary)
-            owed = statement is not None and read.execute(statement.limit(1)).first() is not None
-        if owed:
-            # Conversations are rebuilt from their membership rows, so there is
-            # no cheap per-identity loader; re-walking the selected projection
-            # is the honest way to get them, and the freshness rule discards the
-            # ones that turn out to be unchanged without embedding anything.
-            group_cursor: int | None = None
-            while True:
-                with session_factory() as read:
-                    page, group_cursor = load_whatsapp_page(
-                        read, whatsapp_boundary, after=group_cursor, limit=page_size
-                    )
-                if group_cursor is None:
-                    break
-                if page:
-                    totals.merge(indexer.index(generation, page))
+        # The conversations that owe work, and only those. This used to ask the
+        # candidate query whether *anything* was owed and then re-walk the whole
+        # published projection to find out what - so one edited conversation in
+        # a corpus of eighty cost eighty-one documents, eighty of them built,
+        # hashed, recognised as unchanged and discarded. The freshness rule did
+        # keep them out of the embedding backend, but a document is not free to
+        # build: each one joins the group's membership to the canonical rows and
+        # reads every message body behind it.
+        #
+        # `whatsapp_candidates` already names exactly the owed groups, so the
+        # only thing missing was paging it and loading by id, the same shape the
+        # mirror loop above has always had.
+        group_cursor: int | None = None
+        while True:
+            statement = whatsapp_candidates(
+                generation.id, whatsapp_boundary, after=group_cursor, limit=page_size
+            )
+            if statement is None:  # pragma: no cover - the boundary is not None here
+                break
+            with session_factory() as read:
+                group_ids = [row[0] for row in read.execute(statement).all()]
+                documents = load_whatsapp_documents(read, whatsapp_boundary, group_ids)
+            if not group_ids:
+                break
+            # The cursor comes from the identities read, never from the
+            # documents produced - a group can be read as a candidate and lose
+            # its conversation key, or its place in the projection, before its
+            # document is built, and a cursor taken from the surviving documents
+            # would stall on that page for ever.
+            group_cursor = group_ids[-1]
+            if documents:
+                totals.merge(indexer.index(generation, documents))
 
     # The knowledge corpora are rebuilt whole rather than queried for
     # candidates. They are a service catalogue and a curated library - tens to
@@ -270,7 +286,10 @@ def _reverse(
     retired += repository.retire_orphaned_conversations(
         session,
         generation.id,
-        eligible_conversation_keys(whatsapp_boundary),
+        eligible_conversation_keys(
+            _retirement_authority(session, whatsapp_boundary, generation_id=generation.id),
+            live_publication=True,
+        ),
         authority=authority,
     )
 
@@ -299,19 +318,83 @@ def _reverse(
     return retired, orphaned_tables
 
 
-def eligible_conversation_keys(boundary: WhatsAppBoundary | None):  # type: ignore[no-untyped-def]
+def _retirement_authority(
+    session: Session, captured: WhatsAppBoundary | None, *, generation_id: int
+) -> WhatsAppBoundary | None:
+    """The publication authority **as it stands now**, not as this pass found it.
+
+    Reverse reconciliation is the only direction that removes a representation,
+    and it was deciding what to remove from a boundary captured at the top of
+    the pass. Between those two moments a pass does its entire forward half,
+    which on a real corpus is minutes of embedding, and publication is not held
+    out by the search writer barrier - it is a grouping commit, not a search
+    write.
+
+    An independent review reproduced the cost. Worker A captures the published
+    projection at 100. An upload lands, grouping commits, publication reaches
+    120, and a worker indexes the new conversations. A resumes its reverse pass,
+    still holding 100, and every document above 100 - freshly published,
+    correctly indexed, genuinely current - falls outside the eligible set and is
+    retired. The corpus then answers nothing for those conversations, while the
+    acknowledgement says the index is caught up, because acknowledgement is
+    computed from what a worker proved it indexed rather than from what survived
+    afterwards. Retrieval was wrong and the debt reported it as healthy.
+
+    So the authority is re-resolved here, immediately before the retiring
+    statement runs and inside the barrier, and the statement below closes the
+    last sliver by reading the published key in SQL rather than trusting even
+    this value. A projection that has since been withdrawn resolves to ``None``
+    and everything WhatsApp-shaped is retired, which stays the correct reading.
+    """
+    live = current_whatsapp_boundary(session)
+    captured_key = captured.published_source_key if captured else None
+    live_key = live.published_source_key if live else None
+    if captured_key != live_key:
+        logger.info(
+            "search_retirement_authority_revalidated",
+            extra={
+                "component": COMPONENT,
+                "generation_id": generation_id,
+                "captured_published_source_key": captured_key,
+                "current_published_source_key": live_key,
+            },
+        )
+    return live
+
+
+def eligible_conversation_keys(  # type: ignore[no-untyped-def]
+    boundary: WhatsAppBoundary | None, *, live_publication: bool = False
+):
     """The conversation keys that are allowed to stay retrievable.
 
     ``None`` when no projection is eligible at all, which retires every indexed
     conversation - the correct reading, because there is then no current
     WhatsApp projection for anything to belong to.
+
+    ``live_publication`` decides where the published boundary in the predicate
+    comes from, and the two callers genuinely want different things. The
+    completeness report asks what a *named* boundary contains, so it wants the
+    value it was handed. Retirement asks what is current at the instant it
+    writes, so it wants the column: a Python constant is a snapshot, and a
+    snapshot is what let a stale worker retire a newer publication.
     """
     if boundary is None:
         return None
     group = ConversationGroup.__table__
     conversation_key = group.c.metadata["conversation_key"].astext
+    published: Any = boundary.published_source_key
+    if live_publication:
+        published = (
+            select(WhatsAppSyncState.published_source_key)
+            .where(WhatsAppSyncState.stream_name == DEFAULT_STREAM)
+            .scalar_subquery()
+        )
     return select(conversation_key).where(
-        group.c.source_import_id == boundary.source_import_id,
+        # The published projection, by stable group identity. Selecting by the
+        # writing run would have made reverse reconciliation retire every
+        # conversation a later upload did not personally rewrite.
+        group.c.start_source_key.isnot(None),
+        group.c.start_source_key <= published,
         group.c.group_type == GROUP_TYPE,
         group.c.algorithm_version == boundary.grouping_version,
         # A NULL inside a NOT IN subquery makes the whole predicate unknown and

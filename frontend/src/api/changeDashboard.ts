@@ -20,7 +20,13 @@ import { apiFetch } from "./client";
  * would be wrong.
  */
 
-export const CHANGE_DASHBOARD_QUERY_ROOT = "change-dashboard";
+/**
+ * The cache-key namespace for this page's queries - a React Query key root,
+ * not a CSS class. It is spelled out here because a project-wide rename of the
+ * shared layout class swept it up by accident: nothing visual reads it, but a
+ * query namespace named after a stylesheet is a trap for the next reader.
+ */
+export const CHANGE_DASHBOARD_QUERY_ROOT = "change-dashboard-queries";
 
 export interface LifecycleStatus {
   u_state: number;

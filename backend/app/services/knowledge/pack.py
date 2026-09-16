@@ -108,7 +108,7 @@ def normalize_body(text: str) -> str:
     """Canonical body text.
 
     Unicode composition and line endings only - the same conservatism the
-    WhatsApp fingerprint uses, and for the same reason. Anything removed here
+    WhatsApp normaliser uses, and for the same reason. Anything removed here
     becomes invisible to change detection forever, so a document that differs
     only in trailing whitespace is still a different document.
     """

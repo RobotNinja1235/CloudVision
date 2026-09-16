@@ -80,7 +80,7 @@ export function RequestsPage() {
 
   if (rangeError) {
     return (
-      <main className="page-frame dashboard" aria-labelledby="requests-title">
+      <main className="page all-dashboards-and-big-project" aria-labelledby="requests-title">
         <h1 id="requests-title" className="page-frame__title">
           בקשות
         </h1>
@@ -119,7 +119,7 @@ export function RequestsPage() {
   const trendLabel = trend.data?.series[0]?.label ?? "נפתחו";
 
   return (
-    <main className="page-frame dashboard" aria-labelledby="requests-title">
+    <main className="page all-dashboards-and-big-project" aria-labelledby="requests-title">
       <StatisticsHeader
         titleId="requests-title"
         title="בקשות"

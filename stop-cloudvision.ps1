@@ -95,21 +95,29 @@ function Stop-Tracked {
     <#
       Stop one recorded component, and **verify that it stopped**.
 
-      Ownership is revalidated immediately before anything is signalled:
-      `Get-TrackedProcess` returns `$null` for a missing record, an exited
-      process, a reused process id (creation time disagrees) and a process that
-      no longer satisfies this repository's ownership rules. Every one of those
-      means "leave it alone".
+      Ownership is revalidated immediately before **every** signal, not once at
+      the top. `Assert-StillOwned` returns `$null` for a missing record, an
+      exited process, a reused process id (creation time disagrees), a process
+      whose image or executable no longer matches what was recorded, and a
+      process that no longer satisfies this repository's ownership rules. Every
+      one of those means "leave it alone".
 
-      The previous version discarded `taskkill`'s exit code, deleted the record
-      before confirming anything, and printed "stopped" regardless - so a
+      The second check is the one that matters. Between the graceful signal and
+      the forced one there are up to fifteen seconds of a process exiting -
+      exactly the window in which Windows is free to hand its number to
+      something else. The previous version proved ownership once, waited, and
+      then sent `taskkill /F` at a number; an independent review pointed out
+      that this is a forced kill aimed at whatever now holds it.
+
+      An earlier version also discarded `taskkill`'s exit code, deleted the
+      record before confirming anything, and printed "stopped" regardless - so a
       component that refused to die was reported as cleanly shut down. It now
       returns whether it actually succeeded, keeps the record when it did not,
       and the script's exit code reflects that.
     #>
     param([string]$Name)
 
-    $proc = Get-TrackedProcess -Name $Name -RepoRoot $RepoRoot -RuntimeDir $RuntimeDir
+    $proc = Assert-StillOwned -Name $Name -RepoRoot $RepoRoot -RuntimeDir $RuntimeDir
     $path = Get-RecordPath -Name $Name -RuntimeDir $RuntimeDir
 
     if (-not $proc) {
@@ -139,6 +147,22 @@ function Stop-Tracked {
     }
 
     if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+        # Prove it again, now. Something still holds this number; whether it is
+        # still *our* component is a question that has to be re-asked after the
+        # wait, not carried over from before it.
+        $stillOurs = Assert-StillOwned -Name $Name -RepoRoot $RepoRoot -RuntimeDir $RuntimeDir
+        if (-not $stillOurs) {
+            Write-Note "$Name (pid $processId) is no longer ours; not forcing"
+            Remove-Item $path -Force -ErrorAction SilentlyContinue
+            return $true
+        }
+        if ([int]$stillOurs.ProcessId -ne $processId) {
+            # Cannot happen through the record path, and if it ever did it
+            # would mean signalling a number nothing has vouched for.
+            Write-Bad "$Name identity moved between signals; refusing to force"
+            return $false
+        }
+
         # Only now, and still only this process tree. A child that refused the
         # polite request is why this escalation exists.
         Write-Step "$Name did not exit; forcing"
@@ -146,8 +170,10 @@ function Stop-Tracked {
         Start-Sleep -Milliseconds 700
     }
 
-    # Verification, not assumption.
-    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+    # Verification, not assumption - and verification of *identity*, not of a
+    # number. A number that is still in use by something that is no longer our
+    # component means our component stopped, which is the honest answer.
+    if (Assert-StillOwned -Name $Name -RepoRoot $RepoRoot -RuntimeDir $RuntimeDir) {
         Write-Bad "$Name (pid $processId) is still running after a forced stop"
         # The record is deliberately kept: the process is still ours, and a
         # later run must still know about it.

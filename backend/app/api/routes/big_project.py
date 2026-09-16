@@ -101,6 +101,13 @@ def read_messages(
     newest_first: Annotated[
         bool, Query(description="Chronological direction; newest first by default")
     ] = True,
+    sender: Annotated[
+        str | None,
+        Query(
+            max_length=200,
+            description="Narrow to one participant, as the export wrote their name",
+        ),
+    ] = None,
     limit: LimitParam = message_rules.DEFAULT_PAGE_SIZE,
     offset: OffsetParam = 0,
 ) -> ProjectMessagesResponse:
@@ -128,8 +135,18 @@ def read_messages(
 
     project_sys_ids = membership.activity_sys_ids(session, terms)
     items, total = message_rules.list_project_messages(
-        session, terms, project_sys_ids, newest_first=newest_first, limit=limit, offset=offset
+        session,
+        terms,
+        project_sys_ids,
+        newest_first=newest_first,
+        sender=sender,
+        limit=limit,
+        offset=offset,
     )
+    # The whole qualifying population's senders, never just this page's - a
+    # filter whose options changed as you paged would be unusable, and one
+    # narrowed by the current selection would strand the reader on it.
+    senders = message_rules.list_senders(session, terms)
     return ProjectMessagesResponse(
         configuration=_configuration(terms),
         items=[
@@ -157,6 +174,7 @@ def read_messages(
         limit=limit,
         offset=offset,
         projection_available=projection_available,
+        senders=senders,
     )
 
 

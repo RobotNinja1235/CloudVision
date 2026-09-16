@@ -13,6 +13,7 @@ the reconciliation what it makes of them.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from itertools import count as count_up
 from typing import Any
 
 import pytest
@@ -30,7 +31,8 @@ from app.models.whatsapp import (
 from app.services.whatsapp import noise
 from app.services.whatsapp import repository as ingestion
 from app.services.whatsapp.reconcile import find_noise, reconcile
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.source_key import encode
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 
 pytestmark = pytest.mark.integration
 
@@ -68,7 +70,7 @@ def an_import(db: Session) -> int:
     record = SourceImport(
         source_name=ingestion.SOURCE_WHATSAPP,
         source_identifier=(
-            f"{ingestion.source_identifier_prefix(PARSER_VERSION, FINGERPRINT_VERSION)}reconcile"
+            f"{ingestion.source_identifier_prefix(PARSER_VERSION, MESSAGE_VERSION)}reconcile"
         ),
         status=ingestion.STATUS_SUCCEEDED,
         finished_at=NOW,
@@ -78,24 +80,29 @@ def an_import(db: Session) -> int:
     return int(record.id)
 
 
+#: Ordinals already used at `NOW`, so each stored row gets its own key.
+_ordinals = count_up()
+
+
 def store(
     db: Session,
     text_body: str,
     *,
     kind: str = "authored",
     sender: str | None = "Harel Mor",
-    fingerprint: str | None = None,
 ) -> int:
-    """A canonical row written directly, as a pre-policy import would have."""
+    """A canonical row written directly, as a pre-policy import would have.
+
+    `kind` still reads the way the export does, but it no longer writes a
+    column: the parser defines it as `SYSTEM if sender_raw is None`, so what
+    records a system line is the absent sender. The callers below already pass
+    `sender=None` alongside `kind="system"`, which is the same statement made
+    twice - only the sender half now reaches the database.
+    """
     message = WhatsAppMessage(
-        fingerprint=fingerprint or f"fp-{abs(hash(text_body)) % (10**12)}",
-        fingerprint_version=FINGERPRINT_VERSION,
-        kind=kind,
-        message_timestamp=NOW,
-        sender_raw=sender,
-        sender_normalized=(sender or "").lower() or None,
+        source_key=encode(NOW, next(_ordinals)),
+        sender_raw=None if kind == "system" else sender,
         message_text=text_body,
-        normalized_text=text_body.lower(),
     )
     db.add(message)
     db.commit()

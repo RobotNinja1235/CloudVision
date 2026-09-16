@@ -19,7 +19,7 @@ import pytest
 
 from app.services.whatsapp.monitor import current_semantics
 from app.services.whatsapp.noise import NOISE_VERSION
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.types import GROUPING_VERSION
 
 
@@ -36,15 +36,57 @@ def semantics(**overrides: object) -> str:
 class TestTheVersionConstantsAreStillThere:
     @pytest.mark.parametrize(
         "version",
-        [PARSER_VERSION, FINGERPRINT_VERSION, GROUPING_VERSION, NOISE_VERSION],
+        [PARSER_VERSION, MESSAGE_VERSION, GROUPING_VERSION, NOISE_VERSION],
     )
     def test_each_version_appears(self, version: str) -> None:
         assert version in semantics()
 
     def test_it_is_name_value_pairs(self) -> None:
         """A positional tuple would change meaning when a field is inserted."""
-        for key in ("parser=", "fingerprint=", "grouping=", "noise="):
+        for key in ("parser=", "message=", "grouping=", "noise="):
             assert key in semantics()
+
+    def test_the_retired_field_name_is_gone_from_new_identities(self) -> None:
+        assert "fingerprint=" not in semantics()
+
+
+class TestTheRenameDoesNotStrandStoredIdentities:
+    """`fingerprint=` became `message=`, and identities on disk say the old name.
+
+    The value never changed - it always meant "which rules turn a line into a
+    stored message" - so a recorded identity and a freshly built one describe
+    the same interpretation and must not compare as drifted. They also must not
+    compare as *compatible when they genuinely differ*, which is the trap in the
+    other direction: the field-wise comparison ignores a recorded field the
+    current identity does not carry, so without normalisation a real
+    message-version drift recorded under the old name would go unnoticed.
+    """
+
+    def _legacy(self, version: str = MESSAGE_VERSION) -> str:
+        return semantics().replace(f"message={MESSAGE_VERSION}", f"fingerprint={version}")
+
+    def test_a_legacy_identity_is_not_a_drift(self) -> None:
+        from app.services.whatsapp.semantics import semantics_drifted
+
+        assert not semantics_drifted(self._legacy(), semantics())
+
+    def test_a_legacy_identity_with_a_different_version_is_a_drift(self) -> None:
+        from app.services.whatsapp.semantics import semantics_drifted
+
+        assert semantics_drifted(self._legacy("whatsapp-message-v1"), semantics())
+
+    def test_the_difference_is_reported_under_the_current_name(self) -> None:
+        from app.services.whatsapp.semantics import semantics_difference
+
+        difference = semantics_difference(self._legacy("whatsapp-message-v1"), semantics())
+        assert difference == {"message": ("whatsapp-message-v1", MESSAGE_VERSION)}
+
+    def test_parsing_returns_the_current_field_name(self) -> None:
+        from app.services.whatsapp.semantics import semantics_fields
+
+        fields = semantics_fields(self._legacy())
+        assert fields["message"] == MESSAGE_VERSION
+        assert "fingerprint" not in fields
 
 
 class TestTheSettingsChangeTheIdentity:

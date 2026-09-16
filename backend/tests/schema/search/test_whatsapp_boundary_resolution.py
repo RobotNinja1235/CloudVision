@@ -27,7 +27,7 @@ from app.models.servicenow import SERVICENOW_INDEXED_TABLES
 from app.models.sync import SourceImport
 from app.services.search.sources import capture_boundary, current_whatsapp_boundary
 from app.services.whatsapp import repository as ingestion
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 
 pytestmark = pytest.mark.integration
 
@@ -39,6 +39,7 @@ def _clean(db: Session) -> Any:
     def empty() -> None:
         db.rollback()
         db.execute(text("DELETE FROM source_imports WHERE source_name = 'whatsapp'"))
+        db.execute(text("DELETE FROM whatsapp_sync_state"))
         db.commit()
 
     empty()
@@ -47,17 +48,56 @@ def _clean(db: Session) -> Any:
 
 
 def an_import(db: Session, *, suffix: str) -> int:
+    """A successful import **and** the publication that makes it resolvable.
+
+    An import alone no longer produces a boundary, and that is the change: the
+    boundary is the *published projection*, so a run that ingested and was never
+    grouped resolves to nothing rather than becoming the current answer.
+    """
     record = SourceImport(
         source_name=ingestion.SOURCE_WHATSAPP,
         source_identifier=(
-            f"{ingestion.source_identifier_prefix(PARSER_VERSION, FINGERPRINT_VERSION)}{suffix}"
+            f"{ingestion.source_identifier_prefix(PARSER_VERSION, MESSAGE_VERSION)}{suffix}"
         ),
         status=ingestion.STATUS_SUCCEEDED,
         finished_at=NOW,
     )
     db.add(record)
+    db.flush()
+    publish(db, int(record.id))
     db.commit()
     return int(record.id)
+
+
+def publish(db: Session, marker: int) -> int:
+    """Move all three boundaries to a value that stands for "this much".
+
+    The tests here are about *resolution* rather than about messages, so the
+    boundary is a number rather than a corpus; `marker` only has to grow.
+    """
+    key = 1_000_000 + marker
+    db.execute(
+        text(
+            """
+            INSERT INTO whatsapp_sync_state (stream_name, last_source_key,
+                                             published_source_key, search_acked_source_key,
+                                             published_at, created_at, updated_at)
+                 VALUES ('default', :key, :key, :key, NOW(), NOW(), NOW())
+            ON CONFLICT (stream_name) DO UPDATE
+                    SET last_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.last_source_key, 0), :key),
+                        published_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.published_source_key, 0), :key),
+                        search_acked_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.search_acked_source_key, 0), :key),
+                        published_at = NOW(),
+                        updated_at = NOW()
+            """
+        ),
+        {"key": key},
+    )
+    db.flush()
+    return key
 
 
 def statements_for(db: Session, run) -> list[str]:  # noqa: ANN001

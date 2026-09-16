@@ -62,6 +62,14 @@ export interface ProjectMessagesResponse {
   offset: number;
   /** False when no export has been imported - a different fact from "none found". */
   projection_available: boolean;
+  /**
+   * Every sender in the qualifying population, for the sender filter's options.
+   *
+   * The whole population rather than the current page, so the options do not
+   * change as the reader pages, and unnarrowed by the current selection, so
+   * choosing one never removes the way back to the others.
+   */
+  senders: string[];
 }
 
 export interface ProjectActivity {

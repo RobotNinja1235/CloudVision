@@ -94,7 +94,27 @@ class TestTheEditableSurface:
         assert table["/api/knowledge/systems/{system_id}"] == {"GET", "PATCH", "DELETE"}
 
     def test_every_write_path_names_a_cloudvision_owned_thing(self, app: FastAPI) -> None:
-        """Read as a list, this is the source boundary."""
+        """Read as a list, this is the source boundary.
+
+        The two `whatsapp/*` entries are the only ones here that are not
+        CloudVision-owned *records*, and they are listed deliberately rather
+        than excused. What they accept is an export file exactly as WhatsApp
+        produced it, parsed with the same parser the scheduler uses; together
+        they are the act of putting `_chat.txt` in `input-export/` performed
+        from the browser, and they are the only way WhatsApp data enters the
+        system at all.
+
+        `validate` stages and inspects a candidate and changes nothing;
+        `import` is the confirmation that actually applies it. The split is the
+        explicit confirmation step an independent review required - the single
+        endpoint imported on selection - and it puts a *second* POST on this
+        list without widening what can be authored.
+
+        What would breach the boundary is a path that let somebody *author* a
+        source fact - a message body, a sender, a ServiceNow field. Neither can:
+        they take bytes, and every message stored came out of the parser. There
+        is no request model with a writable field on either.
+        """
         writable = sorted(path for path, methods in routes(app).items() if methods & WRITE_METHODS)
 
         assert writable == [
@@ -107,7 +127,32 @@ class TestTheEditableSurface:
             "/api/knowledge/systems/{system_id}",
             "/api/knowledge/systems/{system_id}/services",
             "/api/knowledge/systems/{system_id}/services/{service_id}",
+            "/api/knowledge/whatsapp/import",
+            "/api/knowledge/whatsapp/validate",
         ]
+
+    def test_the_export_upload_accepts_no_authored_field(self, app: FastAPI) -> None:
+        """The boundary the entries above rest on, asserted rather than promised.
+
+        A request body schema here would mean somebody could type a message, a
+        sender or a timestamp. Both endpoints take the export's raw bytes, so
+        neither declares a JSON body - and if one is ever added, this fails.
+
+        `import` carries exactly one parameter, and it is a *confirmation
+        token*: the digest of the candidate the operator was shown. It names
+        which staged bytes to apply, never where to write them - the
+        destination is still computed from configuration and never supplied.
+        """
+        paths = app.openapi()["paths"]
+
+        validate = paths["/api/knowledge/whatsapp/validate"]["post"]
+        assert "requestBody" not in validate
+        assert validate.get("parameters", []) == []
+
+        confirm = paths["/api/knowledge/whatsapp/import"]["post"]
+        assert "requestBody" not in confirm
+        assert [p["name"] for p in confirm.get("parameters", [])] == ["token"]
+        assert all(p["in"] == "query" for p in confirm.get("parameters", []))
 
 
 class TestRequestModelsCannotCarrySourceFacts:

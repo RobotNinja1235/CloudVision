@@ -60,26 +60,39 @@ class CorrelationMessage:
     """One occurrence of a canonical message inside the selected import.
 
     The occurrence, not the canonical message, is the unit of ordering: the
-    same fingerprint can occupy two positions in one export.
+    same message can occupy two positions in one export.
     """
 
     occurrence_id: int
     source_import_id: int
     source_message_index: int
     whatsapp_message_id: int
+    #: The canonical row's compact identity: global, ordered, and derived from
+    #: the message itself. Carried because a conversation's identity is now the
+    #: key of its first message - see :attr:`Conversation.key`.
+    source_key: int
+    #: Always present. The instant is the high bits of the canonical row's
+    #: ``source_key``, so "an occurrence with no timestamp" is not a state the
+    #: schema can represent any more.
     timestamp: datetime
-    kind: str
+    #: The sender exactly as the export wrote it, or ``None`` for a system
+    #: line. Carried rather than a ``kind`` string because it is what decided
+    #: ``kind`` in the first place - see :attr:`is_authored`.
+    sender_raw: str | None
     body: str
-    fingerprint_version: str | None
 
     @property
     def is_authored(self) -> bool:
         """Whether the *authored-message grammar* parsed this line.
 
+        The parser's own definition - ``SYSTEM if sender_raw is None`` - read
+        from the column that carries it, rather than from a ``kind`` string
+        that could only ever repeat it.
+
         Not a claim about human identity: Phase 08 records which grammar
         matched, and a sender string has not been resolved to a person.
         """
-        return self.kind == "authored"
+        return self.sender_raw is not None
 
 
 @dataclass(frozen=True)
@@ -129,17 +142,45 @@ class Conversation:
         return self.messages[-1].timestamp
 
     @property
-    def key(self) -> str:
-        """Deterministic logical identity, stable across reruns.
+    def start_source_key(self) -> int:
+        """The identity of this conversation's first message.
 
-        Carries every input that can change the result, so a different gap or
-        a different algorithm version cannot masquerade as the same group.
+        Global, ordered and content-derived, which is what makes it usable as
+        the conversation's own identity.
+        """
+        return self.messages[0].source_key
+
+    @property
+    def end_source_key(self) -> int:
+        """The identity of this conversation's last message."""
+        return self.messages[-1].source_key
+
+    @property
+    def key(self) -> str:
+        """Deterministic logical identity, stable across reruns **and uploads**.
+
+        Carries every input that can change the result, so a different gap or a
+        different algorithm version cannot masquerade as the same group.
+
+        **It used to begin `import=…|…|start=<position>` and both halves were
+        wrong.** An independent review found that a conversation nothing had
+        touched acquired a brand-new identity every time a successor export
+        arrived: `source_import_id` names the run, and `start_index` is a
+        position *within one import's* stream, which under incremental
+        ingestion is the last upload's tail. So every historical group was
+        deleted and recreated under a new key on every upload, and every search
+        document derived from one was retired and rebuilt for nothing.
+
+        The identity is the `source_key` of the conversation's first message.
+        That message either is or is not the start of a conversation, and no
+        later upload changes which - so a conversation nobody touched keeps its
+        identity for ever, and one that gains messages at its end keeps it too
+        while its end moves.
         """
         return (
-            f"import={self.source_import_id}"
-            f"|{self.grouping_version}"
+            f"{self.grouping_version}"
             f"|gap={self.effective_gap_seconds}"
-            f"|start={self.start_index}"
+            f"|start_key={self.start_source_key}"
         )
 
 
@@ -164,6 +205,20 @@ class CorrelationCounters:
     canonical_messages_seen: int = 0
     conversations: int = 0
     timestamp_regressions: int = 0
+    #: Messages read from *below* the published boundary - history this run
+    #: normalised despite already having grouped it. The number an incremental
+    #: append must keep at zero, and the one an independent review measured at
+    #: the whole corpus.
+    historical_messages_scanned: int = 0
+    #: Existing groups this run destroyed. Zero for an append: a conversation
+    #: closed by silence cannot be changed by messages arriving later.
+    groups_deleted: int = 0
+    #: Groups created for genuinely new conversations.
+    groups_created: int = 0
+    #: Existing groups extended in place, keeping their identity.
+    groups_extended: int = 0
+    #: Groups whose identity and contents this run left completely alone.
+    groups_untouched: int = 0
     number_candidates: int = 0
     sys_id_candidates: int = 0
     explicit_unique_links: int = 0

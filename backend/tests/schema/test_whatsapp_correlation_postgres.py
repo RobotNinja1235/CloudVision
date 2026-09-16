@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.servicenow import (
@@ -31,9 +32,9 @@ from app.models.servicenow import (
     REQUEST_ITEM_TABLE,
 )
 from app.services.whatsapp import repository as ingestion
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.source_key import encode
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.exceptions import (
-    CorrelationDataError,
     ImportNotEligibleError,
     NoEligibleImportError,
 )
@@ -119,13 +120,26 @@ class World:
     _imports: int = 0
     _messages: int = 0
     _records: int = 0
+    #: Ordinals already handed out per epoch second, so two messages placed at
+    #: the same instant get different keys instead of colliding on the unique
+    #: constraint. `source_key` is `(epoch_seconds << 20) | ordinal`, and the
+    #: ordinal is exactly the "two messages in one second" case it exists for.
+    _ordinals: dict[int, int] = field(default_factory=dict)
+
+    def source_key(self, minutes: float) -> int:
+        """A distinct key at `BASE + minutes`, in the order calls are made."""
+        moment = BASE + timedelta(minutes=minutes)
+        second = int(moment.timestamp())
+        ordinal = self._ordinals.get(second, 0)
+        self._ordinals[second] = ordinal + 1
+        return encode(moment, ordinal)
 
     def whatsapp_import(
         self,
         *,
         status: str = ingestion.STATUS_SUCCEEDED,
         parser_version: str = PARSER_VERSION,
-        fingerprint_version: str = FINGERPRINT_VERSION,
+        message_version: str = MESSAGE_VERSION,
         finished_minutes: int = 0,
         source_name: str = ingestion.SOURCE_WHATSAPP,
         source_identifier: str | None = None,
@@ -138,7 +152,7 @@ class World:
         # became invisible to the selector, and forty tests failed describing
         # symptoms of a fixture rather than of the code under test.
         identifier = source_identifier or (
-            f"{ingestion.source_identifier_prefix(parser_version, fingerprint_version)}{digest}"
+            f"{ingestion.source_identifier_prefix(parser_version, message_version)}{digest}"
             if source_name == ingestion.SOURCE_WHATSAPP
             else digest
         )
@@ -159,7 +173,7 @@ class World:
                     "meta": json.dumps(
                         {
                             "parser_version": parser_version,
-                            "fingerprint_version": fingerprint_version,
+                            "message_version": message_version,
                         }
                     ),
                 },
@@ -167,28 +181,24 @@ class World:
             session.commit()
         return row
 
-    def message(
-        self,
-        body: str,
-        minutes: float,
-        *,
-        kind: str = "authored",
-        fingerprint_version: str | None = FINGERPRINT_VERSION,
-    ) -> int:
+    def message(self, body: str, minutes: float, *, kind: str = "authored") -> int:
+        """One canonical message.
+
+        `kind` reads the way the export does - "authored" or "system" - but it
+        no longer writes a column. The parser *defines* kind as
+        `SYSTEM if sender_raw is None else AUTHORED`, so what distinguishes a
+        system line in the database is that it has no sender, and that is what
+        this writes. Keeping the argument keeps the call sites legible.
+        """
         self._messages += 1
         with self.factory() as session:
             row = session.execute(
                 text(
-                    "INSERT INTO whatsapp_messages (fingerprint, fingerprint_version, kind, "
-                    "message_timestamp, sender_raw, sender_normalized, message_text, "
-                    "normalized_text) "
-                    "VALUES (:f, :fv, :k, :ts, :s, :s, :b, :b) RETURNING id"
+                    "INSERT INTO whatsapp_messages (source_key, sender_raw, message_text) "
+                    "VALUES (:k, :s, :b) RETURNING id"
                 ),
                 {
-                    "f": f"fingerprint-{self._messages:04}",
-                    "fv": fingerprint_version,
-                    "k": kind,
-                    "ts": BASE + timedelta(minutes=minutes),
+                    "k": self.source_key(minutes),
                     "s": "Alice" if kind == "authored" else None,
                     "b": body,
                 },
@@ -217,13 +227,10 @@ class World:
         *,
         kind: str = "authored",
         message_id: int | None = None,
-        fingerprint_version: str | None = FINGERPRINT_VERSION,
     ) -> int:
         """One message at one position. Reuses a canonical row if given one."""
         if message_id is None:
-            message_id = self.message(
-                body, minutes, kind=kind, fingerprint_version=fingerprint_version
-            )
+            message_id = self.message(body, minutes, kind=kind)
         self.occurrence(source_import_id, index, message_id)
         return message_id
 
@@ -284,7 +291,7 @@ def run(
     batch_size: int = 500,
     resolve_batch: int = 500,
     parser_version: str = PARSER_VERSION,
-    fingerprint_version: str = FINGERPRINT_VERSION,
+    message_version: str = MESSAGE_VERSION,
 ) -> CorrelationOutcome:
     service = WhatsAppCorrelationService(
         session_factory,
@@ -292,7 +299,7 @@ def run(
             gap=timedelta(minutes=gap_minutes), grouping_version=grouping_version
         ),
         parser_version=parser_version,
-        fingerprint_version=fingerprint_version,
+        message_version=message_version,
         batch_size=batch_size,
         resolve_batch=resolve_batch,
     )
@@ -372,7 +379,7 @@ class TestSnapshotSelection:
         """
         legacy = world.whatsapp_import(
             # The two-part form written before the noise version existed.
-            source_identifier=f"{PARSER_VERSION}+{FINGERPRINT_VERSION}:{'a' * 64}",
+            source_identifier=f"{PARSER_VERSION}+{MESSAGE_VERSION}:{'a' * 64}",
         )
         world.say(legacy, 0, 0, "written under the old ingestion policy")
 
@@ -391,7 +398,7 @@ class TestSnapshotSelection:
         widening into a substring match on a version number.
         """
         world.whatsapp_import(
-            source_identifier=f"{PARSER_VERSION}+{FINGERPRINT_VERSION}0:{'b' * 64}",
+            source_identifier=f"{PARSER_VERSION}+{MESSAGE_VERSION}0:{'b' * 64}",
         )
 
         with pytest.raises(NoEligibleImportError):
@@ -408,7 +415,16 @@ class TestSnapshotSelection:
         outcome = run(session_factory)
 
         assert outcome.source_import_id == newer
-        assert outcome.counters.occurrences_scanned == 1
+        # Both messages, not just the newer import's.
+        #
+        # This assertion used to be `== 1`, and the change is Phase 17.1 §25.
+        # Selecting the newest import still decides which run the grouping is
+        # attributed to; it no longer decides *which messages exist*. An import
+        # now records only the messages it introduced, so reading one import
+        # would mean the conversation was whatever the last upload happened to
+        # add - and every message older than it would disappear from the Big
+        # Project page and the search index.
+        assert outcome.counters.occurrences_scanned == 2
 
     def test_an_overlapping_older_export_is_not_processed_twice(
         self, session_factory: sessionmaker[Session], world: World, db: Session
@@ -443,7 +459,7 @@ class TestSnapshotSelection:
     ) -> None:
         # Rows written under a different fingerprint scheme are history, not
         # current operational messages.
-        world.whatsapp_import(fingerprint_version="whatsapp-message-v0", finished_minutes=60)
+        world.whatsapp_import(message_version="whatsapp-message-v0", finished_minutes=60)
 
         with pytest.raises(NoEligibleImportError):
             run(session_factory)
@@ -478,10 +494,10 @@ class TestSnapshotSelection:
         "semantics",
         [
             {"parser_version": "whatsapp-parser-v0"},
-            {"fingerprint_version": "whatsapp-message-v0"},
+            {"message_version": "whatsapp-message-v0"},
             {
                 "parser_version": "whatsapp-parser-v0",
-                "fingerprint_version": "whatsapp-message-v0",
+                "message_version": "whatsapp-message-v0",
             },
         ],
         ids=["old parser", "old fingerprint", "both old"],
@@ -504,7 +520,7 @@ class TestSnapshotSelection:
         "semantics",
         [
             {"parser_version": "whatsapp-parser-v0"},
-            {"fingerprint_version": "whatsapp-message-v0"},
+            {"message_version": "whatsapp-message-v0"},
         ],
         ids=["old parser", "old fingerprint"],
     )
@@ -533,8 +549,7 @@ class TestSnapshotSelection:
             source_name="servicenow",
             finished_minutes=600,
             source_identifier=(
-                f"{ingestion.source_identifier_prefix(PARSER_VERSION, FINGERPRINT_VERSION)}"
-                f"{'f' * 64}"
+                f"{ingestion.source_identifier_prefix(PARSER_VERSION, MESSAGE_VERSION)}{'f' * 64}"
             ),
         )
 
@@ -568,29 +583,40 @@ class TestSnapshotSelection:
 
 
 class TestFingerprintIsolation:
-    def test_canonical_rows_from_an_old_scheme_stay_out_of_the_projection(
+    def test_one_real_world_message_still_gets_one_canonical_link(
         self, session_factory: sessionmaker[Session], world: World, db: Session
     ) -> None:
-        """Old identities may still exist. They are not current messages.
+        """The hazard the scheme isolation existed for, prevented structurally.
 
-        The old-scheme row names the same change, but it belongs to an import
-        this build cannot interpret. Pulling it in would give one real-world
-        message two canonical links.
+        The old rule was "only the selected import's messages are in the
+        projection", and it protected against one real-world message being
+        counted twice: under a fingerprint identity, the same message ingested
+        under two schemes was two canonical rows, and grouping both would give
+        one afternoon two links.
+
+        Two things changed, and together they replace the rule:
+
+        * `source_key` is structural, so the same message under any scheme is
+          one canonical row - there is no second row to exclude;
+        * the projection now spans every import (§25), because an import holds
+          only the messages it introduced and excluding the others would delete
+          the corpus's history from the page rather than protect it.
+
+        So this asserts what the isolation was actually for: one message, one
+        link, however many imports it appears in.
         """
         _, record = world.record(CHANGE_TABLE, CHANGE_NUMBER)
-        legacy = world.whatsapp_import(
-            fingerprint_version="whatsapp-message-v0", finished_minutes=0
-        )
+        legacy = world.whatsapp_import(message_version="whatsapp-message-v0", finished_minutes=0)
         current = world.whatsapp_import(finished_minutes=60)
-        orphan = world.say(
-            legacy, 0, 0, f"closing {CHANGE_NUMBER}", fingerprint_version="whatsapp-message-v0"
-        )
-        world.say(current, 0, 0, f"closing {CHANGE_NUMBER}")
+        # One canonical row, reached from both imports - which is exactly what
+        # re-importing an export under new semantics produces now.
+        shared = world.say(legacy, 0, 0, f"closing {CHANGE_NUMBER}")
+        world.say(current, 0, 0, f"closing {CHANGE_NUMBER}", message_id=shared)
 
         outcome = run(session_factory)
 
         assert outcome.source_import_id == current
-        assert linked_records(db, orphan) == set()
+        assert linked_records(db, shared) == {record}
         assert len(links(db)) == 1
 
 
@@ -666,38 +692,67 @@ class TestGrouping:
         rows = members(db, groups(db)[0].id)
         assert [row.source_message_index for row in rows] == [0, 1, 2]
 
-    def test_a_repeated_canonical_message_occupies_two_positions(
+    def test_one_canonical_message_takes_one_place_in_the_conversation(
         self, session_factory: sessionmaker[Session], world: World, db: Session
     ) -> None:
-        """The reason membership had to stop being keyed on the message.
+        """A stronger guarantee than the one this replaces.
 
-        Two identical messages in the same minute share one canonical row.
-        The old constraint would have silently dropped the second.
+        It used to assert the opposite: one canonical row occupying *two*
+        membership positions, which is why membership had to stop being keyed on
+        the message. Two identical lines in one minute shared a fingerprint, so
+        they were one row at two positions, and a message-keyed constraint would
+        have silently dropped the second.
+
+        Neither half of that is true now. Two identical lines get two
+        `source_key` values and so are two messages; and a canonical row reached
+        through several occurrences enters the grouping stream once, because the
+        stream is deduplicated on the message. One canonical message is in
+        exactly one conversation - which is what the repeat-conflict machinery
+        used to have to reconcile after the fact.
         """
         import_id = world.whatsapp_import()
         repeated = world.say(import_id, 0, 0, "on it")
+        # The same canonical row, reached again through a second occurrence.
         world.say(import_id, 1, 0, "on it", message_id=repeated)
 
         run(session_factory)
 
         rows = members(db, groups(db)[0].id)
-        assert len(rows) == 2
-        assert {row.whatsapp_message_id for row in rows} == {repeated}
+        assert len(rows) == 1
+        assert rows[0].whatsapp_message_id == repeated
 
-    def test_a_backwards_timestamp_is_counted_and_splits(
+    def test_the_stream_is_chronological_whatever_order_rows_were_written_in(
         self, session_factory: sessionmaker[Session], world: World, db: Session
     ) -> None:
+        """A backwards step cannot reach the grouper any more.
+
+        This used to assert `timestamp_regressions == 1`: occurrences were read
+        in the export's own positional order, so an out-of-order timestamp
+        arrived out of order, and the grouper refused to reorder it - closing
+        the window instead, because gap arithmetic across a backwards step is
+        meaningless.
+
+        The stream is ordered by `source_key` now, which *is* the timestamp, so
+        it is chronological by construction. The third occurrence below is
+        written last and sits an hour earlier; it arrives first.
+
+        The grouper's regression handling is kept rather than deleted: it is a
+        pure function over any stream, and the guarantee here belongs to the
+        query that feeds it.
+        """
         import_id = world.whatsapp_import()
         world.say(import_id, 0, 0, "first")
         world.say(import_id, 1, 5, "second")
-        world.say(import_id, 2, -60, "out of order")
+        world.say(import_id, 2, -60, "written last, an hour earlier")
 
         outcome = run(session_factory)
 
-        assert outcome.counters.timestamp_regressions == 1
+        assert outcome.counters.timestamp_regressions == 0
+        # An hour of silence splits them: the earlier message, then the pair.
         assert len(groups(db)) == 2
-        # Nothing was reordered.
-        assert [row.source_message_index for row in members(db, groups(db)[0].id)] == [0, 1]
+        assert [row.started_at for row in groups(db)] == sorted(
+            row.started_at for row in groups(db)
+        )
 
     def test_a_system_event_takes_part_in_grouping(
         self, session_factory: sessionmaker[Session], world: World, db: Session
@@ -711,27 +766,31 @@ class TestGrouping:
 
         assert len(members(db, groups(db)[0].id)) == 2
 
-    def test_an_occurrence_without_a_timestamp_stops_the_run(
-        self, session_factory: sessionmaker[Session], world: World, db: Session
+    def test_an_occurrence_cannot_lose_its_timestamp(
+        self, session_factory: sessionmaker[Session], world: World
     ) -> None:
-        """Phase 08 cannot produce this; if it appears, something is wrong.
+        """The case the run used to have to refuse is now unrepresentable.
 
-        Assigning it to whichever conversation happened to be open would be
-        an invented fact wearing a derived fact's clothes.
+        This replaces `test_an_occurrence_without_a_timestamp_stops_the_run`,
+        which set `message_timestamp` to NULL and asserted the run raised
+        `CorrelationDataError` rather than assigning the occurrence to whichever
+        conversation happened to be open. That column is gone: the instant is
+        the high bits of `source_key`, which is NOT NULL and is the row's
+        identity. So the defence moved from a check in the service to a
+        constraint in the schema, and this asserts the constraint.
         """
         import_id = world.whatsapp_import()
-        message_id = world.say(import_id, 0, 0, "no timestamp")
-        with session_factory() as session:
+        message_id = world.say(import_id, 0, 0, "has a timestamp")
+
+        with session_factory() as session, pytest.raises(IntegrityError):
             session.execute(
-                text("UPDATE whatsapp_messages SET message_timestamp = NULL WHERE id = :i"),
+                text("UPDATE whatsapp_messages SET source_key = NULL WHERE id = :i"),
                 {"i": message_id},
             )
-            session.commit()
 
-        with pytest.raises(CorrelationDataError, match="occurrence_without_timestamp"):
-            run(session_factory)
-
-        assert count(db, "conversation_groups") == 0
+        # And the run is unaffected: the row still has its instant.
+        outcome = run(session_factory)
+        assert outcome.source_import_id == import_id
 
 
 # -- H-S: explicit correlation ----------------------------------------------
@@ -1007,10 +1066,12 @@ class TestContextPropagation:
     def test_a_system_event_receives_no_context_link(
         self, session_factory: sessionmaker[Session], world: World, db: Session
     ) -> None:
-        """`kind=authored` records which grammar parsed the line.
+        """A system line is recognised by having no sender.
 
-        A group-membership notice is not somebody discussing a change, and
-        giving it a link would put housekeeping into operational analytics.
+        That is the parser's own definition of `kind`, which is why the column
+        could go: `SYSTEM if sender_raw is None else AUTHORED`. A
+        group-membership notice is not somebody discussing a change, and giving
+        it a link would put housekeeping into operational analytics.
         """
         world.record(CHANGE_TABLE, CHANGE_NUMBER)
         import_id = world.whatsapp_import()
@@ -1065,55 +1126,55 @@ class TestRepeatedCanonicalGuard:
     """One canonical row, several occurrences, possibly several conversations.
 
     A repeated canonical message always carries the *same* timestamp - the
-    timestamp is part of its fingerprint - so a second occurrence reaches a
+    instant is the high bits of `source_key`, which is the row's identity - so
+    a second occurrence reaches a
     different conversation through the regression path: the export interleaves
     it after a later message, grouping refuses to reorder, and a new window
     opens. That is exactly the situation these two tests build.
     """
 
-    def test_agreeing_repeats_still_get_their_context_link(
+    def test_a_repeat_cannot_place_one_message_in_two_conversations(
         self, session_factory: sessionmaker[Session], world: World, db: Session
     ) -> None:
-        _, record = world.record(CHANGE_TABLE, CHANGE_NUMBER)
-        import_id = world.whatsapp_import()
-        world.say(import_id, 0, 0, f"starting {CHANGE_NUMBER}")
-        repeated = world.say(import_id, 1, 2, "on it")
-        world.say(import_id, 2, 200, "unrelated afternoon chatter")
-        world.say(import_id, 3, 2, "on it", message_id=repeated)
-        world.say(import_id, 4, 3, f"resuming {CHANGE_NUMBER}")
+        """The conflict is now prevented rather than reconciled.
 
-        outcome = run(session_factory)
+        These two tests used to build the hazard and assert the reconciliation:
+        one canonical row reached at two positions far apart, so it belonged to
+        two conversations at once. When both conversations implied the same
+        record the context link survived; when they implied different records
+        the message got no context link at all, because a canonical row
+        asserting two mutually exclusive subjects is something no consumer can
+        resolve.
 
-        # Both conversations that contain it imply the same record, so the
-        # inference is unambiguous and survives.
-        assert len(groups(db)) == 3
-        assert linked_records(db, repeated) == {record}
-        assert outcome.counters.canonical_repeat_context_conflicts == 0
-
-    def test_conflicting_repeats_get_no_context_link_at_all(
-        self, session_factory: sessionmaker[Session], world: World, db: Session
-    ) -> None:
-        """A link points at the canonical message, not the occurrence.
-
-        "on it" in a change conversation and "on it" in an incident
-        conversation are one canonical row. Keeping both context links would
-        make that row assert two mutually exclusive subjects, which no
-        consumer could resolve.
+        The grouping stream is deduplicated on the canonical message now, so the
+        row enters it once and belongs to one conversation. The guard in
+        `_apply_context` is kept - it is cheap, and it is the kind of check that
+        should outlive the specific way the state used to arise - but it has
+        nothing left to reconcile, which is what this asserts.
         """
-        world.record(CHANGE_TABLE, CHANGE_NUMBER)
+        _, record = world.record(CHANGE_TABLE, CHANGE_NUMBER)
         world.record(INCIDENT_TABLE, INCIDENT_NUMBER)
         import_id = world.whatsapp_import()
         world.say(import_id, 0, 0, f"starting {CHANGE_NUMBER}")
         repeated = world.say(import_id, 1, 2, "on it")
         world.say(import_id, 2, 200, "unrelated afternoon chatter")
+        # The same canonical row again, hours later and in a conversation that
+        # names a different record. Under the old stream this was the conflict.
         world.say(import_id, 3, 2, "on it", message_id=repeated)
-        world.say(import_id, 4, 3, f"looking at {INCIDENT_NUMBER}")
+        world.say(import_id, 4, 201, f"looking at {INCIDENT_NUMBER}")
 
         outcome = run(session_factory)
 
-        assert len(groups(db)) == 3
-        assert linked_records(db, repeated) == set()
-        assert outcome.counters.canonical_repeat_context_conflicts == 1
+        memberships = [
+            row
+            for group in groups(db)
+            for row in members(db, group.id)
+            if row.whatsapp_message_id == repeated
+        ]
+        assert len(memberships) == 1, "a canonical message belongs to one conversation"
+        assert outcome.counters.canonical_repeat_context_conflicts == 0
+        # And it keeps the link its own conversation implies.
+        assert linked_records(db, repeated) == {record}
 
     def test_explicit_evidence_survives_a_repeat_conflict(
         self, session_factory: sessionmaker[Session], world: World, db: Session
@@ -1444,15 +1505,24 @@ class TestSafety:
 
         from sqlalchemy.exc import IntegrityError
 
+        with session_factory() as session:
+            start_key = session.execute(
+                text("SELECT start_source_key FROM conversation_groups LIMIT 1")
+            ).scalar_one()
+
+        # A second conversation claiming the same first message. It is the same
+        # conversation, so the database refuses it - and it refuses it whatever
+        # import claims to have written it, which is the change: identity is the
+        # conversation's own, not the run's.
         with pytest.raises(IntegrityError), session_factory() as session:
             session.execute(
                 text(
                     "INSERT INTO conversation_groups (group_type, algorithm_version, "
-                    "source_import_id, effective_gap_seconds, "
+                    "source_import_id, effective_gap_seconds, start_source_key, "
                     "start_source_message_index, metadata) "
-                    "VALUES ('whatsapp_conversation', :v, :i, 1800, 0, '{}')"
+                    "VALUES ('whatsapp_conversation', :v, :i, 1800, :k, 0, '{}')"
                 ),
-                {"v": GROUPING_VERSION, "i": import_id},
+                {"v": GROUPING_VERSION, "i": import_id, "k": start_key},
             )
             session.commit()
 
@@ -1492,14 +1562,16 @@ class TestIsolation:
         def snapshot() -> list[Any]:
             return db.execute(
                 text(
-                    # `created_at` rather than the `updated_at` Phase 17.1
-                    # removed, and the two provenance booleans that replaced the
-                    # JSONB payload. A stricter snapshot than before: a row
-                    # re-inserted rather than reused would show a new
-                    # `created_at`, which `updated_at` could not have revealed.
-                    "SELECT m.id, m.fingerprint, m.fingerprint_version, m.kind, "
-                    "m.message_text, m.normalized_text, m.created_at, "
-                    "m.edited, m.noc_origin, o.id, "
+                    # Every column the canonical row still has, which after
+                    # migration 0027 is the whole row. `created_at` rather than
+                    # the `updated_at` Phase 17.1 removed: a row re-inserted
+                    # rather than reused shows a new `created_at`, which
+                    # `updated_at` could not have revealed. `source_key` is the
+                    # identity the dropped `fingerprint`, `message_version`,
+                    # `kind` and `message_timestamp` columns used to spread
+                    # across four, so a changed identity still shows up here.
+                    "SELECT m.id, m.source_key, m.sender_raw, m.message_text, "
+                    "m.created_at, m.noc_origin, m.ingest_batch_id, o.id, "
                     "o.source_message_index FROM whatsapp_messages m "
                     "JOIN whatsapp_message_occurrences o ON o.whatsapp_message_id = m.id "
                     "ORDER BY o.source_message_index"
@@ -1634,9 +1706,20 @@ class TestBatching:
 
 
 class TestCounters:
-    def test_appearances_and_identities_are_separate_dimensions(
+    def test_the_stream_counts_identities_once(
         self, session_factory: sessionmaker[Session], world: World
     ) -> None:
+        """The two counters now agree, and that is the change rather than a bug.
+
+        They were separate dimensions - three appearances of two identities -
+        because the stream was every occurrence row. It is deduplicated on the
+        canonical message now, so a message reached through two occurrences is
+        scanned once, and `occurrences_scanned` counts what the grouper actually
+        saw rather than how many provenance rows existed.
+
+        Both are kept: they answer the same question today and would diverge
+        again the moment the stream stopped being one-row-per-message.
+        """
         import_id = world.whatsapp_import()
         repeated = world.say(import_id, 0, 0, "on it")
         world.say(import_id, 1, 1, "on it", message_id=repeated)
@@ -1644,7 +1727,7 @@ class TestCounters:
 
         counters = run(session_factory).counters
 
-        assert counters.occurrences_scanned == 3
+        assert counters.occurrences_scanned == 2
         assert counters.canonical_messages_seen == 2
 
     def test_link_counts_and_signal_counts_are_separate_dimensions(

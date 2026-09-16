@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from itertools import count as count_up
 
 import pytest
 from sqlalchemy import Engine, select, text
@@ -34,12 +35,17 @@ from app.services.search.generations import GenerationBuilder
 from app.services.search.service import SearchIndexService
 from app.services.sync.locking import advisory_lock_key
 from app.services.whatsapp import repository as ingestion
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.source_key import encode
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.types import GROUP_TYPE, GROUPING_VERSION
 
 pytestmark = pytest.mark.integration
 
 NOW = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
+
+#: Within-second ordinals for fixture messages. Every one of them sits at
+#: `NOW`, so the ordinal is what keeps their `source_key` values distinct.
+_ordinals = count_up()
 
 #: Emptied around every test in this package. Reference data - change type
 #: values, and anything else a migration seeds - is deliberately absent.
@@ -52,6 +58,9 @@ TRUNCATED_TABLES = (
     "conversation_groups",
     "whatsapp_message_occurrences",
     "whatsapp_messages",
+    # The published boundary describes a projection. Leaving one behind would
+    # point the next test's readers at messages it had just truncated.
+    "whatsapp_sync_state",
     "change_state_history",
     "change_request",
     "incident",
@@ -238,9 +247,33 @@ def add_whatsapp_projection(
     identifier_suffix: str,
     bodies: list[str],
     finished_at: datetime = NOW,
+    supersede: bool = False,
 ) -> tuple[SourceImport, ConversationGroup]:
-    """One successful import with one conversation. The Phase 09 shape."""
-    prefix = ingestion.source_identifier_prefix(PARSER_VERSION, FINGERPRINT_VERSION)
+    """One successful import with one conversation, **published**.
+
+    The order changed with the identity: messages are created first, because a
+    conversation is identified by the `source_key` of its first message rather
+    than by the run that wrote it and a position within that run's stream.
+
+    Publication is part of the fixture for the same reason. Readers resolve
+    `whatsapp_sync_state.published_source_key`, so a group that exists without a
+    published boundary is not a projection anybody can see - which is precisely
+    the guarantee that stops an ungrouped import becoming the current answer.
+    """
+    if supersede:
+        # What a rebuild does, and the only thing that retires a conversation
+        # now: every group of this algorithm version goes, and the recomputed
+        # ones are published in their place. A second *import* does not do this
+        # - under incremental append it adds to the projection rather than
+        # replacing it, which is why "the newest import is the projection" was
+        # the defect an independent review reproduced.
+        db.execute(
+            text("DELETE FROM conversation_groups WHERE algorithm_version = :v"),
+            {"v": GROUPING_VERSION},
+        )
+        db.flush()
+
+    prefix = ingestion.source_identifier_prefix(PARSER_VERSION, MESSAGE_VERSION)
     record = SourceImport(
         source_name=ingestion.SOURCE_WHATSAPP,
         source_identifier=f"{prefix}{identifier_suffix}",
@@ -248,34 +281,22 @@ def add_whatsapp_projection(
         finished_at=finished_at,
         extra={
             "parser_version": PARSER_VERSION,
-            "fingerprint_version": FINGERPRINT_VERSION,
+            "message_version": MESSAGE_VERSION,
         },
     )
     db.add(record)
     db.flush()
 
-    group = ConversationGroup(
-        group_type=GROUP_TYPE,
-        algorithm_version=GROUPING_VERSION,
-        source_import_id=record.id,
-        effective_gap_seconds=1800,
-        start_source_message_index=0,
-        end_source_message_index=len(bodies) - 1,
-        started_at=NOW,
-        ended_at=NOW,
-        extra={"conversation_key": f"import={record.id}|{GROUPING_VERSION}|gap=1800|start=0"},
-    )
-    db.add(group)
-    db.flush()
-
+    messages: list[WhatsAppMessage] = []
+    occurrences: list[WhatsAppMessageOccurrence] = []
     for position, body in enumerate(bodies):
         message = WhatsAppMessage(
-            fingerprint=f"{identifier_suffix}-{position}",
-            fingerprint_version=FINGERPRINT_VERSION,
-            kind="authored",
-            message_timestamp=NOW,
+            # The position within the conversation is the within-second
+            # ordinal, which keeps every message in this import distinct while
+            # placing them all at `NOW` exactly as the old fixture did.
+            source_key=encode(NOW, next(_ordinals)),
+            sender_raw="דנה",
             message_text=body,
-            normalized_text=body,
         )
         db.add(message)
         db.flush()
@@ -286,6 +307,26 @@ def add_whatsapp_projection(
         )
         db.add(occurrence)
         db.flush()
+        messages.append(message)
+        occurrences.append(occurrence)
+
+    start_key = messages[0].source_key
+    group = ConversationGroup(
+        group_type=GROUP_TYPE,
+        algorithm_version=GROUPING_VERSION,
+        source_import_id=record.id,
+        effective_gap_seconds=1800,
+        start_source_key=start_key,
+        start_source_message_index=0,
+        end_source_message_index=len(bodies) - 1,
+        started_at=NOW,
+        ended_at=NOW,
+        extra={"conversation_key": f"{GROUPING_VERSION}|gap=1800|start_key={start_key}"},
+    )
+    db.add(group)
+    db.flush()
+
+    for position, (message, occurrence) in enumerate(zip(messages, occurrences, strict=True)):
         db.add(
             ConversationGroupMessage(
                 conversation_group_id=group.id,
@@ -295,7 +336,42 @@ def add_whatsapp_projection(
             )
         )
     db.flush()
+    publish_projection(db)
     return record, group
+
+
+def publish_projection(db: Session) -> int:
+    """Move all three boundaries to cover every stored message.
+
+    The state a healthy deployment is in between uploads: ingested, projected
+    and indexed all level. Written directly because these fixtures build a
+    projection by hand rather than through the importer.
+    """
+    highest = db.execute(text("SELECT max(source_key) FROM whatsapp_messages")).scalar_one()
+    if highest is None:
+        return 0
+    db.execute(
+        text(
+            """
+            INSERT INTO whatsapp_sync_state (stream_name, last_source_key,
+                                             published_source_key, search_acked_source_key,
+                                             published_at, created_at, updated_at)
+                 VALUES ('default', :key, :key, :key, NOW(), NOW(), NOW())
+            ON CONFLICT (stream_name) DO UPDATE
+                    SET last_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.last_source_key, 0), :key),
+                        published_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.published_source_key, 0), :key),
+                        search_acked_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.search_acked_source_key, 0), :key),
+                        published_at = NOW(),
+                        updated_at = NOW()
+            """
+        ),
+        {"key": int(highest)},
+    )
+    db.flush()
+    return int(highest)
 
 
 # -- inspection helpers -----------------------------------------------------

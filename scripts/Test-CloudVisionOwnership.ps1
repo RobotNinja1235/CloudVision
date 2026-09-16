@@ -169,6 +169,283 @@ Assert-That 'an unknown role' (
         -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" -CommandLine 'anything'))
 )
 
+# --- F05: a filename is not an argument ------------------------------------
+Write-Host ''
+Write-Host ' F05: role words inside filenames and arguments' -ForegroundColor DarkGray
+
+# The exact case an independent review reproduced against the previous rule.
+# It passed because the command line contained the repository path *and* the
+# four letters "vite" - both of them inside the name of a text file.
+Assert-That 'Notepad editing a repository file named notes-vite.txt' (
+    -not (Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'notepad.exe' -ExecutablePath 'C:\Windows\System32\notepad.exe' `
+        -CommandLine "`"C:\Windows\System32\notepad.exe`" `"$REPO\notes-vite.txt`""))
+)
+
+Assert-That 'any editor opening any repository file' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'notepad.exe' -ExecutablePath 'C:\Windows\System32\notepad.exe' `
+        -CommandLine "`"C:\Windows\System32\notepad.exe`" `"$REPO\backend\app\main.py`""))
+)
+
+Assert-That 'an unrelated node script whose argument names the repository and vite' (
+    -not (Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'node.exe' -ExecutablePath 'C:\Program Files\nodejs\node.exe' `
+        -CommandLine "`"node`" `"$OTHER\tool.js`" --note `"$REPO vite`""))
+)
+
+Assert-That 'node running a repository file that is not the Vite launcher' (
+    -not (Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'node.exe' -ExecutablePath 'C:\Program Files\nodejs\node.exe' `
+        -CommandLine "`"node`" `"$REPO\frontend\scripts\check-visual-parity.mjs`""))
+)
+
+Assert-That 'the system Python running the backend command line' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath 'C:\Python314\python.exe' `
+        -CommandLine "`"C:\Python314\python.exe`" -m uvicorn app.main:app --port 8000"))
+)
+
+Assert-That 'this venv Python running something that is not the backend' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine "`"$REPO\backend\.venv\Scripts\python.exe`" -m pytest -k uvicorn"))
+)
+
+Assert-That 'a module name that appears as a value rather than after -m' (
+    -not (Test-ProcessOwnedByRepository -Role 'scheduler' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine "`"$REPO\backend\.venv\Scripts\python.exe`" -m pytest --log app.jobs.cloudvision_scheduler"))
+)
+
+Assert-That 'the real frontend command line, with its .bin\..\ indirection' (
+    Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'node.exe' -ExecutablePath 'C:\Program Files\nodejs\node.exe' `
+        -CommandLine "`"node`"   `"$REPO\frontend\node_modules\.bin\\..\vite\bin\vite.js`"")
+)
+
+Assert-That 'the frontend launched through the plain vite.js path' (
+    Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'node.exe' -ExecutablePath 'C:\Program Files\nodejs\node.exe' `
+        -CommandLine "`"node`" `"$REPO\frontend\node_modules\vite\bin\vite.js`" --host")
+)
+
+# --- F05 round two: what the interpreter actually executes -------------------
+Write-Host ''
+Write-Host ' F05: the invocation, not tokens that look like one' -ForegroundColor DarkGray
+
+# An independent review supplied both of these. Each contains every token the
+# previous rule looked for, and runs none of them: everything after a script
+# path is the *script's* argv.
+Assert-That 'this venv Python running another script that mentions -m uvicorn' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" " +
+            "C:\Other\worker.py -- -m uvicorn app.main:app")))
+)
+
+Assert-That 'Node running another script handed our Vite path as a value' (
+    -not (Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'node.exe' -ExecutablePath 'C:\Program Files\nodejs\node.exe' `
+        -CommandLine ("`"node`" C:\Other\worker.js --input " +
+            "`"$REPO\frontend\node_modules\vite\bin\vite.js`"")))
+)
+
+Assert-That 'Node preloading our Vite before running another script' (
+    -not (Test-ProcessOwnedByRepository -Role 'frontend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -Name 'node.exe' -ExecutablePath 'C:\Program Files\nodejs\node.exe' `
+        -CommandLine ("`"node`" -r `"$REPO\frontend\node_modules\vite\bin\vite.js`" " +
+            "C:\Other\worker.js")))
+)
+
+Assert-That 'python -c with our module in the trailing arguments' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -c `"import x`" " +
+            "-m uvicorn app.main:app")))
+)
+
+Assert-That 'a scheduler module name after a script path' (
+    -not (Test-ProcessOwnedByRepository -Role 'scheduler' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" tools.py " +
+            "-m app.jobs.cloudvision_scheduler")))
+)
+
+# And the real invocations still pass, including interpreter flags before -m.
+Assert-That 'the backend with interpreter flags before -m' (
+    Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine "`"$REPO\backend\.venv\Scripts\python.exe`" -u -m uvicorn app.main:app")
+)
+
+Assert-That 'the backend with -X before -m' (
+    Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -X utf8 -m uvicorn " +
+            "app.main:app --port 8000"))
+)
+
+# --- F05 round three: which application uvicorn is actually serving ----------
+Write-Host ''
+Write-Host ' F05: the application, not a token that spells one' -ForegroundColor DarkGray
+
+# The review's third case. Everything the previous rule asked for is true: this
+# checkout's interpreter, a real `-m uvicorn`, and `app.main:app` present in
+# argv. It serves `other.main:app`; the token is the value of `--root-path`.
+Assert-That 'this venv uvicorn serving another app with ours as an option value' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn other.main:app " +
+            "--root-path app.main:app")))
+)
+
+Assert-That 'the same with an inline --root-path=app.main:app' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn other.main:app " +
+            "--root-path=app.main:app")))
+)
+
+Assert-That 'our app named only as a --reload-dir value' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn other.main:app " +
+            "--reload --reload-dir app.main:app")))
+)
+
+Assert-That 'uvicorn with no application at all' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine "`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn --port 8000"))
+)
+
+# Refusing to guess. An option this parser does not know could take a value or
+# not, and either assumption can be made to produce a wrong answer, so the
+# answer is "not ours" and the operator stops the process themselves.
+Assert-That 'an unrecognised uvicorn option makes ownership unprovable' (
+    -not (Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn " +
+            "--future-option x app.main:app")))
+)
+
+# And the real shapes still pass, in every order the CLI accepts.
+Assert-That 'our app before its options' (
+    Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn app.main:app " +
+            "--host 127.0.0.1 --port 8000 --reload"))
+)
+
+Assert-That 'our app after its options' (
+    Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn --port 8000 " +
+            "--root-path /api app.main:app"))
+)
+
+Assert-That 'our app with a boolean flag between the options' (
+    Test-ProcessOwnedByRepository -Role 'backend' -RepoRoot $REPO -Process (New-FakeProcess `
+        -ExecutablePath "$REPO\backend\.venv\Scripts\python.exe" `
+        -CommandLine ("`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn --no-access-log " +
+            "--factory app.main:app"))
+)
+
+# --- uvicorn argument parsing ------------------------------------------------
+Write-Host ''
+Write-Host ' uvicorn argument parsing' -ForegroundColor DarkGray
+
+Assert-That 'the positional is the app when it comes first' (
+    (Get-UvicornApp -Argv @('app.main:app', '--port', '8000')) -eq 'app.main:app'
+)
+Assert-That 'an option value is never the app' (
+    (Get-UvicornApp -Argv @('other.main:app', '--root-path', 'app.main:app')) -eq 'other.main:app'
+)
+Assert-That 'an inline option value is never the app' (
+    (Get-UvicornApp -Argv @('other.main:app', '--root-path=app.main:app')) -eq 'other.main:app'
+)
+Assert-That 'a boolean flag does not consume the app' (
+    (Get-UvicornApp -Argv @('--reload', 'app.main:app')) -eq 'app.main:app'
+)
+Assert-That 'a value option does consume the token after it' (
+    (Get-UvicornApp -Argv @('--port', '8000', 'app.main:app')) -eq 'app.main:app'
+)
+Assert-That 'everything after -- is the app' (
+    (Get-UvicornApp -Argv @('--port', '8000', '--', 'app.main:app')) -eq 'app.main:app'
+)
+Assert-That 'an unknown option refuses rather than guesses' (
+    (Get-UvicornApp -Argv @('--future-option', 'x', 'app.main:app')) -eq ''
+)
+Assert-That 'no positional is no app' ((Get-UvicornApp -Argv @('--port', '8000')) -eq '')
+
+Assert-That 'module arguments exclude python and the module itself' (
+    (Get-ModuleArguments -Argv @('python', '-u', '-m', 'uvicorn', 'app.main:app', '--port', '8000')) `
+        -join ' ' -eq 'app.main:app --port 8000'
+)
+Assert-That 'a script invocation has no module arguments' (
+    @(Get-ModuleArguments -Argv @('python', 'worker.py', '-m', 'uvicorn', 'app.main:app')).Count -eq 0
+)
+Assert-That 'an interpreter option value does not hide the module' (
+    @(Get-ModuleArguments -Argv @('python', '-X', 'utf8', '-m', 'uvicorn', 'app.main:app')) `
+        -join ' ' -eq 'app.main:app'
+)
+
+# --- invocation parsing ------------------------------------------------------
+Write-Host ''
+Write-Host ' invocation parsing' -ForegroundColor DarkGray
+
+$py = Get-PythonInvocation -Argv @('python', '-m', 'uvicorn', 'app.main:app')
+Assert-That 'python -m is a module invocation' ($py.Mode -eq 'module' -and $py.Target -eq 'uvicorn')
+
+$py2 = Get-PythonInvocation -Argv @('python', 'worker.py', '--', '-m', 'uvicorn')
+Assert-That 'python script.py is a script invocation' (
+    $py2.Mode -eq 'script' -and $py2.Target -eq 'worker.py'
+)
+
+$py3 = Get-PythonInvocation -Argv @('python', '-W', 'ignore', '-m', 'pkg')
+Assert-That 'a value-taking option does not hide the module' (
+    $py3.Mode -eq 'module' -and $py3.Target -eq 'pkg'
+)
+
+$py4 = Get-PythonInvocation -Argv @('python', '-c', 'print(1)', '-m', 'uvicorn')
+Assert-That 'python -c is a command invocation' ($py4.Mode -eq 'command')
+
+$node = Get-NodeInvocation -Argv @('node', 'C:\a\b.js', '--input', 'C:\c\d.js')
+Assert-That 'node runs its first non-option argument' (
+    $node.Mode -eq 'script' -and $node.Target -eq 'C:\a\b.js'
+)
+
+$node2 = Get-NodeInvocation -Argv @('node', '--max-old-space-size=4096', 'C:\a\b.js')
+Assert-That 'an --opt=value option is self-contained' (
+    $node2.Mode -eq 'script' -and $node2.Target -eq 'C:\a\b.js'
+)
+
+$node3 = Get-NodeInvocation -Argv @('node', '-e', 'console.log(1)')
+Assert-That 'node -e runs no script' ($node3.Mode -eq 'command')
+
+# --- command-line parsing ---------------------------------------------------
+Write-Host ''
+Write-Host ' command-line parsing' -ForegroundColor DarkGray
+
+$argv = @(ConvertTo-CommandArgv -CommandLine "`"C:\Program Files\nodejs\node.exe`" `"C:\a b\x.js`" --flag value")
+Assert-That 'a quoted program path is one argument' ($argv[0] -eq 'C:\Program Files\nodejs\node.exe')
+Assert-That 'a quoted argument with a space is one argument' ($argv[1] -eq 'C:\a b\x.js')
+Assert-That 'the remaining arguments are separate' ($argv.Count -eq 4 -and $argv[3] -eq 'value')
+
+$argv2 = @(ConvertTo-CommandArgv -CommandLine 'python  -m   uvicorn   app.main:app')
+Assert-That 'runs of whitespace do not produce empty arguments' ($argv2.Count -eq 4)
+Assert-That 'an empty command line yields no arguments' (
+    @(ConvertTo-CommandArgv -CommandLine '').Count -eq 0
+)
+
+Assert-That '-m adjacency is required' (
+    -not (Test-ModuleInvocation -Argv @('python', '-m', 'pytest', 'uvicorn') -Modules @('uvicorn'))
+)
+Assert-That '-m adjacency is recognised' (
+    Test-ModuleInvocation -Argv @('python', '-m', 'uvicorn', 'app.main:app') -Modules @('uvicorn')
+)
+
 # --- path containment ------------------------------------------------------
 Write-Host ''
 Write-Host ' path containment' -ForegroundColor DarkGray
@@ -231,8 +508,69 @@ try {
     $saved = Get-Content (Join-Path $temp 'demo.pid') -Raw | ConvertFrom-Json
     Assert-That 'a saved record carries its creation identity' ($null -ne $saved.CreationDate)
     Assert-That 'a saved record carries its role' ($saved.Role -eq 'backend')
+
+    # What it *is*, not only when it started. A record that binds the image and
+    # the executable can tell "our backend" from "something else that inherited
+    # the number and happens to have started at the same moment".
+    Assert-That 'a saved record carries its image' ($saved.PSObject.Properties.Name -contains 'Image')
+    Assert-That 'a saved record carries its executable' (
+        $saved.PSObject.Properties.Name -contains 'ExecutablePath'
+    )
+
+    $self = Get-CimInstance Win32_Process -Filter "ProcessId = $PID"
+    @{
+        ProcessId      = $PID
+        Role           = 'backend'
+        CreationDate   = ([datetime]$self.CreationDate).ToString('o')
+        Image          = 'python.exe'
+        ExecutablePath = "$REPO\backend\.venv\Scripts\python.exe"
+    } | ConvertTo-Json | Set-Content -Path (Join-Path $temp 'backend.pid') -Encoding utf8
+    Assert-That 'a record whose recorded image disagrees with the live one is refused' (
+        $null -eq (Get-TrackedProcess -Name 'backend' -RepoRoot $REPO -RuntimeDir $temp)
+    )
+
+    # Assert-StillOwned is what every termination signal now goes through, so
+    # it must refuse exactly what Get-TrackedProcess refuses.
+    Assert-That 'Assert-StillOwned refuses a process that is not ours' (
+        $null -eq (Assert-StillOwned -Name 'backend' -RepoRoot $REPO -RuntimeDir $temp)
+    )
+    Assert-That 'Assert-StillOwned refuses a missing record' (
+        $null -eq (Assert-StillOwned -Name 'never-recorded' -RepoRoot $REPO -RuntimeDir $temp)
+    )
 } finally {
     Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- reparse points ---------------------------------------------------------
+Write-Host ''
+Write-Host ' reparse points' -ForegroundColor DarkGray
+
+$linkRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("cvlink-" + [guid]::NewGuid().ToString('N'))
+$outside = Join-Path ([System.IO.Path]::GetTempPath()) ("cvout-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $linkRoot | Out-Null
+New-Item -ItemType Directory -Path $outside | Out-Null
+try {
+    $junction = Join-Path $linkRoot 'escape'
+    $made = $false
+    try {
+        New-Item -ItemType Junction -Path $junction -Target $outside -ErrorAction Stop | Out-Null
+        $made = $true
+    } catch {
+        # Creating a reparse point can require privileges this account lacks.
+    }
+    if ($made) {
+        Assert-That 'a junction pointing outside the root is outside it' (
+            -not (Test-PathInsideRepository -Candidate (Join-Path $junction 'x.txt') -RepoRoot $linkRoot)
+        )
+        Assert-That 'the junction itself resolves to its target' (
+            (Resolve-RealPath $junction) -eq (Get-NormalizedPath $outside)
+        )
+    } else {
+        Write-Host '  SKIP  junction containment (no privilege to create a reparse point)' -ForegroundColor DarkYellow
+    }
+} finally {
+    Remove-Item $linkRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $outside -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ''

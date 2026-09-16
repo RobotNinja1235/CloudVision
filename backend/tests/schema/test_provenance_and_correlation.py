@@ -36,10 +36,15 @@ from app.models import (
 )
 from app.models.common import SOURCE_SERVICENOW, SOURCE_WHATSAPP
 from app.models.servicenow import CHANGE_TABLE, INCIDENT_TABLE, ChangeRequest
+from app.services.whatsapp.source_key import encode
 
 pytestmark = pytest.mark.integration
 
 NOW = datetime(2026, 8, 19, 12, 0, tzinfo=UTC)
+
+#: The instant every fixture message is placed at. They are distinguished by
+#: the within-second ordinal, which is what `source_key` carries it for.
+MESSAGE_INSTANT = NOW
 
 
 # --- factories: obviously fake data only ----------------------------------
@@ -54,8 +59,15 @@ def make_import(db: Session, identifier: str) -> SourceImport:
     return record
 
 
-def make_message(db: Session, fingerprint: str, textual: str = "fake message") -> WhatsAppMessage:
-    message = WhatsAppMessage(fingerprint=fingerprint, message_text=textual)
+#: One `source_key` per seed, so a named fixture message keeps one identity
+#: however often it is referred to. `source_key` is what `fingerprint` was: the
+#: canonical row's identity, and the column the unique constraint is on.
+_KEYS: dict[str, int] = {}
+
+
+def make_message(db: Session, seed: str, textual: str = "fake message") -> WhatsAppMessage:
+    key = _KEYS.setdefault(seed, encode(MESSAGE_INSTANT, len(_KEYS)))
+    message = WhatsAppMessage(source_key=key, sender_raw="דנה", message_text=textual)
     db.add(message)
     db.flush()
     return message
@@ -165,16 +177,26 @@ class TestSourceRecordIdentity:
 
 
 class TestWhatsAppCanonicalVersusOccurrence:
-    def test_duplicate_fingerprint_is_rejected(self, db: Session) -> None:
-        make_message(db, "fp-duplicate")
+    def test_a_duplicate_source_key_is_rejected(self, db: Session) -> None:
+        """Identity is still enforced by the database, on the column that holds it.
 
-        db.add(WhatsAppMessage(fingerprint="fp-duplicate", message_text="fake message"))
+        This was `test_duplicate_fingerprint_is_rejected`. The constraint moved
+        from `fingerprint` to `source_key` with migration 0027; what it
+        guarantees - one row per canonical message - did not.
+        """
+        first = make_message(db, "duplicate")
+
+        db.add(
+            WhatsAppMessage(
+                source_key=first.source_key, sender_raw="דנה", message_text="fake message"
+            )
+        )
         with pytest.raises(IntegrityError):
             db.flush()
 
     def test_one_canonical_message_may_appear_in_several_imports(self, db: Session) -> None:
         """The overlapping-export case: provenance grows, messages do not."""
-        message = make_message(db, "fp-overlap")
+        message = make_message(db, "overlap")
         export_a = make_import(db, "fake-export-a.txt")
         export_b = make_import(db, "fake-export-b.txt")
 
@@ -195,7 +217,8 @@ class TestWhatsAppCanonicalVersusOccurrence:
         db.flush()
 
         canonical = db.execute(
-            text("SELECT count(*) FROM whatsapp_messages WHERE fingerprint = 'fp-overlap'")
+            text("SELECT count(*) FROM whatsapp_messages WHERE source_key = :key"),
+            {"key": message.source_key},
         ).scalar_one()
         occurrences = db.execute(
             text(
@@ -253,13 +276,18 @@ class TestWhatsAppCanonicalVersusOccurrence:
     def test_one_canonical_message_may_hold_two_places_in_a_group(self, db: Session) -> None:
         """Membership is per occurrence, not per message.
 
-        Phase 03 assumed a canonical message appears at most once in a group.
-        Real exports disproved it: they record minute precision, so two
-        identical messages seconds apart share one fingerprint and one
-        canonical row while being two distinct positions in the conversation.
-        A message-keyed constraint would have silently dropped the second.
+        Phase 03 assumed a canonical message appears at most once in a group,
+        and a message-keyed constraint would silently drop the second position.
+
+        What produces the second position has changed with `source_key`, but
+        the constraint's shape has not. It used to be two identical lines in one
+        minute-precision export sharing a fingerprint. It is now a *re-imported*
+        export - a deliberate parser-version reprocessing - where the same
+        canonical row is reached again, because the key is derived from the
+        export's own content and position and so comes out the same, and
+        acquires a second occurrence under the new import.
         """
-        message = make_message(db, "fp-group-repeat")
+        message = make_message(db, "group-repeat")
         source_import = make_import(db, "repeat-export")
         group = ConversationGroup(group_type="incident_thread")
         db.add(group)

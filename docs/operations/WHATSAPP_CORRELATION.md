@@ -51,23 +51,67 @@ What it deliberately does **not** do:
 
 ---
 
-## 2. The snapshot: exactly one import
+## 2. The published projection, and what a run reads
 
-WhatsApp exports overlap. Phase 08 keeps every appearance of a message as
-provenance, so the occurrence table legitimately contains the same afternoon
-three times. Grouping across all of it would build conversations out of
-duplicates.
+> **Publication authority (Phase 17.1 remediation).** Ingesting and publishing
+> are different claims and are different numbers. `whatsapp_sync_state` carries
+> three monotonic boundaries:
+>
+> ```text
+> last_source_key          ingested   - bytes are stored
+> published_source_key     projected  - groups exist and are what readers resolve
+> search_acked_source_key  indexed    - the search index has caught up
+> ```
+>
+> with `acked <= published <= last` enforced rather than assumed. **Readers
+> resolve `published_source_key`**, never "the most recently finished successful
+> import". An independent review reproduced what the old rule cost: a successful
+> ingestion whose grouping then failed became the selected projection, and the
+> Big Project page went from one message to none. The boundary advances in the
+> *same transaction* as the groups it names, so a failed run simply never
+> reaches it and the previous projection stays current.
+>
+> Search captures its target boundary **before** it starts and acknowledges
+> exactly that value; `acknowledge_search` refuses anything above
+> `published_source_key`. The review reproduced a refresh that indexed
+> projection 100, read the watermark afterwards - by then 120 - and
+> acknowledged 120, losing twenty messages that were then never owed again.
 
-So a run correlates **one import**:
+> **Changed in Phase 17.1 (§25).** A run used to group *the selected import's
+> occurrences*, which was the whole conversation while every import carried the
+> whole export. Incremental ingestion ended that: an import now writes
+> occurrences only for the messages it **introduced**, so the selected import is
+> the last upload's tail. Grouping therefore reads the canonical message stream.
+> Selecting an import still decides which run the grouping is attributed to and
+> which semantics it ran under; it no longer decides which messages exist.
+>
+> Had this not changed, the published projection after a second upload would
+> have been the last few hundred messages, and the Big Project page and the
+> search index - which both read it - would have lost every older message,
+> silently.
+
+A run still selects **one import**, and it is worth being precise about what
+that selection is now for. It names the run this grouping is *attributed* to and
+the semantics it ran under. It does not decide which messages exist - the
+canonical stream does - and it does not decide what readers see - the published
+boundary does.
 
 ```text
 the most recently finished successful WhatsApp import
-whose parser_version and fingerprint_version are the active ones
+whose parser_version and message_version are the active ones
 ```
 
 "Most recently finished", not most recently started: a long import that began
 first can finish second, and the later conversation is what an operator means
 by "the newest export".
+
+`message_version` is the **import** semantics version carried in
+`source_imports.source_identifier`, alongside `parser_version` and the file
+digest: which rules turn a parsed line into a stored message. It was called
+`fingerprint_version` until the fingerprint architecture was retired, and it has
+not been a per-message column since migration `0027` — what makes two messages
+the same is `source_key`. The value did not change with the name, so every
+stored identifier still reads.
 
 `--source-import-id` chooses a different one, but it passes the same checks.
 An override picks among valid snapshots; it is not a way past validation.
@@ -77,39 +121,53 @@ Rejected, with a distinct exit code:
 |---|---|
 | not a WhatsApp import | correlating another source's provenance is meaningless |
 | status is `running` or `failed` | a partial import is not a complete conversation |
-| a different `parser_version` or `fingerprint_version` | those rows describe messages this build no longer recognises |
+| a different `parser_version` or `message_version` | those rows describe messages this build no longer recognises |
 | the identifier and the recorded metadata disagree | provenance contradicting itself is a problem to resolve, not to pick a side in |
 
-### Old fingerprint schemes are history, not input
+### Old identity schemes are history, and no longer a second identity
 
-Phase 08 keeps three independent versions: `file_sha256` says which bytes,
-`parser_version` says what the messages are, `fingerprint_version` says what
-makes two of them the same. Canonical rows written under a superseded
-fingerprint scheme stay in the database - they are the record of what was
-imported - but they do not enter the current projection merely by existing.
-Only occurrences of the selected import do.
+Phase 08 kept three independent versions: `file_sha256` says which bytes,
+`parser_version` says what the messages are, and a third - then called
+`fingerprint_version`, now `message_version` - said what made two of them the
+same.
 
-This is why no part of this job does `SELECT * FROM whatsapp_messages`.
+The third no longer decides identity. `source_key` is structural, so the same
+real-world message is one canonical row whatever scheme imported it - which is
+what the old "only the selected import's occurrences enter the projection" rule
+was protecting against. A message ingested a year ago under a superseded scheme
+is part of the conversation, and excluding it would delete history from the page
+rather than protect it.
+
+What the version still decides is which *import* names the current projection,
+and whether an export is eligible to be read again. That is why it is still in
+the identifier and still checked here.
 
 ---
 
-## 3. Occurrence order is the authority
+## 3. The conversation is ordered by `source_key`
 
 Grouping reads:
 
 ```sql
-whatsapp_message_occurrences JOIN whatsapp_messages
-WHERE source_import_id = <selected>
-ORDER BY source_message_index ASC
+SELECT DISTINCT ON (m.source_key) ...
+FROM whatsapp_messages m
+JOIN whatsapp_message_occurrences o ON o.whatsapp_message_id = m.id
+ORDER BY m.source_key ASC, o.id ASC
 ```
 
-Not by timestamp, and not by canonical insertion order. Exports record
-minute precision, so ties are ordinary; and the same fingerprint can occupy
-two positions in one file. `source_message_index` is what the export
-actually said.
+`source_key` is `(epoch_seconds << 20) | ordinal`, so ordering by it is
+chronological *and* total: minute-precision ties are broken by the within-second
+ordinal rather than left to chance. `source_message_index` cannot order this -
+it numbers positions within one import, so it repeats across imports.
 
-Occurrences are read in bounded keyset pages, and groups close as soon as
-they are complete, so a very large export never has to be resident.
+`DISTINCT ON` keeps one row per message. A message reprocessed under a new
+parser version has an occurrence in each import it appeared in; the earliest is
+carried, so membership points at the first evidence this system holds. One
+canonical message therefore belongs to exactly one conversation.
+
+Rows are read in bounded keyset pages - on `source_key`, which is unique and
+already the ordering - and groups close as soon as they are complete, so a very
+large corpus never has to be resident.
 
 ---
 
@@ -139,62 +197,118 @@ buys two things a cleverer rule would cost:
 
 ### Backwards timestamps
 
-If an occurrence carries a timestamp earlier than the one before it, the
-order is **not** repaired. Occurrence order stays authoritative, a
-`timestamp_regressions` counter increments, and a new conversation starts -
-a negative gap is not "close enough", and treating it as one would merge two
-exchanges the export happened to interleave.
+The grouper still refuses to repair a backwards step - it increments
+`timestamp_regressions` and starts a new conversation, because a negative gap is
+not "close enough" - but the stream can no longer contain one. It is ordered by
+`source_key`, which *is* the timestamp, so it is chronological by construction.
+The handling is kept because the grouper is a pure function over any stream; the
+guarantee belongs to the query that feeds it.
 
 ### Missing timestamps
 
-An occurrence whose canonical message has no timestamp stops the run with a
-`CorrelationDataError`. Phase 08 cannot produce that, so it indicates a real
-integrity problem; assigning it to whichever conversation happened to be open
-would be an invented fact wearing a derived fact's clothes.
+Not representable. The instant is the high bits of `source_key`, which is
+`NOT NULL` and is the row's identity, so an occurrence whose message has no
+timestamp is not a state the schema can hold. The `CorrelationDataError` that
+refused it is gone with the nullable column - see migration `0027`.
 
 ### System events
 
-A system event (`kind = 'system'` - "Alice added Bob") takes part in
-grouping, because it belongs to the timeline. It never receives a
-context-only link. See §7.
+A system event - "Alice added Bob" - takes part in grouping, because it belongs
+to the timeline. It never receives a context-only link. See §7.
 
-`kind = 'authored'` records **which grammar parsed the line**. It is not
-proof that the sender string has been resolved to a human.
+It is recognised by having **no sender**. That is the parser's own definition of
+the dropped `kind` column (`SYSTEM if sender_raw is None else AUTHORED`), and it
+records which grammar parsed the line. It is not proof that a sender string has
+been resolved to a human.
 
 ---
 
 ## 5. Group identity
 
-A group is identified by everything that can change it:
+A group is identified by everything that can change it, and by **nothing about
+the run that wrote it**:
 
 ```text
-source_import_id | algorithm_version | effective_gap_seconds | start_source_message_index
+algorithm_version | effective_gap_seconds | start_source_key
 ```
 
 stored as real columns and enforced by a partial unique index
-(`uq_conversation_groups_scope`, `WHERE source_import_id IS NOT NULL`). The
+(`uq_conversation_groups_identity`, `WHERE start_source_key IS NOT NULL`). The
 same key is written to `metadata.conversation_key` in readable form:
 
 ```text
-import=12|whatsapp-conversation-v1|gap=1800|start=0
+whatsapp-conversation-v1|gap=1800|start_key=1875764890828800
 ```
+
+`start_source_key` is the `source_key` of the conversation's **first message** -
+a global, ordered fact derived from the message itself. That is what makes the
+identity stable: a conversation nobody has touched keeps it for ever, and a
+conversation that gains messages at its end keeps it too, while only its end
+moves.
+
+> **Changed in Phase 17.1 remediation.** The identity was
+> `source_import_id | algorithm_version | gap | start_source_message_index`, and
+> an independent review found that both the first and last components move on
+> every upload: an import is the *new* messages only, and the position is an
+> offset into one run's stream. So every historical conversation was deleted and
+> recreated under a new key each time a successor export arrived, and every
+> search document derived from one was retired and rebuilt for nothing.
+> `source_import_id` is still on the row - it says which run last wrote the
+> group - but it is **provenance, not authority**, and nothing selects by it.
 
 Changing the gap therefore produces genuinely different groups rather than
 silently reusing rows computed under the old one. A material change to the
 grouping rule must bump `GROUPING_VERSION`.
 
-**A rebuild replaces.** Groups for `(import, algorithm version)` are deleted
-and rewritten, whatever gap they were made with. Leaving the old gap's groups
-in place would present two contradictory groupings of one import as equally
-current.
+### Append does not rebuild
+
+An ordinary run is an **append**, and it does no historical work:
+
+```text
+published boundary ──┬── everything below: untouched, not even read
+                     │
+                     └── the last conversation: extended in place if the new
+                         messages fall within the gap of its last message
+                     └── everything above: grouped into new conversations
+```
+
+The only historical context an append loads is the **tail group** - two indexed
+lookups. Burst grouping closes a conversation when the silence before the next
+message exceeds the gap, so every conversation except the last is sealed: no
+message arriving later can be within the gap of a message that was already
+followed by a longer silence.
+
+A run whose published boundary already covers everything ingested is a truthful
+**no-op**: nothing is scanned, grouped, correlated or re-indexed. An exactly
+repeated upload used to rebuild the entire corpus.
+
+**A rebuild is the deliberate path**, for a bootstrap or a reinterpretation
+(`run(rebuild=True)`). It is the only path that deletes groups, and it deletes
+all of this algorithm version, because a partial replacement of a wholly
+recomputed grouping would leave two interpretations side by side.
+
+### Correlation is affected-context only
+
+An append recomputes signals for the conversations it actually touched - the
+extended tail and any new ones - and compares them against the links belonging
+to *those* messages. A link belongs to a canonical message, and a message in no
+recomputed conversation cannot have had its justification changed by messages
+that arrived afterwards. A global desired/owned comparison is correct only for a
+global recomputation, and a rebuild is what passes one.
 
 ### Membership is per occurrence
 
 `conversation_group_messages` points at `whatsapp_message_occurrence_id`, not
 just the canonical message. Phase 03 assumed a canonical message appears at
-most once per group; real exports disproved it, because two identical
-messages seconds apart share one fingerprint. Migration `0010` replaced the
-constraint accordingly.
+most once per group; real exports disproved it, because two identical messages
+seconds apart shared one fingerprint. Migration `0010` replaced the constraint
+accordingly.
+
+Neither half of that is true since Phase 17.1: two identical lines get two
+`source_key` values and so are two messages, and the stream is deduplicated on
+the message. One canonical message is in exactly one conversation. The
+occurrence-keyed constraint stays, for the weaker and still-correct reason that
+membership is a property of an appearance.
 
 ---
 
@@ -295,9 +409,12 @@ subjects. It therefore gets **no context-only link at all**, and
 Its own explicit evidence is untouched: a message that names a record names
 it in every occurrence, because the text is the same text.
 
-(A repeated canonical message always carries the same timestamp - the
-timestamp is part of its fingerprint - so it reaches a second conversation
-through the regression path of §4.)
+(A repeated canonical message always carries the same timestamp - the second it
+was sent is the high bits of its `source_key` - so it reaches a second
+conversation through the regression path of §4. Since Phase 17.1 the stream is
+deduplicated on the canonical message, so this guard has nothing left to
+reconcile; it is kept because removing a guard on the strength of an invariant
+holding *today* is how the case comes back.)
 
 ---
 

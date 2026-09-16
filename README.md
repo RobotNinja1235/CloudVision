@@ -31,6 +31,13 @@ contract, this section and
 [`docs/operations/SERVICENOW_INCREMENTAL_SYNC.md`](docs/operations/SERVICENOW_INCREMENTAL_SYNC.md)
 are the authority.
 
+The same applies to WhatsApp identity. Phase 08's list below describes a
+**SHA-256 message fingerprint**; Phase 17.1 replaced it with `source_key`, and
+[WhatsApp export ingestion](#whatsapp-export-ingestion) and
+[`docs/operations/WHATSAPP_EXPORT_INGESTION.md`](docs/operations/WHATSAPP_EXPORT_INGESTION.md)
+are the authority for what a message *is*, how a projection is published, and
+how an export arrives.
+
 Implemented in Phase 08:
 
 - Streaming parser for exported WhatsApp chat history, bounded in memory
@@ -462,7 +469,8 @@ modified automatically. See
 
 Enforced by PostgreSQL, not by application code: unique `sys_id` per mirror,
 table-scoped `(source_name, source_table, source_record_id)`, unique WhatsApp
-`fingerprint`, unique `(source_import_id, source_message_index)` occurrence,
+`source_key`, unique `(source_import_id, source_message_index)` occurrence,
+unique conversation identity `(algorithm_version, gap, start_source_key)`,
 and one correlation row per `(message, record)` pair. See
 [`docs/DATABASE_MODEL.md`](docs/DATABASE_MODEL.md) for the reasoning.
 
@@ -859,34 +867,58 @@ whatsapp_messages             5 rows   (logical messages)
 whatsapp_message_occurrences  8 rows   (appearances)
 ```
 
-A message's identity is a SHA-256 fingerprint over its timestamp, kind, sender
-and normalised body - and nothing about where it was seen. A file's identity is
-the SHA-256 of its exact bytes, so a re-downloaded export under a new name is
-recognised as the same content rather than imported again.
+A message's identity is `source_key`: `(epoch_seconds << 20) | ordinal`, one
+ordered `BIGINT` holding when the message was sent and where it sat within that
+second - and nothing about where it was seen. A file's identity is the SHA-256
+of its exact bytes, so a re-downloaded export under a new name is recognised as
+the same content rather than imported again.
 
-Both are versioned, and the import identity carries both versions:
+Because the key is ordered, it is also the ingestion watermark: "everything
+after `source_key > :watermark`" is exact even when several messages share one
+second, which a timestamp alone cannot express. That is what makes ingestion
+incremental - a successor export skips its historical portion before
+normalising anything or touching the database.
+
+It replaced a SHA-256 fingerprint over timestamp, kind, sender and normalised
+body, which is why six columns went with it in migration
+`0027_whatsapp_source_key`. See
+[`docs/architecture/WHATSAPP_COLUMN_REVIEW.md`](docs/architecture/WHATSAPP_COLUMN_REVIEW.md)
+for the reversal and its reasoning.
+
+The import identity still carries the semantic versions:
 
 ```text
-source_identifier = "<parser_version>+<fingerprint_version>:<file_sha256>"
+source_identifier = "<parser_version>+<message_version>+<noise_version>:<file_sha256>"
 ```
 
-Keying it on the digest alone would have meant a semantics change could never
-be applied to an already-imported file. A parser bump makes a file eligible for
-deliberate reprocessing; a *fingerprint* bump additionally requires
-`--allow-fingerprint-migration`, because two identity schemes in one table mean
-the same message can exist twice and every message count doubles.
+Keying it on the digest alone would have meant a semantics change could never be
+applied to an already-imported file. A bump makes a file *eligible* for
+deliberate reprocessing; actually reprocessing it is refused until the previous
+reading is cleared, because the same lines take different keys under new rules
+and importing on top of the old reading would store both. `--reinterpret` is the
+operator command that does the clearing.
+
+`message_version` was called `fingerprint_version` until the fingerprint
+architecture was retired. The value did not change with the name - it is written
+into every stored identifier - and what it names is which rules turn a parsed
+line into a stored message, not a hashing scheme.
 
 ### Two markers the export writes about itself
 
 WhatsApp appends `<This message was edited>` to a message that was edited. The
-marker is removed before the body is fingerprinted, and the fact that an edit
-happened is kept on the message.
+marker is removed from the stored body.
 
-Stripping it is not cosmetic. An export taken before an edit and one taken
-after carry the same message; leaving the marker in would fingerprint them
-differently and produce exactly the duplicate the fingerprint exists to
-prevent. That change to canonical identity is why `fingerprint_version` is
-`whatsapp-message-v2`.
+Stripping it mattered more under the old identity than it does now: an export
+taken before an edit and one taken after carry the same message, and leaving the
+marker in hashed them differently, producing exactly the duplicate that hash
+existed to prevent. That change to canonical identity is why `message_version`
+reached `whatsapp-message-v2`. Under `source_key` the message keeps its identity
+regardless, because the key is its position in time rather than a hash of its
+text - but the marker is still removed, because it is an artefact WhatsApp
+appends rather than something anybody typed.
+
+The `edited` flag itself is no longer stored: it was `false` for every row in
+the corpus and nothing read it.
 
 What the message said *before* the edit is not stored, because the export does
 not contain it. Nothing is reconstructed and no field implies otherwise.
@@ -962,16 +994,28 @@ There is no schedule. Correlation is a projection of stored data, so it runs
 when an operator has a reason: a new export, a corrected gap, or a ServiceNow
 sync that filled in a record.
 
-### One import is the snapshot
+### The canonical stream is the source, and publication is the authority
 
-Exports overlap, so grouping across every occurrence row would build
-conversations out of duplicates. A run reads the most recently *finished*
-successful WhatsApp import written under the active `parser_version` and
-`fingerprint_version`. Canonical rows from a superseded fingerprint scheme
-stay in the database as history and never enter the current projection.
+Grouping reads `whatsapp_messages` ordered by `source_key`. It used to read one
+import's occurrence rows instead - "the newest successful import is the
+snapshot" - which worked only while every import carried the whole export.
+Ingestion is incremental now: an import writes occurrences for the messages it
+*introduced*, so the newest import is the last upload's tail, and scoping the
+projection to it would have deleted every older message from the Big Project
+page and the search index at the second upload.
 
-Occurrence order - `source_message_index` - is authoritative. Timestamps tie
-at minute precision, and the same fingerprint can occupy two positions.
+Exports overlapping is handled by the key rather than by choosing an import: the
+same real-world message resolves to the same `source_key`, so a repeated line is
+one canonical row and the stream has no duplicates to group over.
+
+What a reader sees is the **published** projection, `published_source_key`, not
+"the latest successful import". A successful ingestion is a claim that bytes
+were stored; publication advances in the same transaction as the groups it
+names. An ingestion whose grouping then failed used to become the selected
+projection and take the page from one message to none.
+
+`source_import_id` on a conversation group says which run last wrote it. It is
+provenance, and nothing selects by it.
 
 ### Conversations are bursts
 
@@ -1136,6 +1180,25 @@ cd backend
 $env:TEST_DATABASE_URL = "postgresql+psycopg://cloudvision:local-development-only@127.0.0.1:5433/cloudvision_test"
 pytest -m integration
 ```
+
+**Set `DATABASE_URL` to the same value for a whole-suite run.** A handful of
+tests take an advisory lock through the *application* engine and write through
+the injected session factory - the ChangeForge cutover stages are the clearest
+case - so the two engines must name the same database or the test locks one and
+writes another. `tests/database_safety.py` refuses rather than letting that run,
+which is why a suite started with only `TEST_DATABASE_URL` set reports thirteen
+setup errors and one failure that are the guard doing its job, not defects:
+
+```powershell
+cd backend
+$dsn = "postgresql+psycopg://cloudvision:local-development-only@127.0.0.1:5433/cloudvision_test"
+$env:DATABASE_URL = $dsn
+$env:TEST_DATABASE_URL = $dsn
+pytest
+```
+
+Both must name the **test** database. The guard also refuses any name that does
+not end in `_test`, so pointing either at development fails closed.
 
 Frontend:
 

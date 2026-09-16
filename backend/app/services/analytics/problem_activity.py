@@ -64,6 +64,7 @@ from app.services.analytics.common import (
     source_group_name,
     team_resolution,
 )
+from app.services.whatsapp.source_key import occurred_at
 
 #: The timestamp every range-scoped figure on this page filters on. Named
 #: rather than implied: a chart that quietly used another one would describe a
@@ -696,8 +697,10 @@ def correlated_messages(session: Session, sys_id: str) -> list[dict[str, Any]]:
     rows = session.execute(
         select(
             WhatsAppMessage.id,
-            WhatsAppMessage.message_timestamp,
-            WhatsAppMessage.sender_normalized,
+            # The time is the key's high bits; the sender as written is the
+            # only sender stored. See `services.whatsapp.source_key`.
+            WhatsAppMessage.source_key,
+            WhatsAppMessage.sender_raw,
             WhatsAppMessage.message_text,
             MessageRecordLink.correlation_status,
             MessageRecordLink.confidence,
@@ -714,16 +717,17 @@ def correlated_messages(session: Session, sys_id: str) -> list[dict[str, Any]]:
             # as if it were a "yes".
             MessageRecordLink.correlation_status != "rejected",
         )
-        .order_by(nullslast(WhatsAppMessage.message_timestamp.asc()), WhatsAppMessage.id.asc())
+        # Chronological by construction: the key's high bits are the timestamp
+        # and its low bits the within-second source order, so this is a total
+        # order with no undated case to push to the end.
+        .order_by(WhatsAppMessage.source_key.asc())
     ).all()
 
     return [
         {
             "message_id": row.id,
-            "message_timestamp": (
-                row.message_timestamp.isoformat() if row.message_timestamp else None
-            ),
-            "sender": row.sender_normalized,
+            "message_timestamp": occurred_at(row.source_key).isoformat(),
+            "sender": row.sender_raw,
             "text": row.message_text,
             "correlation_status": row.correlation_status,
             "confidence": float(row.confidence) if row.confidence is not None else None,

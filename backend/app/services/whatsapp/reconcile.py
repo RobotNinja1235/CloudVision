@@ -47,6 +47,7 @@ from app.models.whatsapp import (
     WhatsAppMessageOccurrence,
 )
 from app.services.whatsapp import noise
+from app.services.whatsapp.source_key import occurred_at
 from app.services.whatsapp.types import ParsedWhatsAppMessage, WhatsAppMessageKind
 
 
@@ -120,21 +121,28 @@ class ReconcileOutcome:
 def _as_parsed(row) -> ParsedWhatsAppMessage:
     """A stored row in the shape the classifier judges.
 
-    The row's *stored* kind is used rather than one inferred from the sender.
-    The membership templates only fire for a system line, so feeding a guessed
-    kind would make this pass either blinder or greedier than the importer it is
-    meant to agree with - and greedier is how a cleanup deletes a real message.
+    ``kind`` is reconstructed from ``sender_raw``, which is the parser's own
+    definition of it - ``SYSTEM if sender_raw is None else AUTHORED`` - and the
+    reason the column could be dropped rather than replaced.
+
+    It must be reconstructed rather than assumed. `noise.classify` gates its
+    membership-notice templates on a line being SYSTEM, so hardcoding AUTHORED
+    here would make a stored membership notice undetectable by the very pass
+    that exists to find it. And such rows do exist: the noise policy keeps any
+    system line it does not positively recognise - see `noise.classify`, which
+    returns "keep" when it is not certain - so a canonical row with a NULL
+    sender is an ordinary thing to find, not a contradiction.
     """
+    kind = WhatsAppMessageKind.SYSTEM if row.sender_raw is None else WhatsAppMessageKind.AUTHORED
     return ParsedWhatsAppMessage(
         source_message_index=0,
         source_line_start=0,
         source_line_end=0,
         timestamp_raw="",
-        timestamp=row.message_timestamp,
-        kind=WhatsAppMessageKind(row.kind),
+        timestamp=occurred_at(row.source_key),
+        kind=kind,
         sender_raw=row.sender_raw,
         body=row.message_text or "",
-        edited=bool(row.edited),
     )
 
 
@@ -170,11 +178,9 @@ def find_noise(session: Session) -> tuple[int, list[NoiseRow]]:
     stream = session.execute(
         select(
             WhatsAppMessage.id,
-            WhatsAppMessage.kind,
+            WhatsAppMessage.source_key,
             WhatsAppMessage.sender_raw,
             WhatsAppMessage.message_text,
-            WhatsAppMessage.message_timestamp,
-            WhatsAppMessage.edited,
         ).order_by(WhatsAppMessage.id),
         execution_options={"yield_per": SCAN_BATCH},
     )

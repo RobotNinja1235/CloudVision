@@ -21,13 +21,14 @@ from app.services.whatsapp import repository, selector
 from app.services.whatsapp.exceptions import (
     ExportChangedError,
     ExportDecodeError,
-    FingerprintVersionMismatchError,
     NoEligibleExportError,
+    SemanticsDriftError,
     UnsupportedExportError,
 )
 from app.services.whatsapp.importer import WhatsAppExportImporter
 from app.services.whatsapp.noise import NOISE_VERSION
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.source_key import EMPTY_WATERMARK
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 
 pytestmark = pytest.mark.integration
 
@@ -41,7 +42,7 @@ pytestmark = pytest.mark.integration
 #: became reprocessing under the version already in use, and stopped testing
 #: the thing it was written for. A derivation cannot go stale that way.
 NEXT_PARSER_VERSION = f"{PARSER_VERSION}-next"
-NEXT_FINGERPRINT_VERSION = f"{FINGERPRINT_VERSION}-next"
+NEXT_MESSAGE_VERSION = f"{MESSAGE_VERSION}-next"
 
 JERUSALEM = "Asia/Jerusalem"
 
@@ -66,10 +67,23 @@ def session_factory(schema_engine: Engine) -> Iterator[sessionmaker[Session]]:
 
 @pytest.fixture(autouse=True)
 def clean_tables(schema_engine: Engine) -> Iterator[None]:
+    """Empty everything an import writes, including the watermark.
+
+    The watermark matters as much as the rows now. An ordinary import reads it
+    and skips everything at or below it, so a boundary left behind by a previous
+    test would make the next one skip its whole export and assert against an
+    empty database - a failure that looks like a bug in the importer and is not.
+
+    Order follows the foreign keys: messages and the sync state both point at
+    batches, so batches go last.
+    """
+
     def wipe() -> None:
         with schema_engine.begin() as connection:
             connection.execute(text("DELETE FROM whatsapp_message_occurrences"))
             connection.execute(text("DELETE FROM whatsapp_messages"))
+            connection.execute(text("DELETE FROM whatsapp_sync_state"))
+            connection.execute(text("DELETE FROM whatsapp_ingest_batches"))
             connection.execute(text("DELETE FROM source_imports WHERE source_name = 'whatsapp'"))
 
     wipe()
@@ -88,8 +102,7 @@ def make_importer(
     *,
     batch_size: int = 500,
     parser_version: str = PARSER_VERSION,
-    fingerprint_version: str = FINGERPRINT_VERSION,
-    allow_fingerprint_migration: bool = False,
+    message_version: str = MESSAGE_VERSION,
 ) -> WhatsAppExportImporter:
     return WhatsAppExportImporter(
         session_factory,
@@ -97,8 +110,7 @@ def make_importer(
         timezone=JERUSALEM,
         batch_size=batch_size,
         parser_version=parser_version,
-        fingerprint_version=fingerprint_version,
-        allow_fingerprint_migration=allow_fingerprint_migration,
+        message_version=message_version,
     )
 
 
@@ -109,18 +121,23 @@ def ingest(
     dry_run: bool = False,
     batch_size: int = 500,
     parser_version: str = PARSER_VERSION,
-    fingerprint_version: str = FINGERPRINT_VERSION,
-    allow_fingerprint_migration: bool = False,
+    message_version: str = MESSAGE_VERSION,
+    watermark: int | None = None,
 ) -> Any:
+    """One import.
+
+    `watermark` left unset means the stored boundary, which is what an ordinary
+    run uses and what makes ingestion incremental. Pass `EMPTY_WATERMARK` for
+    the deliberate reprocessing cases - it is what `--from-start` passes.
+    """
     export = selector.describe(path)
     importer = make_importer(
         session_factory,
         batch_size=batch_size,
         parser_version=parser_version,
-        fingerprint_version=fingerprint_version,
-        allow_fingerprint_migration=allow_fingerprint_migration,
+        message_version=message_version,
     )
-    return importer.import_export(export, dry_run=dry_run)
+    return importer.import_export(export, dry_run=dry_run, watermark=watermark)
 
 
 def count(db: Session, table: str, where: str = "") -> int:
@@ -131,9 +148,12 @@ def count(db: Session, table: str, where: str = "") -> int:
 def messages(db: Session) -> list[Any]:
     return db.execute(
         text(
-            "SELECT fingerprint, kind, sender_raw, sender_normalized, message_text, "
-            "normalized_text, message_timestamp, fingerprint_version "
-            "FROM whatsapp_messages ORDER BY message_timestamp, id"
+            # The whole canonical row after migration 0027. `source_key` is the
+            # identity, the instant and the within-second order in one ordered
+            # integer, so ordering by it is chronological and total - which is
+            # why `ORDER BY message_timestamp, id` is not needed to break ties.
+            "SELECT source_key, sender_raw, message_text, noc_origin "
+            "FROM whatsapp_messages ORDER BY source_key"
         )
     ).all()
 
@@ -227,10 +247,11 @@ class TestBasicIngestion:
             write_export(export_dir, "chat.txt", ["[13/08/2026, 10:05] Alice pinned a message"]),
         )
 
+        # A NULL sender *is* how a system line is recorded now. The `kind`
+        # column this used to assert on was a second copy of exactly this: the
+        # parser defines it as `SYSTEM if sender_raw is None else AUTHORED`.
         stored = messages(db)[0]
-        assert stored.kind == "system"
         assert stored.sender_raw is None
-        assert stored.sender_normalized is None
 
     def test_provenance_records_position_and_raw_header(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
@@ -258,7 +279,7 @@ class TestIngestionNoise:
     """
 
     NOISE = (
-        ("[13/08/2026, 10:05] Alice added Carol", "membership"),
+        ("[13/08/2026, 09:02] Alice added Carol", "membership"),
         ("[13/08/2026, 10:05] Carol left", "membership"),
         ("[13/08/2026, 10:05] Dana joined using this group's invite link", "membership"),
         ("[13/08/2026, 10:05] You deleted this message", "deleted"),
@@ -315,7 +336,7 @@ class TestIngestionNoise:
             write_export(
                 export_dir,
                 "chat.txt",
-                [M1, "[13/08/2026, 10:05] Alice added Carol", M2],
+                [M1, "[13/08/2026, 09:02] Alice added Carol", M2],
             ),
         )
 
@@ -383,54 +404,100 @@ class TestExactFileIdentity:
         # version, so a future semantic bump is not blocked forever.
         assert row.content_hash == result.export.sha256
         assert row.source_identifier == (
-            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}+{NOISE_VERSION}:{result.export.sha256}"
+            f"{PARSER_VERSION}+{MESSAGE_VERSION}+{NOISE_VERSION}:{result.export.sha256}"
         )
         assert row.file_name == "chat.txt"
 
-    def test_a_new_parser_version_may_reprocess_the_same_bytes(
-        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    def test_a_new_parser_version_is_eligible_by_identifier(
+        self, session_factory: sessionmaker[Session], export_dir: Path
     ) -> None:
         """The reason the identifier is versioned at all.
 
-        Keyed on the digest alone, a success under v1 would permanently
-        prevent ever reinterpreting the file under v2 - the versioning would
-        exist but could never be acted on.
+        Keyed on the digest alone, a success under v1 would permanently prevent
+        ever reinterpreting the file under v2 - the versioning would exist but
+        could never be acted on. The identifier is what keeps that door open;
+        whether walking through it is safe is a separate question, answered
+        below.
+        """
+        path = write_export(export_dir, "chat.txt", [M1, M2])
+        first = ingest(session_factory, path)
+
+        with session_factory() as session:
+            blocked = repository.find_import(
+                session,
+                first.export.sha256,
+                parser_version=NEXT_PARSER_VERSION,
+                message_version=MESSAGE_VERSION,
+            )
+        assert blocked is None, "the exact-file no-op must not win under a new version"
+
+    def test_reprocessing_under_it_is_refused_until_the_old_reading_is_cleared(
+        self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
+    ) -> None:
+        """Eligible is not the same as safe, and this is the difference.
+
+        A parser bump changes what the lines mean, so every message takes a
+        different `source_key`. Importing on top of the old reading would store
+        both and double the corpus - which the command used to do, because the
+        identifier said "not imported yet" and nothing else objected. The
+        interpretation guard refuses it before anything is written; the way
+        through is `--reinterpret`, which removes the old reading first.
         """
         path = write_export(export_dir, "chat.txt", [M1, M2])
         ingest(session_factory, path)
 
-        second = ingest(session_factory, path, parser_version=NEXT_PARSER_VERSION)
+        with pytest.raises(SemanticsDriftError) as caught:
+            ingest(
+                session_factory,
+                path,
+                parser_version=NEXT_PARSER_VERSION,
+                watermark=EMPTY_WATERMARK,
+            )
 
-        assert second.already_imported is False
-        assert second.succeeded
-        rows = imports(db)
-        assert len(rows) == 2
-        assert {row.content_hash for row in rows} == {second.export.sha256}
-        # Same messages, so no new canonical rows - only new provenance.
+        assert "parser" in caught.value.differences
+        assert "--reinterpret" in str(caught.value)
+        assert len(imports(db)) == 1, "no import row may be started"
         assert count(db, "whatsapp_messages") == 2
-        assert count(db, "whatsapp_message_occurrences") == 4
+        assert count(db, "whatsapp_message_occurrences") == 2
 
-    def test_both_parser_versions_are_findable_by_content(
+    def test_every_import_of_one_file_is_findable_by_content(
         self, session_factory: sessionmaker[Session], export_dir: Path
     ) -> None:
+        """Content lookup is unversioned, so it finds them all.
+
+        One import here rather than two: a second reading of the same bytes
+        under a different interpretation is refused now. What this pins is that
+        the lookup itself is keyed on the digest alone, so it does not have to
+        be told which semantics to ask about.
+        """
         path = write_export(export_dir, "chat.txt", [M1])
         first = ingest(session_factory, path)
-        ingest(session_factory, path, parser_version=NEXT_PARSER_VERSION)
 
         with session_factory() as session:
             found = repository.find_imports_for_content(session, first.export.sha256)
-        assert len(found) == 2
+        assert [row.content_hash for row in found] == [first.export.sha256]
 
 
 class TestOverlappingExports:
-    def test_overlapping_exports_reuse_canonical_rows(
+    """The central guarantee of the phase, and what Phase 17.1 changed about it.
+
+    The guarantee is unchanged: overlapping exports do not duplicate messages.
+    What changed is the *cost* of keeping it. Every import used to write an
+    occurrence row for every message it contained, so five real messages across
+    two overlapping exports produced eight appearances - and an upload of a
+    million unchanged messages produced a million rows whose only content was
+    "this message was in that file too".
+
+    R01 replaced that with the watermark: the repeated portion is recognised
+    before any work is done on it, so it is not re-read, not re-normalised and
+    not given a second occurrence. Provenance for *which upload introduced a
+    message* is still kept, once, in `whatsapp_messages.ingest_batch_id`.
+    """
+
+    def test_overlapping_exports_do_not_duplicate_messages(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
-        """The central guarantee of the phase.
-
-        Export A has three messages; export B is the same conversation with
-        two more. Five real messages, eight appearances.
-        """
+        """Export A has three messages; export B is the same plus two more."""
         export_a = write_export(export_dir, "a.txt", [M1, M2, M3])
         export_b = write_export(export_dir, "b.txt", [M1, M2, M3, M4, M5])
 
@@ -438,10 +505,12 @@ class TestOverlappingExports:
         ingest(session_factory, export_b)
 
         assert count(db, "whatsapp_messages") == 5
-        assert count(db, "whatsapp_message_occurrences") == 8
+        # Five, not eight: the three repeated messages were skipped rather than
+        # given a second appearance. This assertion is the compaction.
+        assert count(db, "whatsapp_message_occurrences") == 5
         assert count(db, "source_imports", "source_name = 'whatsapp' AND status = 'succeeded'") == 2
 
-    def test_a_shared_message_has_one_row_and_one_occurrence_per_import(
+    def test_a_repeated_message_is_not_given_a_second_occurrence(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
         # The two exports must differ in content, or they would be the same
@@ -451,19 +520,25 @@ class TestOverlappingExports:
 
         assert count(db, "whatsapp_messages") == 2
         shared = [row for row in occurrences(db) if row.raw_timestamp_text == "13/08/2026, 09:00"]
-        assert len(shared) == 2
-        assert shared[0].whatsapp_message_id == shared[1].whatsapp_message_id
-        assert shared[0].source_import_id != shared[1].source_import_id
+        assert len(shared) == 1, "the second export must not re-record the message it repeats"
 
-    def test_the_second_import_reports_reuse_rather_than_insertion(
+    def test_the_second_import_reports_what_it_skipped(
         self, session_factory: sessionmaker[Session], export_dir: Path
     ) -> None:
+        """`canonical_reused` was 3 here, and is now 0 - which is the point.
+
+        "Reused" meant the row was offered to the database and the upsert found
+        it already there: the message had been read, normalised and compared.
+        Zero reuse with three skips means it was never processed at all.
+        """
         ingest(session_factory, write_export(export_dir, "a.txt", [M1, M2, M3]))
         second = ingest(session_factory, write_export(export_dir, "b.txt", [M1, M2, M3, M4]))
 
-        assert second.stats.canonical_reused == 3
+        assert second.stats.skipped_historical == 3
+        assert second.stats.canonical_reused == 0
         assert second.stats.canonical_inserted == 1
-        assert second.stats.occurrences_inserted == 4
+        assert second.stats.occurrences_inserted == 1
+        assert second.stats.reconciles()
 
 
 # --------------------------------------------------------------------------
@@ -472,19 +547,38 @@ class TestOverlappingExports:
 
 
 class TestFingerprintDiscrimination:
-    def test_the_same_message_twice_in_one_export_keeps_both_positions(
+    def test_the_same_line_twice_in_one_export_is_two_messages(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
-        """Minute-precision exports make this genuinely ambiguous.
+        """A deliberate behaviour change, and the reason for it.
 
-        One canonical row because the content is identical; two occurrences
-        because the positions differ and provenance must not be discarded.
+        This used to assert one canonical row and two occurrences: identity was
+        a fingerprint over (timestamp, kind, sender, body), so two identical
+        lines hashed the same and the second was recorded as provenance against
+        the first, counted in `same_import_fingerprint_repeats`.
+
+        `source_key` is positional - the Nth retained message within a second -
+        so two identical lines are two identities and two rows.
+
+        The change is forced by what makes incremental ingestion cheap, not by
+        convenience. Declaring two lines "the same message" means comparing
+        their bodies, and R01's skip path has to reach its verdict from the key
+        alone: it runs before noise classification, before normalisation and
+        before any database contact, which is what lets a successor export skip
+        a million messages without reading them. An identity that needed the
+        body would put all of that work back.
+
+        What is *not* lost is cross-export deduplication, which is what the
+        fingerprint mattered for: the key is derived from the export's own
+        content and position, so re-processing the same export yields the same
+        keys and reuses the same rows - see
+        `test_the_same_message_under_two_schemes_is_still_one_row`.
         """
         result = ingest(session_factory, write_export(export_dir, "chat.txt", [M1, M1]))
 
-        assert count(db, "whatsapp_messages") == 1
+        assert count(db, "whatsapp_messages") == 2
         assert count(db, "whatsapp_message_occurrences") == 2
-        assert result.stats.same_import_fingerprint_repeats == 1
+        # Nothing vanished: two parsed messages, two retained.
         assert result.stats.reconciles()
 
     @pytest.mark.parametrize(
@@ -520,7 +614,10 @@ class TestFingerprintDiscrimination:
         ingest(session_factory, write_export(export_dir, "dos.txt", [M1], newline="\r\n"))
 
         assert count(db, "whatsapp_messages") == 1
-        assert count(db, "whatsapp_message_occurrences") == 2
+        # One appearance, not two: the second file is different bytes - so it is
+        # a different import - but the message inside it is at or below the
+        # watermark, so it is recognised as history and never stored again.
+        assert count(db, "whatsapp_message_occurrences") == 1
 
 
 # --------------------------------------------------------------------------
@@ -616,9 +713,17 @@ class TestFailureRecovery:
 
         retry = ingest(session_factory, path)
 
-        # The first two positions already existed; only the rest were new.
-        assert retry.stats.occurrences_existing == 2
+        # The retry resumes rather than replays. The first page committed its
+        # rows *and* the watermark in one transaction, so those two messages are
+        # recognised as history and skipped - they are never offered to the
+        # database a second time, which is why `occurrences_existing` is 0
+        # rather than 2. What matters is unchanged and asserted below: the
+        # export ends up stored exactly once.
+        assert retry.stats.skipped_historical == 2
+        assert retry.stats.occurrences_existing == 0
         assert retry.stats.occurrences_inserted == 2
+        assert count(db, "whatsapp_messages") == 4
+        assert count(db, "whatsapp_message_occurrences") == 4
         assert count(db, "whatsapp_message_occurrences") == 4
 
     def test_a_failed_exact_file_is_never_permanently_blocked(
@@ -630,7 +735,7 @@ class TestFailureRecovery:
                 session,
                 selector.describe(path),
                 parser_version=PARSER_VERSION,
-                fingerprint_version=FINGERPRINT_VERSION,
+                message_version=MESSAGE_VERSION,
                 metadata={},
             )
             repository.finish_import(session, record, repository.STATUS_FAILED)
@@ -790,14 +895,14 @@ class TestIsolation:
         ingest(session_factory, write_export(export_dir, "chat.txt", [M1, M2]))
         assert count(db, "people") == before
 
-    def test_provenance_records_the_parser_and_fingerprint_versions(
+    def test_provenance_records_the_parser_and_message_versions(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
         ingest(session_factory, write_export(export_dir, "chat.txt", [M1]))
 
         metadata = imports(db)[0].metadata
         assert metadata["parser_version"] == PARSER_VERSION
-        assert metadata["fingerprint_version"] == FINGERPRINT_VERSION
+        assert metadata["message_version"] == MESSAGE_VERSION
         assert metadata["date_order"] == "DMY"
         assert metadata["export_timezone"] == JERUSALEM
         assert metadata["logical_messages"] == 1
@@ -823,11 +928,16 @@ class TestBatching:
         assert count(db, "whatsapp_message_occurrences") == 25
         assert result.stats.reconciles()
 
-    def test_a_repeated_message_inside_one_batch_is_handled(
+    def test_repeated_lines_inside_one_batch_are_handled(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
-        # Offering the same fingerprint twice in one INSERT would make
-        # PostgreSQL raise rather than resolve the conflict.
+        """Three identical lines in one batch, each with its own key.
+
+        The batch writer still deduplicates by key before the insert, because
+        offering one key twice in a single statement would make PostgreSQL
+        raise rather than resolve the conflict. It simply has nothing to do
+        here: the ordinal makes each line's key distinct.
+        """
         result = ingest(
             session_factory,
             write_export(export_dir, "chat.txt", [M1, M1, M1]),
@@ -835,7 +945,7 @@ class TestBatching:
         )
 
         assert result.succeeded
-        assert count(db, "whatsapp_messages") == 1
+        assert count(db, "whatsapp_messages") == 3
         assert count(db, "whatsapp_message_occurrences") == 3
 
 
@@ -843,14 +953,16 @@ class TestIngestionSemanticsContract:
     """Policy B: the import identity covers *both* semantic versions.
 
     `file_sha256` says which bytes. `parser_version` says what the messages
-    are. `fingerprint_version` says what makes two of them the same. All
-    three participate in `source_identifier`, because leaving either version
-    out would make a bump of it impossible to apply to an already-imported
-    file - the exact-file no-op would win forever.
+    are. `message_version` says which identity scheme the import ran under.
+    All three participate in `source_identifier`, because leaving either
+    version out would make a bump of it impossible to apply to an
+    already-imported file - the exact-file no-op would win forever.
 
-    Mixing fingerprint schemes in one table is then gated explicitly, because
-    two schemes mean the same message can exist twice and every count of
-    operational events doubles.
+    What is *not* gated any more is mixing schemes in one table. That gate
+    existed because identity was a fingerprint, so two schemes meant the same
+    message could exist twice and every operational count doubled. Identity is
+    `source_key` now, which is structural and scheme-independent, so the
+    mixture cannot arise - see section 4.
     """
 
     def test_the_identifier_carries_both_semantic_versions(
@@ -860,7 +972,7 @@ class TestIngestionSemanticsContract:
 
         row = imports(db)[0]
         assert row.source_identifier == (
-            f"{PARSER_VERSION}+{FINGERPRINT_VERSION}+{NOISE_VERSION}:{result.export.sha256}"
+            f"{PARSER_VERSION}+{MESSAGE_VERSION}+{NOISE_VERSION}:{result.export.sha256}"
         )
         # The raw digest stays unversioned, so file identity is still
         # answerable on its own.
@@ -901,7 +1013,7 @@ class TestIngestionSemanticsContract:
                 session,
                 selector.describe(path),
                 parser_version=PARSER_VERSION,
-                fingerprint_version=FINGERPRINT_VERSION,
+                message_version=MESSAGE_VERSION,
                 metadata={},
             )
             repository.finish_import(session, record, repository.STATUS_FAILED)
@@ -914,27 +1026,38 @@ class TestIngestionSemanticsContract:
         assert len(imports(db)) == 1
         assert count(db, "whatsapp_messages") == 2
 
-    # -- 3. parser bump allows deliberate reprocessing ---------------------
+    # -- 3. a version bump is eligible, and still refused until cleared -----
 
-    def test_a_parser_version_bump_allows_reprocessing(
+    def test_a_parser_version_bump_is_refused_rather_than_applied(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
+        """What "eligible" buys, and what it does not.
+
+        The identifier stops the exact-file no-op from winning for ever, which
+        is what makes a bump applicable at all. Applying it is a different act:
+        under new rules the same lines take different `source_key` values, so an
+        import on top of the stored reading writes a second copy of the
+        conversation rather than replacing the first. Refused here, before any
+        row is written, with `--reinterpret` named as the way through.
+        """
         path = write_export(export_dir, "chat.txt", [M1, M2])
         ingest(session_factory, path)
 
-        reprocessed = ingest(session_factory, path, parser_version=NEXT_PARSER_VERSION)
+        with pytest.raises(SemanticsDriftError):
+            ingest(
+                session_factory,
+                path,
+                parser_version=NEXT_PARSER_VERSION,
+                watermark=EMPTY_WATERMARK,
+            )
 
-        assert reprocessed.already_imported is False
-        assert reprocessed.succeeded
-        assert len(imports(db)) == 2
-        # Same fingerprint scheme, so the messages are the same identities -
-        # only provenance grows.
+        assert len(imports(db)) == 1
         assert count(db, "whatsapp_messages") == 2
-        assert count(db, "whatsapp_message_occurrences") == 4
+        assert count(db, "whatsapp_message_occurrences") == 2
 
-    # -- 4. fingerprint bump has a defined policy -------------------------
+    # -- 4. a message-version bump needs no policy any more ----------------
 
-    def test_a_fingerprint_version_bump_is_not_silently_blocked_forever(
+    def test_a_message_version_bump_is_not_silently_blocked_forever(
         self, session_factory: sessionmaker[Session], export_dir: Path
     ) -> None:
         """The gap this contract exists to close.
@@ -950,117 +1073,88 @@ class TestIngestionSemanticsContract:
                 session,
                 first.export.sha256,
                 parser_version=PARSER_VERSION,
-                fingerprint_version=NEXT_FINGERPRINT_VERSION,
+                message_version=NEXT_MESSAGE_VERSION,
             )
         # No import exists under the new scheme, so it is eligible.
         assert blocked is None
 
-    def test_a_fingerprint_bump_is_refused_until_reconciliation_is_acknowledged(
+    def test_a_message_version_bump_needs_no_scheme_acknowledgement(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
-        """Two schemes in one table double every message count.
+        """The old reconciliation gate is gone, and so is its hazard.
 
-        `fingerprint_version` makes them distinguishable afterwards, but
-        nothing would have warned anybody at the time - so the import stops.
+        This replaces four tests that pinned `FingerprintVersionMismatchError`,
+        its message, its `--allow-fingerprint-migration` escape hatch, and the
+        reportable mixture afterwards. All four described one hazard: identity
+        was a SHA-256 fingerprint, so the same real-world message stored under
+        two schemes was two rows, and every count of operational events doubled.
+
+        `source_key` is structural - `(epoch_seconds << 20) | ordinal`, taken
+        from what the export says - so it does not depend on the message-version
+        rules at all, and there is no mixture to acknowledge.
+
+        What *does* still stop the bump is the interpretation guard, for a
+        different reason: it refuses to write any second reading beside a stored
+        one, whatever the two readings would turn out to contain. The refusal is
+        the general rule, not a surviving scheme gate - note that it names the
+        field rather than a mixture, and that nothing is written.
         """
         ingest(session_factory, write_export(export_dir, "a.txt", [M1, M2]))
 
-        with pytest.raises(FingerprintVersionMismatchError, match="exist twice"):
+        with pytest.raises(SemanticsDriftError) as caught:
             ingest(
                 session_factory,
                 write_export(export_dir, "b.txt", [M1, M2, M4]),
-                fingerprint_version=NEXT_FINGERPRINT_VERSION,
+                message_version=NEXT_MESSAGE_VERSION,
             )
 
-        # Nothing was added to the mixture.
+        assert caught.value.differences == {"message": (MESSAGE_VERSION, NEXT_MESSAGE_VERSION)}
+        assert len(imports(db)) == 1
         assert count(db, "whatsapp_messages") == 2
-        assert {
-            row[0]
-            for row in db.execute(
-                text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
-            )
-        } == {FINGERPRINT_VERSION}
 
-    def test_the_refusal_names_both_schemes_and_the_way_forward(
-        self, session_factory: sessionmaker[Session], export_dir: Path
-    ) -> None:
-        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
-
-        with pytest.raises(FingerprintVersionMismatchError) as caught:
-            ingest(
-                session_factory,
-                write_export(export_dir, "b.txt", [M1, M4]),
-                fingerprint_version=NEXT_FINGERPRINT_VERSION,
-            )
-
-        message = str(caught.value)
-        assert FINGERPRINT_VERSION in message
-        assert NEXT_FINGERPRINT_VERSION in message
-        assert "--allow-fingerprint-migration" in message
-        assert "Reconcile" in message
-
-    def test_an_acknowledged_migration_proceeds(
+    def test_the_same_message_under_two_schemes_is_still_one_row(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
-        """The deliberate path. The operator has accepted the mixture."""
-        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
+        """Why the scheme gate is not needed: identity does not move with it.
 
-        migrated = ingest(
-            session_factory,
-            write_export(export_dir, "b.txt", [M1, M4]),
-            fingerprint_version=NEXT_FINGERPRINT_VERSION,
-            allow_fingerprint_migration=True,
-        )
-
-        assert migrated.succeeded
-        stored = {
-            row[0]
-            for row in db.execute(
-                text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
-            )
-        }
-        assert stored == {FINGERPRINT_VERSION, NEXT_FINGERPRINT_VERSION}
-
-    def test_the_mixture_is_reportable_afterwards(
-        self, session_factory: sessionmaker[Session], export_dir: Path
-    ) -> None:
-        # Reconciliation needs to be able to find what it must reconcile.
-        ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
+        Driven on a fresh corpus under the new version, because that is the
+        state `--reinterpret` produces and the only one in which the question
+        can be asked at all. Two overlapping exports carry the same two messages
+        plus one new one, and the canonical table holds three rows - not five,
+        which is what a hash-derived identity would have produced.
+        """
         ingest(
             session_factory,
-            write_export(export_dir, "b.txt", [M1, M4]),
-            fingerprint_version=NEXT_FINGERPRINT_VERSION,
-            allow_fingerprint_migration=True,
+            write_export(export_dir, "a.txt", [M1, M2]),
+            message_version=NEXT_MESSAGE_VERSION,
+        )
+        ingest(
+            session_factory,
+            write_export(export_dir, "b.txt", [M1, M2, M4]),
+            message_version=NEXT_MESSAGE_VERSION,
         )
 
-        with session_factory() as session:
-            assert repository.distinct_fingerprint_versions(session) == {
-                FINGERPRINT_VERSION,
-                NEXT_FINGERPRINT_VERSION,
-            }
+        assert count(db, "whatsapp_messages") == 3
 
-    def test_a_fresh_database_never_trips_the_gate(
+    def test_a_fresh_database_accepts_any_scheme(
         self, session_factory: sessionmaker[Session], export_dir: Path
     ) -> None:
-        # Nothing stored means nothing to reconcile.
         result = ingest(
             session_factory,
             write_export(export_dir, "chat.txt", [M1]),
-            fingerprint_version=NEXT_FINGERPRINT_VERSION,
+            message_version=NEXT_MESSAGE_VERSION,
         )
         assert result.succeeded
 
-    def test_a_dry_run_does_not_trip_the_gate(
+    def test_a_dry_run_under_another_scheme_still_writes_nothing(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
-        # It writes nothing, so it cannot create a mixture - and refusing it
-        # would remove the diagnostic exactly when it is needed.
         ingest(session_factory, write_export(export_dir, "a.txt", [M1]))
 
         preview = ingest(
             session_factory,
             write_export(export_dir, "b.txt", [M1, M4]),
-            fingerprint_version=NEXT_FINGERPRINT_VERSION,
+            message_version=NEXT_MESSAGE_VERSION,
             dry_run=True,
         )
 
@@ -1070,18 +1164,19 @@ class TestIngestionSemanticsContract:
     def test_the_recorded_provenance_names_the_semantics_used(
         self, session_factory: sessionmaker[Session], export_dir: Path, db: Session
     ) -> None:
+        """The import still records which semantics produced it.
+
+        This is where a fingerprint version still means something: the import
+        identifier and its metadata. It is no longer a property of a *message*,
+        so the per-row assertion this test used to make has no column to read.
+        """
         ingest(
             session_factory,
             write_export(export_dir, "chat.txt", [M1]),
             parser_version=NEXT_PARSER_VERSION,
-            fingerprint_version=NEXT_FINGERPRINT_VERSION,
+            message_version=NEXT_MESSAGE_VERSION,
         )
 
         metadata = imports(db)[0].metadata
         assert metadata["parser_version"] == NEXT_PARSER_VERSION
-        assert metadata["fingerprint_version"] == NEXT_FINGERPRINT_VERSION
-        # And the rows carry the scheme that produced their identity.
-        stored = db.execute(
-            text("SELECT DISTINCT fingerprint_version FROM whatsapp_messages")
-        ).scalar_one()
-        assert stored == NEXT_FINGERPRINT_VERSION
+        assert metadata["message_version"] == NEXT_MESSAGE_VERSION

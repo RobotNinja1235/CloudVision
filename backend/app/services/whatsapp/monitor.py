@@ -1,34 +1,57 @@
-"""Noticing that the watched export changed, and finishing what that starts.
+"""Finishing what an upload starts, and never polling for one.
 
-The owner's actual workflow is to replace `input-export/_chat.txt` in place.
-Nothing about that produces a new filename, a new directory entry or an
-operator command, so until Phase 17.1 the only way CloudVision learned about it
-was somebody running the import by hand.
+The owner supplies a new export through the Knowledge Sources page. That upload
+validates it, replaces `input-export/_chat.txt` atomically, imports what is new
+and records what it did - so by the time this module runs, the arrival has
+already announced itself.
 
-This module is what the ordinary ten-minute scheduler calls to find out. It is
+What is left for the scheduler is the part an HTTP request should not hold open:
+the search publication, and any stage a previous cycle left owed. This module is
+what the ordinary ten-minute scheduler calls to find that out. It is
 deliberately not a second scheduler, not a watcher thread and not a FastAPI
 startup hook: one process already runs on a cadence with a cross-process lock,
 and adding another would mean two things racing for the same import identity.
 
-Four ideas carry the weight.
+Three ideas carry the weight.
 
-**Cheap to ask, expensive only when something changed.** A filesystem can answer
-`(mtime_ns, size)` without reading the file. A changed signature is a reason to
-hash; an unchanged one lets the cycle cost one `stat` and nothing else. That is
-what makes this safe to run every ten minutes forever.
+**An idle cycle reads nothing.** Source arrival is an *upload* - the owner
+supplies a new export through the Knowledge Sources page, and that upload
+validates, imports and records what it did. So a cycle with no upload and
+nothing owed has nothing to discover, and it discovers it from two database
+rows rather than from the file.
 
-**But a signature is a hint, never proof.** A replacement that preserves the
-timestamp and happens to be the same length is indistinguishable from no change
-at all - and timestamp-preserving copies are a thing real tools do on purpose.
-So an unchanged signature is trusted only for a bounded time: past
-`rehash_after`, and on every restart, the file is hashed regardless. The hash is
-the proof, and it is the same hash the importer's own idempotence is keyed on.
+This module has now held all three positions, and the third is the one that
+matches how exports actually arrive:
 
-**Semantics are part of the identity.** The parser, fingerprint and grouping
-versions decide how the same bytes are read. A version bump means the file would
-now import differently, so it must defeat the no-op even though nothing on disk
-moved. Without this, a semantics change would be invisible to exactly the
-mechanism whose job is to notice change.
+1. a `(mtime_ns, size)` signature decided whether to hash. Cheap, and holed: a
+   replacement preserving the timestamp and length was invisible, so the trust
+   had to be bounded by a six-hour re-hash timer;
+2. every cycle hashed. Correct, and wrong at this scale - re-reading a
+   million-message export every ten minutes to rediscover that nothing had
+   happened is the entire cost of the job, paid for nothing;
+3. neither. The upload is the event. Nothing polls the file.
+
+**Owed work is found in the database, not on disk.** Two rows say whether this
+deployment still owes something, and neither requires reading the export:
+`whatsapp_monitor_state.stage` (did this path's pipeline reach `indexed`?) and
+the ingestion watermark against `search_acked_source_key` (is the index behind
+the messages that are committed?). The second is what makes an upload whose
+indexing never happened - a crash, a restart, an embedding service that was
+down - rediscoverable at all.
+
+**The file is read only when it can matter**, which after this phase is exactly
+once: when nothing has ever been imported for this path. See `_needs_the_file`.
+
+A change to the *interpretation* - `date_order`, timezone, conversation gap,
+parser, message or noise version - is detected and **reported rather than
+acted on**, because reinterpreting an export under a watermark would store the
+new reading beside the old one instead of replacing it. See
+`_semantics_drifted`.
+
+What this costs is that a file dropped into `input-export/` by hand is no longer
+discovered automatically. That is deliberate: the manual import command still
+exists for it, and paying a full read every cycle to support a workflow the
+upload flow replaced is the trade this module just stopped making.
 
 **Stages are separate, and "unchanged" never means "nothing to do".** An import
 can succeed and its projection fail. A projection can publish while the search
@@ -46,7 +69,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -61,7 +84,7 @@ from app.models.whatsapp import (
     WhatsAppMonitorState,
 )
 from app.services.sync.locking import advisory_lock, advisory_lock_key
-from app.services.whatsapp import selector
+from app.services.whatsapp import selector, sync_state
 from app.services.whatsapp.exceptions import (
     ExportChangedError,
     ExportPathError,
@@ -69,25 +92,29 @@ from app.services.whatsapp.exceptions import (
     UnsupportedExportError,
     WhatsAppIngestionError,
 )
-from app.services.whatsapp.noise import NOISE_VERSION
+from app.services.whatsapp.semantics import (
+    current_semantics,
+    semantics_difference,
+    semantics_drifted,
+)
+from app.services.whatsapp.source_key import EMPTY_WATERMARK
 from app.services.whatsapp.stages import judge_projection, judge_publication
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION, ExportFile
-from app.services.whatsapp_correlation.types import GROUPING_VERSION
+from app.services.whatsapp.types import ExportFile
 
 logger = get_logger(__name__)
 
 COMPONENT = "whatsapp_monitor"
 
 #: Its own lock, not the correlation one. The monitor holds this for a whole
-#: cycle - stat, hash, import, publish - and the correlation service takes its
+#: cycle - state, publish, index - and the correlation service takes its
 #: own lock inside that. Sharing one key would deadlock the nested call.
 WHATSAPP_MONITOR_LOCK_NAME = "cloudvision:whatsapp:export_monitor"
 WHATSAPP_MONITOR_LOCK_KEY = advisory_lock_key(WHATSAPP_MONITOR_LOCK_NAME)
 
-#: How long an unchanged filesystem signature is believed before the file is
-#: hashed anyway. Six hours: long enough that the common case costs one `stat`,
-#: short enough that a timestamp-preserving replacement is noticed the same day.
-DEFAULT_REHASH_AFTER = timedelta(hours=6)
+# `DEFAULT_REHASH_AFTER` was here - six hours, the window an unchanged
+# filesystem signature was believed for before the file was hashed anyway.
+# Neither it nor the signature survives: an idle cycle does not read the export
+# at all, so there is no trust about the file left to bound.
 
 #: How many times a file caught mid-copy is retried within one cycle, and how
 #: long between attempts. Bounded and short: a genuinely in-flight copy is far
@@ -113,54 +140,32 @@ OUTCOME_DEFERRED = "deferred"
 OUTCOME_FAILED = "failed"
 #: Another monitor cycle holds the lock.
 OUTCOME_BUSY = "busy"
+#: The stored projection was produced under different semantics, and putting
+#: that right is an operator's decision rather than a scheduler's. See
+#: `_semantics_drifted`.
+OUTCOME_SEMANTICS_DRIFT = "semantics_drift"
+#: An operator's `--reinterpret` is in flight: the previous reading has been
+#: deleted and the new one is being written. Recorded *before* the deletion and
+#: cleared only once the projection is republished, so an interrupted
+#: reinterpretation is a state somebody can see rather than an empty corpus that
+#: looks like a fresh deployment.
+#:
+#: Written by `app.jobs.ingest_whatsapp_export`, never by a monitor cycle. The
+#: mechanism that actually recovers it is the absent `content_hash`, which is
+#: the one condition under which a cycle reads the export; this value is the
+#: explanation beside it.
+OUTCOME_REINTERPRETING = "reinterpreting"
 
 
-def current_semantics(
-    *,
-    date_order: str | None = None,
-    timezone: str | None = None,
-    conversation_gap_minutes: int | None = None,
-) -> str:
-    """Everything that decides how bytes become messages and groups.
-
-    One comparable string, so a change to *any* input defeats the no-op. Written
-    as `name=value` pairs rather than positionally, because a bare tuple would
-    silently change meaning the moment another input were inserted.
-
-    `noise` is here for the same reason it is in the import identifier: a change
-    to the ingestion filter changes which lines an export yields, so an export
-    already processed under the old policy must be re-processed under the new
-    one. Leaving it out would make the filter unchangeable for every file the
-    monitor had already seen.
-
-    **The version constants are not sufficient on their own**, which is what an
-    independent review found. Three *settings* change interpretation just as
-    decisively as a version bump does, and none of them was represented:
-
-    * `date_order` decides whether `05/06/2026` is June or May - a whole
-      conversation moved by months;
-    * `timezone` decides what instant a wall-clock timestamp denotes, which
-      changes every bucket and every rendered date;
-    * `conversation_gap_minutes` decides where one conversation ends and the
-      next begins, which changes the groups the projection publishes.
-
-    An operator who corrected a wrong `WHATSAPP_EXPORT_DATE_ORDER` would have
-    seen the monitor report `unchanged` for ever, because the bytes had not
-    moved - and the misread conversation would have stayed published.
-
-    Omitted values are rendered explicitly rather than skipped, so a deployment
-    that has not configured one cannot silently produce the same string as one
-    that has.
-    """
-    return (
-        f"parser={PARSER_VERSION};"
-        f"fingerprint={FINGERPRINT_VERSION};"
-        f"grouping={GROUPING_VERSION};"
-        f"noise={NOISE_VERSION};"
-        f"date_order={date_order or '-'};"
-        f"timezone={timezone or '-'};"
-        f"gap_minutes={conversation_gap_minutes if conversation_gap_minutes is not None else '-'}"
-    )
+# `current_semantics` used to be defined here, with seven fields, while the
+# importer kept a three-field version of its own next to the watermark. An
+# independent review found that the two disagreed, and that the shorter one was
+# the one actually stamped on the ingestion boundary - so a timezone or
+# date-order change was invisible to the comparison that matters most. There is
+# now one definition, in `app.services.whatsapp.semantics`, which every
+# entrypoint builds from settings through `semantics_from_settings`. It is
+# imported above and re-exported here so this module's callers and tests keep
+# the name they already use.
 
 
 @dataclass(frozen=True)
@@ -204,7 +209,6 @@ class Indexer(Protocol):
 @dataclass
 class MonitorConfig:
     monitored_path: Path
-    rehash_after: timedelta = DEFAULT_REHASH_AFTER
     #: The canonical export directory the monitored file must live inside.
     #:
     #: When set, the path is revalidated through the *same* selector the manual
@@ -228,7 +232,11 @@ class MonitorConfig:
 
 
 class WhatsAppExportMonitor:
-    """One cycle of "has the watched export changed, and is anything owed".
+    """One cycle of "is anything owed, and can it be finished now".
+
+    Not "has the export changed": that question is answered by the upload that
+    changed it, and an idle cycle reads no file. See the module docstring for
+    the two positions this held before and why each was wrong.
 
     Collaborators are injected rather than constructed here so a test can drive
     the state machine without a parser, a projection or an embedding backend -
@@ -255,12 +263,6 @@ class WhatsAppExportMonitor:
         self._indexer = indexer
         self._engine = engine
         self._clock = clock or (lambda: datetime.now(tz=UTC))
-        #: Whether *this* process has read the file at least once.
-        #:
-        #: A persisted signature was written by whatever process ran last, which
-        #: after a restart is not this one. The first cycle therefore hashes
-        #: regardless of how recent that signature looks - see `_must_hash`.
-        self._verified_this_process = False
 
     # -- entry point --------------------------------------------------------
 
@@ -366,14 +368,118 @@ class WhatsAppExportMonitor:
 
         with self._sessions() as session:
             state = self._load_state(session, str(path))
+            semantics = current_semantics(
+                date_order=self._config.date_order,
+                timezone=self._config.timezone,
+                conversation_gap_minutes=self._config.conversation_gap_minutes,
+            )
+
+            # --- the durable question, asked first and answered without the file
+            #
+            # An ordinary cycle must not read the export at all. Source arrival
+            # is an *upload*, which records its own state, so a cycle with no
+            # upload and nothing owed has nothing to discover - and reading a
+            # million-message file to rediscover that would be the whole cost of
+            # this job, paid every ten minutes, for nothing.
+            #
+            # Two things can make a cycle non-idle, and both are rows:
+            #   * `state.stage` - this path's pipeline did not reach `indexed`;
+            #   * the ingestion watermark is ahead of what search acknowledged,
+            #     which is how an upload that committed rows but whose indexing
+            #     never happened is rediscovered, even across a restart.
+            if self._semantics_drifted(state, semantics):
+                # Reported, never acted on automatically. See the method.
+                #
+                # Which fields moved, not just that something did: "the stored
+                # projection used different rules" is not actionable, while
+                # "timezone was UTC and is now Asia/Jerusalem" tells an operator
+                # exactly what they changed and what it implies.
+                differences = semantics_difference(state.semantics, semantics)
+                logger.warning(
+                    "whatsapp_monitor_semantics_drift",
+                    extra={
+                        "component": COMPONENT,
+                        "recorded": state.semantics,
+                        "current": semantics,
+                        "changed": ",".join(sorted(differences)),
+                    },
+                )
+                state.last_outcome = OUTCOME_SEMANTICS_DRIFT
+                session.commit()
+                return finish(
+                    MonitorOutcome(
+                        outcome=OUTCOME_SEMANTICS_DRIFT,
+                        reason=(
+                            "the stored projection was produced under different "
+                            "semantics; reconcile deliberately with "
+                            "`ingest_whatsapp_export --confirm --reinterpret`, "
+                            "which explains what it costs before it does anything"
+                        ),
+                        monitored_path=str(path),
+                        source_import_id=state.source_import_id,
+                        stage=state.stage,
+                        content_hash_prefix=_prefix(state.content_hash),
+                    )
+                )
+
+            if state.semantics is not None and state.semantics != semantics:
+                # Not a drift - that was refused above - so the record is simply
+                # in an older, less specific format. Upgrading it in place means
+                # the next cycle compares exactly rather than re-deriving that
+                # the difference was only ever about which fields were tracked.
+                state.semantics = semantics
+
+            if not self._needs_the_file(state, semantics):
+                # **Which stage is owed, in order.** The two questions are asked
+                # separately and the projection one is asked first, because a
+                # crash between ingestion and grouping must leave *projection*
+                # owed and not indexing. Going straight from "messages were
+                # committed" to "refresh the index" would index a projection
+                # that does not cover them, then acknowledge a boundary nothing
+                # had grouped - which is the ordering an independent review
+                # required to be impossible rather than merely unlikely.
+                watermark = sync_state.current(session)
+                if state.stage == MONITOR_STAGE_INDEXED and watermark.projection_owes_work:
+                    # Messages have been committed that nothing has grouped.
+                    # Back to `imported`, so `_publish` runs the projection
+                    # stage and only then the index stage.
+                    state.stage = MONITOR_STAGE_IMPORTED
+                elif state.stage == MONITOR_STAGE_INDEXED and watermark.search_owes_work:
+                    # The projection is sound and only the index is behind - an
+                    # upload whose own state write was lost, a restart, or an
+                    # embedding service that was down. The stage goes back
+                    # exactly one step; rolling it to `imported` would re-run a
+                    # grouping that is already correct.
+                    state.stage = MONITOR_STAGE_PROJECTED
+
+                owed = state.stage != MONITOR_STAGE_INDEXED
+                if not owed:
+                    state.last_outcome = OUTCOME_UNCHANGED
+                    session.commit()
+                    return finish(
+                        MonitorOutcome(
+                            outcome=OUTCOME_UNCHANGED,
+                            reason="no upload since the last cycle and nothing owed",
+                            monitored_path=str(path),
+                            source_import_id=state.source_import_id,
+                            stage=state.stage,
+                            content_hash_prefix=_prefix(state.content_hash),
+                        )
+                    )
+                session.commit()
+                return finish(self._resume(session, state, path))
+
+            # --- from here the file genuinely matters
+            #
+            # Either nothing has ever been imported for this path, or the
+            # interpretation changed underneath what was. Both are rare and both
+            # require reading the export.
             stat = self._stat(path)
 
             if stat is None:
                 # Absent is not failure. The recorded stage and hash are left
                 # alone: a file removed after a successful import does not
                 # retract that import, and putting it back must not look new.
-                state.signature_mtime_ns = None
-                state.signature_size = None
                 state.last_outcome = OUTCOME_NO_INPUT
                 session.commit()
                 return finish(
@@ -399,34 +505,6 @@ class WhatsAppExportMonitor:
                     )
                 )
 
-            semantics = current_semantics(
-                date_order=self._config.date_order,
-                timezone=self._config.timezone,
-                conversation_gap_minutes=self._config.conversation_gap_minutes,
-            )
-            must_hash = self._must_hash(state, stat, semantics)
-            # Recorded before any early return: the first cycle's obligation to
-            # read the file is discharged by *this* cycle, whatever it decides.
-            self._verified_this_process = True
-
-            if not must_hash:
-                # The cheap path, and the common one. Still not a free pass:
-                # an owed stage is retried even though nothing on disk moved.
-                if state.stage == MONITOR_STAGE_INDEXED:
-                    state.last_outcome = OUTCOME_UNCHANGED
-                    session.commit()
-                    return finish(
-                        MonitorOutcome(
-                            outcome=OUTCOME_UNCHANGED,
-                            reason="signature, hash age and semantics all current",
-                            monitored_path=str(path),
-                            source_import_id=state.source_import_id,
-                            stage=state.stage,
-                            content_hash_prefix=_prefix(state.content_hash),
-                        )
-                    )
-                return finish(self._resume(session, state, path))
-
             export = self._describe_with_retry(path)
             if export is None:
                 state.last_outcome = OUTCOME_DEFERRED
@@ -443,11 +521,9 @@ class WhatsAppExportMonitor:
 
             unchanged_content = state.content_hash == export.sha256 and state.semantics == semantics
             if unchanged_content:
-                # The signature moved (a touch, a re-copy of identical bytes) but
-                # the content and the semantics did not. Record the new signature
-                # so the next cycle is cheap again, and resume anything owed.
-                state.signature_mtime_ns = export.mtime_ns
-                state.signature_size = export.size
+                # Same bytes, same semantics - a touch, or a re-copy of identical
+                # content. Not a free pass: anything an earlier cycle left owed
+                # is still owed, and is resumed below.
                 state.verified_at = self._clock()
                 if state.stage == MONITOR_STAGE_INDEXED:
                     state.last_outcome = OUTCOME_UNCHANGED
@@ -485,6 +561,71 @@ class WhatsAppExportMonitor:
         return state
 
     @staticmethod
+    def _semantics_drifted(state: WhatsAppMonitorState, semantics: str) -> bool:
+        """Whether the stored projection was produced under different rules.
+
+        The comparison itself lives in
+        :func:`app.services.whatsapp.semantics.semantics_drifted`, because the
+        upload path has to reach exactly the same verdict and a second copy of
+        this reasoning is a second copy that can disagree. What is documented
+        here is what the monitor *does* about it.
+
+        **Reported, never repaired automatically**, and the reason is the
+        watermark. Reinterpreting an export is not "import it again": under a
+        corrected `date_order` the same lines land on different days, so they
+        get different `source_key` values and would be stored *alongside* the
+        rows written under the old reading rather than replacing them. A cycle
+        that did that unattended would silently double the corpus.
+
+        Deciding what becomes of the existing rows - reprocess from zero, or
+        archive them first - is a migration decision, the same class of thing
+        the old fingerprint-scheme gate refused to make on an operator's behalf.
+        So this says so, loudly and on every cycle, and waits. The command that
+        resolves it is `ingest_whatsapp_export --reinterpret`, which is an
+        operator action and never a scheduled one.
+
+        The other direction is equally deliberate: a silent no-op. Before this,
+        a drift made the cycle re-read the export, skip every message as already
+        held, and then record the new semantics - so the reinterpretation never
+        happened *and* the evidence that it was owed was erased.
+        """
+        return semantics_drifted(state.semantics, semantics)
+
+    @staticmethod
+    def _needs_the_file(state: WhatsAppMonitorState, semantics: str) -> bool:
+        """Whether this cycle has any reason to read the export.
+
+        Exactly one, and it happens once: **nothing has ever been imported for
+        this path**. A deployment given an export before anything ran needs one
+        cycle that finds it, and that ends as soon as a hash is recorded.
+
+        Everything else - including "has the owner supplied a new export" - is
+        answered elsewhere. Source arrival is an upload, and an upload records
+        what it did; a semantics drift is refused above rather than acted on.
+        """
+        del semantics
+        return state.content_hash is None
+
+    @staticmethod
+    def _search_owes_work(session: Session) -> bool:
+        """Whether the index is behind the **published projection**.
+
+        One row, no file. This is what makes an upload whose indexing never
+        happened rediscoverable: publishing a projection advances
+        `published_source_key`, and `search_acked_source_key` only moves when
+        the index refresh is actually acknowledged. A crash, a restart, or an
+        embedding service that was down in between all leave the two apart, and
+        the next cycle picks the work up from that fact alone.
+
+        Against the *published* boundary rather than the ingested one, which is
+        half of the ordering guarantee: there is nothing to index until there is
+        a projection, so an ingestion that has not been grouped must not present
+        itself here as owed indexing. The other half is in the cycle above,
+        which asks whether a projection is owed first.
+        """
+        return sync_state.current(session).search_owes_work
+
+    @staticmethod
     def _stat(path: Path) -> Any:
         try:
             stat = path.stat()
@@ -497,31 +638,13 @@ class WhatsAppExportMonitor:
             return None
         return stat
 
-    def _must_hash(self, state: WhatsAppMonitorState, stat: Any, semantics: str) -> bool:
-        """Whether this cycle has to read the file.
-
-        Any of five reasons, and they are all "we cannot answer from the cheap
-        signal alone": this process has not verified the file yet, nothing is
-        recorded, the signature moved, the semantics moved, or the recorded hash
-        is older than we are willing to trust.
-
-        **The first-cycle rule is not an optimisation to remove.** A
-        `(mtime_ns, size)` signature is a cheap proxy, not proof: a file can be
-        replaced with different content of the same size in the same
-        nanosecond-resolution window, and a restart is exactly when this process
-        has no idea what happened while it was not running. Trusting a persisted
-        signature written by a *previous* process would let a newly started
-        monitor report `unchanged` for a file it has never actually read.
-        """
-        if not self._verified_this_process:
-            return True
-        if state.content_hash is None or state.verified_at is None:
-            return True
-        if state.semantics != semantics:
-            return True
-        if (state.signature_mtime_ns, state.signature_size) != (stat.st_mtime_ns, stat.st_size):
-            return True
-        return self._clock() - state.verified_at >= self._config.rehash_after
+    # `_must_hash` was here, and with it the whole cheap-signal machinery: a
+    # persisted `(mtime_ns, size)` signature, a `rehash_after` window bounding
+    # how long it was believed, and a per-process "have I read this file yet"
+    # flag so a restart could not trust a signature written by someone else.
+    #
+    # Every cycle hashes now, so there is nothing left to decide. See the module
+    # docstring for why the optimisation was not worth the window it left open.
 
     def _describe_with_retry(self, path: Path) -> ExportFile | None:
         """Stat, hash, stat - retried briefly if the file moved underneath us.
@@ -584,8 +707,6 @@ class WhatsAppExportMonitor:
         state.source_import_id = getattr(result, "source_import_id", None)
         state.content_hash = export.sha256
         state.semantics = semantics
-        state.signature_mtime_ns = export.mtime_ns
-        state.signature_size = export.size
         state.verified_at = self._clock()
         state.stage = MONITOR_STAGE_IMPORTED
         state.last_outcome = OUTCOME_IMPORTED
@@ -682,6 +803,17 @@ class WhatsAppExportMonitor:
                 # stage stays `projected` so a later cycle with an indexer
                 # configured still owes the publication.
                 return counts
+
+            # **Captured before the work, not read after it.** This is the exact
+            # boundary this refresh is responsible for, and it is the value that
+            # will be acknowledged. An independent review reproduced what
+            # reading it afterwards costs: a refresh covering projection 100
+            # finished while a concurrent upload had taken ingestion to 120,
+            # read the *current* watermark, and acknowledged 120 - so twenty
+            # messages were never indexed and, the acknowledgement having passed
+            # them, never owed again.
+            target = sync_state.current(session).published_source_key
+
             try:
                 published = self._indexer.refresh_whatsapp()
             except Exception as exc:  # noqa: BLE001 - recorded, retried next cycle
@@ -708,6 +840,19 @@ class WhatsAppExportMonitor:
                 return counts
 
             state.stage = MONITOR_STAGE_INDEXED
+            # The index is now level with the projection this refresh was given,
+            # so say exactly that on the watermark - `target`, captured above,
+            # never a fresh read. This is what clears `search_owes_work` and
+            # therefore what stops the next cycle picking the work up again, and
+            # it is written only here, after a *judged* successful publication,
+            # so a refresh that failed for every document leaves the debt
+            # standing.
+            #
+            # Anything that arrived after `target` was never covered by this
+            # refresh and stays owed, which is the point: `published` may
+            # already be ahead, and the next cycle will index the difference.
+            if target > EMPTY_WATERMARK:
+                sync_state.acknowledge_search(session, to_source_key=target)
             session.commit()
 
         return counts
@@ -733,13 +878,14 @@ def _import_counts(result: Any) -> dict[str, Any]:
 __all__ = [
     "COMPONENT",
     "COPY_RETRY_ATTEMPTS",
-    "DEFAULT_REHASH_AFTER",
     "OUTCOME_BUSY",
     "OUTCOME_DEFERRED",
     "OUTCOME_FAILED",
     "OUTCOME_IMPORTED",
     "OUTCOME_NO_INPUT",
     "OUTCOME_RESUMED",
+    "OUTCOME_REINTERPRETING",
+    "OUTCOME_SEMANTICS_DRIFT",
     "OUTCOME_UNCHANGED",
     "WHATSAPP_MONITOR_LOCK_KEY",
     "WHATSAPP_MONITOR_LOCK_NAME",

@@ -1,10 +1,14 @@
-import { screen, waitFor, within } from "@testing-library/react";
+﻿import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { KnowledgeSourcesButton, POPUP_TITLE } from "@/features/ai/KnowledgeSources";
 import { NAV_ROUTES } from "@/navigation/routes";
-import type { KnowledgeSources } from "@/types/sessions";
+import type {
+  KnowledgeSources,
+  WhatsAppImportResult,
+  WhatsAppValidationResult,
+} from "@/types/sessions";
 
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
@@ -27,6 +31,39 @@ function status(overrides: Partial<KnowledgeSources> = {}): KnowledgeSources {
     },
     servicenow: { status: "ready", last_successful_sync_at: "2026-09-08T15:00:00+00:00" },
     grafana_dci: { status: "not_connected", last_successful_sync_at: null },
+    ...overrides,
+  };
+}
+
+function uploadResult(overrides: Partial<WhatsAppImportResult> = {}): WhatsAppImportResult {
+  return {
+    accepted: true,
+    file_bytes: 2048,
+    messages_in_file: 5,
+    messages_new: 2,
+    messages_skipped: 3,
+    already_imported: false,
+    ingest_batch_id: 11,
+    source_import_id: 7,
+    projected: true,
+    stage: "promoted",
+    canonical_replaced: true,
+    ...overrides,
+  };
+}
+
+function validationResult(
+  overrides: Partial<WhatsAppValidationResult> = {},
+): WhatsAppValidationResult {
+  return {
+    token: "abc123",
+    valid: true,
+    file_bytes: 2048,
+    messages_in_file: 5,
+    messages_new: 2,
+    already_imported: false,
+    semantics_drift: false,
+    semantics_changed_fields: [],
     ...overrides,
   };
 }
@@ -482,6 +519,357 @@ describe("the knowledge-source panel while it loads", () => {
     const grafana = await cardFor(dialog, "Grafana DCI Dashboard");
     expect(within(grafana).getByText("לא מחובר")).toBeInTheDocument();
     await waitFor(() => expect(within(dialog).queryByText("טוען…")).toBeNull());
+  });
+
+  describe("replacing the WhatsApp export", () => {
+    /**
+     * Serve the freshness query, the validation and the confirmation separately.
+     *
+     * The two upload steps are different paths, so one stub serves all three and
+     * the tests can assert on which of them was actually called - which is the
+     * point of most of what follows: **choosing a file must not import it.**
+     */
+    function stubTwoStep(
+      validate: { status: number; body: unknown },
+      confirm: { status: number; body: unknown } = { status: 200, body: uploadResult() },
+    ) {
+      const validated: RequestInit[] = [];
+      const confirmed: string[] = [];
+      vi.mocked(fetch).mockImplementation(
+        async (_input: unknown, init?: RequestInit): Promise<Response> => {
+          const url = String(_input);
+          if (url.includes("/knowledge/whatsapp/validate")) {
+            validated.push(init ?? {});
+            return jsonResponse(validate.body, validate.status);
+          }
+          if (url.includes("/knowledge/whatsapp/import")) {
+            confirmed.push(url);
+            return jsonResponse(confirm.body, confirm.status);
+          }
+          return jsonResponse(status());
+        },
+      );
+      return { validated, confirmed };
+    }
+
+    function chatFile(text = "13/08/2026, 09:00 - Alice: hello\n") {
+      return new File([text], "_chat.txt", { type: "text/plain" });
+    }
+
+    async function picker(dialog: HTMLElement) {
+      const whatsapp = await cardFor(dialog, "WhatsApp");
+      // The label is what a person clicks; the input is what carries the file.
+      const label = within(whatsapp).getByText("ייבוא קובץ ייצוא חדש");
+      const input = label.parentElement?.querySelector(
+        "input[type=file]",
+      ) as HTMLInputElement | null;
+      expect(input).not.toBeNull();
+      return input as HTMLInputElement;
+    }
+
+    async function confirmButton() {
+      return screen.findByRole("button", { name: "אישור וייבוא" });
+    }
+
+    it("offers an import control on the WhatsApp card only", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      const whatsapp = await cardFor(dialog, "WhatsApp");
+      const servicenow = await cardFor(dialog, "ServiceNow");
+
+      expect(within(whatsapp).getByText("ייבוא קובץ ייצוא חדש")).toBeInTheDocument();
+      expect(within(servicenow).queryByText("ייבוא קובץ ייצוא חדש")).toBeNull();
+    });
+
+    it("does not import when a file is merely chosen", async () => {
+      // The defect an independent review found: the upload ran on selection, so
+      // picking the wrong file in a dialog replaced the live export before
+      // anybody could read a word about it.
+      const { validated, confirmed } = stubTwoStep({ status: 200, body: validationResult() });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      await waitFor(() => expect(validated).toHaveLength(1));
+      await confirmButton();
+      expect(confirmed).toEqual([]);
+    });
+
+    it("sends the file as the request body rather than a form", async () => {
+      // A `File` is a `Blob`, so the browser streams it. Wrapping it in a
+      // `FormData` would add an encoding on this side and a parser on the
+      // other for bytes that need neither.
+      const { validated } = stubTwoStep({ status: 200, body: validationResult() });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+      const file = chatFile();
+
+      await userEvent.upload(await picker(dialog), file);
+
+      await waitFor(() => expect(validated).toHaveLength(1));
+      const [sent] = validated;
+      expect(sent).toBeDefined();
+      expect(sent?.method).toBe("POST");
+      expect(sent?.body).toBe(file);
+    });
+
+    it("shows what the candidate holds before anything is confirmed", async () => {
+      // The reassurance that matters: a person about to replace a year of
+      // conversation is told what the file contains and what would change.
+      stubTwoStep({
+        status: 200,
+        body: validationResult({ messages_in_file: 1240, messages_new: 7 }),
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      expect(await screen.findByText(/נמצאו 7 הודעות חדשות מתוך 1240 בקובץ/)).toBeInTheDocument();
+    });
+
+    it("imports only once the operator confirms", async () => {
+      const { confirmed } = stubTwoStep(
+        { status: 200, body: validationResult() },
+        { status: 200, body: uploadResult({ messages_in_file: 1240, messages_new: 7 }) },
+      );
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      await userEvent.click(await confirmButton());
+
+      await waitFor(() => expect(confirmed).toHaveLength(1));
+      expect(await screen.findByText(/נוספו 7 הודעות חדשות מתוך 1240 בקובץ/)).toBeInTheDocument();
+    });
+
+    it("carries the validated candidate's token into the confirmation", async () => {
+      // The token is what stops a confirmation applying to bytes the operator
+      // never saw.
+      const { confirmed } = stubTwoStep({
+        status: 200,
+        body: validationResult({ token: "deadbeef" }),
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      await userEvent.click(await confirmButton());
+
+      await waitFor(() => expect(confirmed).toHaveLength(1));
+      expect(confirmed[0]).toContain("token=deadbeef");
+    });
+
+    it("abandons the candidate when the operator cancels", async () => {
+      const { confirmed } = stubTwoStep({ status: 200, body: validationResult() });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+      await userEvent.upload(await picker(dialog), chatFile());
+      await confirmButton();
+
+      await userEvent.click(screen.getByRole("button", { name: "ביטול" }));
+
+      expect(screen.queryByRole("button", { name: "אישור וייבוא" })).toBeNull();
+      expect(confirmed).toEqual([]);
+    });
+
+    it("says plainly when the file would add nothing", async () => {
+      stubTwoStep({
+        status: 200,
+        body: validationResult({ already_imported: true, messages_new: 0 }),
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      expect(await screen.findByText(/הקובץ כבר יובא במלואו/)).toBeInTheDocument();
+    });
+
+    it("refuses a changed interpretation instead of offering to import it", async () => {
+      // Importing under changed rules would store the new reading beside the
+      // old one rather than replacing it, so there is deliberately no way to
+      // confirm from here.
+      stubTwoStep({
+        status: 200,
+        body: validationResult({
+          semantics_drift: true,
+          semantics_changed_fields: ["timezone"],
+        }),
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      const note = await screen.findByRole("alert");
+      expect(note).toHaveTextContent("timezone");
+      expect(screen.queryByRole("button", { name: "אישור וייבוא" })).toBeNull();
+    });
+
+    it("shows the server's own refusal, which says nothing changed", async () => {
+      // The fear when an upload is rejected is that it half-happened. The
+      // backend's sentence answers that; inventing a generic one here would
+      // throw away the only message that does.
+      stubTwoStep({
+        status: 400,
+        body: { detail: "לא ניתן לקרוא הודעות מהקובץ. לא בוצע שינוי." },
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile("nonsense"));
+
+      const note = await screen.findByRole("alert");
+      expect(note).toHaveTextContent("לא בוצע שינוי");
+    });
+
+    it("says so truthfully when the live file was not replaced", async () => {
+      // The one thing this must never do is claim the previous file is
+      // unchanged when it has been replaced, or the reverse.
+      stubTwoStep(
+        { status: 200, body: validationResult() },
+        {
+          status: 200,
+          body: uploadResult({ projected: false, stage: "ingested", canonical_replaced: false }),
+        },
+      );
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      await userEvent.click(await confirmButton());
+
+      expect(await screen.findByText(/הקובץ הקודם עדיין הקובץ הפעיל/)).toBeInTheDocument();
+    });
+
+    /**
+     * Serve validation normally and let the caller decide how confirmation fails.
+     *
+     * The confirmation call is the mutating one - it imports, publishes and
+     * replaces the canonical export - so the interesting failures are the ones
+     * where the browser never learns whether any of that happened.
+     */
+    function stubLostConfirmation(confirm: () => Promise<Response>) {
+      vi.mocked(fetch).mockImplementation(async (input: unknown): Promise<Response> => {
+        const url = String(input);
+        if (url.includes("/knowledge/whatsapp/validate")) {
+          return jsonResponse(validationResult());
+        }
+        if (url.includes("/knowledge/whatsapp/import")) {
+          return confirm();
+        }
+        return jsonResponse(status());
+      });
+    }
+
+    async function confirmAndRead(): Promise<HTMLElement> {
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+      await userEvent.upload(await picker(dialog), chatFile());
+      await userEvent.click(await confirmButton());
+      return screen.findByRole("alert");
+    }
+
+    it("does not claim the file is unchanged when the answer never arrived", async () => {
+      // The defect an independent review reproduced. The connection drops after
+      // the request is sent, so the server may well have imported, published and
+      // promoted the new export before dying on the way back. Printing "the
+      // previous file was not changed" there is a false statement about a
+      // replacement that already happened, and the reader either uploads again
+      // or goes looking for data they believe was lost.
+      stubLostConfirmation(() => Promise.reject(new TypeError("Failed to fetch")));
+
+      const note = await confirmAndRead();
+
+      expect(note).toHaveTextContent("לא התקבל אישור");
+      expect(note).not.toHaveTextContent("הקובץ הקודם לא שונה");
+    });
+
+    it("tells the reader what to do about an unconfirmed import", async () => {
+      // An unconfirmed state is only useful if it comes with the way out of it.
+      stubLostConfirmation(() => Promise.reject(new TypeError("Failed to fetch")));
+
+      const note = await confirmAndRead();
+
+      expect(note).toHaveTextContent("רעננו את העמוד");
+      expect(note).toHaveTextContent("מקורות הידע");
+    });
+
+    it("treats a gateway error carrying no explanation as unconfirmed too", async () => {
+      // A proxy in front of the application answers with an HTML page. The
+      // status is a server error and the body is not ours, so it says nothing
+      // about whether the import ran - exactly like a dropped connection.
+      stubLostConfirmation(
+        async () =>
+          new Response("<html><body>502 Bad Gateway</body></html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          }),
+      );
+
+      const note = await confirmAndRead();
+
+      expect(note).toHaveTextContent("לא התקבל אישור");
+      expect(note).not.toHaveTextContent("הקובץ הקודם לא שונה");
+    });
+
+    it("repeats the server's own account when the server gave one", async () => {
+      // The opposite guard: structured evidence from the route that knows what
+      // happened must not be replaced by a vaguer message of our own. This is
+      // the real 500 the import route raises when everything committed but
+      // replacing the file on disk did not.
+      const detail =
+        "הייבוא הושלם והשיחות פורסמו, אך החלפת הקובץ הקנוני נכשלה, " +
+        "ולכן הקובץ הקודם עדיין הקובץ שעל הדיסק.";
+      stubLostConfirmation(async () => jsonResponse({ detail }, 500));
+
+      const note = await confirmAndRead();
+
+      expect(note).toHaveTextContent("החלפת הקובץ הקנוני נכשלה");
+      expect(note).not.toHaveTextContent("לא התקבל אישור");
+    });
+
+    it("still says nothing changed when validation itself never answered", async () => {
+      // Validation stages the bytes under their own digest and reads them back.
+      // It cannot promote anything, so silence there really does mean the live
+      // export is untouched - and saying so is the reassurance that belongs.
+      vi.mocked(fetch).mockImplementation(async (input: unknown): Promise<Response> => {
+        if (String(input).includes("/knowledge/whatsapp/validate")) {
+          throw new TypeError("Failed to fetch");
+        }
+        return jsonResponse(status());
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile());
+
+      const note = await screen.findByRole("alert");
+      expect(note).toHaveTextContent("הקובץ הקודם לא שונה");
+      expect(note).not.toHaveTextContent("לא התקבל אישור");
+    });
+
+    it("refreshes the freshness card after a successful import", async () => {
+      // The card was read before the import, so it is now wrong.
+      const { confirmed } = stubTwoStep({ status: 200, body: validationResult() });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await userEvent.upload(await picker(dialog), chatFile());
+      await userEvent.click(await confirmButton());
+      await waitFor(() => expect(confirmed).toHaveLength(1));
+
+      await waitFor(() => {
+        const refreshed = vi
+          .mocked(fetch)
+          .mock.calls.filter((call) => String(call[0]).includes("/knowledge/sources"));
+        expect(refreshed.length).toBeGreaterThan(1);
+      });
+    });
   });
 
   it("survives a response that takes its time", async () => {

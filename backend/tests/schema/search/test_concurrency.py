@@ -357,6 +357,7 @@ class TestWhatsAppProjectionReferenceConverges:
         calls = backend.calls
 
         key = group.extra["conversation_key"]
+        start_key = group.start_source_key
         original_group_id = group.id
         document = next(
             row for row in documents_of(db, outcome.generation_id) if row.source_kind == "whatsapp"
@@ -379,6 +380,11 @@ class TestWhatsAppProjectionReferenceConverges:
             algorithm_version=GROUPING_VERSION,
             source_import_id=record.id,
             effective_gap_seconds=1800,
+            # Same conversation, same identity. That is what the test is about,
+            # and it is now a real column rather than only a metadata string -
+            # which is what lets a later run find this group and extend it in
+            # place instead of deleting and recreating it.
+            start_source_key=start_key,
             start_source_message_index=0,
             end_source_message_index=0,
             started_at=NOW,

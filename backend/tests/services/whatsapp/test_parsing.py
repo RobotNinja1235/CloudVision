@@ -1,4 +1,4 @@
-"""Parsing, normalisation and fingerprinting, as pure values.
+"""Parsing and normalisation, as pure values.
 
 No database and no file system beyond a temporary directory. What is under
 test is the interpretation of an export: which lines are messages, what a
@@ -7,13 +7,12 @@ message's identity is, and what must never be collapsed into what.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.services.whatsapp.normalization import (
-    message_fingerprint,
     normalize_body,
     normalize_sender,
 )
@@ -24,7 +23,8 @@ from app.services.whatsapp.parser import (
     parse_time_parts,
     split_payload,
 )
-from app.services.whatsapp.types import FINGERPRINT_VERSION, WhatsAppMessageKind
+from app.services.whatsapp.source_key import encode
+from app.services.whatsapp.types import MESSAGE_VERSION, WhatsAppMessageKind
 
 JERUSALEM = "Asia/Jerusalem"
 
@@ -32,21 +32,6 @@ JERUSALEM = "Asia/Jerusalem"
 def parse(lines: list[str], *, date_order: str = "DMY", timezone: str = JERUSALEM):
     parser = WhatsAppExportParser(date_order=date_order, timezone=timezone)
     return list(parser.parse(lines)), parser.stats
-
-
-def fingerprint_of(
-    *,
-    timestamp: datetime,
-    kind: WhatsAppMessageKind = WhatsAppMessageKind.AUTHORED,
-    sender: str | None = "Alice",
-    body: str = "hello",
-) -> str:
-    return message_fingerprint(
-        timestamp=timestamp,
-        kind=kind,
-        sender_normalized=normalize_sender(sender),
-        body_normalized=normalize_body(body),
-    )
 
 
 class TestHeaderFormats:
@@ -140,13 +125,11 @@ class TestTimestampSemantics:
         # August in Jerusalem is UTC+3.
         assert messages[0].timestamp.astimezone(UTC).hour == 6
 
-    def test_the_same_instant_under_two_zones_shares_a_fingerprint(self) -> None:
+    def test_the_same_instant_under_two_zones_shares_an_identity(self) -> None:
         # 09:14 Jerusalem and 06:14 UTC are one moment, so one identity.
         jerusalem, _ = parse(["13/08/2026, 09:14 - A: x"], timezone=JERUSALEM)
         utc, _ = parse(["13/08/2026, 06:14 - A: x"], timezone="UTC")
-        assert fingerprint_of(
-            timestamp=jerusalem[0].timestamp, sender="A", body="x"
-        ) == fingerprint_of(timestamp=utc[0].timestamp, sender="A", body="x")
+        assert encode(jerusalem[0].timestamp, 0) == encode(utc[0].timestamp, 0)
 
 
 class TestMultiline:
@@ -338,46 +321,28 @@ class TestNormalization:
         assert normalize_sender(None) is None
 
 
-class TestFingerprint:
-    MOMENT = datetime(2026, 8, 13, 9, 14, tzinfo=UTC)
+class TestNormalisationNeverCollapsesMeaning:
+    """What normalisation must *not* do, now that it decides nothing on its own.
 
-    def test_it_is_a_sha256_hex_digest(self) -> None:
-        value = fingerprint_of(timestamp=self.MOMENT)
-        assert len(value) == 64
-        assert set(value) <= set("0123456789abcdef")
+    These assertions used to be made against `message_fingerprint`, a SHA-256
+    over the normalised payload that was the canonical identity. Both are gone:
+    identity is `source_key`, which is structural, and its properties are
+    covered in `tests/unit/test_source_key.py`.
+
+    The property tested here outlived the fingerprint, because normalisation
+    survived it. Normalised text is what every comparison, search document and
+    noise decision reads, so anything `normalize_body` erases is erased for all
+    of them - two messages differing only by an emoji, a change number or a full
+    stop are different messages, and merging them would merge distinct
+    operational events.
+    """
 
     def test_it_is_stable_across_repeated_computation(self) -> None:
-        assert len({fingerprint_of(timestamp=self.MOMENT) for _ in range(50)}) == 1
+        assert len({normalize_body("deploy done") for _ in range(50)}) == 1
 
     def test_crlf_and_lf_bodies_agree(self) -> None:
-        assert fingerprint_of(timestamp=self.MOMENT, body="a\r\nb") == fingerprint_of(
-            timestamp=self.MOMENT, body="a\nb"
-        )
-
-    def test_a_different_body_is_a_different_message(self) -> None:
-        assert fingerprint_of(timestamp=self.MOMENT, body="deploy done") != fingerprint_of(
-            timestamp=self.MOMENT, body="deploy failed"
-        )
-
-    def test_a_different_timestamp_is_a_different_message(self) -> None:
-        later = datetime(2026, 8, 13, 9, 15, tzinfo=UTC)
-        assert fingerprint_of(timestamp=self.MOMENT) != fingerprint_of(timestamp=later)
-
-    def test_a_different_sender_is_a_different_message(self) -> None:
-        assert fingerprint_of(timestamp=self.MOMENT, sender="Alice") != fingerprint_of(
-            timestamp=self.MOMENT, sender="Bob"
-        )
-
-    def test_kind_participates_in_identity(self) -> None:
-        # An authored message and a system event with identical text are not
-        # the same thing.
-        authored = fingerprint_of(
-            timestamp=self.MOMENT, kind=WhatsAppMessageKind.AUTHORED, sender=None, body="x"
-        )
-        system = fingerprint_of(
-            timestamp=self.MOMENT, kind=WhatsAppMessageKind.SYSTEM, sender=None, body="x"
-        )
-        assert authored != system
+        """A line-ending difference is an export artefact, not a message."""
+        assert normalize_body("a\r\nb") == normalize_body("a\nb")
 
     @pytest.mark.parametrize(
         ("first", "second"),
@@ -389,36 +354,28 @@ class TestFingerprint:
         ],
     )
     def test_meaningful_differences_are_never_collapsed(self, first: str, second: str) -> None:
-        assert fingerprint_of(timestamp=self.MOMENT, body=first) != fingerprint_of(
-            timestamp=self.MOMENT, body=second
-        )
+        assert normalize_body(first) != normalize_body(second)
 
-    def test_no_occurrence_data_can_reach_it(self) -> None:
-        """Structural: the signature accepts only semantic inputs.
+    def test_internal_structure_survives(self) -> None:
+        """A multi-step handover note keeps its shape."""
+        note = "step 1: drain\n\nstep 2:  cut over"
+        assert normalize_body(note) == note
 
-        A file name, import id or message index in the payload would give the
-        same message a different identity in every export - destroying the
-        cross-export deduplication this exists to provide.
+    def test_the_message_version_keeps_its_value_across_the_rename(self) -> None:
+        """`MESSAGE_VERSION` is what `FINGERPRINT_VERSION` was, renamed.
+
+        The name was wrong: it pointed at the SHA-256 scheme that computed
+        `whatsapp_messages.fingerprint`, and both the column and the scheme went
+        in migration `0027`. What the version always meant is *what a stored
+        message is*, which the corpus still has to answer.
+
+        **The value must not move with the name.** It is written into every
+        `source_imports.source_identifier` this deployment holds, and a new
+        value would orphan all of them. It reached `v2` when Phase 15.4 began
+        stripping the export's own "this message was edited" marker before
+        canonicalising, and it stays there.
         """
-        import inspect
-
-        signature = inspect.signature(message_fingerprint)
-        assert set(signature.parameters) == {
-            "timestamp",
-            "kind",
-            "sender_normalized",
-            "body_normalized",
-        }
-
-    def test_the_version_is_part_of_the_payload(self) -> None:
-        # A future algorithm change must not silently reuse old identities.
-        #
-        # v2 is one such change, and it had to fail this test to be made:
-        # Phase 15.4 strips the export's own "this message was edited" marker
-        # before canonicalising, so a message edited between two exports now
-        # fingerprints the same in both. Under v1 it did not, which is the
-        # duplicate the fingerprint exists to prevent.
-        assert FINGERPRINT_VERSION == "whatsapp-message-v2"
+        assert MESSAGE_VERSION == "whatsapp-message-v2"
 
 
 class TestStreaming:

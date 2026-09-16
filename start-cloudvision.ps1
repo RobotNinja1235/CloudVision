@@ -5,11 +5,17 @@
 .DESCRIPTION
     One predictable startup, safe to run repeatedly.
 
-    Everything here is idempotent by checking real state rather than by
-    remembering what it did last time: a container that is already healthy is
-    left alone, a process that is already running is not started twice, and
-    readiness is proven by asking the component rather than by sleeping and
-    hoping.
+    **The default is "ensure running", not "start".** Everything here is
+    idempotent by checking real state rather than by remembering what it did
+    last time: a container that is already healthy is left alone, a process that
+    is already running is not started twice, and readiness is proven by asking
+    the component rather than by sleeping and hoping. Running this against a
+    fully healthy system changes nothing and says so.
+
+    `-Restart` is the explicit exception, for when code has changed and the
+    running backend is still serving the previous module. It stops this
+    repository's processes first - through `stop-cloudvision.ps1`, so the same
+    ownership checks apply - and leaves the containers running.
 
     The repository root is taken from this script's own location, so it behaves
     the same whether it is run from the repository, from another drive, or from
@@ -26,6 +32,14 @@
 .EXAMPLE
     .\start-cloudvision.ps1
 
+    Ensure everything is running. A healthy system is left untouched.
+
+.EXAMPLE
+    .\start-cloudvision.ps1 -Restart
+
+    Replace the running backend, frontend and scheduler with fresh ones.
+    PostgreSQL and E5 keep running.
+
 .EXAMPLE
     .\start-cloudvision.ps1 -SkipFrontend
 #>
@@ -33,6 +47,15 @@
 param(
     [switch]$SkipFrontend,
     [switch]$SkipScheduler,
+    # Stop this repository's running processes before starting them again.
+    #
+    # Without it the script *ensures* things are running and leaves a healthy
+    # component untouched, which is the right default for a script meant to be
+    # run repeatedly. Use this after changing code, when the running backend is
+    # still serving the previous module.
+    #
+    # Containers are deliberately not restarted: see the restart step below.
+    [switch]$Restart,
     # Seconds to wait for a dependency to become ready before giving up.
     [int]$ReadyTimeoutSeconds = 180
 )
@@ -250,6 +273,45 @@ Write-Host 'CloudVision startup' -ForegroundColor Cyan
 Write-Host "  repository: $RepoRoot" -ForegroundColor DarkGray
 Write-Host ''
 
+# --- 0. restart, if asked ---------------------------------------------------
+#
+# The default is *ensure running*: a healthy component is left exactly as it is.
+# `-Restart` is the explicit "replace the running processes", for the case the
+# default deliberately does not cover - code changed and the running backend is
+# still serving the old module.
+#
+# It delegates to `stop-cloudvision.ps1` rather than stopping anything itself.
+# That script already revalidates ownership immediately before signalling
+# anything, escalates only within one process tree, and verifies the process
+# actually exited; a second implementation of that here would be a second copy
+# of the safety check that keeps this machine's Claude, Codex and other Node and
+# Python workloads alive.
+#
+# `-KeepContainers`, always: PostgreSQL stays warm and E5 is never recreated.
+# Restarting the application is not a reason to bounce a container carrying a
+# 2.1 GB model cache.
+if ($Restart) {
+    Write-Step 'restart requested - stopping this repository''s processes first'
+    $stopScript = Join-Path $RepoRoot 'stop-cloudvision.ps1'
+    if (-not (Test-Path $stopScript)) {
+        Write-Bad "cannot restart: $stopScript is missing"
+        exit 1
+    }
+
+    & $stopScript -KeepContainers
+    if ($LASTEXITCODE -ne 0) {
+        # A component that refused to die is the one case where continuing is
+        # worse than stopping: starting a second backend against the same port
+        # produces a confusing half-running system, and the operator needs to
+        # know which process would not exit.
+        Write-Bad 'restart aborted: something this repository owns did not stop'
+        Write-Note 'nothing was started. Investigate the process named above and retry.'
+        exit 1
+    }
+    Write-Good 'previous processes stopped'
+    Write-Host ''
+}
+
 # --- 1. prerequisites ------------------------------------------------------
 if (-not (Test-Path $VenvPython)) {
     Write-Bad "backend virtualenv not found at backend\.venv - create it first"
@@ -364,7 +426,16 @@ Write-Good 'Backend ready'
 if ($SkipFrontend) {
     $script:Status['Frontend'] = 'SKIPPED'
 } else {
-    $npm = (Get-Command npm -ErrorAction SilentlyContinue)
+    # An *executable* npm, not whatever `Get-Command npm` resolves to first.
+    #
+    # On this machine that is `npm.ps1`, a PowerShell script, and
+    # `Start-Process -FilePath ...npm.ps1` fails with "%1 is not a valid Win32
+    # application". The failure was invisible for as long as a frontend was
+    # already running and got adopted; `-Restart` stops the adopted one first,
+    # which is what finally exposed it.
+    $npm = Get-Command npm -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandType -eq 'Application' } |
+        Select-Object -First 1
     if (-not $npm) {
         $script:Status['Frontend'] = 'UNAVAILABLE_NO_NPM'
         Write-Bad 'npm not found; skipping frontend'
@@ -373,7 +444,17 @@ if ($SkipFrontend) {
             -Arguments @('run', 'dev') -WorkingDirectory $FrontendDir -Role 'frontend' | Out-Null
         $feReady = Wait-For -What 'Frontend' -Test { Test-HttpOk 'http://localhost:5173' }
         $script:Status['Frontend'] = if ($feReady) { 'READY' } else { 'FAILED' }
-        if ($feReady) { Write-Good 'Frontend ready' }
+        if ($feReady) {
+            Write-Good 'Frontend ready'
+            # Record the Vite process itself, not the `npm.cmd` shim that
+            # launched it. The shim is a `cmd.exe`, which the ownership rules
+            # deliberately refuse to claim - so a record naming it would fail
+            # revalidation and the frontend could never be stopped again.
+            $owned = Find-OwnedProcess -Role 'frontend' -RepoRoot $RepoRoot | Select-Object -First 1
+            if ($owned) {
+                Save-TrackedProcess -Name 'frontend' -Process $owned -Role 'frontend' -RuntimeDir $RuntimeDir
+            }
+        }
     }
 }
 

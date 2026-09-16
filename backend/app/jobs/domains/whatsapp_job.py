@@ -1,20 +1,28 @@
 """The WhatsApp domain job.
 
-Owns the whole normal automatic pipeline for the watched export: notice that
-`input-export/_chat.txt` changed, decide whether any work is actually owed,
-import, filter noise before persistence, project and group, correlate, publish
-to search, and record how far it got. The manual CLIs remain operator recovery
-tools rather than daily steps.
+Owns the part of the WhatsApp pipeline that a request must not hold open:
+decide from durable state whether any stage is owed, then project and group,
+correlate, publish to search, and record how far it got. The manual CLIs remain
+operator recovery tools rather than daily steps.
+
+**It does not notice that `input-export/_chat.txt` changed, because nothing
+does.** Source arrival is an upload: the Knowledge Sources page validates,
+imports, publishes and records what it did, so a cycle with no upload and
+nothing owed discovers that from two database rows rather than from the file.
+The `(mtime_ns, size)` signature this job once polled, and the hash-every-cycle
+rule that briefly replaced it, are both gone. The cost is that a file dropped
+into the directory by hand is not picked up on its own; the import CLI is how it
+gets imported.
 
 All of that already lives in `WhatsAppExportMonitor`, including the durable
 stage state that makes a failed projection resumable on a later cycle. This job
 is the scheduling boundary around it, not a second copy of the state machine.
 
 **Not configured is not broken.** A deployment with no export directory has
-nothing to watch, and says so as ``disabled``. That is different from having a
+nothing to work on, and says so as ``disabled``. That is different from having a
 directory and no file, which the monitor reports as a truthful ``no_input`` -
 the directory may hold an export tomorrow, and something has to be running to
-notice.
+finish what an upload starts.
 """
 
 from __future__ import annotations

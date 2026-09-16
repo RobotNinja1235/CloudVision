@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.correlation import MessageRecordLink
@@ -45,10 +46,36 @@ from app.services.big_project import membership
 from app.services.big_project import messages as message_rules
 from app.services.big_project.terms import CANONICAL_PHRASE, resolve_terms
 from app.services.whatsapp import repository as ingestion
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.source_key import encode
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.types import GROUP_TYPE, GROUPING_VERSION
 
 pytestmark = pytest.mark.integration
+
+
+#: Ordinals handed out per (minute, seed), so the mapping is stable and, more
+#: importantly, collision-free.
+_ORDINALS: dict[tuple[int, str], int] = {}
+
+
+def _ordinal(minute: int, seed: str) -> int:
+    """A within-second ordinal for a fixture's seed.
+
+    Fixtures name messages with short strings (`"m3"`, `"a"`); the key needs an
+    integer, because `source_key` is `(epoch_seconds << 20) | ordinal` and two
+    fixtures at the same minute must stay distinct - which is exactly what the
+    old `fp-{seed}` identity did.
+
+    Not `hash(seed) % n`: that is salted per interpreter run *and* can collide,
+    and two seeds colliding in one minute is a duplicate `source_key`, which
+    would surface as an occasional unique-constraint failure in an unrelated
+    test. Counting the seeds already seen for a minute cannot collide at all.
+    """
+    key = (minute, seed)
+    if key not in _ORDINALS:
+        _ORDINALS[key] = sum(1 for (existing, _) in _ORDINALS if existing == minute)
+    return _ORDINALS[key]
+
 
 #: A synthetic term for the mechanical tests - dedup, projection, correlation.
 #: Those rules are about joins rather than about the phrase.
@@ -68,6 +95,9 @@ def _clean(db: Session) -> None:
         "conversation_groups",
         "whatsapp_message_occurrences",
         "whatsapp_messages",
+        # The published boundary goes with the projection it describes. A
+        # boundary left behind would point at messages the next test deleted.
+        "whatsapp_sync_state",
         "source_records",
         "change_request",
     ):
@@ -85,7 +115,7 @@ def make_import(db: Session, *, finished_minutes: int, identifier: str) -> Sourc
     record = SourceImport(
         source_name=ingestion.SOURCE_WHATSAPP,
         source_identifier=(
-            f"{ingestion.source_identifier_prefix(PARSER_VERSION, FINGERPRINT_VERSION)}{identifier}"
+            f"{ingestion.source_identifier_prefix(PARSER_VERSION, MESSAGE_VERSION)}{identifier}"
         ),
         status=ingestion.STATUS_SUCCEEDED,
         finished_at=START + timedelta(minutes=finished_minutes),
@@ -98,14 +128,13 @@ def make_import(db: Session, *, finished_minutes: int, identifier: str) -> Sourc
 def make_message(
     db: Session, *, seed: str, body: str, minute: int, sender: str = "דנה"
 ) -> WhatsAppMessage:
+    # `source_key` is the whole identity now: `(epoch_seconds << 20) | ordinal`.
+    # The `seed` becomes the within-second ordinal so two fixtures at the same
+    # minute stay distinct, which is what the old `fp-{seed}` did.
     message = WhatsAppMessage(
-        fingerprint=f"fp-{seed}",
-        fingerprint_version=FINGERPRINT_VERSION,
-        kind="authored",
-        message_timestamp=START + timedelta(minutes=minute),
-        sender_normalized=sender,
+        source_key=encode(START + timedelta(minutes=minute), _ordinal(minute, seed)),
+        sender_raw=sender,
         message_text=body,
-        normalized_text=body,
     )
     db.add(message)
     db.flush()
@@ -130,6 +159,14 @@ def make_group(
     *,
     start_index: int = 0,
 ) -> ConversationGroup:
+    """One conversation group, **and the publication that makes it current**.
+
+    Readers resolve `whatsapp_sync_state.published_source_key`, not the newest
+    successful import - so a group that exists without a published boundary is
+    invisible, which is exactly the point of the change. Publishing here keeps
+    every test in this file describing what it means to describe: a projection
+    that has been built and published.
+    """
     group = ConversationGroup(
         group_type=GROUP_TYPE,
         algorithm_version=GROUPING_VERSION,
@@ -137,9 +174,17 @@ def make_group(
         effective_gap_seconds=1800,
         start_source_message_index=start_index,
         end_source_message_index=start_index + len(messages) - 1,
-        started_at=messages[0].message_timestamp,
-        ended_at=messages[-1].message_timestamp,
-        extra={"conversation_key": f"key-{import_.id}-{start_index}"},
+        # The stable identity: the first message's own key, not a position
+        # within one import's stream.
+        start_source_key=messages[0].source_key,
+        # Decoded from the key. A group's own boundaries are still real stored
+        # timestamps; what changed is that they are no longer duplicated onto
+        # every message inside it.
+        started_at=messages[0].occurred_at,
+        ended_at=messages[-1].occurred_at,
+        extra={
+            "conversation_key": f"{GROUPING_VERSION}|gap=1800|start_key={messages[0].source_key}"
+        },
     )
     db.add(group)
     db.flush()
@@ -154,7 +199,42 @@ def make_group(
             )
         )
     db.flush()
+    publish_everything(db)
     return group
+
+
+def publish_everything(db: Session) -> int:
+    """Advance all three boundaries to cover every stored message.
+
+    The state a healthy deployment is in between uploads: ingested, projected
+    and indexed all level. Written directly rather than through the services
+    because these fixtures build a projection by hand.
+    """
+    highest = db.execute(text("SELECT max(source_key) FROM whatsapp_messages")).scalar_one()
+    if highest is None:
+        return 0
+    db.execute(
+        text(
+            """
+            INSERT INTO whatsapp_sync_state (stream_name, last_source_key,
+                                             published_source_key, search_acked_source_key,
+                                             published_at, created_at, updated_at)
+                 VALUES ('default', :key, :key, :key, NOW(), NOW(), NOW())
+            ON CONFLICT (stream_name) DO UPDATE
+                    SET last_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.last_source_key, 0), :key),
+                        published_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.published_source_key, 0), :key),
+                        search_acked_source_key = GREATEST(
+                            COALESCE(whatsapp_sync_state.search_acked_source_key, 0), :key),
+                        published_at = NOW(),
+                        updated_at = NOW()
+            """
+        ),
+        {"key": int(highest)},
+    )
+    db.flush()
+    return int(highest)
 
 
 def make_change(db: Session, *, seed: str, short: str) -> ChangeRequest:
@@ -289,17 +369,74 @@ class TestVisibility:
 
         assert listing(db)[0].sender == "רועי"
 
-    def test_only_the_selected_projection_is_read(self, db: Session) -> None:
-        """A superseded export's messages are history, not the current page."""
-        _clean(db)
-        old = make_import(db, finished_minutes=10, identifier="old")
-        new = make_import(db, finished_minutes=99, identifier="new")
-        only_in_old = make_message(db, seed="1", body="Big Project first attempt", minute=1)
-        only_in_new = make_message(db, seed="2", body="Big Project second attempt", minute=2)
-        make_group(db, old, [only_in_old])
-        make_group(db, new, [only_in_new])
+    def test_the_whole_published_projection_is_read(self, db: Session) -> None:
+        """Every conversation the published boundary covers, whichever run wrote it.
 
-        assert [m.message_id for m in listing(db)] == [only_in_new.id]
+        **This test used to assert the opposite**, and the opposite was the
+        defect. It read "only the newest import's groups are current", which was
+        true while every import carried the whole export - and became a data-loss
+        bug the moment ingestion went incremental: an import is the *new*
+        messages only, so the newest import's groups are the last upload's tail
+        and every older conversation silently left the page.
+
+        An independent review reproduced the same rule from the other side: a
+        successful import whose grouping had not run yet became the selection,
+        and the page went from one message to none.
+
+        Authority is the published boundary now. Both of these conversations are
+        below it, so both are current, and the run that happened to write each is
+        provenance rather than a filter.
+        """
+        _clean(db)
+        earlier = make_import(db, finished_minutes=10, identifier="old")
+        later = make_import(db, finished_minutes=99, identifier="new")
+        first = make_message(db, seed="1", body="Big Project first attempt", minute=1)
+        second = make_message(db, seed="2", body="Big Project second attempt", minute=2)
+        make_group(db, earlier, [first])
+        make_group(db, later, [second])
+
+        assert sorted(m.message_id for m in listing(db)) == sorted([first.id, second.id])
+
+    def test_a_conversation_above_the_published_boundary_is_not_read(self, db: Session) -> None:
+        """Ingested and grouped is not published.
+
+        The other half of the same rule: a boundary that has not moved does not
+        make new work visible, so a projection built but not yet published stays
+        out of the page rather than half-appearing in it.
+        """
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        published = make_message(db, seed="1", body="Big Project one", minute=1)
+        make_group(db, import_, [published])
+
+        # A later conversation, grouped but deliberately left unpublished.
+        later = make_message(db, seed="2", body="Big Project two", minute=9)
+        occurrence = occur(db, later, import_, 50)
+        group = ConversationGroup(
+            group_type=GROUP_TYPE,
+            algorithm_version=GROUPING_VERSION,
+            source_import_id=import_.id,
+            effective_gap_seconds=1800,
+            start_source_key=later.source_key,
+            start_source_message_index=50,
+            end_source_message_index=50,
+            started_at=later.occurred_at,
+            ended_at=later.occurred_at,
+            extra={"conversation_key": f"{GROUPING_VERSION}|gap=1800|start_key={later.source_key}"},
+        )
+        db.add(group)
+        db.flush()
+        db.add(
+            ConversationGroupMessage(
+                conversation_group_id=group.id,
+                whatsapp_message_id=later.id,
+                whatsapp_message_occurrence_id=occurrence.id,
+                position=0,
+            )
+        )
+        db.flush()
+
+        assert [m.message_id for m in listing(db)] == [published.id]
 
 
 class TestCanonicalIdentity:
@@ -316,14 +453,29 @@ class TestCanonicalIdentity:
         assert len(items) == 1
         assert items[0].message_id == message.id
 
-    def test_one_message_in_two_groups_of_one_import_is_one_item(self, db: Session) -> None:
+    def test_one_message_in_two_conversations_is_one_item(self, db: Session) -> None:
+        """A message quoted into a second conversation is still one item.
+
+        The fixture changed with the identity. It used to build two groups both
+        *starting* at the same message, which is no longer a state that can
+        exist: a conversation is identified by the key of its first message, so
+        two groups starting at one message are one group, and
+        `uq_conversation_groups_identity` refuses the second. That is a stronger
+        guarantee than this test was asserting, not a weaker one.
+
+        What is still worth pinning is the `DISTINCT`: a message reachable
+        through two different conversations appears once.
+        """
         _clean(db)
         import_ = make_import(db, finished_minutes=60, identifier="a")
-        message = make_message(db, seed="1", body="Big Project cutover", minute=1)
-        make_group(db, import_, [message], start_index=0)
-        make_group(db, import_, [message], start_index=5)
+        anchor = make_message(db, seed="1", body="Big Project cutover", minute=1)
+        later = make_message(db, seed="2", body="Big Project follow up", minute=9)
+        make_group(db, import_, [anchor])
+        # A second conversation that also carries the first message.
+        make_group(db, import_, [later, anchor], start_index=5)
 
-        assert len(listing(db)) == 1
+        assert len(listing(db)) == 2
+        assert sorted(m.message_id for m in listing(db)) == sorted([anchor.id, later.id])
 
     def test_two_messages_each_repeated_are_two_items(self, db: Session) -> None:
         _clean(db)
@@ -617,17 +769,34 @@ class TestOrdering:
         twice = [m.message_id for m in listing(db)]
         assert once == twice == sorted([first.id, second.id], reverse=True)
 
-    def test_an_undated_message_sorts_last_in_both_directions(self, db: Session) -> None:
+    def test_no_message_can_be_undated(self, db: Session) -> None:
+        """There is no "undated" case left to sort.
+
+        This replaces a test that made one message's timestamp NULL and asserted
+        it sorted last in both directions. That case cannot be constructed any
+        more: the instant is the high bits of `source_key`, which is the row's
+        identity and `NOT NULL`, so a message without a time is not a row this
+        schema can hold. The ordering is therefore total by construction rather
+        than by a `NULLS LAST` clause somebody has to remember - which is the
+        stronger guarantee, and the reason the old test is gone rather than
+        adapted.
+        """
         _clean(db)
         import_ = make_import(db, finished_minutes=60, identifier="a")
-        dated = make_message(db, seed="1", body="Big Project dated", minute=1)
-        undated = make_message(db, seed="2", body="Big Project undated", minute=2)
-        make_group(db, import_, [dated, undated])
-        undated.message_timestamp = None
-        db.flush()
+        first = make_message(db, seed="1", body="Big Project one", minute=1)
+        second = make_message(db, seed="2", body="Big Project two", minute=2)
+        make_group(db, import_, [first, second])
 
-        assert [m.message_id for m in listing(db)][-1] == undated.id
-        assert [m.message_id for m in listing(db, newest_first=False)][-1] == undated.id
+        assert all(m.occurred_at is not None for m in listing(db))
+
+        # `noc_origin` and `created_at` both carry server defaults, so the only
+        # thing this row is missing is the key - the violation is the one the
+        # test is about, not an unrelated column.
+        with pytest.raises(IntegrityError):
+            db.execute(
+                text("INSERT INTO whatsapp_messages (source_key, message_text) VALUES (NULL, 'x')")
+            )
+        db.rollback()
 
 
 class TestPaging:
@@ -796,16 +965,16 @@ class TestBoundedWork:
         # The two statements that establish the population mention `message_text`
         # only inside `regexp_replace(... ) ILIKE ...` - the predicate, executed
         # by the server. Neither returns a body: their select lists are the id
-        # and the timestamp. The only statement that *returns* one is the page
-        # fetch, identified by `sender_normalized`, which nothing else selects.
+        # and the source key. The only statement that *returns* one is the page
+        # fetch, identified by `sender_raw`, which nothing else selects.
         population = [s for s in statements if "ILIKE" in s]
         assert len(population) == 2, f"expected a count and a page query: {population}"
         for statement in population:
-            assert "sender_normalized" not in statement, (
+            assert "sender_raw" not in statement, (
                 f"the population queries must not return message bodies: {statement}"
             )
 
-        selecting_bodies = [s for s in statements if "sender_normalized" in s]
+        selecting_bodies = [s for s in statements if "sender_raw" in s]
         assert len(selecting_bodies) == 1, (
             f"expected exactly one body fetch, for the page: {selecting_bodies}"
         )

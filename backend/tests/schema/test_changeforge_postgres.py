@@ -52,6 +52,7 @@ from app.services.changeforge.classification import (
     is_eligible,
     text_hash,
 )
+from app.services.whatsapp.source_key import encode
 
 pytestmark = pytest.mark.integration
 
@@ -254,9 +255,7 @@ class TestPopulationCleanup:
         make_change(db, sys_id, created=CUTOFF - timedelta(days=1))
         db.flush()
         message = WhatsAppMessage(
-            fingerprint="f" * 64,
-            kind="authored",
-            message_timestamp=NOW,
+            source_key=encode(NOW, 0),
             sender_raw="someone",
             message_text="CHG0000001 is done",
         )

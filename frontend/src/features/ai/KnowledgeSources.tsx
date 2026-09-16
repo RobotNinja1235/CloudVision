@@ -4,7 +4,12 @@ import grafanaLogo from "@/assets/logos/grafana.svg";
 import serviceNowLogo from "@/assets/logos/servicenow.svg";
 import whatsappLogo from "@/assets/logos/whatsapp.svg";
 
-import { useKnowledgeSources } from "@/api/sessions";
+import { ApiError } from "@/api/client";
+import {
+  useConfirmWhatsAppExport,
+  useKnowledgeSources,
+  useValidateWhatsAppExport,
+} from "@/api/sessions";
 import type {
   GrafanaDciSourceState,
   ServiceNowSourceState,
@@ -120,9 +125,11 @@ interface CardProps {
   logo: string;
   status: SourceStatus;
   lines: string[];
+  /** Rendered under the card. The WhatsApp card's import control. */
+  children?: React.ReactNode;
 }
 
-function SourceCardRow({ name, logo, status, lines }: CardProps) {
+function SourceCardRow({ name, logo, status, lines, children }: CardProps) {
   return (
     <li className={`knowledge__card knowledge__card--${status}`}>
       {/*
@@ -142,12 +149,205 @@ function SourceCardRow({ name, logo, status, lines }: CardProps) {
             {line}
           </span>
         ))}
+        {children}
       </span>
       <span className={`knowledge__status knowledge__status--${status}`}>
         <span className="knowledge__dot" aria-hidden="true" />
         {STATUS_LABELS[status]}
       </span>
     </li>
+  );
+}
+
+/**
+ * Replacing the WhatsApp export from the browser.
+ *
+ * The same act as dropping a new `_chat.txt` into `input-export/`, which is
+ * what the owner did before this existed - so it replaces exactly that file and
+ * the automatic pipeline needs no special case for it.
+ *
+ * Two things are deliberate in what it reports back. It states how much of the
+ * upload was *new*, because a person who has just uploaded a year of
+ * conversation needs to see that CloudVision recognised the history rather than
+ * re-reading it. And a refusal repeats that nothing changed: the fear when an
+ * upload is rejected is that it half-happened.
+ *
+ * The file input is hidden behind its label rather than styled, because a
+ * styled `<input type="file">` is unreliable across browsers while a label
+ * pointing at a hidden one is exactly as accessible - it is still the input
+ * that receives focus and announces itself.
+ */
+function WhatsAppImportControl() {
+  const inputId = useId();
+  const validation = useValidateWhatsAppExport();
+  const confirmation = useConfirmWhatsAppExport();
+  const input = useRef<HTMLInputElement | null>(null);
+
+  function onChoose(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    // Reset immediately, so choosing the *same* file again still fires a
+    // change event. Without it, a retry after a failure silently does nothing.
+    event.target.value = "";
+    if (file) {
+      confirmation.reset();
+      validation.mutate(file);
+    }
+  }
+
+  const candidate = validation.data;
+  const result = confirmation.data;
+  const busy = validation.isPending || confirmation.isPending;
+
+  // The candidate is spent once it has been confirmed, so the confirmation
+  // panel disappears rather than inviting a second identical import.
+  const awaiting = candidate && !result && !confirmation.isPending && !candidate.semantics_drift;
+
+  function label() {
+    if (validation.isPending) return "בודק את הקובץ…";
+    if (confirmation.isPending) return "מייבא…";
+    return "ייבוא קובץ ייצוא חדש";
+  }
+
+  return (
+    <span className="knowledge__import">
+      <input
+        ref={input}
+        id={inputId}
+        className="visually-hidden"
+        type="file"
+        accept=".txt,text/plain"
+        onChange={onChoose}
+        disabled={busy}
+      />
+      <label className="knowledge__import-button" htmlFor={inputId}>
+        {label()}
+      </label>
+
+      {validation.isError || confirmation.isError ? (
+        <span className="knowledge__import-note knowledge__import-note--error" role="alert">
+          {/* The server's own sentence where there is one, and otherwise a
+              message that depends on which half failed - because the two
+              halves differ in what a silence can mean. */}
+          {validation.isError
+            ? stagingFailure(validation.error)
+            : promotionFailure(confirmation.error)}
+        </span>
+      ) : null}
+
+      {/* The interpretation guard. Not a confirmable state: importing under
+          changed rules would store the new reading beside the old one rather
+          than replacing it, so there is deliberately no button here. */}
+      {candidate?.semantics_drift ? (
+        <span className="knowledge__import-note knowledge__import-note--error" role="alert">
+          {`ההודעות השמורות פוענחו לפי הגדרות אחרות (${candidate.semantics_changed_fields.join(", ")}). ` +
+            "הייבוא נעצר ולא שונה דבר."}
+        </span>
+      ) : null}
+
+      {/* The confirmation step. What the file holds, what would change, and an
+          explicit yes - the previous version imported the moment a file was
+          chosen, so picking the wrong one in a file dialog replaced the live
+          export before anybody could read a word. */}
+      {awaiting ? (
+        <span className="knowledge__import-confirm" role="status">
+          <span className="knowledge__import-note">
+            {candidate.already_imported
+              ? `הקובץ כבר יובא במלואו (${candidate.messages_in_file} הודעות). אין הודעות חדשות.`
+              : `נמצאו ${candidate.messages_new} הודעות חדשות מתוך ${candidate.messages_in_file} בקובץ.`}
+          </span>
+          <button
+            type="button"
+            className="knowledge__import-button"
+            onClick={() => confirmation.mutate(candidate.token)}
+          >
+            אישור וייבוא
+          </button>
+          <button
+            type="button"
+            className="knowledge__import-cancel"
+            onClick={() => validation.reset()}
+          >
+            ביטול
+          </button>
+        </span>
+      ) : null}
+
+      {result ? (
+        <span className="knowledge__import-note" role="status">
+          {result.already_imported
+            ? "הקובץ כבר יובא במלואו; לא נוספו הודעות."
+            : `נוספו ${result.messages_new} הודעות חדשות מתוך ${result.messages_in_file} בקובץ.`}
+          {/* Said plainly rather than left to be discovered: the pages that
+              read the projection are still showing the previous one, and a
+              reader who is not told that concludes the upload lost data. */}
+          {result.projected === false ? " העמודים יתעדכנו בהמשך." : null}
+          {/* And the truth about the file itself. "The previous file is
+              unchanged" must never be printed when it has in fact been
+              replaced, nor the reverse. */}
+          {result.canonical_replaced === false ? " הקובץ הקודם עדיין הקובץ הפעיל." : null}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The server's own explanation of what happened, or `null` if it sent none.
+ *
+ * This is the only thing allowed to settle what state the export is in. Every
+ * refusal the import route raises says so itself - the file is too large, the
+ * interpretation drifted, the candidate is no longer staged, the import
+ * succeeded but replacing the canonical file did not - and each of those
+ * sentences was written by the code that knows which of them is true.
+ *
+ * A reply with no JSON body is not evidence of anything. A gateway timing out
+ * in front of the application, a proxy returning an HTML error page, a dropped
+ * connection: all of those arrive here as an error with nothing in it, and none
+ * of them says whether the request ran.
+ */
+function serverDetail(error: unknown): string | null {
+  const body = error instanceof ApiError ? error.body : undefined;
+  if (body && typeof body === "object" && "detail" in body) {
+    const detail = (body as { detail: unknown }).detail;
+    if (typeof detail === "string" && detail.trim()) {
+      return detail;
+    }
+  }
+  return null;
+}
+
+/**
+ * Validation failed. Nothing can have been replaced, so say so.
+ *
+ * Validation writes the uploaded bytes to a staging file named after their own
+ * digest and reads them back. It never touches the canonical export, and it
+ * never imports - which is what makes "nothing changed" safe to print here even
+ * when the response was lost entirely.
+ */
+function stagingFailure(error: unknown): string {
+  return serverDetail(error) ?? "בדיקת הקובץ נכשלה. הקובץ הקודם לא שונה.";
+}
+
+/**
+ * Confirmation failed, or its answer never arrived - which are not the same.
+ *
+ * Confirmation is the mutating half: it imports, publishes and replaces the
+ * canonical export. When the reply is lost, the browser knows the request was
+ * sent and nothing more. The server may have promoted the new file and died on
+ * the way back; it may equally never have started.
+ *
+ * The previous wording printed "the previous file was not changed" for every
+ * failure, which in exactly that case is a false statement about a replacement
+ * that already happened - and the reader, told their upload did nothing, uploads
+ * again or goes looking for data they believe was lost. An independent review
+ * reproduced it. So an unconfirmed outcome is reported as unconfirmed, with the
+ * two things a reader can actually do about it.
+ */
+function promotionFailure(error: unknown): string {
+  return (
+    serverDetail(error) ??
+    "הבקשה נשלחה אך לא התקבל אישור על מצב הייבוא הסופי. ייתכן שהקובץ כבר הוחלף " +
+      "וייתכן שלא. רעננו את העמוד ובדקו את מצב מקורות הידע לפני ניסיון נוסף."
   );
 }
 
@@ -239,7 +439,9 @@ export function KnowledgeSourcesButton() {
                 logo={whatsappLogo}
                 status={data.whatsapp.status}
                 lines={whatsappDetail(data.whatsapp)}
-              />
+              >
+                <WhatsAppImportControl />
+              </SourceCardRow>
               <SourceCardRow
                 name="ServiceNow"
                 logo={serviceNowLogo}

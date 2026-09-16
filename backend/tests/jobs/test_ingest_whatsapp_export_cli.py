@@ -149,14 +149,22 @@ class TestSummary:
         assert "line 2: orphan_line" in printed
         assert "line 3: malformed_header" in printed
 
-    def test_a_within_export_repeat_is_explained_not_alarming(self, capsys: Any) -> None:
-        stats = ImportStats(parser=ParseStats(logical_messages=2))
-        stats.same_import_fingerprint_repeats = 1
+    def test_the_summary_reports_how_much_was_skipped_as_history(self, capsys: Any) -> None:
+        """The counter that makes "this run was incremental" checkable.
+
+        This replaces `test_a_within_export_repeat_is_explained_not_alarming`,
+        which asserted the note printed for `same_import_fingerprint_repeats` -
+        two identical lines in one export sharing a fingerprint. Identity is
+        positional now, so two identical lines are two messages and the counter
+        could only ever be zero; what an operator needs to see instead is how
+        much of the export was recognised as already-held history.
+        """
+        stats = ImportStats(parser=ParseStats(logical_messages=1000))
+        stats.skipped_historical = 993
         cli.print_summary(result(stats=stats))
 
         printed = capsys.readouterr().out
-        assert "minute precision" in printed
-        assert "source ambiguity rather than duplication" in printed
+        assert "skipped_historical:  993" in printed
 
 
 class TestExitCodes:

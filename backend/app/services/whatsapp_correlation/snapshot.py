@@ -1,15 +1,18 @@
-"""Choosing which WhatsApp import a correlation run projects.
+"""Choosing which WhatsApp import a correlation run is attributed to.
 
-Not "every occurrence row in the database". Exports overlap by design, and
-Phase 08 keeps every appearance of a message as provenance; correlating all
-of them would build conversations out of the same afternoon exported three
-times. One import is the snapshot, and its occurrence order is authoritative.
+**Not which messages it groups.** That used to be the same question - one
+import was the snapshot and its occurrence order was authoritative - and under
+incremental ingestion it stopped being: an import writes occurrences only for
+the messages it introduced, so the newest import is the last upload's tail.
+Grouping reads the canonical stream ordered by ``source_key`` instead, and what
+this module picks is the run the projection is *recorded against* and the
+interpretation it ran under.
 
 Eligibility is a version question as much as a status one. ``parser_version``
-decides what the messages are and ``fingerprint_version`` decides what makes
-two of them the same, so an import written under either of them differently
+decides what the messages are and ``message_version`` decides how a parsed line
+becomes a stored message, so an import written under either of them differently
 describes messages this build no longer recognises. Those rows stay in the
-database - they are history - but they do not enter the current projection.
+database - they are history - but they do not name the current projection.
 """
 
 from __future__ import annotations
@@ -21,23 +24,37 @@ from sqlalchemy.orm import Session
 
 from app.models.sync import SourceImport
 from app.services.whatsapp import repository as ingestion
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.exceptions import (
     ImportNotEligibleError,
     NoEligibleImportError,
 )
 
+#: Provenance keys this repository has written, newest name first.
+#:
+#: `message_version` was `fingerprint_version` until the fingerprint
+#: architecture was retired. The rows written under the old key are still in
+#: `source_imports.extra` and still true - the value never changed, only its
+#: name - so reading both is what keeps the cross-check below working on them
+#: instead of silently finding nothing and approving.
+_VERSION_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "message_version": ("message_version", "fingerprint_version"),
+}
+
 
 def _metadata_version(record: SourceImport, key: str) -> Any:
     extra = record.extra or {}
-    return extra.get(key)
+    for candidate in _VERSION_KEY_ALIASES.get(key, (key,)):
+        if candidate in extra:
+            return extra[candidate]
+    return None
 
 
 def select_snapshot(
     session: Session,
     *,
     parser_version: str = PARSER_VERSION,
-    fingerprint_version: str = FINGERPRINT_VERSION,
+    message_version: str = MESSAGE_VERSION,
     source_import_id: int | None = None,
 ) -> SourceImport:
     """The one import this run correlates.
@@ -52,7 +69,7 @@ def select_snapshot(
             session,
             source_import_id,
             parser_version=parser_version,
-            fingerprint_version=fingerprint_version,
+            message_version=message_version,
         )
 
     record = session.execute(
@@ -62,11 +79,11 @@ def select_snapshot(
             SourceImport.status == ingestion.STATUS_SUCCEEDED,
             # Compatible *identities*, not identical semantics. An import made
             # under an older ingestion-noise policy holds valid canonical
-            # identities and stays eligible; only a different parser or
-            # fingerprint scheme is disqualifying, which is what this check has
-            # always been about.
+            # identities and stays eligible; only a different parser or message
+            # version is disqualifying, which is what this check has always been
+            # about.
             ingestion.identity_semantics_clause(
-                SourceImport.source_identifier, parser_version, fingerprint_version
+                SourceImport.source_identifier, parser_version, message_version
             ),
         )
         # Most recently *completed*, not most recently started: a long import
@@ -79,7 +96,7 @@ def select_snapshot(
     if record is None:
         raise NoEligibleImportError(
             "No successful WhatsApp import was written under the active ingestion "
-            f"semantics (parser {parser_version}, fingerprint {fingerprint_version}). "
+            f"semantics (parser {parser_version}, message {message_version}). "
             "Import an export first, or bump the correlation run to the semantics "
             "the stored imports actually used."
         )
@@ -91,7 +108,7 @@ def _validate_explicit(
     source_import_id: int,
     *,
     parser_version: str,
-    fingerprint_version: str,
+    message_version: str,
 ) -> SourceImport:
     record = session.get(SourceImport, source_import_id)
     if record is None:
@@ -110,20 +127,20 @@ def _validate_explicit(
         )
 
     if not ingestion.identifier_has_identity_semantics(
-        record.source_identifier, parser_version, fingerprint_version
+        record.source_identifier, parser_version, message_version
     ):
         raise ImportNotEligibleError(
             f"Source import {source_import_id} was written under different ingestion "
             f"semantics ({record.source_identifier}); this run uses parser "
-            f"{parser_version} and fingerprint {fingerprint_version}. Correlating "
-            "across fingerprint schemes would mix incompatible message identities."
+            f"{parser_version} and message {message_version}. Correlating across "
+            "interpretations would mix incompatible message identities."
         )
 
     # The identifier is the authority, but a disagreeing metadata copy means
     # one of the two is wrong and neither should be trusted silently.
     for key, active in (
         ("parser_version", parser_version),
-        ("fingerprint_version", fingerprint_version),
+        ("message_version", message_version),
     ):
         recorded = _metadata_version(record, key)
         if recorded is not None and recorded != active:

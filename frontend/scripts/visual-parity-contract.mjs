@@ -155,7 +155,7 @@ export const PAGES = [
   {
     name: "changes",
     path: "/statistics/changes",
-    root: ".change-dashboard",
+    root: ".all-dashboards-and-big-project",
     references: ["page-changes2.png", "background-changes2.png"],
     points: {
       "outer-left-upper": [0.012, 0.22],

@@ -29,6 +29,7 @@ from app.models.common import SOURCE_SERVICENOW, SOURCE_WHATSAPP
 from app.models.sync import SourceImport, SyncRun
 from app.models.whatsapp import WhatsAppMessage, WhatsAppMessageOccurrence
 from app.schemas.knowledge_sources import KnowledgeSourcesResponse
+from app.services.whatsapp.source_key import encode
 
 pytestmark = pytest.mark.integration
 
@@ -119,9 +120,8 @@ def seed_everything(factory: sessionmaker[Session]) -> None:
         session.add(record)
         session.flush()
         message = WhatsAppMessage(
-            fingerprint="fp-1",
-            kind="authored",
-            message_timestamp=datetime(2026, 9, 8, 14, 46, tzinfo=UTC),
+            source_key=encode(datetime(2026, 9, 8, 14, 46, tzinfo=UTC), 0),
+            sender_raw="דנה",
             message_text="שלום",
         )
         session.add(message)

@@ -26,6 +26,7 @@ nothing in Phase 10 deletes a mirror row to trigger it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -56,7 +57,12 @@ from app.services.search.builders import (
     build_conversation_document,
 )
 from app.services.search.documents import SearchableDocument
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp import sync_state
+from app.services.whatsapp.types import (
+    MESSAGE_VERSION,
+    PARSER_VERSION,
+    WhatsAppMessageKind,
+)
 from app.services.whatsapp_correlation.exceptions import (
     ImportNotEligibleError,
     NoEligibleImportError,
@@ -78,34 +84,67 @@ DEFAULT_BATCH_SIZE = 500
 
 @dataclass(frozen=True)
 class WhatsAppBoundary:
-    """The Phase 09 projection a build froze onto.
+    """The **published** projection a build froze onto.
 
-    All four facts, not just the import id: the same export grouped under a
-    different algorithm version is a different projection, and a different
-    parser or fingerprint version means the messages themselves are not the
-    ones this build saw.
+    All these facts, not just one: the same messages grouped under a different
+    algorithm version are a different projection, and a different parser or
+    message version means the messages themselves are not the ones this build
+    saw.
+
+    **`published_source_key` is the authority, and `source_import_id` is not.**
+    This class used to be identified by the import, resolved as "the most
+    recently finished successful WhatsApp import". An independent review
+    reproduced what that costs: a successful ingestion whose grouping then
+    failed became the selected projection, and a page showing one message showed
+    none - not because anything was deleted, but because the selector had moved
+    to an import that had no groups yet.
+
+    A published boundary cannot do that. It advances only when a grouping run
+    commits, in the same transaction as the groups it describes, so it always
+    names a projection that exists. The import id is retained as provenance -
+    which run last wrote this - and is never used to decide what is current.
     """
 
-    source_import_id: int
+    #: The highest ``source_key`` the published projection covers.
+    published_source_key: int
     grouping_version: str
     parser_version: str
-    fingerprint_version: str
+    message_version: str
+    #: Provenance only. Nothing selects by it.
+    source_import_id: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "source_import_id": self.source_import_id,
+            "published_source_key": self.published_source_key,
             "grouping_version": self.grouping_version,
             "parser_version": self.parser_version,
-            "fingerprint_version": self.fingerprint_version,
+            "message_version": self.message_version,
+            "source_import_id": self.source_import_id,
         }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> WhatsAppBoundary:
+        # `published_source_key` is read with a fallback because a generation
+        # frozen before this change recorded only the import. Such a boundary
+        # names a projection selected under the old rule; treating its
+        # published key as 0 makes the generation compare as covering nothing
+        # and be reconciled, which is the safe direction - it rebuilds rather
+        # than silently claiming coverage it cannot prove.
+        # `message_version` was recorded as `fingerprint_version` before the
+        # fingerprint architecture was retired. The value is the same value; a
+        # generation frozen under the old key must still deserialise, or every
+        # pre-rename generation becomes unreadable and is rebuilt for a name.
+        message_version = payload.get("message_version", payload.get("fingerprint_version"))
         return cls(
-            source_import_id=int(payload["source_import_id"]),
+            published_source_key=int(payload.get("published_source_key") or 0),
             grouping_version=str(payload["grouping_version"]),
             parser_version=str(payload["parser_version"]),
-            fingerprint_version=str(payload["fingerprint_version"]),
+            message_version=str(message_version),
+            source_import_id=(
+                int(payload["source_import_id"])
+                if payload.get("source_import_id") is not None
+                else None
+            ),
         )
 
 
@@ -157,24 +196,36 @@ class SourceBoundary:
 
 
 def _resolve_whatsapp_boundary(session: Session) -> WhatsAppBoundary | None:
-    """Whichever import Phase 09 would select, with the versions that describe it.
+    """The **published** projection, with the versions that describe it.
 
-    Phase 09's own rule, called rather than reimplemented. No eligible import is
-    not a failure: a deployment that has never imported an export still has a
-    perfectly valid ServiceNow index.
+    Read from `whatsapp_sync_state.published_source_key`, which advances only
+    when a grouping run commits. Nothing here asks which import finished most
+    recently: that question has the wrong answer whenever an import has been
+    ingested and not yet grouped, which is precisely the window an upload opens.
 
-    Extracted so the two callers can ask for exactly what they need - see
-    `current_whatsapp_boundary`.
+    ``None`` is not a failure: a deployment that has never published a
+    projection - nothing imported, or imported and never grouped - still has a
+    perfectly valid ServiceNow index, and the WhatsApp half is simply absent.
     """
-    try:
-        record = select_snapshot(session)
-    except (NoEligibleImportError, ImportNotEligibleError):
+    watermark = sync_state.current(session)
+    if not watermark.has_projection:
         return None
+
+    # Provenance only, and best-effort: a projection is published whether or not
+    # an import row can still be resolved for it, and failing to name the run
+    # must not make the projection disappear.
+    provenance: int | None = None
+    try:
+        provenance = select_snapshot(session).id
+    except (NoEligibleImportError, ImportNotEligibleError):
+        provenance = None
+
     return WhatsAppBoundary(
-        source_import_id=record.id,
+        published_source_key=watermark.published_source_key,
         grouping_version=GROUPING_VERSION,
         parser_version=PARSER_VERSION,
-        fingerprint_version=FINGERPRINT_VERSION,
+        message_version=MESSAGE_VERSION,
+        source_import_id=provenance,
     )
 
 
@@ -340,12 +391,19 @@ def load_servicenow_documents(
 def _conversation_messages(session: Session, group_id: int) -> list[tuple[str, str]]:
     """One group's messages as (kind, text) in membership order.
 
-    The normalised text when Phase 08 produced one, the raw text otherwise -
-    the normalised form is NFC with LF line endings and nothing else touched,
-    so record numbers and URLs survive it exactly.
+    Both halves changed when the canonical table shrank, and neither changes
+    what is indexed:
+
+    * every canonical row is authored, because noise is filtered before
+      persistence - so the `kind` column stored one constant per row and was
+      dropped. `AUTHORED` is supplied here to keep the caller's shape;
+    * `normalized_text` was NFC with LF line endings and nothing else touched,
+      which for this corpus is the raw text. It duplicated `message_text` in
+      every row, so the raw text is now read directly and normalisation, where
+      a comparison needs it, happens at comparison time.
     """
     rows = session.execute(
-        select(WhatsAppMessage.kind, WhatsAppMessage.normalized_text, WhatsAppMessage.message_text)
+        select(WhatsAppMessage.message_text)
         .join(
             ConversationGroupMessage,
             ConversationGroupMessage.whatsapp_message_id == WhatsAppMessage.id,
@@ -356,11 +414,100 @@ def _conversation_messages(session: Session, group_id: int) -> list[tuple[str, s
             ConversationGroupMessage.id.asc(),
         )
     ).all()
-    return [(kind, normalized if normalized is not None else raw) for kind, normalized, raw in rows]
+    return [(WhatsAppMessageKind.AUTHORED.value, row.message_text or "") for row in rows]
 
 
 def _conversation_key(group: ConversationGroup) -> str | None:
     return (group.extra or {}).get("conversation_key")
+
+
+def _published_projection(boundary: WhatsAppBoundary) -> Any:
+    """The select that names the published projection, without ordering or paging.
+
+    One definition, shared by the whole-projection walk and the targeted
+    loader below, so "which groups are current" cannot drift between the two.
+    """
+    return select(ConversationGroup).where(
+        ConversationGroup.group_type == GROUP_TYPE,
+        ConversationGroup.algorithm_version == boundary.grouping_version,
+        # Within the published projection, by the group's own stable identity.
+        # Not `source_import_id == …`: that selected the groups one *run*
+        # happened to write, so an unchanged conversation left the projection
+        # the moment a later upload rewrote its neighbours.
+        ConversationGroup.start_source_key.is_not(None),
+        ConversationGroup.start_source_key <= boundary.published_source_key,
+    )
+
+
+def _build_conversation(
+    session: Session, boundary: WhatsAppBoundary, group: ConversationGroup
+) -> SearchableDocument | None:
+    """One group's document, or ``None`` when it has no identity to index under.
+
+    A group written without a conversation key is skipped rather than guessed
+    at: that key is the identity which stops a Phase 09 rerun from re-embedding
+    the whole projection, and inventing one would defeat it. Such a group is
+    counted as ``unrepresentable`` by the completeness check, where an operator
+    will see it.
+    """
+    key = _conversation_key(group)
+    if not key:
+        return None
+    return build_conversation_document(
+        conversation_key=key,
+        group_id=group.id,
+        source_import_id=boundary.source_import_id,
+        grouping_version=group.algorithm_version,
+        parser_version=boundary.parser_version,
+        message_version=boundary.message_version,
+        messages=_conversation_messages(session, group.id),
+        started_at=group.started_at,
+        ended_at=group.ended_at,
+        # The projection row's own write time. Conversation groups are deleted
+        # and rewritten wholesale by a Phase 09 rebuild, so this advances
+        # exactly when the projection was recomputed.
+        source_version=group.updated_at,
+    )
+
+
+def load_whatsapp_documents(
+    session: Session,
+    boundary: WhatsAppBoundary | None,
+    group_ids: Sequence[int],
+) -> list[SearchableDocument]:
+    """Build documents for named groups. The targeted reconciliation path.
+
+    The WhatsApp counterpart of :func:`load_servicenow_documents`, and the
+    reason it had to exist. Reconciliation used to answer "is anything owed?"
+    and then re-walk the *entire* published projection to find out what, which
+    made the cost of one changed conversation the cost of all of them: eighty
+    historical groups and one edited group meant eighty-one documents built,
+    eighty of them only to be recognised as unchanged and thrown away. Grouping
+    had already been made incremental; this is the half of the pipeline that
+    had not caught up.
+
+    Each message body is read here, so building a document is not free: it is a
+    join over the group's membership and the canonical rows behind it. That is
+    precisely why the set is named rather than enumerated.
+
+    The published-projection predicate is still applied. A candidate id is read
+    in one session and the documents are built in another, and a group can lose
+    its place in the projection in between - a rebuild, a newer publication -
+    so an id alone is not authority to index.
+    """
+    if boundary is None or not group_ids:
+        return []
+    statement = (
+        _published_projection(boundary)
+        .where(ConversationGroup.id.in_(list(group_ids)))
+        .order_by(ConversationGroup.id.asc())
+    )
+    documents = []
+    for group in session.execute(statement).scalars().all():
+        document = _build_conversation(session, boundary, group)
+        if document is not None:
+            documents.append(document)
+    return documents
 
 
 def load_whatsapp_page(
@@ -394,16 +541,7 @@ def load_whatsapp_page(
     """
     if boundary is None:
         return [], None
-    statement = (
-        select(ConversationGroup)
-        .where(
-            ConversationGroup.source_import_id == boundary.source_import_id,
-            ConversationGroup.group_type == GROUP_TYPE,
-            ConversationGroup.algorithm_version == boundary.grouping_version,
-        )
-        .order_by(ConversationGroup.id.asc())
-        .limit(limit)
-    )
+    statement = _published_projection(boundary).order_by(ConversationGroup.id.asc()).limit(limit)
     if after is not None:
         statement = statement.where(ConversationGroup.id > after)
 
@@ -413,26 +551,9 @@ def load_whatsapp_page(
 
     documents = []
     for group in groups:
-        key = _conversation_key(group)
-        if not key:
-            continue
-        documents.append(
-            build_conversation_document(
-                conversation_key=key,
-                group_id=group.id,
-                source_import_id=boundary.source_import_id,
-                grouping_version=group.algorithm_version,
-                parser_version=boundary.parser_version,
-                fingerprint_version=boundary.fingerprint_version,
-                messages=_conversation_messages(session, group.id),
-                started_at=group.started_at,
-                ended_at=group.ended_at,
-                # The projection row's own write time. Conversation groups are
-                # deleted and rewritten wholesale by a Phase 09 rebuild, so
-                # this advances exactly when the projection was recomputed.
-                source_version=group.updated_at,
-            )
-        )
+        document = _build_conversation(session, boundary, group)
+        if document is not None:
+            documents.append(document)
     return documents, groups[-1].id
 
 
@@ -449,4 +570,5 @@ __all__ = [
     "load_servicenow_page",
     "load_whatsapp_page",
     "load_servicenow_documents",
+    "load_whatsapp_documents",
 ]

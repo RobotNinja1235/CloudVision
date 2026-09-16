@@ -13,14 +13,36 @@ when a source looks stale.
 Both resolve the repository from the **script's own location**, so they behave
 identically from the repository, from another drive, or from a shortcut.
 
-Both are safe to run repeatedly. Startup checks real state rather than
-remembering what it did: a healthy container is left alone, a process that is
-already running - including one an operator started in their own terminal - is
-adopted rather than duplicated, and readiness is proven by asking the component
-rather than by sleeping.
+Both are safe to run repeatedly. **The default is "ensure running", not
+"start".** Startup checks real state rather than remembering what it did: a
+healthy container is left alone, a process that is already running - including
+one an operator started in their own terminal - is adopted rather than
+duplicated, and readiness is proven by asking the component rather than by
+sleeping. Running it against a fully healthy system changes nothing and says so.
 
-Useful switches: `-SkipFrontend`, `-SkipScheduler`, `-ReadyTimeoutSeconds`, and
-`-KeepContainers` on shutdown.
+### Restarting after a code change
+
+```powershell
+.\start-cloudvision.ps1 -Restart
+```
+
+The one case the default deliberately does not cover: the backend is running
+happily and is still serving the module you just edited. `-Restart` stops this
+repository's processes first and then starts them again.
+
+It stops them by calling `stop-cloudvision.ps1 -KeepContainers`, rather than
+doing its own killing, so exactly the same ownership checks apply - see
+[What shutdown will not do](#what-shutdown-will-not-do). Two consequences worth
+knowing:
+
+* **Containers keep running.** PostgreSQL stays warm and the E5 embedding
+  container - which carries a 2.1 GB model cache - is never recreated.
+* **If something refuses to stop, nothing is started.** Starting a second
+  backend on the same port produces a confusing half-running system, so the
+  script aborts and names the process that would not exit.
+
+Useful switches: `-Restart`, `-SkipFrontend`, `-SkipScheduler`,
+`-ReadyTimeoutSeconds`, and `-KeepContainers` on shutdown.
 
 A successful startup prints, and only claims `READY` for something it actually
 reached:
@@ -55,6 +77,45 @@ Nothing prunes, and no volume, model cache, export or database is deleted.
 A launcher and its child - a Windows venv `python.exe` and its Uvicorn worker,
 npm and its Vite child - are one component, not two applications. Shutdown stops
 the tree; process *count* is never treated as evidence of duplication.
+
+### What "ours" means, exactly
+
+Ownership is decided by **parsing the command line into an argument vector** and
+checking the role's real shape - never by looking for text inside it:
+
+| Role | Image | Program | Argument shape |
+|---|---|---|---|
+| `backend` | `python.exe` | `backend\.venv\Scripts\python.exe` in this checkout | `-m` immediately followed by `uvicorn`, plus the literal `app.main:app` |
+| `scheduler` | `python.exe` | the same interpreter | `-m` immediately followed by `app.jobs.cloudvision_scheduler` (or the compatibility wrapper) |
+| `frontend` | `node.exe` | the machine's Node | a script argument resolving to this checkout's `frontend/node_modules/vite/bin/vite.js` |
+
+Shells and editors (`powershell`, `pwsh`, `cmd`, `notepad`, `code`, …) are never
+a component whatever their arguments say. Every path is resolved through its
+reparse points before it is compared, so a junction inside the repository that
+points outside it is outside it.
+
+> **Why this is stricter than it was.** The previous rule was "the repository
+> path appears somewhere in the command line **and** the role's marker appears
+> somewhere in the command line". An independent review pointed
+> `notepad.exe "C:\…\CloudVision\notes-vite.txt"` at it and the predicate
+> claimed Notepad as this repository's frontend - both halves matched on text
+> that happened to be inside a filename. Had shutdown run against that, it would
+> have killed the owner's editor. A filename is not an argument that launches
+> Vite, and "ownership by substring" is not ownership.
+
+**Every signal revalidates.** `Assert-StillOwned` runs immediately before the
+graceful `taskkill` *and again* before the forced one. The wait between them is
+up to fifteen seconds of a process exiting - exactly the window in which Windows
+is free to hand its number to something else - so a `/F` sent on the strength of
+a check made before the wait is a `/F` aimed at whatever now holds the number.
+The record binds the role, the process id, the creation time, the image and the
+executable path; any disagreement means "leave it alone".
+
+`scripts/Test-CloudVisionOwnership.ps1` runs the whole predicate against
+fabricated processes and starts nothing, kills nothing and inspects no real
+process. It covers the Notepad reproduction, unrelated Claude and Codex Node
+processes, another checkout's Vite, the system Python running this backend's
+command line, and reused process ids.
 
 ## The scheduler
 
@@ -155,20 +216,49 @@ so incremental behaviour is checkable from the database rather than trusted.
 
 One file, replaced in place: `input-export/_chat.txt`.
 
-Three gates, cheapest first:
+**An idle cycle reads nothing.** Source arrival is an *upload* — the owner
+supplies a new export through the Knowledge Sources page — so a cycle with no
+upload and nothing owed has nothing to discover, and it discovers that from two
+database rows rather than from the file:
 
-1. a `(mtime_ns, size)` signature decides whether to hash at all;
-2. the content hash and the semantic identity
-   (`parser;fingerprint;grouping;noise`) decide whether to import;
-3. the durable stage (`imported` → `projected` → `indexed`) decides what is
-   still owed.
+1. `whatsapp_monitor_state.stage` — did this path's pipeline reach `indexed`?
+2. the ingestion watermark against `search_acked_source_key` — is the index
+   behind the messages that are committed?
 
-An unchanged file with all stages current does **no** import, projection,
-correlation or embedding work. Owed recovery is never suppressed by an unchanged
-signature: if projection failed last cycle, the next unchanged cycle retries it.
+The second is what makes an upload whose indexing never happened — a crash, a
+restart, an embedding service that was down — rediscoverable at all, without
+re-examining the source.
 
-A metadata-only touch hashes once and imports nothing. A file still being copied
-is refused by the stat/hash/stat stability check rather than imported truncated.
+The export is read in exactly two cases, both rare and both genuinely requiring
+the bytes:
+
+- **nothing has ever been imported** for this path (the one-time bootstrap);
+- **the interpretation moved** — `date_order`, timezone, conversation gap,
+  parser, fingerprint or noise version. An operator who corrects a wrong
+  `WHATSAPP_EXPORT_DATE_ORDER` must not be told `unchanged` for ever because the
+  file did not move.
+
+This module has held three positions in turn, and the history is worth knowing
+because two of them are still described in older notes:
+
+| | Idle-cycle cost | Why it changed |
+|---|---|---|
+| `(mtime_ns, size)` signature | one `stat` | a timestamp-preserving replacement of equal length was invisible; the hole could only be *bounded*, by re-hashing every six hours |
+| hash every cycle | a full read | correct, but re-reading a million-message export every ten minutes to learn that nothing happened is the entire cost of the job, paid for nothing |
+| **upload-triggered (current)** | two indexed row reads | the upload is the event, and it records what it did |
+
+**What this gives up, deliberately:** a file dropped into `input-export/` by
+hand is no longer discovered automatically. Supply a new export either through
+the Knowledge Sources page or with
+`python -m app.jobs.ingest_whatsapp_export --confirm`.
+
+Owed recovery is never suppressed: if projection failed last cycle, the next
+cycle retries it. A file still being copied is refused by the stat/hash/stat
+stability check rather than imported truncated.
+
+Ingestion itself is **incremental**: the export repeats the whole conversation
+and only what is above the stored watermark is read. See
+[WHATSAPP_EXPORT_INGESTION.md §7a](WHATSAPP_EXPORT_INGESTION.md).
 
 ### The path, and why it is resolved centrally
 

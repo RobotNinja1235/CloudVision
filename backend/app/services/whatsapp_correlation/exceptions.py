@@ -24,24 +24,25 @@ class NoEligibleImportError(WhatsAppCorrelationError):
 class ImportNotEligibleError(WhatsAppCorrelationError):
     """The explicitly requested import cannot be correlated.
 
-    Wrong source, unsuccessful, or written under different parser or
-    fingerprint semantics. An override chooses *which* valid snapshot to use;
+    Wrong source, unsuccessful, or written under a different parser or message
+    version. An override chooses *which* valid snapshot to use;
     it is not a way past the validity checks.
     """
 
 
-class CorrelationDataError(WhatsAppCorrelationError):
-    """Local data contradicts an invariant this phase depends on.
-
-    Raised rather than worked around: an occurrence with no timestamp, for
-    instance, cannot take part in temporal grouping, and silently assigning
-    it to whichever conversation happened to be open would be an invented
-    fact wearing a derived fact's clothes.
-    """
+# `CorrelationDataError` was here, with one raiser: an occurrence whose
+# `message_timestamp` was NULL could not take part in temporal grouping, and
+# assigning it to whichever conversation happened to be open would have been an
+# invented fact wearing a derived fact's clothes.
+#
+# Migration 0027 removed the state rather than the check. The instant is now the
+# high bits of `whatsapp_messages.source_key`, which is NOT NULL and is the
+# row's identity, so an occurrence without a timestamp is not representable. The
+# class is gone rather than kept unraised: an exception nothing can raise is a
+# claim that a failure mode still exists.
 
 
 __all__ = [
-    "CorrelationDataError",
     "ImportNotEligibleError",
     "NoEligibleImportError",
     "WhatsAppCorrelationError",

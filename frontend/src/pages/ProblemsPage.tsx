@@ -104,7 +104,7 @@ export function ProblemsPage() {
 
   if (rangeError) {
     return (
-      <main className="page-frame dashboard" aria-labelledby="problems-title">
+      <main className="page all-dashboards-and-big-project" aria-labelledby="problems-title">
         <h1 id="problems-title" className="page-frame__title">
           תקלות
         </h1>
@@ -140,7 +140,7 @@ export function ProblemsPage() {
     (longestOpen.data?.invalid_future_opened_at_count ?? 0);
 
   return (
-    <main className="page-frame dashboard" aria-labelledby="problems-title">
+    <main className="page all-dashboards-and-big-project" aria-labelledby="problems-title">
       <StatisticsHeader
         titleId="problems-title"
         title="תקלות"

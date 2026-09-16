@@ -1,5 +1,48 @@
 # `whatsapp_messages`: the eight requested column removals
 
+> ## Superseded by Phase 17.1 (migration `0027_whatsapp_source_key`)
+>
+> **All five `BLOCKED_FOR_CORRECTNESS` columns below have since been removed**,
+> together with `message_timestamp` and `edited`. The analysis under them was
+> not wrong, and it has not been rewritten: it is kept as the record of what was
+> decided, on what evidence, and which premise later stopped holding.
+>
+> **The premise.** Every block below reduces to one sentence: *the fingerprint
+> is the canonical identity, and these columns are its inputs, so removing one
+> changes what identity means.* That was true of the schema as it then stood.
+>
+> **What changed.** Phase 17.1 replaced the identity itself. `source_key` is
+> `(epoch_seconds << 20) | ordinal_within_second` - one ordered `BIGINT` derived
+> from what the export says and where the message sits in it, not from a hash of
+> its content. With identity no longer computed *from* anything, "this column is
+> a fingerprint input" ceased to be a reason to keep a column, and each of the
+> five turned out to be either derivable or empty:
+>
+> | Column | Why it could then go |
+> |---|---|
+> | `fingerprint` | The `ON CONFLICT` target moved to `source_key`, which is what now makes two exports agree that a message is the same message. 64 hex characters per row became 8 bytes. |
+> | `fingerprint_version` | It existed to stop two identity schemes coexisting. A structural key cannot be computed two ways, so the mixture it guarded against is unconstructible - see the removed `_guard_fingerprint_scheme`. |
+> | `kind` | A pure function of `sender_raw`: the parser *defines* it as `SYSTEM if sender_raw is None else AUTHORED` and nothing else ever set it. Reconstructed wherever it is needed, including in 0027's downgrade. |
+> | `sender_normalized` | A lower-cased copy of `sender_raw` in every row. Normalising for comparison is a query-time concern once identity no longer depends on the stored value. |
+> | `normalized_text` | The same, for `message_text`. `normalize_body` is cheap and is applied at read time; `message_text` was always stored unchanged beside it. |
+> | `message_timestamp` | The key's high bits. The parser builds `datetime(y, m, d, h, m, s)` and never constructs a microsecond, so `source_key.occurred_at` decodes the instant exactly - verified against the live corpus, where zero rows carried a fractional second. |
+> | `edited` | `false` in every row, and read by nothing. |
+>
+> **What the reversal cost.** One behaviour changed, deliberately: two identical
+> lines in a single export are now two canonical rows rather than one row with
+> two occurrences, because the ordinal is positional. Deciding that two lines are
+> "the same message" requires comparing their bodies, and the incremental skip
+> path has to reach its verdict from the key alone - before normalisation and
+> before any database contact - which is what lets a successor export skip a
+> million messages without reading them. Cross-export deduplication is unaffected:
+> the key is derived deterministically, so re-processing an export reuses rows.
+>
+> The guard in `tests/schema/test_migrations.py` has been inverted to match
+> (`test_the_seven_columns_0027_removed_are_gone`), rather than this document
+> being left to contradict the schema.
+
+---
+
 The product owner asked for eight columns to be removed. This is the
 dependency analysis behind each answer, and the answers themselves.
 
@@ -22,16 +65,24 @@ tree; row counts are from a read-only probe of the live DEVELOPMENT database
 
 ## Summary
 
-| Column | Refs | Disposition | One-line reason |
-|---|---:|---|---|
-| `fingerprint` | 125 | `BLOCKED_FOR_CORRECTNESS` | the `ON CONFLICT` canonical identity |
-| `fingerprint_version` | 60 | `BLOCKED_FOR_CORRECTNESS` | prevents two identity schemes coexisting |
-| `kind` | 63 | `BLOCKED_FOR_CORRECTNESS` | a fingerprint input and the noise policy's authority |
-| `sender_normalized` | 12 | `BLOCKED_FOR_CORRECTNESS` | a fingerprint input, and the value identity was computed from |
-| `normalized_text` | 6 | `BLOCKED_FOR_CORRECTNESS` | a fingerprint input, and the indexed searchable text |
-| `metadata` | 2 | **`REMOVED`** | replaced by two typed boolean columns; no fact lost |
-| `updated_at` | 0 | **`REMOVED`** | structurally incapable of differing from `created_at` |
-| `reply_to_message_id` | 1 | **`REMOVED`** | nothing writes it, nothing reads it, no row uses it |
+Dispositions are as decided at the time. The five blocks were **reversed by
+Phase 17.1** once `source_key` replaced the identity they all depended on; the
+banner above says why, and the "then" column records what actually happened.
+
+| Column | Refs | Disposition (then) | One-line reason | Now |
+|---|---:|---|---|---|
+| `fingerprint` | 125 | `BLOCKED_FOR_CORRECTNESS` | the `ON CONFLICT` canonical identity | **REMOVED** in 0027 |
+| `fingerprint_version` | 60 | `BLOCKED_FOR_CORRECTNESS` | prevents two identity schemes coexisting | **REMOVED** in 0027 |
+| `kind` | 63 | `BLOCKED_FOR_CORRECTNESS` | a fingerprint input and the noise policy's authority | **REMOVED** in 0027 |
+| `sender_normalized` | 12 | `BLOCKED_FOR_CORRECTNESS` | a fingerprint input, and the value identity was computed from | **REMOVED** in 0027 |
+| `normalized_text` | 6 | `BLOCKED_FOR_CORRECTNESS` | a fingerprint input, and the indexed searchable text | **REMOVED** in 0027 |
+| `metadata` | 2 | **`REMOVED`** | replaced by two typed boolean columns; no fact lost | removed in 0026 |
+| `updated_at` | 0 | **`REMOVED`** | structurally incapable of differing from `created_at` | removed in 0026 |
+| `reply_to_message_id` | 1 | **`REMOVED`** | nothing writes it, nothing reads it, no row uses it | removed in 0026 |
+
+Two columns 0027 removed were not part of the original eight and so have no row
+above: `message_timestamp` (the key's high bits) and `edited` (`false` in every
+row, read by nothing). Both are covered in the banner.
 
 ---
 

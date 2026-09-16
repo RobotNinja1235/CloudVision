@@ -96,6 +96,11 @@ class ProjectMessagesResponse(BaseModel):
     #: been imported, which is why the list is empty - a different fact from
     #: "the project was never discussed".
     projection_available: bool
+    #: Every sender in the qualifying population, for the sender filter's
+    #: options. The whole population rather than this page, so the options do
+    #: not change as the reader pages, and unnarrowed by the current selection,
+    #: so choosing one does not remove the way back.
+    senders: list[str] = Field(default_factory=list)
 
 
 class ProjectActivityModel(BaseModel):

@@ -125,7 +125,7 @@ def strip_edited_marker(body: str) -> tuple[str, bool]:
 
     Only the marker goes. The message keeps every character somebody actually
     typed, including trailing whitespace inside the text, because the
-    fingerprint is built from this and over-cleaning it merges distinct
+    stored body is built from this and over-cleaning it merges distinct
     messages forever.
     """
     cleaned = EDITED_MARKER.sub("", body)

@@ -1,5 +1,27 @@
 # CloudVision database utilization audit
 
+> ## A measurement, taken at `0024_sys_user_group_mirror`
+>
+> The census below — table list, index list, row counts, sizes — is what the
+> DEVELOPMENT database held at that revision. It has not been re-measured, and
+> six migrations have landed since, so **read the numbers and the index names as
+> history rather than as the current schema.** The dispositions and the findings
+> are the durable part and still hold.
+>
+> What has moved most since, and would read as wrong here:
+>
+> - `whatsapp_messages` no longer has `fingerprint`, `fingerprint_version`,
+>   `kind`, `message_timestamp`, `sender_normalized`, `normalized_text` or
+>   `edited`, so the indexes named for them are gone (`0026`, `0027`). Identity
+>   is `source_key`;
+> - `whatsapp_sync_state`, `whatsapp_ingest_batches` and `whatsapp_monitor_state`
+>   did not exist yet (`0025`, `0027`);
+> - conversation identity moved off the import to
+>   `(algorithm_version, gap, start_source_key)` (`0029`).
+>
+> `docs/DATA_DICTIONARY.md` and `docs/DATABASE_MODEL.md` are maintained against
+> the current schema and are the ones to trust for shape.
+
 Every table in the `public` schema, what writes it, what reads it, what role
 it plays for the assistant, and whether anything may be done to it.
 

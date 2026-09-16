@@ -255,7 +255,7 @@ class Settings(BaseSettings):
     #: scheduler was started from `backend/`, and a missing directory silently
     #: disables ingestion.
     whatsapp_export_dir: str = "input-export"
-    #: How often the scheduler looks at the watched export.
+    #: How often the scheduler asks whether any WhatsApp stage is owed.
     #:
     #: Defaults to the ServiceNow cadence because that is the frequency the
     #: monitor effectively had when it ran inside the ServiceNow cycle; giving

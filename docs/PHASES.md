@@ -575,8 +575,15 @@ Import the newest WhatsApp export safely without logical duplicates.
 - `input-export/` discovery.
 - Latest-valid-export selection.
 - Parser.
-- Canonical message fingerprint.
-- Import occurrence records.
+- Canonical message fingerprint. *(Superseded by Phase 17.1: identity is
+  `source_key = (epoch_seconds << 20) | ordinal_within_second`, and migration
+  `0027` removed the `fingerprint` and `fingerprint_version` columns with the
+  scheme. `fingerprint_version` survives only as a label inside
+  `source_imports.source_identifier`.)*
+- Import occurrence records. *(Superseded by Phase 17.1: an import writes
+  occurrences only for the messages it introduced, so no single import holds the
+  whole conversation and the projection is the canonical stream up to
+  `published_source_key` rather than one import's snapshot.)*
 - Sender/timestamp/message normalization.
 - Import audit.
 - Safe cleanup/archive behavior.
@@ -2200,13 +2207,21 @@ shows the messages themselves, once each, in their own words; routine
 boilerplate is labelled rather than hidden; and matching happens in PostgreSQL,
 so the work a request does no longer grows with the corpus.
 
-**The watched export.** The ordinary scheduler now notices that
-`input-export/_chat.txt` was replaced in place - the owner's real workflow,
-which produces no new filename. A cheap `(mtime_ns, size)` signature decides
-whether to hash; the hash and the parser/fingerprint/grouping semantics decide
-whether to import; and the import, projection and index stages are recorded
-separately so a failure resumes on the next cycle instead of waiting for the
-file to change again.
+**The export arrives by upload, and nothing polls for it.** The owner replaces
+`input-export/_chat.txt` in place, which produces no new filename, so the
+scheduler originally learned about it from the file: first a cheap
+`(mtime_ns, size)` signature deciding whether to hash, then - when a
+timestamp-preserving replacement of equal length proved invisible to that -
+hashing on every cycle. Both were abandoned. The Knowledge Sources upload
+validates, imports, publishes and promotes the file, so the arrival announces
+itself and an idle cycle reads no file at all. What the scheduler still owns is
+the part an HTTP request should not hold open, and any stage a previous cycle
+left owed: the import, projection and index stages are recorded separately, so a
+failure resumes on the next ordinary cycle.
+
+The trade is deliberate and worth stating: a file dropped into `input-export/`
+by hand is no longer discovered automatically, and
+`python -m app.jobs.ingest_whatsapp_export --confirm` is how it gets imported.
 
 **A narrow noise policy, and a way to apply it backwards.** Three kinds of line
 that are artefacts of the medium rather than anything a person said - the

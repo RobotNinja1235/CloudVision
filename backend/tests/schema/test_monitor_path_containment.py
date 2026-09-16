@@ -16,7 +16,7 @@ So the monitor now revalidates through the same selector on every cycle.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +107,6 @@ def build(
         sessions,  # type: ignore[arg-type]
         MonitorConfig(
             monitored_path=(directory / name),
-            rehash_after=timedelta(hours=6),
             export_dir=directory,
         ),
         importer=importer,

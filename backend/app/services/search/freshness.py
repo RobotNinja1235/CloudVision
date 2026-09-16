@@ -277,7 +277,11 @@ def _indexed_revision(document: Any) -> Any:
 
 
 def whatsapp_candidates(
-    generation_id: int, boundary: WhatsAppBoundary | None
+    generation_id: int,
+    boundary: WhatsAppBoundary | None,
+    *,
+    after: int | None = None,
+    limit: int | None = None,
 ) -> Select[tuple[int]] | None:
     """Conversation groups of the selected projection that owe work.
 
@@ -290,6 +294,14 @@ def whatsapp_candidates(
     make it an eternal candidate: every cycle would re-walk the whole
     projection to build documents for it and discard them again. It is
     reported by the completeness check instead, where an operator will see it.
+
+    ``after`` and ``limit`` make this keyset-pageable, exactly as the mirror
+    query above is, and for a sharper reason. This statement already names the
+    groups that owe work and nothing else; reconciliation used to consult it
+    only for "is anything owed at all?" and then rebuild the whole published
+    projection to find out what. Paging the answer is what lets the work be
+    proportional to what changed. The ordering key is the group row id -
+    unique, the primary key, and the same key the projection walk pages by.
     """
     if boundary is None:
         return None
@@ -297,7 +309,7 @@ def whatsapp_candidates(
     document = SearchDocument.__table__
     conversation_key = group.c.metadata["conversation_key"].astext
 
-    return (
+    statement = (
         select(group.c.id)
         .outerjoin(
             document,
@@ -309,7 +321,12 @@ def whatsapp_candidates(
             ),
         )
         .where(
-            group.c.source_import_id == boundary.source_import_id,
+            # The published projection, by the group's own stable identity.
+            # `source_import_id` named the run that wrote the group, so an
+            # unchanged conversation dropped out of the boundary whenever a
+            # later upload rewrote its neighbours.
+            group.c.start_source_key.isnot(None),
+            group.c.start_source_key <= boundary.published_source_key,
             group.c.group_type == GROUP_TYPE,
             group.c.algorithm_version == boundary.grouping_version,
             conversation_key.isnot(None),
@@ -323,6 +340,11 @@ def whatsapp_candidates(
         )
         .order_by(group.c.id.asc())
     )
+    if after is not None:
+        statement = statement.where(group.c.id > after)
+    if limit is not None:
+        statement = statement.limit(limit)
+    return statement
 
 
 def count_candidates(session: Session, statement: Select[Any] | None) -> int:

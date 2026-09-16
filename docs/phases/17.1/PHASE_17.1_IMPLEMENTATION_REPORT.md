@@ -164,7 +164,7 @@ it.
 **A regression this introduced, found and fixed.** Mounting the shared header on
 the Change dashboard gave it 8px of horizontal page overflow per side at ≤1536px
 widths. The header bleeds full-width by `--page-pad` (1.75rem), but
-`.change-dashboard` overrides its own gutter to 1.25rem, so the band escaped
+`.change-dashboard` (renamed in §30) overrides its own gutter to 1.25rem, so the band escaped
 8px further than its parent reserved. The codebase already documented this exact
 failure from a previous attempt. The bleed now reads `--page-gutter`, which
 defaults to `--page-pad` and which a page setting its own gutter declares once
@@ -1524,3 +1524,1446 @@ complete. Mitigations in place today: R02 and R03 mean a failed or forward-only
 publication can no longer be acknowledged, so the *consequences* of R04 are now
 detectable rather than silent, and the currently-published projection is correct
 and verified live.
+
+---
+
+# 28. Final remediation: R01 and R04 delivered
+
+Section 27.10 recorded R01 and R04 as open, on the grounds that their partial
+failure modes are silent. This round implements both, and this section is the
+account of what was built, what it forced, and what changed in behaviour as a
+result.
+
+**Nothing here is committed.** See §28.12.
+
+## 28.1 What R01 and R04 turned out to require
+
+The blocker in 27.10 was stated as a schema problem - a logical export stream, a
+revision lineage, a published pointer. Building it revealed that the real
+blocker was *identity*.
+
+Message identity was a SHA-256 fingerprint over (timestamp, kind, normalised
+sender, normalised body). Two consequences made incremental ingestion
+impossible rather than merely awkward:
+
+- deciding "have we already got this message" required **normalising its body**,
+  so the cheap skip that makes incrementality worthwhile could not exist - every
+  message had to be read and canonicalised before it could be dismissed;
+- a fingerprint has no order, so there was no boundary to resume from. "The
+  last timestamp accepted" cannot separate two messages inside one second.
+
+So identity was replaced first, and everything else followed from it.
+
+## 28.2 `source_key`: one ordered integer
+
+```text
+source_key = (epoch_seconds << 20) | ordinal_within_second
+```
+
+`epoch_seconds` is the message's own instant in UTC; `ordinal` is its position
+among the messages sharing that second, counted from the start of the export
+every time. Migration `0027_whatsapp_source_key`.
+
+Three properties, and the pipeline rests on all three:
+
+| Property | What it buys |
+|---|---|
+| **Deterministic** | The same export read twice yields the same keys, so reprocessing reuses rows instead of duplicating them. |
+| **Ordered** | It doubles as the ingestion watermark - `source_key > :boundary` is an index scan, not a comparison of hashes. |
+| **Exact within a second** | The boundary falls *between* two messages of one second rather than through them, which a timestamp watermark cannot express. |
+
+Size, measured rather than asserted: the fingerprint was 64 hex characters per
+row (`avg(length(fingerprint)) = 64` on the live corpus). At the million-message
+scale this system is now designed for that is ~64 MB of text before its index,
+against 8 MB of ordered integers.
+
+## 28.3 The seven columns
+
+`0027` removed all five columns the earlier review had recorded as
+`BLOCKED_FOR_CORRECTNESS`, plus two more:
+
+| Column | Why it could go |
+|---|---|
+| `fingerprint` | `source_key` is the `ON CONFLICT` target now. |
+| `fingerprint_version` | It existed to stop two identity schemes coexisting; a structural key cannot be computed two ways. |
+| `kind` | A pure function of `sender_raw` - the parser *defines* it as `SYSTEM if sender_raw is None`. Reconstructed wherever needed, including in `0027`'s downgrade. |
+| `sender_normalized` | A lower-cased copy of `sender_raw` in every row. |
+| `normalized_text` | The same, for `message_text`; `normalize_body` is applied at read time. |
+| `message_timestamp` | The key's high bits. Verified against the live corpus: zero rows carried a fractional second. |
+| `edited` | `false` in every row, read by nothing. |
+
+`docs/architecture/WHATSAPP_COLUMN_REVIEW.md` has been updated rather than left
+contradicting the schema: the original analysis is kept as the record of what
+was decided and on what evidence, under a banner explaining which premise
+stopped holding. The migration guard in `tests/schema/test_migrations.py` was
+inverted to match (`test_the_seven_columns_0027_removed_are_gone`).
+
+## 28.4 R01 — ingestion is incremental
+
+`whatsapp_sync_state.last_source_key` is the boundary. Ingestion reads it by
+default, and skips everything at or below it **before** noise classification,
+normalisation or any database contact:
+
+```text
+key <= watermark  ->  skipped_historical += 1, nothing else happens
+key >  watermark  ->  classify, normalise, store
+```
+
+`ImportStats.skipped_historical` is what makes "this was incremental" checkable
+rather than claimed, and it is printed by the CLI and returned by the upload
+endpoint. `ImportStats.reconciles()` was extended so nothing can vanish:
+`occurrences + filtered + skipped == logical_messages`.
+
+## 28.5 R04 — the boundary commits with the rows
+
+Each page of new messages commits its canonical rows, its occurrence rows **and**
+the watermark advance in one transaction. The advance is conditional
+(`WHERE last_source_key IS NULL OR < :to`), so a stale worker cannot drag the
+boundary back.
+
+That is the whole of R04's atomicity guarantee, and it is what
+`TestACrashMidExport` distinguishes: a run killed between pages leaves a
+boundary naming exactly the rows that survived, so the next run resumes there.
+Publishing all pages and advancing once at the end would have had two failure
+modes this does not - reprocessing after a crash, and (far worse) a boundary
+that moved without its rows, which would declare messages ingested that are not
+there and skip them for ever.
+
+Search acknowledgement is tracked separately (`search_acked_source_key`), so a
+batch whose database work committed and whose indexing failed leaves owed work
+rather than rolling the database back.
+
+One `whatsapp_ingest_batches` row per ingestion records status, the boundary
+before and after, what it stored, what it skipped, and the file it read. That is
+the provenance that used to be an occurrence row per message per export.
+
+## 28.6 A defect found while testing R01, and the fix
+
+The first implementation resumed the within-second ordinal *after* the
+watermark's own ordinal, reasoning that the tail of one export and the head of
+the next can share a second.
+
+That is right for a stream of new messages and wrong for the only stream that
+exists. A WhatsApp export is cumulative: it always replays the conversation from
+the beginning. So the first message the reader saw in the watermark's second was
+the message already stored under ordinal 0 - and resuming at ordinal 1 gave that
+same message a brand new key. It was therefore *above* the watermark, the skip
+never fired, and it was stored a second time.
+
+Found by `TestACrashMidExport::test_the_next_run_resumes_rather_than_restarting`
+reporting `skipped_historical == 0` where 1 was expected. The ordinal is
+positional now - the Nth message of that second as the file lists them, counted
+from the start of the file every time - which makes a key a pure function of the
+export's own content and order. `OrdinalAssigner.resuming_after` is gone.
+
+## 28.7 §25 — the regression incremental ingestion would have caused
+
+**This is the most important thing in this section.** An import now records only
+the messages it *introduced*. Conversation grouping read *one import's*
+occurrences - which was the whole conversation while every import carried the
+whole export.
+
+Left alone, after the second upload the projection would have been the last
+upload's tail. The Big Project page and the search index both read that
+projection, so a year of history would have disappeared from both, silently,
+with every count looking plausible.
+
+Grouping now reads the canonical message stream ordered by `source_key`,
+deduplicated on the message (`DISTINCT ON`). Three consequences:
+
+- the projection spans every import, which is what "the conversation" now means;
+- one canonical message belongs to exactly one conversation - a *stronger*
+  guarantee than the repeat-conflict reconciliation it replaces;
+- a rebuild deletes every group of its algorithm version rather than only the
+  current import's, or each upload would leave a complete copy of the corpus's
+  groups behind for ever.
+
+Proved end-to-end by `TestTheProjectionKeepsItsHistory`, which runs the real
+importer and the real correlation service twice and asserts the whole
+conversation is still projected.
+
+## 28.8 Behaviour changes the owner should know about
+
+Each of these is deliberate, and each is a consequence of the identity change
+rather than a preference.
+
+1. **Two identical lines in one export are now two messages**, where the
+   fingerprint made them one row with two occurrences. Declaring two lines "the
+   same message" requires comparing their bodies, and R01's skip path must reach
+   its verdict from the key alone. Cross-export deduplication is unaffected.
+2. **The fingerprint-migration gate is gone** - `--allow-fingerprint-migration`,
+   `FingerprintVersionMismatchError` and `distinct_fingerprint_versions()`. They
+   prevented two identity schemes coexisting; a structural key cannot be
+   computed two ways, so the mixture they guarded against is unconstructible.
+3. **The projection is no longer scoped to one import** (§28.7).
+4. **`occurrences_scanned` and `canonical_messages_seen` now agree**, because
+   the grouping stream is one row per message. Both are kept: they would diverge
+   again the moment that stopped being true.
+5. **The export monitor no longer polls the file at all** - see §29, which
+   supersedes what §37 first delivered. The `(mtime_ns, size)` fast path is gone
+   (`0028_monitor_signature` dropped the two columns that recorded it), and so
+   is the hash-every-cycle rule that briefly replaced it.
+
+## 28.9 Upload, UI and orchestration
+
+**Upload** (`POST /api/knowledge/whatsapp/import`, and the WhatsApp card in the
+Knowledge Sources popup). The body is the file itself - a `File` is a `Blob`, so
+no multipart dependency was added. It streams to a temporary file beside the
+export, refuses anything over 256 MB while streaming, requires the bytes to
+decode as UTF-8 and the parser to find at least one message, and only then
+replaces `_chat.txt` atomically. **A refused upload changes nothing**, which the
+response says explicitly. There is no filename parameter, so traversal is
+impossible rather than filtered. The response is counters only - no message
+text, no sender, no path.
+
+It also **re-groups the conversation before returning**, and that is not an
+optimisation. An import creates a new `source_imports` row, and every reader
+resolves the projection as "the newest eligible import's groups" - so the moment
+the import commits, the boundary points at an import with no groups yet, and the
+Big Project page is empty until the scheduler catches up. That window is
+precisely when somebody who has just uploaded a year of conversation is looking
+at the page. Grouping is database-only, so this is bounded work and it is the
+same work the scheduler would have done. Search indexing is left to the
+scheduler, because it needs the embedding service; `projected: false` in the
+response says so honestly rather than failing the upload.
+
+**Big Project page**: the activities column is wider (4fr/6fr, was equal), the
+table no longer scrolls inside its own box, the activity name is shown in full
+rather than clamped to two lines behind a `title` tooltip, the `מקור ההתאמה`
+column is gone (it printed the same value on every row; the page states the
+project's terms once, above both sections), and a **sender filter** was added -
+server-side, over the whole qualifying population, with its own empty state so a
+filtered-out result does not read as "the project has no data".
+
+**Startup**: `.\start-cloudvision.ps1 -Restart` stops this repository's
+processes and starts them again. It delegates to `stop-cloudvision.ps1
+-KeepContainers` rather than killing anything itself, so the same ownership
+rules apply - nothing on this machine that is not CloudVision is touched, and
+PostgreSQL and E5 keep running. If something refuses to stop, nothing is
+started. The default remains *ensure running*.
+
+## 28.10 Tests
+
+Final state, both suites run to completion after the last change:
+
+```text
+backend   4575 passed, 0 failed, 0 errors, 0 skipped   (pytest, cloudvision_test)
+frontend   679 passed, 0 failed                        (vitest)
+ruff check / ruff format / eslint / prettier / tsc --noEmit   all clean
+```
+
+Suites added:
+
+| Suite | What it pins |
+|---|---|
+| `tests/schema/test_whatsapp_incremental_ingestion.py` | The successor-export skip, the boundary, batch records, crash-mid-export recovery, and projection continuity across uploads. |
+| `tests/schema/test_whatsapp_upload_api.py` | Acceptance, incremental re-upload, and five refusals - each asserting the existing export is untouched byte for byte. |
+| `tests/schema/test_whatsapp_sync_state.py` | The watermark's forward-only rule and the separate search acknowledgement. |
+| `tests/unit/test_source_key.py` | Encoding, ordering, and that the same export read twice yields the same keys. |
+
+Existing tests: a measured **145 failures across 12 files** at the start of this
+round, every one of them a fixture or assertion written against the old schema.
+All were brought back.
+
+Where a test asserted a state the new architecture cannot represent - an undated
+message, a duplicate fingerprint, an occurrence reaching the grouper with no
+timestamp, one canonical row in two conversations - it was replaced by a test of
+the constraint that makes the state impossible, with the reasoning recorded in
+the test itself rather than deleted quietly. Those rewrites are listed in §28.8,
+because each one is a behaviour change and not merely a fixture repair.
+
+Three deserve naming, because they are contracts rather than fixtures:
+
+- **`test_every_write_path_names_a_cloudvision_owned_thing`** is the source
+  boundary, asserted against the route table so that a comment saying "read
+  only" cannot outlive the commit that adds a write endpoint. The upload
+  endpoint trips it, so it is listed there *with its justification* rather than
+  excused - and a companion test now asserts the endpoint declares no request
+  body and no parameters, so nothing can be authored through it. Bytes in, and
+  every stored message comes out of the parser.
+- **`TestOverlappingExports`** asserted "five real messages, eight appearances".
+  It is five and five now: the repeated portion is skipped rather than
+  re-recorded. That assertion *is* the compaction R01 delivers.
+- **`test_the_retry_replays_positions_without_duplicating_them`** used to see
+  `occurrences_existing == 2` - the retry re-offered the first two messages and
+  the upsert absorbed them. It now sees `skipped_historical == 2` and
+  `occurrences_existing == 0`, because the first page committed its rows and the
+  watermark together, so the retry *resumes* instead of replaying. The end state
+  is identical and still asserted; the work done is not.
+
+## 28.11 What is not done
+
+- **The delta preprocessor as a separate streaming stage (§13)** was not built
+  as a distinct stage. Its substance - never reading what is already held - is
+  delivered by the watermark skip inside ingestion.
+- **DEVELOPMENT is still at `0026`**, deliberately. See §28.13 for why, and for
+  the sequence that applies it.
+
+## 28.12 Git state
+
+Nothing was committed, pushed, merged or rebased. No `reset --hard`, no `clean`,
+no destructive checkout. The working tree holds the implementation and the
+staged diff is empty. `HEAD` is unchanged at `1bd1abd`.
+
+ServiceNow remained strictly GET-only: no code path added here reaches it at
+all. No unrelated process was stopped.
+
+## 28.13 DEVELOPMENT is deliberately still at `0026`
+
+`0027` and `0028` have **not** been applied to DEVELOPMENT. That is a decision,
+not an omission, and there are two independent reasons.
+
+**A migration is not undone by discarding the working tree.** The instruction
+for this round was to leave the implementation uncommitted and reviewable. Code
+in that state can be inspected, changed or thrown away; a migrated database
+cannot. Applying `0027` now would produce a system whose database only the
+*uncommitted* code can read - so reverting the code, which is supposed to be the
+safe move, would be the thing that breaks it.
+
+**The application is running on the previous code.** At the time of writing,
+this repository's backend (port 8000), frontend (5173) and scheduler are up, and
+they were started before these changes. Their models still select `fingerprint`,
+`kind`, `message_timestamp` and the rest. Dropping those columns underneath them
+would break every WhatsApp query in a running system, immediately.
+
+The migration itself is proven. `tests/schema/test_migrations.py` takes a
+populated database down to `0025` and back up through both `0026` and `0027`
+with rows present, and asserts that every canonical identity, sender and
+provenance boolean survives the round trip - including that `0027`'s downgrade
+reconstructs `kind` exactly, from the only thing that ever decided it.
+
+### The sequence, when the owner is ready
+
+Code and schema must move together, so this is one operation rather than two:
+
+```powershell
+# 1. Back up the tables the migration rewrites. Outside the repository.
+docker exec cloudvision-db pg_dump -U <user> -d cloudvision `
+  -t whatsapp_messages -t whatsapp_message_occurrences `
+  -t whatsapp_monitor_state -t source_imports `
+  > "$env:USERPROFILE\cloudvision-whatsapp-pre-0027.sql"
+
+# 2. Stop the application. Containers keep running.
+.\stop-cloudvision.ps1 -KeepContainers
+
+# 3. Commit (or otherwise make current) this working tree, then:
+cd backend; .\.venv\Scripts\python.exe -m alembic upgrade head   # -> 0028
+
+# 4. Start again on the new code.
+cd ..; .\start-cloudvision.ps1
+```
+
+DEVELOPMENT holds 29 canonical messages, so the migration is a matter of
+seconds. After step 3, `source_key` is expected to be present, unique and
+`NOT NULL` on all 29 rows, and `0027` raises rather than proceeds if the backfill
+leaves a NULL or produces a collision - the check is in the migration, not in a
+runbook step somebody has to remember.
+
+Nothing in this round wrote to DEVELOPMENT. Every test in this report ran
+against `cloudvision_test`.
+
+---
+
+# 29. Idle scheduler cycles no longer read the export
+
+§37 of the earlier round removed the `(mtime_ns, size)` fast path and made every
+scheduler cycle hash the watched export. That closed a real hole and opened a
+worse one at scale, and this section replaces it.
+
+## 29.1 Why hash-every-cycle was wrong
+
+It was correct and unaffordable. The export this system is designed for holds a
+million-plus messages; re-reading it every ten minutes to rediscover that
+nothing had happened is the entire cost of the job, paid indefinitely, for
+nothing.
+
+It also solved a problem that had stopped existing. The fast path had to detect
+*file replacement* because a file appearing on disk was how a new export
+arrived. That is no longer how they arrive: the owner supplies exports through
+the Knowledge Sources upload, which validates, imports and records what it did.
+Polling for an event that now announces itself is work with no reader.
+
+## 29.2 The three positions, and why the third is right
+
+| | Idle-cycle cost | Why it changed |
+|---|---|---|
+| `(mtime_ns, size)` signature | one `stat` | a timestamp-preserving replacement of equal length was invisible; the hole could only be *bounded*, by re-hashing every six hours |
+| hash every cycle (§37) | a full read of the export | correct, and unaffordable at the designed scale |
+| **upload-triggered (now)** | two indexed row reads | the upload is the event, and it records what it did |
+
+## 29.3 What a cycle actually does
+
+The durable question is asked first, and answered without the file:
+
+```text
+stage != indexed                      -> resume the owed stage
+watermark > search_acked_source_key   -> the index is behind; refresh it
+otherwise                             -> unchanged, nothing read
+```
+
+Neither signal involves the filesystem. The second is the one that matters for
+recovery: an upload commits its rows and advances `last_source_key`, and
+`search_acked_source_key` only moves when an index refresh is *judged*
+successful - so a crash, a restart, or an embedding service that was down leaves
+the two apart, and the next cycle picks the work up from that fact alone.
+
+`acknowledge_search` existed from the R04 work and had no caller. It has one
+now, written only after `judge_publication` accepts the refresh, so a refresh
+that failed for every document leaves the debt standing.
+
+## 29.4 When the file *is* read
+
+Two cases, both rare and both genuinely requiring the bytes (`_needs_the_file`):
+
+- **nothing has ever been imported** for this path - the one-time bootstrap,
+  which ends as soon as a hash is recorded;
+- **the interpretation moved** - `date_order`, timezone, conversation gap,
+  parser, fingerprint or noise version. An operator correcting a wrong
+  `WHATSAPP_EXPORT_DATE_ORDER` must not be told `unchanged` for ever because the
+  file did not move.
+
+Neither is a poll, and neither happens on an ordinary cycle.
+
+## 29.5 The upload closes the loop
+
+The monitor stopped discovering arrivals, so the upload had to start recording
+them. After a successful upload the endpoint writes `whatsapp_monitor_state`:
+the content hash, the current semantics, the import id, and the stage it
+actually reached - `projected` when re-grouping succeeded, `imported` when it
+did not. The next scheduler cycle therefore owes exactly the index refresh and
+nothing more.
+
+That write is deliberately not fatal to the upload. If it is lost, the watermark
+still says the index is behind, so the owed publication is rediscovered anyway -
+which is the point of having two independent signals rather than one.
+
+## 29.6 What this gives up
+
+**A file dropped into `input-export/` by hand is no longer discovered
+automatically.** That is the trade, stated plainly. Two supported ways to supply
+an export remain, and both are cheap:
+
+```powershell
+# the Knowledge Sources page, or:
+python -m app.jobs.ingest_whatsapp_export --confirm
+```
+
+`test_a_file_replaced_by_hand_is_not_discovered_by_the_scheduler` pins it, so
+the behaviour is documented in the suite rather than discovered in production.
+
+## 29.7 The test that proves it
+
+`TestAnIdleCycleDoesNotReadTheExport` instruments the filesystem rather than
+trusting a flag the code sets about itself: `Path.open` and `Path.stat` are
+patched to record and refuse any access to the monitored path, and an idle cycle
+must complete with **no attempts at all**. Three cases are covered - a
+long-running instance, a restarted one, and one with owed indexing discovered
+purely from the watermark.
+
+This module has changed direction twice, so the guarantee is pinned by
+observation rather than by assertion about intent.
+
+# 30. The shared page layer, and the Big Project table that stopped truncating
+
+The owner made three frontend edits by hand while this phase was paused, and
+they are the starting point of this section rather than something it reviews.
+All three are preserved exactly. The work here is the cleanup they imply and
+one defect they exposed.
+
+## 30.1 What the owner changed
+
+A project-wide replacement of `change-dashboard` with
+`all-dashboards-and-big-project`, and four page roots moved onto it:
+
+| File | Was | Is |
+| --- | --- | --- |
+| `IncidentsPage.tsx` | `page-frame dashboard` | `page all-dashboards-and-big-project` |
+| `ProblemsPage.tsx` | `page-frame dashboard` | `page all-dashboards-and-big-project` |
+| `RequestsPage.tsx` | `page-frame dashboard` | `page all-dashboards-and-big-project` |
+| `BigProjectPage.tsx` | `page bp-page` | `page bp-page all-dashboards-and-big-project` |
+
+plus `max-width: 96rem → 105rem`, `.bp-page { padding-top: 0.5cm }` and
+`.bp-terms { max-width: 105rem }`.
+
+The intent is stated plainly: the statistics dashboards and Big Project are one
+family and should share a page width and a background. They now do - all five
+render at `max-width: 1680px` on the same seven-layer halo, measured in Chrome.
+
+**Nothing in that visual result was changed here.** The rendered-background gate
+(`npm run check:visual`, real Chrome against the golden references) passes for
+`/statistics/changes` and `/ai`, and the five page frames were measured
+individually.
+
+## 30.2 Why the class could not stay where it was
+
+The replacement produced the right appearance and the wrong filing. Every rule
+keyed on the class lived inside a stylesheet section headed *Change dashboard*,
+described as "this page's" measure and "this page's" gutter - a shared
+foundation documented as one route's private property. The next person to widen
+the Changes dashboard would have widened four other pages without knowing.
+
+So the rules moved, without one of them changing:
+
+- a new top-level section, **The shared dashboards-and-Big-Project foundation**,
+  placed above every page section, naming the five consumers and stating that
+  the layer is frozen;
+- the frame, the `panel__header` alignment, the chart caption and the three
+  recharts treatments, and the whole `:has()` atmosphere, moved into it;
+- `padding: 1.1rem …` and a `padding-top: 0` some 2,500 lines apart merged into
+  one `padding: 0 var(--page-gutter) 2.5rem`, which is the value that was
+  already computed;
+- what remained of the old Phase 16.1 section - the shared `TimeRangeSelector`
+  custom-range layout - got its own banner instead of being orphaned.
+
+**The relocation is provably cascade-neutral.** Every moved selector carries
+strictly higher specificity than its only competitor (`.panel__header` 0-2-0 vs
+0-1-0, `.chart__caption` 0-2-0 vs 0-1-0, `.app-shell:has(…) .app-shell__content`
+0-3-0 vs 0-1-0, `.panel`/`.lifecycle` 0-2-0 vs 0-1-0), and no equal-specificity
+rule for any of them exists anywhere in the file. Specificity decides these,
+not source order, so moving them earlier cannot change an outcome.
+
+Two names went the other way. `.all-dashboards-and-big-project__analytics` was a
+BEM element hung off a block five routes mount, for a row only one of them has;
+it is now `.changes-analytics`, which is also the page-specific escape hatch the
+frozen layer is meant to be extended through. And `CHANGE_DASHBOARD_QUERY_ROOT`,
+a React Query cache-key namespace with nothing visual about it, had been swept
+up by the rename; it is now `"change-dashboard-queries"`.
+
+## 30.3 The Big Project activity table
+
+The defect: `.bp-table` was `table-layout: fixed` - one 30% share for the name
+and seven equal tenths for everything else - and every cell was
+`white-space: nowrap`. A `td` overflows visibly by default, so a value wider
+than its tenth neither wrapped nor clipped. It ran out of its cell and, in an
+RTL page, straight across the column beside it.
+
+Measured on the live page with the old rules put back at runtime: **four cells
+per two rows overflowed, the worst by 42px** - `Container Registry` printed
+across its neighbour in a column 79px wide that needed 121px.
+
+The fix is entirely inside Big-Project-only selectors. `.bp-table` became
+`table-layout: auto`; the cell rule became `white-space: normal`,
+`overflow: visible`, `text-overflow: clip`, `overflow-wrap: break-word`,
+`min-width: 0`, `vertical-align: top`. `.bp-table__name` keeps
+`overflow-wrap: anywhere` - it is the column that should give way - and the two
+planned-window cells carry a new `.bp-table__when` so a date never breaks in
+half. `.all-dashboards-and-big-project` was not touched.
+
+**One property in the conceptual list was deliberately left out.**
+`word-break: break-word` looks like `overflow-wrap`'s twin and is not: it also
+drops a column's intrinsic minimum to a single character, and automatic layout
+then hands the column less than its content needs. With it in place the number
+column measured 83px against the 89px `CHG0030072` requires, and the record
+number split across two lines - a value made *less* readable by the rule meant
+to keep it readable. Removed; the number fits on one line again.
+
+After, on the same page and the same data: **0 cells overflow, 0 cells spill
+past their box, 0 computed `nowrap`, 0 computed `ellipsis`, no inner horizontal
+scrollbar, no sideways page scroll.** The owner's own example value renders
+complete on three lines in a 230px cell at an unchanged 13.76px, the row growing
+to 81px, without touching the column beside it.
+
+## 30.4 What now fails if this is undone
+
+`tests/SharedLayoutContract.test.tsx` - 13 assertions in two groups. jsdom does
+not lay out or paint, so the layout half is read out of the stylesheet, which is
+how this repository already tests the palette and the chart motion.
+
+The shared layer: all five pages mount it; the frame is declared once, not in
+two places; it sits above the Changes section rather than inside it; it carries
+the background; it grows no `__` element for one page's furniture; and its name
+is not reused for anything that is not a layout class.
+
+The table: the cell rule wraps and does not ellipsise; `word-break` is absent
+and the test says why; the layout is automatic; the name may break a long token;
+a date may not; both planned-window cells carry the class; a long name arrives
+complete with no `title`; and the table is in no scrolling box of its own.
+
+# 31. Closing the independent Codex acceptance review (F01-F10)
+
+An independent review failed Phase 17.1 with ten findings, several reproduced
+directly against PostgreSQL. This section records what each one actually was,
+what changed, and what now fails if it comes back. Nothing here was closed by
+adjusting a test to match the behaviour the review objected to; where a test did
+change, it is because the contract it described was the defect.
+
+## 31.1 F02 - a successful ingestion became the current projection
+
+**The defect.** Every current reader resolved the projection as *the most
+recently finished successful WhatsApp import*. Under incremental ingestion an
+import is the **new messages only**, so the newest import's groups are the last
+upload's tail - and an import that had been ingested but not yet grouped had no
+groups at all. The review reproduced it exactly: one accepted projection with a
+message visible, a successful ingestion whose grouping was withheld, and the Big
+Project page went from one message to zero. Nothing had been deleted; the
+selector had moved.
+
+**The fix.** A third boundary, `whatsapp_sync_state.published_source_key`, which
+advances **only when a grouping run commits**, in the same transaction as the
+groups it names. Ingesting says bytes are stored; publishing says they are
+grouped and readers may resolve them. Every consumer was rewired -
+`big_project/messages.py`, `search/sources.py`, `search/freshness.py`,
+`search/generations.py`, `search/reconciliation.py` - and none of them selects
+by `source_import_id` any more. The import id stays on the row as provenance.
+
+`sync_state.publish` refuses to publish past what has been ingested.
+
+## 31.2 F03 - search acknowledged a boundary it had not indexed
+
+**The defect.** The monitor indexed a projection, then read the *current*
+ingestion watermark to decide what it had just indexed. With an upload landing
+concurrently that acknowledged 120 for work covering 100, and the twenty
+messages in between were never indexed and, the acknowledgement having passed
+them, never owed again.
+
+**The fix.** The target boundary is captured **before** the refresh starts and
+that exact value is acknowledged. `sync_state.acknowledge_search` additionally
+refuses anything above `published_source_key`, so a caller that forgets cannot
+do damage. The three boundaries are ordered `acked <= published <= last` and the
+ordering is enforced rather than assumed, which makes each stage derivable from
+durable numbers: `published < last` is an owed projection, `acked < published`
+is an owed index refresh, and the second can never run ahead of the first. The
+monitor's recovery now rolls back to `imported` when a projection is owed, so
+`INGESTED -> SEARCH ACK` is unreachable.
+
+## 31.3 F01 - grouping was not incremental end to end
+
+**The defect.** The importer skipped history efficiently and everything
+downstream did not. A run scanned the whole canonical stream, normalised all of
+it, deleted **every** group of the algorithm version and recreated them. The
+review measured `old_scanned=4, successor_scanned=5, groups_deleted=1,
+groups_created=2, unchanged_old_keys_retained=False`.
+
+**The fix, in four parts.**
+
+*Identity.* `Conversation.key` was
+`import=<id>|<version>|gap=<n>|start=<position in that import>`. Both the first
+and last components move on every upload, so a conversation nobody had touched
+was deleted and recreated under a new key each time. It is now
+`<version>|gap=<n>|start_key=<source_key of its first message>` - global,
+ordered, content-derived. A conversation nothing changed keeps its identity for
+ever; one that gains messages at its end keeps it too.
+
+*Append.* An ordinary run reads only what is above the published boundary, plus
+**the tail group** - two indexed lookups. Burst grouping seals every
+conversation except the last behind a silence that later messages cannot reopen,
+so the tail is the entire historical context an append needs. The tail is
+extended in place; new conversations are inserted; nothing is deleted.
+
+*No-op.* A run whose published boundary already covers everything ingested
+returns having scanned, grouped, correlated and published nothing. An exactly
+repeated upload used to rebuild the corpus.
+
+*Correlation.* An append compares links only for the messages in the
+conversations it actually recomputed. A global desired/owned comparison is
+correct only for a global recomputation, which is what a rebuild passes.
+
+`run(rebuild=True)` is the deliberate whole-corpus path, and the only one that
+deletes groups.
+
+## 31.4 F04 and F08 - the upload destroyed the export before importing it
+
+**The defect.** `upload.accept` replaced the canonical `_chat.txt` *before*
+ingestion was attempted. A file that parsed and then failed to import left the
+system with no good export and an unusable new one - while the error message
+said nothing had changed. Separately, the destination was computed rather than
+supplied, which was believed to settle traversal; it does not, because a symlink
+or junction at the computed path leads somewhere else and `os.replace` follows
+it.
+
+**The fix.** `stage -> validate -> (ingest, project, publish) -> promote`. The
+candidate lives under `input-export/.staging/` with a manifest beside it until
+it has actually been published; `promote` is a separate call. Every failure
+before it leaves the canonical file byte-for-byte as it was, and the API says so
+truthfully in `stage` and `canonical_replaced` rather than asserting it. Every
+path this module writes to is resolved through its reparse points and proved to
+lie inside the configured export root.
+
+One writer lock, `cloudvision:whatsapp:writer`, spans the whole transition
+including the filesystem promotion, because the canonical file and the published
+boundary are two halves of one fact.
+
+## 31.5 F05 - ownership claimed Notepad as the frontend
+
+**The defect.** Ownership required "the repository path appears somewhere in the
+command line **and** the role's marker appears somewhere in the command line".
+The review pointed `notepad.exe "C:\...\CloudVision\notes-vite.txt"` at it and
+both halves matched - on text inside a filename. Shutdown would have killed the
+owner's editor. Separately, the forced `taskkill /F` was sent on the strength of
+a check made *before* a fifteen-second wait, which is exactly the window in
+which Windows reassigns a process id.
+
+**The fix.** The command line is parsed into an argument vector using Windows'
+own quoting rules, and each role declares a real identity: the process image,
+this checkout's program (the venv interpreter, or this repository's own Vite
+launcher, compared as resolved paths), and the argument shape (`-m` *immediately
+followed by* `uvicorn`, plus the literal `app.main:app`). Editors and shells are
+never a component. `Assert-StillOwned` runs before **every** signal, the forced
+one included, and the record binds role, id, creation time, image and executable.
+
+The suite went from 32 to 55 checks and includes the Notepad reproduction, the
+unrelated Claude and Codex Node processes, another checkout's Vite, the system
+Python running this backend's command line, and reused process ids.
+
+## 31.6 F06 - two semantics identities, and the upload erased the evidence
+
+**The defect.** The monitor built a seven-field identity; the importer built a
+three-field one, and the importer's was the one stamped on the ingestion
+boundary - so a timezone or date-order change was invisible to the comparison
+that matters most. The upload then *overwrote* the recorded identity with the
+current settings on every upload, turning the drift detector into a drift
+eraser.
+
+**The fix.** One definition in `app/services/whatsapp/semantics.py`, built from
+settings by every entrypoint through `semantics_from_settings`. Version
+constants are read at call time rather than bound as default arguments, so a
+bump is observable. A drift is refused before anything is mutated and the
+recorded identity is left alone. `--reinterpret` (§31.9) is the way out.
+
+## 31.7 F07 - a timestamp regression minted a duplicate identity
+
+**The defect.** `T`, `T+1`, `T` gave the first and third messages ordinal 0 of
+the same second: one identity for two different messages. The upsert would treat
+the later as a repeat, the watermark would skip it, and a line would be lost
+silently.
+
+**The fix.** Source order must be non-decreasing, and it is validated over the
+whole file *before* anything is written - not in the ingest loop, which
+publishes a page at a time and would discover the problem with rows already
+committed. The refusal names the position and both instants.
+
+## 31.8 F09 - the upload imported on selection
+
+**The fix.** Two calls. `POST /knowledge/whatsapp/validate` stages and reports
+what importing would do, changing nothing; `POST /knowledge/whatsapp/import`
+takes the candidate's digest as a confirmation token and is the only call that
+mutates. A token that does not match what is staged is refused. The browser
+shows what the file holds and what would change, and offers confirm or cancel,
+inside the existing visual design.
+
+## 31.9 F10 and §12 - documentation, and a way out of a drift
+
+`WHATSAPP_EXPORT_INGESTION.md`'s guarantees table asserted `UNIQUE(fingerprint)`
+and per-import occurrence growth, neither of which had been true since this
+phase; it now describes `source_key`, the three boundaries, staging and
+confirmation, and marks the superseded design as history rather than guidance.
+`WHATSAPP_CORRELATION.md` describes publication authority, stable identity,
+append-not-rebuild and affected-context correlation.
+`RUNTIME_ORCHESTRATION.md` documents what ownership actually requires.
+
+`ingest_whatsapp_export --reinterpret` is the documented operator path out of a
+semantics drift. It prints what it costs - a new identity for every message, a
+whole-corpus regroup, a republish, and *both readings left in the table* - and
+refuses to act without `--confirm`. It is never scheduled.
+
+## 31.10 Two defects this remediation found in itself
+
+**A read that took a row lock.** `sync_state.current` went through the
+create-on-first-use helper, which writes. It is called from every Big Project
+render and every search build, so a reader queued behind any ingestion
+transaction holding that row. It surfaced as a hang between a test's open
+arranging session and the indexer's own session; the production shape is a page
+blocking behind a long import. Reads now take the row as it is, and an absent
+row is an answer.
+
+**Four copies of one conversation.** Migration 0029 failed on the live database:
+the unique identity index could not be created because one conversation had four
+group rows - the same first message, 22 then 24 then 24 then 26 members, one per
+upload. That is the accumulation the old import-scoped identity produced, made
+visible for the first time by an index that refuses it. The migration now
+collapses the copies, keeping the most complete one, and rewrites the stored
+`conversation_key` to the new format so it matches the columns beside it. The
+failure was clean: transactional DDL rolled back and DEVELOPMENT stayed at 0028
+with every row intact.
+
+> **Superseded.** "Keeping the most complete one" was wrong, and §32.5 below is
+> the repair. The four copies were overlapping but **not nested**: the two
+> smaller ones held two messages the largest did not. Keeping the largest
+> therefore deleted two canonical messages from the published projection.
+
+---
+
+# 32. The second Codex acceptance review: F01, F04-F06, F09, F10, M01, M02, RR01
+
+The first acceptance review (§31) was returned FAILED. So was the remediation of
+it. This section closes the second one, and its findings divide into three
+kinds: two cases where the previous fix addressed the symptom and not the
+mechanism (F01, F05), three where a guarantee held on one path and not on the
+others (F04, F06, RR01), one wording defect that makes a false statement to the
+owner (F09), one documentation audit (F10), and two live-data defects that this
+phase's own migration caused (M01, M02).
+
+## 32.1 F01 - Search reconciliation rebuilt the whole corpus to find one change
+
+Grouping was made incremental in §28.4: an upload extends the tail group and
+touches nothing else. Search reconciliation had not caught up. It asked
+`whatsapp_candidates` whether *anything* was owed and then, if so, walked the
+entire published projection through `load_whatsapp_page`, building a document for
+every conversation in it.
+
+The freshness rule discarded the unchanged ones without embedding them, which is
+why this survived a correctness review: the index ended up right and the
+embedding counters looked perfect. But a document is not free to build. Each one
+joins a group's membership rows to the canonical messages and reads every message
+body behind it, so one edited conversation in a corpus of eighty-one cost
+eighty-one payload materialisations - the cost of a full rebuild, paid on every
+cycle that had any work at all.
+
+`whatsapp_candidates` already named exactly the owed groups. What was missing was
+paging it and loading by id, which is the shape the ServiceNow half of the same
+loop has always had:
+
+* `whatsapp_candidates(generation_id, boundary, *, after, limit)` is now
+  keyset-pageable on the group row id;
+* `sources.load_whatsapp_documents(session, boundary, group_ids)` builds
+  documents for named groups - the WhatsApp counterpart of
+  `load_servicenow_documents`, and the reason it had to exist. It re-applies the
+  published-projection predicate, because a candidate id is read in one session
+  and the document built in another, and an id alone is not authority to index;
+* `_forward` pages the candidates and materialises only those. The cursor comes
+  from the identities **read**, not from the documents produced, so a group that
+  loses its conversation key between the two cannot stall the page for ever.
+
+`load_whatsapp_page` stays. A rebuild and the completeness proof genuinely do
+enumerate the whole projection, and they are the callers it now has.
+
+**The regression is a scale-shape test, not a timing test.**
+`tests/schema/search/test_incremental_reconciliation.py` counts payload
+materialisations at `sources._conversation_messages` - one call is one payload -
+and asserts the exact set:
+
+| Scenario | Payloads materialised |
+|---|---|
+| 80 historical groups + 1 changed | `[changed.id]` - one, not 81 |
+| 12 groups, nothing changed | `[]` |
+| 20 historical + 1 appended | `[appended.id]` |
+| reverse pass retiring 15 conversations | `[]` |
+
+Counting embeddings would have proved nothing: the freshness rule always kept
+the unchanged ones out of the backend, which is exactly how the defect stayed
+invisible.
+
+## 32.2 RR01 - a stale worker retired a publication newer than itself
+
+Reverse reconciliation decided what to retire from a boundary captured at the top
+of the pass. Between those two moments a pass does its whole forward half, which
+on a real corpus is minutes of embedding - and publication is not held out by the
+search writer barrier, because it is a grouping commit, not a search write.
+
+Worker A captures the published projection at 100. An upload lands, grouping
+commits, publication reaches 120, and a worker indexes the new conversations. A
+resumes its reverse pass still holding 100, and every document above 100 -
+freshly published, correctly indexed, genuinely current - falls outside the
+eligible set and is retired. Retrieval then answers nothing for those
+conversations while the acknowledgement reports a healthy index, because
+acknowledgement is computed from what a worker proved it indexed rather than from
+what survived afterwards.
+
+Two changes, and the second is what actually closes it:
+
+* `_retirement_authority` re-resolves the publication authority inside the
+  retirement barrier, immediately before the retiring statement, and logs
+  `search_retirement_authority_revalidated` when it has moved;
+* `eligible_conversation_keys(..., live_publication=True)` reads
+  `whatsapp_sync_state.published_source_key` as a **scalar subquery** rather than
+  as a Python constant, so the predicate is evaluated against the live row at
+  UPDATE time. The re-read narrows the window; the predicate closes it. That is
+  the same doctrine the rest of `_reverse` already follows.
+
+The completeness report keeps the constant, deliberately: it asks what a *named*
+boundary contains, which is a different question from what is current now.
+
+Four regressions, including both directions and the case that must not change:
+a stale worker retires nothing and the newer document stays `current`; the
+acknowledgement stays truthful, asserted as *every published conversation still
+has a current document*; a projection that has since been **withdrawn** still
+retires everything; and a superseding rebuild still retires the previous
+projection.
+
+## 32.3 F04 - two validations shared one staging path
+
+`upload.py` used fixed `CANDIDATE_NAME` / `MANIFEST_NAME` constants, so every
+validation wrote to the same `.staging/candidate.txt`. Stage A, stage B, confirm
+A: the second validation had overwritten the first candidate in place, so A's
+token promoted **B's** bytes. The token was checked against a manifest the
+second validation had also overwritten, so nothing detected it.
+
+Candidates are content-addressed now: `candidate_name(token)` /
+`manifest_name(token)` give `.staging/<sha256>.txt` and `.staging/<sha256>.json`,
+where the token *is* the digest. Two different files cannot collide on one path.
+`load_candidate` re-verifies the digest when it reads a candidate back, `promote`
+re-verifies it again before `os.replace`, and `_sweep` removes candidates older
+than twelve hours while leaving anything currently staged alone.
+
+The writer lock covers the whole mutating transition. `whatsapp_writer_lock` is a
+re-entrant `pg_advisory_lock` - a `ContextVar` makes a nested acquisition a
+no-op, so the upload route, the importer and the recovery path can each take it
+without deadlocking each other - and it is held across ingest, publish *and* the
+filesystem promotion, because the canonical file and the published boundary are
+two halves of one fact.
+
+`TestConcurrentStagingKeepsCandidatesApart` is the review's reproduction: stage
+A, stage B, promote A, assert A. 34 tests in
+`tests/schema/test_whatsapp_upload_api.py`.
+
+## 32.4 F05 - argv was searched for tokens that looked like a role
+
+The ownership check scanned the whole command line for strings resembling
+`-m uvicorn app.main:app` or a Vite path. Anything carrying those characters
+anywhere was claimed, including processes belonging to another repository.
+
+It parses the **actual invocation** now. `Get-PythonInvocation` and
+`Get-NodeInvocation` walk the argv the way the interpreter does - interpreter
+options first, then the first non-option token, which *ends* the options and
+determines the mode - and return `@{ Mode; Target }` with `Mode` one of
+`module`, `command`, `script` or `none`. A frontend claim requires
+`Mode -eq 'script'` **and** a resolved target inside this repository's script
+set.
+
+Both of the review's negatives now return false:
+
+```text
+python C:\Other\worker.py -- -m uvicorn app.main:app     -> script, C:\Other\worker.py
+node   C:\Other\worker.js --input <CloudVision vite path> -> script, C:\Other\worker.js
+```
+
+The Notepad, Claude, Codex and other-repository negatives are kept.
+`Assert-StillOwned` revalidates image, program path and argument shape
+immediately before every signal, normal or forced. `Test-CloudVisionOwnership.ps1`
+is at **69 checks**, up from 55.
+
+## 32.4a F06 - the drift guard stood at one door of four
+
+A changed interpretation - a corrected `date_order`, a different timezone - gives
+every message a different `source_key`, so importing under it stores the new
+reading *beside* the old one rather than replacing it, and the corpus silently
+doubles. §31.6 added a guard for that, in the upload route. The CLI, the
+monitor's recovery and the bootstrap reach the same rows and walked straight past
+it.
+
+The rule lives in `WhatsAppExportImporter` now - the choke point every path
+shares. `import_export` splits: a dry run returns `self._run(...)` directly,
+because it writes nothing and an operator diagnosing a drift needs it to work;
+anything else wraps `_run` in `whatsapp_writer_lock`, and `_run` calls
+`_refuse_drifted_semantics()` **first**, before `_validate_source_order` and
+before any import row is started. `SemanticsDriftError` carries the recorded
+identity, the current one, and the fields that differ.
+
+The review's reproduction is the first test: a stored `Asia/Jerusalem` import,
+then a UTC successor. What must happen is nothing - refused, row count unchanged,
+recorded interpretation unchanged, watermark unchanged - and the assertions say
+exactly that, including that no `source_imports` row was even started.
+
+**`--reinterpret` was repaired too**, and it needed it twice over. Its first
+version cleared the recorded identity and nothing else, then let the import run
+from the beginning: every message takes a different key under the new rules, so
+the old rows stayed exactly where they were and the table ended up holding both
+readings. Worse, the reprocess was a **no-op anyway** - an import is identified
+by `parser+fingerprint:sha256` and a timezone change touches none of those, so
+the old `source_imports` row said "already imported" and nothing was written at
+all. It now deletes the conversation groups, the canonical messages, the WhatsApp
+import rows and the ingest batches, and resets all three boundaries, the
+semantics and the monitor state, under the writer lock. `REINTERPRET_WARNING`
+says **DELETES**, names the backup, and the command refuses to act without
+`--confirm --reinterpret`. 11 tests in
+`tests/schema/test_semantics_enforcement.py`.
+
+## 32.5 M01 - migration 0029 deleted two canonical messages from the projection
+
+0029 had to collapse the copies the import-scoped identity had accumulated before
+a unique identity could exist. It kept the largest, on the stated assumption that
+*a shorter copy's messages are a prefix of the longer one's*. On the live
+database that assumption was false.
+
+The four copies were 22, 24, 24 and 26 members, and they were **overlapping but
+not nested**. The two smaller ones held `מתחילים בפעילות` and `נשמח לפתיחת ציר`;
+the two larger ones held the *edited* successors of those lines instead, because
+a later export replaced them and that export's grouping recorded the editions it
+saw. Keeping the largest copy therefore dropped two canonical messages out of
+every published group. They were never deleted - `whatsapp_messages` still held
+them, with their occurrences - but no reader could reach them, because every
+reader resolves the published projection.
+
+This cannot be repaired by choosing a different copy: the copies are gone, and no
+choice among them was right. **Migration `0030_repair_published_projection`
+reconstructs membership from the authority that outlived them.** Under the
+boundary model the projection is not a snapshot of one import - it is the
+canonical stream up to `published_source_key` - so the rule is exact and
+checkable:
+
+> every canonical message at or below the published boundary belongs to exactly
+> one published group
+
+Each group owns the span from its own `start_source_key` up to the next group's,
+the first group's span opening downwards, and an unattached canonical message
+inside a span joins that span's group. Positions are then renumbered in source
+order, so a restored message reads where it happened rather than at the end, and
+the group's instants are recomputed from the keys it now holds.
+
+**The grouping rule is verified, not assumed.** After the repair, every adjacency
+the migration *created* is checked against the group's own
+`effective_gap_seconds`. A placement exceeding it is not a repair - it is a
+different conversation - and the migration raises rather than writing a
+projection the grouping algorithm would never have produced. It is checked before
+anything is renumbered and inside the migration's own transaction, so a refusal
+leaves the database exactly as it was found.
+
+0030 adds no schema, and its `downgrade` is deliberately empty. What it changed
+was data that was wrong; removing the memberships again would restore the defect.
+
+**The migration tests build the shape that produced the bug.** Four legacy
+groups at `0028`, seeded overlapping-but-not-nested (4, 5, 5 and 6 members), then
+upgraded through 0029 and 0030 with Alembic - never by calling the migration's
+functions, because a repair that only works when a test invokes it is not a
+repair. They assert: every canonical message inside the boundary belongs to
+exactly one group; the two dropped messages are back, in the surviving group;
+positions are dense and in source order; the group's instants follow what it now
+holds. Three more cover the cases that must *not* change anything: nested copies
+need no repair, a placement the gap rule forbids is refused with nothing written,
+and the identity transition alone is enough to owe the index.
+
+## 32.6 M02 - the acknowledgement claimed coverage under names the projection had dropped
+
+0029 also rewrote every group's `conversation_key` to the new identity, which is
+what stops an unchanged conversation being re-embedded on every upload. But the
+documents already in the index carried the **old import-scoped** identities, and
+nothing lowered the acknowledgement to say so. The live state was
+`search_acked_source_key == published_source_key` - the index reported level with
+the projection - while not one current conversation was retrievable under an
+identity the projection still used.
+
+0030 corrects it. Where the transition is unfinished, or where the migration
+changed what a group contains, the acknowledgement is **cleared**. Cleared rather
+than lowered to a particular key: this debt is not "everything above some
+boundary", it is every conversation, and any other value would leave part of it
+invisible.
+
+It is not a rebuild. With F01 in place the next forward pass materialises only
+the conversations that owe work, and the reverse pass retires the stale
+identities. ServiceNow and the knowledge corpora are not touched - measured
+below.
+
+## 32.7 F09 - a lost response was reported as "nothing changed"
+
+`KnowledgeSources.tsx` printed one fallback for every failure:
+`הייבוא נכשל. הקובץ הקודם לא שונה.` — *the import failed, the previous file was
+not changed.*
+
+For a validation failure that is true: staging writes the uploaded bytes to a
+file named after their own digest and never touches the canonical export. For a
+**confirmation** failure whose response was lost it is a false statement about a
+replacement that may already have happened. Confirmation imports, publishes and
+promotes; if the connection drops the browser knows the request was sent and
+nothing more. The owner, told their upload did nothing, uploads again or goes
+looking for data they believe was lost.
+
+The two halves are now answered separately, and only the server may settle what
+state the export is in:
+
+* `serverDetail(error)` returns the route's own sentence when there is one. Every
+  refusal the import route raises says what happened, and `canonical_replaced` is
+  the file's own truth. A reply with no JSON body - a gateway timeout, an HTML
+  error page, a dropped connection - is not evidence of anything and returns
+  `null`;
+* `stagingFailure` still says nothing changed, because for validation that is
+  provable;
+* `promotionFailure` reports the outcome as unconfirmed and gives the two things
+  the reader can do: refresh the page, and check the source status.
+
+Five tests: a dropped connection and a bodiless 502 both report unconfirmed and
+must **not** contain "הקובץ הקודם לא שונה"; the unconfirmed message names the
+refresh and the source panel; a real 500 carrying the route's own explanation is
+repeated verbatim and must not be replaced by the vaguer message; and a
+validation failure with no answer still says nothing changed.
+
+## 32.8 F10 - the documentation audit, beyond the lines Codex listed
+
+Every active document was read for six concepts, not only the occurrences the
+review named. Phase prompt and implementation files under `docs/phases/<n>/` are
+a record of what each phase specified at the time and are left as written.
+
+| Concept | What was found, and what was done |
+|---|---|
+| `fingerprint` | `README.md` listed *unique WhatsApp `fingerprint`* as current duplicate protection - now `source_key` plus the conversation identity. Its §"One import is the snapshot" was replaced by the canonical-stream and publication-authority rule. The per-phase lists are history and now say so for WhatsApp identity as well as for the Change contract. |
+| `fingerprint_version` | Genuinely still live - as a label inside `source_imports.source_identifier`, which is what makes a bumped version reprocessable. The docs said it "decides what makes two messages the same", which it has not since `0027`. `WHATSAPP_EXPORT_INGESTION.md` and `WHATSAPP_CORRELATION.md` now state which of the two it is; `semantics.py`'s own docstring said the same thing and was corrected. |
+| latest-successful-import authority | `DATABASE_MODEL.md` §3.2a still described conversation identity as `(source_import_id, algorithm_version, gap, start_index)`. Rewritten to the `start_source_key` identity, with the import named as provenance. `PROJECT_SPEC.md` carries a note on how its step 4 is implemented now. |
+| per-export occurrence snapshots | `README.md`'s "One import is the snapshot" and `WHATSAPP_EXPORT_INGESTION.md` §10 both still described the Phase 08 model. §10 is now "Two identical lines in one export" and states the reversal explicitly. |
+| mtime / file-change discovery | `PHASES.md` described the `(mtime_ns, size)` signature as the current mechanism **inside the Phase 17.1 entry itself**; `WHATSAPP_EXPORT_INGESTION.md` said the scheduler "watches `input-export/_chat.txt`". Both corrected. `mtime_ns` remains live for two unrelated jobs - picking the newest file in the CLI, and the stat/hash/stat stability check - and the docs now distinguish them from discovery. |
+| hash-every-cycle | `DATABASE_MODEL.md`'s migration table still said "every cycle hashes the file now" against `0028`. `RUNTIME_ORCHESTRATION.md` and `monitor.py` were already correct, and are the model the others were brought to. |
+
+Two further things the audit turned up and fixed:
+
+* **`docs/architecture/DATABASE_USAGE_AUDIT.md`** is a census taken at
+  `0024_sys_user_group_mirror` - it lists `uq_whatsapp_messages_fingerprint` as
+  an existing index - and nothing said so. It now opens with what has moved since
+  and points at the two documents maintained against the current schema;
+* **`normalization.message_fingerprint` was dead code.** Nothing in `app/` called
+  it; only its own tests did. A function whose docstring asserts that it "decides
+  whether two exports contain the same message" is an active claim, so it is
+  removed along with its test class. The property that outlived it - that
+  normalisation must never collapse an emoji, a change number, a full stop or a
+  Hebrew word - is retargeted onto `normalize_body`, where it now belongs, and
+  identity's own properties are already covered against `source_key` in
+  `tests/unit/test_source_key.py`.
+
+`DATABASE_MODEL.md`'s migration table gains `0029` and `0030`, and
+`WHATSAPP_EXPORT_INGESTION.md` §14 drops the `same_import_fingerprint_repeats`
+counter that no longer exists and documents `skipped_historical` and `filtered`
+in its place.
+
+## 32.9 The live repair, performed
+
+Tests passing while DEVELOPMENT stays in the damaged state would not be a
+remediation. The sequence below was carried out in order, and every number in it
+was read from the database rather than inferred.
+
+**1. A fresh durable backup, outside the repository.**
+`~/cloudvision-backups/cloudvision_pre_0030_20260916T090708Z.dump` (2,958,324
+bytes). No existing backup was overwritten or deleted.
+
+**2. Rehearsed against a restored copy first.** The dump was restored into a
+throwaway `cloudvision_rehearsal` database, confirmed to match DEVELOPMENT
+exactly (29 messages, 97 occurrences, 2 groups, **27** memberships, **2**
+orphaned canonical messages), and the whole repair was run there before anything
+touched the live database. The rehearsal database was dropped afterwards.
+
+**3. Verified on the rehearsal, then repeated live.** Both produced the same
+result:
+
+| | before | after |
+|---|---|---|
+| canonical messages | 29 | 29 |
+| occurrences | 97 | 97 |
+| conversation groups | 2 | 2 |
+| group memberships | 27 | **29** |
+| canonical messages in no group | **2** | **0** |
+| `published_source_key` | 1875777493663744 | unchanged |
+| `search_acked_source_key` | 1875777493663744 | cleared by 0030, then re-earned |
+
+Messages 5 (`מתחילים בפעילות`) and 6 (`נשמח לפתיחת ציר`) are back in group 4, at
+positions 3 and 5 - between `מתחילים` and their own edited successors, which is
+where they happened. Positions are dense and in source order across the whole
+projection, and no canonical message belongs to two groups. The group's instants
+were recomputed and are unchanged, because both restored messages fall inside its
+existing span. Nothing else in the corpus moved.
+
+**4. The Search reconciliation was targeted, and measured.** The dry run reported
+`whatsapp 2 record(s) to examine` and nothing else owed. The confirmed run:
+
+```text
+scanned 37   indexed 2   embedded 2   embed_calls 1   chunks_written 2
+skipped_unchanged 35      retired 2      failed 0     orphaned_tables 0
+```
+
+Two documents built and embedded - one per published conversation - and two
+retired. The 35 skipped are the ServiceNow mirror and the knowledge corpora,
+hashed and found identical: **no unrelated content was rebuilt**. That shape is
+F01 working: before it, this pass would have materialised every conversation in
+the projection to discover the same two.
+
+**5. The identity transition completed.** Both new stable identities are
+`current`; all five old import-scoped identities are `stale`:
+
+```text
+current  whatsapp-conversation-v1|gap=1800|start_key=1875761020534784
+current  whatsapp-conversation-v1|gap=1800|start_key=1875777493663744
+stale    import=2|whatsapp-conversation-v1|gap=1800|start=0
+stale    import=3|whatsapp-conversation-v1|gap=1800|start=0
+stale    import=4|whatsapp-conversation-v1|gap=1800|start=0
+stale    import=5|whatsapp-conversation-v1|gap=1800|start=0
+stale    import=5|whatsapp-conversation-v1|gap=1800|start=27
+```
+
+The restored messages are reachable: the chunk content of the current document
+for `start_key=1875761020534784` contains both `מתחילים בפעילות` and
+`נשמח לפתיחת ציר`.
+
+**6. The debt closed honestly.** One monitor cycle then ran, exactly as the
+scheduler runs it - captured boundary, refresh, judged publication, acknowledge -
+and reported `outcome=resumed`, `reason="owed work resumed from stage
+'projected'"`, and `hashed=False`: it read no file, which is §29 working. All
+three boundaries are now level at `1875777493663744` and `search_owes_work` is
+false. The acknowledgement is true this time.
+
+Nothing was reset, truncated or deleted. Migration `0029` was not edited. The
+backend, the frontend dev server and the scheduler stayed running throughout;
+none of them, nor Claude, Codex or VS Code, was signalled.
+
+## 32.10 Gates
+
+Focused regressions were run as each finding closed, before the full suites.
+
+| Gate | Result |
+|---|---|
+| `tests/schema/search/test_incremental_reconciliation.py` (F01, RR01) | 8 passed |
+| `tests/schema/test_migrations.py` (M01, M02) | 38 passed |
+| `tests/schema/test_whatsapp_upload_api.py` (F04) | 34 passed |
+| `tests/schema/test_semantics_enforcement.py` (F06) | 11 passed |
+| `scripts/Test-CloudVisionOwnership.ps1` (F05) | **69 of 69** |
+| `tests/KnowledgeSources.test.tsx` (F09) | 47 passed |
+| Frontend suite | **703 passed, 32 files** |
+| Frontend lint / `tsc --noEmit` / `vite build` | clean, clean, 763 modules |
+| `ruff check app/ tests/` | clean |
+| Alembic | `0028 -> 0029 -> 0030` and back, on populated data, in the migration suite |
+| Git | `HEAD` is still `1bd1abd`; nothing committed, pushed or merged |
+
+The owner's frontend work is untouched: `.all-dashboards-and-big-project` is
+present in all five pages and in `global.css` (22 references), no `change-dashboard`
+class survives anywhere, and both Hebrew section titles are unchanged in
+`types/bigProject.ts`.
+
+## 32.11 Findings, and how each was closed
+
+| Finding | Verdict | Closed by |
+|---|---|---|
+| **F01** Search reconciliation rebuilt the whole projection | **PASS** | pageable `whatsapp_candidates`, `load_whatsapp_documents`, candidate-scoped `_forward`; scale-shape regression proves 80 + 1 → **1** payload |
+| **F02** a successful ingestion became the current projection | **PASS** (§31.1, preserved) | `published_source_key` is the authority |
+| **F03** search acknowledged a boundary it had not indexed | **PASS** (§31.2, preserved) | boundary captured before the work; `acknowledge_search` refuses beyond published |
+| **F04** two validations shared one staging path | **PASS** | content-addressed `.staging/<sha256>.txt` + manifest, digest re-verified on load and on promote, re-entrant writer lock across the full transition |
+| **F05** argv was searched for role-looking tokens | **PASS** | `Get-PythonInvocation` / `Get-NodeInvocation` parse the real invocation; both review negatives false; `Assert-StillOwned` before every signal; 69 checks |
+| **F06** semantics drift was guarded at one door of four | **PASS** | enforced inside `WhatsAppExportImporter` before any write; `--reinterpret` repaired and destructive-by-declaration |
+| **F07** a timestamp regression minted a duplicate identity | **PASS** (§31.7, preserved) | non-decreasing source order enforced |
+| **F08** the upload destroyed the export before importing it | **PASS** (§31.4, preserved) | promotion is the last step |
+| **F09** a lost response claimed the previous file was unchanged | **PASS** | `promotionFailure` reports the state as unconfirmed with the two remedies; only server evidence may claim otherwise |
+| **F10** stale concepts in active documentation | **PASS** | all six audited across every active document; dead `message_fingerprint` removed |
+| **M01** 0029 dropped two canonical messages from the projection | **PASS** | migration `0030` reconstructs membership from the canonical stream, gap-verified; applied live, 0 orphans |
+| **M02** the acknowledgement claimed an identity transition it had not made | **PASS** | `0030` clears the acknowledgement; targeted reconciliation indexed 2 and retired 2, rebuilding nothing else |
+| **RR01** a stale worker retired a newer publication | **PASS** | authority revalidated inside the barrier and the published key read in SQL at UPDATE time |
+
+---
+
+# 33. The third review: a residual ownership shape, an unsafe recovery, and the last of the fingerprint
+
+Three findings, and none of them is a re-opening of §32: each is the *next*
+layer of something §32 fixed but did not finish.
+
+## 33.1 Ownership matched a token that spelled an application
+
+§32.4 stopped the ownership check searching argv for `-m uvicorn`, by parsing
+what the interpreter actually executes. The second half of the backend's
+identity was left as it was: a check that `app.main:app` appeared *somewhere* in
+the vector. So this passed every test and claimed a process serving something
+else:
+
+```text
+<this venv's python> -m uvicorn other.main:app --root-path app.main:app
+```
+
+Real interpreter, real `-m uvicorn`, this checkout's virtualenv, and
+`app.main:app` present - as the value of an option. Stopping it would have
+killed somebody else's server.
+
+Uvicorn's own arguments are parsed now. `Get-ModuleArguments` takes everything
+after `-m <module>`, and `Get-UvicornApp` walks it the way click does, using the
+option table the installed uvicorn actually declares - forty value-taking
+options and fifteen flags, read off `uvicorn.main.main.params` rather than
+guessed at - so a token is the `APP` positional only when nothing consumed it.
+
+**An option it does not recognise makes the answer "not ours".** That is the
+only safe default and it is worth being explicit about: assuming an unknown
+`--something` is a flag hands its value to the next check as the application
+name, which is precisely this defect; assuming it takes a value swallows a real
+`APP`. Refusing costs a manual stop. The alternative signals a stranger's
+process.
+
+Nineteen checks added, **69 to 88**, all still passing: the review's exact case,
+the inline `--root-path=app.main:app` form, the app named only as a
+`--reload-dir` value, uvicorn with no application at all, an unrecognised
+option, and the real invocations in every order the CLI accepts - before its
+options, after them, and with boolean flags interleaved. `Assert-StillOwned`
+still revalidates before every signal, normal and forced.
+
+## 33.2 `--reinterpret` did not match its own warning
+
+The command printed a four-step transition under the writer lock. What it did
+was step one and a half.
+
+It took the lock, deleted the corpus, **committed**, released the lock, and
+returned to `main`, which then ran the ordinary import path - taking the lock
+again. Three things were wrong with that, and the third is the one that would
+have hurt:
+
+* the destructive transition was not serialized. Between the release and the
+  re-acquisition an upload could import into a half-cleared database;
+* it resolved which export to rebuild from *after* deleting everything, so
+  running it against an empty directory deleted the corpus and then reported
+  "no eligible export";
+* a crash after the commit left a committed-empty database with nothing saying
+  a transition was in flight - indistinguishable from a fresh deployment.
+
+And the warning's step 4, "rebuilds and republishes the projection", was never
+performed by this command at all.
+
+`run_reinterpretation` is the whole transition now, inside **one** acquisition
+of the writer lock: mark, clear, reimport, republish, unmark. The importer and
+the correlation service each take their own locks inside it; the writer lock is
+re-entrant, so those are no-ops rather than new windows. The export is resolved
+first, before anything is destroyed. And the command republishes the projection
+itself, so the pages are correct when it returns - the search index is
+deliberately left owed, because indexing needs the embedding service, and the
+warning now says so.
+
+**The owed marker is committed before the deletion, not after it.**
+`whatsapp_monitor_state.last_outcome` becomes `reinterpreting` and
+`content_hash` is cleared, in a transaction of its own, *first*. The two do
+different jobs: the outcome is the explanation a person reads, and the absent
+content hash is the mechanism - it is the one condition under which an ordinary
+scheduler cycle reads the export, so an interrupted reinterpretation recovers on
+its own even if nobody runs the command again. `stage` is constrained to three
+values and none of them means "in transition"; inventing a fourth would be a
+migration for a state that lasts seconds, so the two fields above carry it.
+
+Eight regressions drive the real command against a real database: no export
+means nothing is deleted; an interrupted transition leaves the corpus empty
+*and says so*, with the marker set and the hash absent; the operator message
+names the recovery and the fact that it is idempotent; re-running after an
+interruption leaves exactly one reading; the republication happens with the
+writer lock still held (asserted through `locking.writer_lock_is_held`, which
+exists because re-entrancy makes an inner acquisition invisible from outside);
+the command publishes a projection itself; and the search index is left owed
+rather than claimed.
+
+## 33.3 The last of the fingerprint
+
+`FINGERPRINT_VERSION` was still in the importer, the correlation snapshot
+selector, the search boundary and the upload route, and the CLI still printed
+`fingerprint:` beside every import.
+
+**The audit's answer is that the value is required and the name was wrong.** It
+is written into every `source_imports.source_identifier` this deployment holds,
+it is what makes a bumped version eligible for reprocessing, and it is a field
+of the interpretation identity. What it never meant - since `0027` - is a
+hashing scheme. It is `MESSAGE_VERSION` now: which rules turn one parsed line
+into one stored message. `source_key` is untouched and no dropped column comes
+back.
+
+Three places had to keep reading what is already on disk, and each does:
+
+| Stored as | Read by | How |
+|---|---|---|
+| `fingerprint=…` in `whatsapp_sync_state.semantics` and `whatsapp_monitor_state.semantics` | the drift guard | `semantics_fields` translates the legacy field name, so a stored identity compares field-for-field rather than name-for-name |
+| `extra["fingerprint_version"]` on `source_imports` | the snapshot selector's provenance cross-check | `_metadata_version` reads the new key and falls back to the old one |
+| `"fingerprint_version"` in `search_index_generations.source_boundary` | `WhatsAppBoundary.from_dict` | reads either key |
+
+The first of those is the one that mattered. The drift comparison is
+deliberately asymmetric - a field the recorded identity carries and the current
+one does not is treated as *less specific*, not as different - so without the
+translation a legacy `fingerprint=` would simply have been ignored. That is
+harmless while the value agrees and silently wrong when it does not: a genuine
+message-version drift recorded under the old name would have stopped being
+detected. Four regressions pin both directions.
+
+**Five tests changed with the contract, and they were already failing.** They
+encoded the pre-F06 rule that a version bump is applied unacknowledged - which
+§32.4a's guard now refuses, before any write. They assert the refusal now, and
+the property they were really protecting (identity does not move with the
+scheme, so nothing doubles) is demonstrated where it can be: on a fresh corpus
+under the new version, which is the state `--reinterpret` produces.
+
+**Two stale claims in current comments, removed.** The scheduler is documented
+in five places as watching `input-export/_chat.txt` for changes - the monitor
+model, the domain job, the selector, the scheduler and the upload route - and it
+has not since the upload became the arrival. And the importer and the occurrence
+repository both said a retry replays committed rows and relies on
+`ON CONFLICT DO NOTHING` to absorb them; it does not, since incremental
+ingestion. A crash advances `last_source_key` with the batches it committed, so
+the retry skips them before reaching the database at all, and the uniqueness on
+`(source_import_id, source_message_index)` is a guard against a bug rather than
+the mechanism resumption rests on. Both now say which.
+
+## 33.4 What the full suite found: every confirmed upload was deadlocking
+
+The three findings above were closed against focused regressions. The full suite
+then failed eighteen tests in one file, and they were not failing - they were
+**timing out**, at 120 seconds each:
+
+```text
+[SQL: SELECT pg_advisory_lock(%(key)s)]  key = 5576003905545986004
+canceling statement due to lock timeout        duration_ms = 120045
+```
+
+Photographed while blocked, `pg_locks` said it plainly:
+
+| pid | key | taken by | state |
+|---|---|---|---|
+| 193909 | `5576003905545986004` | `pg_try_advisory_lock` | **holding**, idle in transaction |
+| 193910 | `5576003905545986004` | `pg_advisory_lock` | **waiting** |
+
+Both are the WhatsApp writer lock, and both are inside one request. The route
+took it through the **generic** `advisory_lock` helper, which does not set the
+context variable that makes the lock re-entrant. §32.4a then put
+`whatsapp_writer_lock` *inside* `import_export`. So the importer asked
+PostgreSQL for a key its own request already held on a different pooled
+connection, and waited for itself until the timeout.
+
+**This was live.** Not a test artefact and not caused by the rename: the file
+passed 34 of 34 before §32.4a, and it was never re-run afterwards. Every
+confirmed upload through the Knowledge Sources page has been stalling for two
+minutes and then failing with a 500 since the drift guard landed.
+
+`_hold_writer_lock` is the single implementation now, with two doors:
+`whatsapp_writer_lock` blocks with a timeout, for callers that must do the work
+(the CLI, the reinterpretation, the monitor's recovery); `try_whatsapp_writer_lock`
+returns whether it was acquired, for a caller holding an HTTP request open where
+"another import is in progress, try again" beats two minutes of silence. **Both
+set the same context variable**, so an inner acquire is the no-op re-entrancy was
+always meant to provide, and the docstring now says that nothing may take that
+key except through this function.
+
+Three regressions, because the previous ones could not have caught it - they
+asserted outcomes, and a deadlock has no outcome until the timeout:
+
+* a confirmed upload completes in seconds, and fails the assertion if it takes
+  more than thirty - so a re-introduced deadlock fails fast and legibly;
+* the importer observes `writer_lock_is_held()` as true at the moment it runs,
+  which is the mechanism rather than the symptom (re-entrancy is invisible from
+  outside: an inner acquire that does nothing looks like one never made);
+* a genuinely concurrent import - the lock taken on a raw connection, the way a
+  second *process* would hold it - gets a 409 and changes nothing.
+
+**37 of 37** in that file now.
+
+## 33.5 A gate that does not pass, named rather than asserted
+
+`alembic check` fails, and it failed before this phase. The drift is a missing
+`ix_change_request_u_type`, two check constraints whose generated names differ
+from the migrations', a dropped `ck_change_request_db_change_type_allowed`, and
+a server default on `company_search_revisions.revision` - ChangeForge and
+company-knowledge objects. Nothing WhatsApp, search or projection; the only
+model file this phase modified is `whatsapp.py`.
+
+It is not repaired here, because repairing it means a migration against tables
+this phase has no business touching. What *is* repaired is the claim:
+`DATABASE_MODEL.md` asserted that autogenerate produces an empty diff, which is
+false, and a document asserting a gate that fails is worse than one naming the
+gap.
+
+## 33.6 Findings
+
+| Finding | Verdict | Closed by |
+|---|---|---|
+| **Ownership** matched an app name anywhere in argv | **PASS** | `Get-UvicornApp` parses uvicorn's real option table; unknown options refuse; 88 checks |
+| **`--reinterpret`** committed an empty state with no continuation | **PASS** | one lock across mark → clear → reimport → republish; export resolved first; durable owed marker; 8 crash/failure regressions |
+| **Fingerprint** still in the runtime and the CLI | **PASS** | `MESSAGE_VERSION`, value unchanged; three legacy reads keep stored data readable; stale watch/replay comments corrected |
+| **Upload deadlocked on its own writer lock** (found by the full suite) | **PASS** | one lock implementation, two doors, both re-entrant; 3 regressions that fail fast |
+
+## 33.7 Gates, on the final tree
+
+| Gate | Result |
+|---|---|
+| Backend suite | **4670 passed, 0 failed, 0 errors** |
+| `scripts/Test-CloudVisionOwnership.ps1` | **88 of 88** |
+| Frontend suite | **703 passed**, 32 files |
+| Frontend lint / `tsc --noEmit` / `vite build` | clean, clean, 763 modules |
+| `ruff check` / `ruff format --check` | clean / 400 files formatted |
+| Alembic head | single: `0030_repair_published_projection` |
+| `alembic check` | **fails on pre-existing ChangeForge drift** - §33.5 |
+| Git | `HEAD` is `1bd1abd`; nothing committed, pushed or merged |
+
+**One thing the owner must do.** The running backend was started before the
+deadlock fix and carries no `--reload`, so the upload button stays broken in that
+process until it is restarted. No running process was signalled.
+
+**CLOUDVISION PHASE 17.1 COMPLETE — READY FOR INDEPENDENT REVIEW**
+
+COMMIT: NOT PERFORMED / PUSH: NOT PERFORMED / MERGE: NOT PERFORMED

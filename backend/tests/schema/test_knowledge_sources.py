@@ -23,6 +23,7 @@ from app.models.common import SOURCE_SERVICENOW, SOURCE_WHATSAPP
 from app.models.sync import SourceImport, SyncRun
 from app.models.whatsapp import WhatsAppMessage, WhatsAppMessageOccurrence
 from app.services.sync import knowledge_sources as ks
+from app.services.whatsapp.source_key import encode
 
 pytestmark = pytest.mark.integration
 
@@ -76,9 +77,8 @@ def whatsapp_export(
         # Two messages, so "newest" is a real maximum rather than the only row.
         for offset, stamp in enumerate((newest_message - timedelta(hours=2), newest_message)):
             message = WhatsAppMessage(
-                fingerprint=f"{identifier}-{offset}",
-                kind="authored",
-                message_timestamp=stamp,
+                source_key=encode(stamp, offset),
+                sender_raw="דנה",
                 message_text="שלום",
             )
             session.add(message)

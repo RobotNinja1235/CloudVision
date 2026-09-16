@@ -29,7 +29,7 @@ from app.services.whatsapp.parser import (
     has_noc_marker,
     strip_edited_marker,
 )
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 
 
 def parse(lines: list[str]):
@@ -131,7 +131,7 @@ class TestVersionsMovedDeliberately:
         Reusing v1 would let a message fingerprinted under the old rules and one
         under the new rules coexist as two rows for one message.
         """
-        assert FINGERPRINT_VERSION == "whatsapp-message-v2"
+        assert MESSAGE_VERSION == "whatsapp-message-v2"
 
     def test_the_parser_version_advanced(self) -> None:
         assert PARSER_VERSION == "whatsapp-parser-v2"

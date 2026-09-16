@@ -39,7 +39,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
 from app.services.sync.locking import WHATSAPP_CORRELATION_LOCK_KEY, advisory_lock
-from app.services.whatsapp.types import FINGERPRINT_VERSION, PARSER_VERSION
+from app.services.whatsapp.types import MESSAGE_VERSION, PARSER_VERSION
 from app.services.whatsapp_correlation.exceptions import (
     ImportNotEligibleError,
     NoEligibleImportError,
@@ -102,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ID",
         help="Correlate this WhatsApp import instead of the newest eligible one. "
         "It must still be a successful WhatsApp import written under the active "
-        "parser and fingerprint versions.",
+        "parser and message versions.",
     )
     parser.add_argument(
         "--gap-minutes",
@@ -226,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             "gap_minutes": gap_minutes,
             "grouping_version": GROUPING_VERSION,
             "parser_version": PARSER_VERSION,
-            "fingerprint_version": FINGERPRINT_VERSION,
+            "message_version": MESSAGE_VERSION,
             "source_import_id": args.source_import_id,
         },
     )

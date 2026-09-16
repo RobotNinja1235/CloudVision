@@ -76,6 +76,7 @@ from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.sanitizer import sanitize_message
 from app.services.servicenow.source_schema import load_resolved_schema
 from app.services.sync.servicenow_sync import ServiceNowSyncService
+from app.services.whatsapp import selector
 from app.services.whatsapp.importer import WhatsAppExportImporter
 from app.services.whatsapp.monitor import MonitorConfig, WhatsAppExportMonitor
 from app.services.whatsapp_correlation.service import WhatsAppCorrelationService
@@ -85,14 +86,14 @@ logger = get_logger(__name__)
 
 COMPONENT = "cloudvision_scheduler"
 
-#: The one file the WhatsApp monitor watches.
+#: The one canonical export file, re-exported from the selector.
 #:
-#: A fixed name rather than "the newest `.txt`", because the workflow this
-#: exists for is replacing the *same* file in place. Picking the newest would
-#: make an operator's leftover export silently become the current projection,
-#: and it would make "unchanged" impossible to define. The manual import command
-#: still accepts any file, which is where choosing belongs.
-MONITORED_EXPORT_NAME = "_chat.txt"
+#: Named "monitored" for history rather than behaviour: nothing polls it. The
+#: upload endpoint replaces this file and records what it did, and the scheduler
+#: reads database rows. Defined in the selector rather than here because the web
+#: process must not have to import the scheduler to learn the name, and
+#: re-exported so existing callers and runbooks keep working.
+MONITORED_EXPORT_NAME = selector.MONITORED_EXPORT_NAME
 
 EXIT_OK = 0
 EXIT_PREFLIGHT_FAILED = 4
@@ -253,6 +254,7 @@ def build_export_monitor(
             session_factory,
             date_order=settings.whatsapp_export_date_order,
             timezone=settings.whatsapp_timezone,
+            conversation_gap_minutes=settings.whatsapp_conversation_gap_minutes,
         ),
         publisher=WhatsAppCorrelationService(
             session_factory,

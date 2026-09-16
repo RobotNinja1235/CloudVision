@@ -1360,41 +1360,115 @@ Evidence that a canonical message appeared in one specific import.
 
 **Ownership:** WhatsApp source
 
-One canonical logical WhatsApp message, identified by fingerprint.
+One canonical logical WhatsApp message, identified by `source_key`.
+
+`source_key` is `(epoch_seconds << 20) | ordinal_within_second`: when the
+message was sent, and its position among the messages sharing that second. It is
+the identity, the chronological order and the ingestion watermark in one
+`BIGINT`. Migration `0027` introduced it and removed seven columns with it —
+`fingerprint`, `fingerprint_version`, `kind`, `message_timestamp`,
+`sender_normalized`, `normalized_text` and `edited`.
+
+A NULL `sender_raw` is how a system line is recorded; that is the parser's own
+definition of the dropped `kind` column.
 
 **Primary key:** `id`
 
 | Column | Type | Null | Origin |
 |---|---|---|---|
 | `id` | BIGINT | no | WhatsApp source |
-| `fingerprint` | VARCHAR(128) | no | WhatsApp source |
-| `fingerprint_version` | VARCHAR(64) | yes | WhatsApp source |
-| `kind` | VARCHAR(16) | no | WhatsApp source |
-| `message_timestamp` | TIMESTAMP WITH TIME ZONE | yes | WhatsApp source |
+| `source_key` | BIGINT | no | WhatsApp source |
 | `sender_raw` | TEXT | yes | WhatsApp source |
-| `sender_normalized` | TEXT | yes | WhatsApp source |
 | `message_text` | TEXT | no | WhatsApp source |
-| `normalized_text` | TEXT | yes | WhatsApp source |
-| `edited` | BOOLEAN | no | WhatsApp source |
 | `noc_origin` | BOOLEAN | no | WhatsApp source |
-| `created_at` | TIMESTAMP WITH TIME ZONE | no | WhatsApp source |
+| `ingest_batch_id` | BIGINT | yes | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
 
 **Unique constraints:**
 
-- `uq_whatsapp_messages_fingerprint` on `fingerprint`
+- `uq_whatsapp_messages_source_key` on `source_key`
 
-**Check constraints:**
+**Foreign keys:**
 
-- `ck_whatsapp_messages_kind_allowed`: `kind IN ('authored', 'system')`
+- `ingest_batch_id` -> `whatsapp_ingest_batches.id` (`ON DELETE SET NULL`)
 
 **Indexes:**
 
-- `ix_whatsapp_messages_message_timestamp` on `message_timestamp`
-- `ix_whatsapp_messages_sender_normalized` on `sender_normalized`
+- `ix_whatsapp_messages_source_key` on `source_key`
+
+### `whatsapp_sync_state`
+
+**Ownership:** CloudVision local
+
+How far WhatsApp ingestion has got. Pipeline state in one row per stream, shaped
+like ServiceNow's `sync_state` for the same reason: "how far have we ingested" is
+one fact, and storing it per message would be a million copies of one answer.
+
+`last_source_key` advances only when a batch's database work **commits**, in the
+same transaction as the rows it describes, and only ever forward.
+`search_acked_source_key` is separate and lags whenever indexing failed — the
+state that must leave owed work rather than roll the database back.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `stream_name` | VARCHAR(64) | no | CloudVision local |
+| `last_source_key` | BIGINT | yes | CloudVision local |
+| `search_acked_source_key` | BIGINT | yes | CloudVision local |
+| `last_batch_id` | BIGINT | yes | CloudVision local |
+| `semantics` | VARCHAR(255) | yes | CloudVision local |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Unique constraints:**
+
+- `uq_whatsapp_sync_state_stream` on `stream_name`
+
+**Foreign keys:**
+
+- `last_batch_id` -> `whatsapp_ingest_batches.id` (`ON DELETE SET NULL`)
+
+### `whatsapp_ingest_batches`
+
+**Ownership:** CloudVision local
+
+One ingestion of one export, as compact provenance. It records which boundary a
+run moved, how much it stored and how much it recognised as already-held
+history — the questions that used to be answerable only by writing an occurrence
+row for every message in every export.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `status` | VARCHAR(32) | no | CloudVision local |
+| `started_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `watermark_before` | BIGINT | yes | CloudVision local |
+| `watermark_after` | BIGINT | yes | CloudVision local |
+| `messages_inserted` | INTEGER | no | CloudVision local |
+| `messages_skipped_historical` | BIGINT | no | CloudVision local |
+| `source_file_name` | VARCHAR(255) | yes | WhatsApp source |
+| `source_file_size` | BIGINT | yes | WhatsApp source |
+| `source_sha256` | VARCHAR(64) | yes | WhatsApp source |
+| `failure_reason` | TEXT | yes | CloudVision local |
+
+**Indexes:**
+
+- `ix_whatsapp_ingest_batches_status` on `status`
 
 ### `whatsapp_monitor_state`
 
 **Ownership:** CloudVision local
+
+The content hash is the only authority on whether the watched export changed.
+Migration `0028` removed the `(signature_mtime_ns, signature_size)` pair that let
+a cycle answer "unchanged" without reading the file: a replacement preserving the
+modification time and length was indistinguishable from no change, so every cycle
+hashes now.
 
 **Primary key:** `id`
 
@@ -1402,8 +1476,6 @@ One canonical logical WhatsApp message, identified by fingerprint.
 |---|---|---|---|
 | `id` | BIGINT | no | CloudVision local |
 | `monitored_path` | TEXT | no | CloudVision local |
-| `signature_mtime_ns` | BIGINT | yes | CloudVision local |
-| `signature_size` | BIGINT | yes | CloudVision local |
 | `content_hash` | VARCHAR(64) | yes | CloudVision local |
 | `semantics` | VARCHAR(200) | yes | CloudVision local |
 | `source_import_id` | BIGINT | yes | CloudVision local |

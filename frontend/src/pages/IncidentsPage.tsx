@@ -74,7 +74,7 @@ export function IncidentsPage() {
 
   if (rangeError) {
     return (
-      <main className="page-frame dashboard" aria-labelledby="incidents-title">
+      <main className="page all-dashboards-and-big-project" aria-labelledby="incidents-title">
         <h1 id="incidents-title" className="page-frame__title">
           טיקטים
         </h1>
@@ -111,7 +111,7 @@ export function IncidentsPage() {
     (trend.data?.points?.length ?? 0) > 0;
 
   return (
-    <main className="page-frame dashboard" aria-labelledby="incidents-title">
+    <main className="page all-dashboards-and-big-project" aria-labelledby="incidents-title">
       <StatisticsHeader
         titleId="incidents-title"
         title="טיקטים"

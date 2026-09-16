@@ -87,6 +87,10 @@ def _empty_services(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "app.api.routes.big_project.message_rules.list_project_messages", lambda *a, **k: ([], 0)
     )
+    # The sender filter's options. Stubbed for the same reason as the rest: this
+    # file asserts the route contract without a database, and `_StubSession`
+    # raises rather than letting one through unnoticed.
+    monkeypatch.setattr("app.api.routes.big_project.message_rules.list_senders", lambda *a, **k: [])
 
 
 class TestTheEndpointsExist:
@@ -370,12 +374,17 @@ class TestValidation:
         monkeypatch.setattr(
             "app.api.routes.big_project.message_rules.list_project_messages", _capture
         )
+        monkeypatch.setattr(
+            "app.api.routes.big_project.message_rules.list_senders", lambda *a, **k: []
+        )
 
         with TestClient(configured_app) as client:
-            client.get(f"{PREFIX}/messages?limit=7&offset=14")
+            client.get(f"{PREFIX}/messages?limit=7&offset=14&sender=%D7%93%D7%A0%D7%94")
 
         assert seen["limit"] == 7
         assert seen["offset"] == 14
+        # The sender reaches the service decoded, not as an escape sequence.
+        assert seen["sender"] == "דנה"
 
 
 class TestNoTimeContractIsInvented:

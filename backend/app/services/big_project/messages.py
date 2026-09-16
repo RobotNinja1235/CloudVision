@@ -15,11 +15,18 @@ twenty-four unrelated ones as "evidence".
 
 So the unit is the message. Five rules carry the weight.
 
-**The projection, never the archive.** Only the currently selected successful
-import is read. Exports overlap by design and Phase 08 keeps every appearance of
-a message as provenance, so reading occurrences across imports would show one
-afternoon's message three times. `current_whatsapp_boundary` is Phase 09's own
-selection rule, called rather than reimplemented.
+**The published projection, never the archive and never the newest import.**
+Exports overlap by design and Phase 08 keeps every appearance of a message as
+provenance, so reading occurrences across imports would show one afternoon's
+message three times. `current_whatsapp_boundary` resolves the published
+projection, called rather than reimplemented.
+
+It used to resolve *the most recently finished successful import*, and an
+independent review reproduced what that cost: with one message visible, a
+successful ingestion whose grouping then failed took this page to zero. Nothing
+had been deleted - the selector had moved to an import that had no groups yet.
+The published boundary advances only when a grouping run commits the groups it
+names, so the previous projection stays visible until a replacement exists.
 
 **Canonical identity, never occurrence identity.** One
 `whatsapp_messages.id` is one item, however many occurrences, groups or imports
@@ -73,6 +80,7 @@ from app.models.sync import SourceRecord
 from app.models.whatsapp import ConversationGroup, ConversationGroupMessage, WhatsAppMessage
 from app.services.big_project.terms import WHITESPACE_CHARS, matching_terms, sql_contains_any
 from app.services.search.sources import current_whatsapp_boundary
+from app.services.whatsapp.source_key import occurred_at
 from app.services.whatsapp_correlation.types import GROUP_TYPE
 
 #: Server-side paging defaults, matching the activity list's convention exactly
@@ -351,7 +359,12 @@ class ProjectMessage:
     correlation_count: int
 
 
-def _matching_messages(boundary_import_id: int, grouping_version: str, terms: tuple[str, ...]):
+def _matching_messages(
+    published_source_key: int,
+    grouping_version: str,
+    terms: tuple[str, ...],
+    sender: str | None = None,
+):
     """Every canonical message in the selected projection naming a term.
 
     Identities and timestamps only: the predicate runs in PostgreSQL, so a body
@@ -359,9 +372,19 @@ def _matching_messages(boundary_import_id: int, grouping_version: str, terms: tu
     the canonical id, so a message occupying three positions across two groups
     of the selected import is one row here - the deduplication CV-17-001
     required, expressed where it cannot be forgotten.
+
+    `sender` narrows to one participant, matched on `sender_raw` exactly. Exact
+    rather than fuzzy because the value comes from `list_senders`, which offers
+    the stored strings themselves: a substring match would quietly merge two
+    colleagues whose names share a prefix, and deciding that two sender strings
+    are one person is not something this page is entitled to do - the ingestion
+    normaliser refuses it for the same reason.
     """
-    return (
-        select(WhatsAppMessage.id, WhatsAppMessage.message_timestamp)
+    statement = (
+        # `source_key` carries both the identity and the time: it is
+        # `(epoch_seconds << 20) | ordinal`, so ordering by it is chronological
+        # and the instant is decoded rather than stored a second time.
+        select(WhatsAppMessage.id, WhatsAppMessage.source_key)
         .join(
             ConversationGroupMessage,
             ConversationGroupMessage.whatsapp_message_id == WhatsAppMessage.id,
@@ -371,13 +394,62 @@ def _matching_messages(boundary_import_id: int, grouping_version: str, terms: tu
             ConversationGroup.id == ConversationGroupMessage.conversation_group_id,
         )
         .where(
-            ConversationGroup.source_import_id == boundary_import_id,
+            # The **published** projection, by stable group identity.
+            #
+            # This used to read `source_import_id == <the newest successful
+            # import>`, and an independent review reproduced the consequence
+            # directly against PostgreSQL: with one message visible, a
+            # successful ingestion whose grouping then failed took the page to
+            # zero. Nothing had been deleted - the selector had simply moved to
+            # an import that had no groups yet. A published boundary cannot
+            # move until a grouping run has committed the groups it names.
+            ConversationGroup.start_source_key.is_not(None),
+            ConversationGroup.start_source_key <= published_source_key,
             ConversationGroup.group_type == GROUP_TYPE,
             ConversationGroup.algorithm_version == grouping_version,
             sql_contains_any([WhatsAppMessage.message_text], terms),
         )
         .distinct()
     )
+    if sender:
+        statement = statement.where(WhatsAppMessage.sender_raw == sender)
+    return statement
+
+
+def list_senders(session: Session, terms: tuple[str, ...]) -> list[str]:
+    """Who has spoken about the project, for the filter's own options.
+
+    Scoped to the qualifying population rather than to the whole message table:
+    an option that returns nothing when chosen is a worse answer than one that
+    is absent. A system line has no sender and contributes no option.
+    """
+    if not terms:
+        return []
+    boundary = current_whatsapp_boundary(session)
+    if boundary is None:
+        return []
+    rows = session.execute(
+        select(WhatsAppMessage.sender_raw)
+        .join(
+            ConversationGroupMessage,
+            ConversationGroupMessage.whatsapp_message_id == WhatsAppMessage.id,
+        )
+        .join(
+            ConversationGroup,
+            ConversationGroup.id == ConversationGroupMessage.conversation_group_id,
+        )
+        .where(
+            ConversationGroup.start_source_key.is_not(None),
+            ConversationGroup.start_source_key <= boundary.published_source_key,
+            ConversationGroup.group_type == GROUP_TYPE,
+            ConversationGroup.algorithm_version == boundary.grouping_version,
+            WhatsAppMessage.sender_raw.is_not(None),
+            sql_contains_any([WhatsAppMessage.message_text], terms),
+        )
+        .distinct()
+        .order_by(WhatsAppMessage.sender_raw.asc())
+    ).all()
+    return [row[0] for row in rows]
 
 
 def _correlated_changes(session: Session, message_ids: list[int]) -> dict[int, set[str]]:
@@ -445,14 +517,18 @@ def _change_details(session: Session, sys_ids: set[str]) -> dict[str, RelatedCha
     }
 
 
-def count_project_messages(session: Session, terms: tuple[str, ...]) -> int:
+def count_project_messages(
+    session: Session, terms: tuple[str, ...], *, sender: str | None = None
+) -> int:
     """How many canonical messages name the project, over the whole projection."""
     if not terms:
         return 0
     boundary = current_whatsapp_boundary(session)
     if boundary is None:
         return 0
-    statement = _matching_messages(boundary.source_import_id, boundary.grouping_version, terms)
+    statement = _matching_messages(
+        boundary.published_source_key, boundary.grouping_version, terms, sender
+    )
     return int(
         session.execute(
             select(func.count()).select_from(statement.order_by(None).subquery())
@@ -466,6 +542,7 @@ def list_project_messages(
     project_sys_ids: set[str],
     *,
     newest_first: bool = True,
+    sender: str | None = None,
     limit: int = DEFAULT_PAGE_SIZE,
     offset: int = 0,
 ) -> tuple[list[ProjectMessage], int]:
@@ -490,7 +567,9 @@ def list_project_messages(
     if boundary is None:
         return [], 0
 
-    base = _matching_messages(boundary.source_import_id, boundary.grouping_version, terms)
+    base = _matching_messages(
+        boundary.published_source_key, boundary.grouping_version, terms, sender
+    )
 
     total = int(
         session.execute(
@@ -500,22 +579,21 @@ def list_project_messages(
     if total == 0:
         return [], 0
 
-    # Undated messages last in both directions, rather than first in one of
-    # them: a plain `DESC` would float "we do not know when" to the top of a
-    # chronology. The canonical id is the tie-break, so two messages sharing a
-    # timestamp have one stable order rather than whichever the database
-    # happened to return - and so the same page, requested twice, returns the
-    # same messages both times, and no message can appear on two pages.
+    # `source_key` is chronological by construction - the timestamp is its high
+    # bits - so ordering by it orders by time, and the within-second ordinal in
+    # its low bits breaks ties by the order the export listed them. That is a
+    # better tie-break than the canonical id, which reflects insertion order
+    # rather than what was said first, and it is total: no two messages share a
+    # key, so the same page requested twice returns the same messages and no
+    # message can appear on two pages.
+    #
+    # There is no "undated" case any more. A key cannot exist without a
+    # timestamp, so the `NULLS LAST` handling the old nullable column needed is
+    # gone with it.
     if newest_first:
-        ordered = base.order_by(
-            WhatsAppMessage.message_timestamp.desc().nullslast(),
-            WhatsAppMessage.id.desc(),
-        )
+        ordered = base.order_by(WhatsAppMessage.source_key.desc())
     else:
-        ordered = base.order_by(
-            WhatsAppMessage.message_timestamp.asc().nullslast(),
-            WhatsAppMessage.id.asc(),
-        )
+        ordered = base.order_by(WhatsAppMessage.source_key.asc())
 
     bounded_limit = min(max(limit, 1), MAX_PAGE_SIZE)
     bounded_offset = max(offset, 0)
@@ -530,8 +608,11 @@ def list_project_messages(
         for row in session.execute(
             select(
                 WhatsAppMessage.id,
-                WhatsAppMessage.message_timestamp,
-                WhatsAppMessage.sender_normalized,
+                WhatsAppMessage.source_key,
+                # The sender as the export wrote it. `sender_normalized` was a
+                # lower-cased copy of this in every row; normalising for
+                # comparison is a query-time concern, not a stored column.
+                WhatsAppMessage.sender_raw,
                 WhatsAppMessage.message_text,
             ).where(WhatsAppMessage.id.in_(page_ids))
         ).all()
@@ -557,8 +638,10 @@ def list_project_messages(
         messages.append(
             ProjectMessage(
                 message_id=message_id,
-                occurred_at=row.message_timestamp,
-                sender=row.sender_normalized,
+                # Decoded from the key, exactly: the parser never produced a
+                # sub-second component, so nothing was rounded away.
+                occurred_at=occurred_at(row.source_key),
+                sender=row.sender_raw,
                 text=text,
                 is_routine=is_routine(text, terms),
                 matched_terms=matching_terms(text, terms),
@@ -581,4 +664,5 @@ __all__ = [
     "count_project_messages",
     "is_routine",
     "list_project_messages",
+    "list_senders",
 ]

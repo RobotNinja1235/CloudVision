@@ -896,8 +896,17 @@ body {
 /* ---------------------------------------------------------------------------
    Change Activity dashboard (Phase 13)
    ---------------------------------------------------------------------------
-   Scoped under .dashboard and its own block classes, so nothing here can reach
-   into AI message content, source cards or the shell's navigation.
+   Scoped under its own block classes, so nothing here can reach into AI message
+   content, source cards or the shell's navigation.
+
+   **`.dashboard` itself no longer matches anything.** The three statistics
+   pages that carried `page-frame dashboard` now mount the shared
+   `all-dashboards-and-big-project` frame instead, which is where their measure
+   and their 0.95rem column gap come from. The `.dashboard__*` element rules
+   below are all still live - they are independent classes and never depended on
+   the block being present - so this one rule is inert rather than broken. It is
+   left standing deliberately: deleting it is a separate decision from the
+   frame change that orphaned it.
    --------------------------------------------------------------------------- */
 
 .dashboard {
@@ -1163,36 +1172,205 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
-   Change dashboard
+   The shared dashboards-and-Big-Project foundation
+   ---------------------------------------------------------------------------
+   `.all-dashboards-and-big-project` is the page-width and background layer that
+   five routes mount and share:
+
+     ChangeActivityPage   `/statistics/changes`
+     IncidentsPage        `/statistics/incidents`
+     ProblemsPage         `/statistics/problems`
+     RequestsPage         `/statistics/requests`
+     BigProjectPage       `/big-project`      (alongside its own `.bp-page`)
+
+   It began as the Change dashboard's own frame, which is why the measure, the
+   gutter and the halo were all written against `visual-references/page-changes*
+   .png`. They are no longer that page's private property: the four statistics
+   dashboards and Big Project are read as one family and are deliberately the
+   same width on the same background, so the rules live here, above every
+   page's own section, rather than inside the Changes implementation that
+   happened to author them first.
+
+   **This layer is frozen.** Its visual rules are the accepted appearance and
+   are not the place to satisfy a single page's requirement: a page that needs
+   something more adds its own class (`.bp-page`, `.changes-analytics`,
+   `.dashboard__*`) and overrides from there. Nothing below is scoped to one
+   route, and nothing here may be edited to suit one.
+   --------------------------------------------------------------------------- */
+
+/* The reference runs the content to a narrow gutter at 1449px. The shared
+   `.page` frame caps at 84rem and centres, which on a wide screen would leave
+   the lifecycle strip stranded in the middle with the tables squeezed beside
+   it. Widened for this family only; every other page keeps the shared measure.
+
+   The top padding is zero because the sticky `.stats-header` region below
+   carries it - the first card would otherwise sit under a double gap. It was
+   two rules on this selector, a shorthand here and a `padding-top: 0` some two
+   thousand lines further down; the computed value is unchanged and is now
+   stated once, where it can be read. */
+.all-dashboards-and-big-project {
+  /* This family's gutter, narrower than the shared `--page-pad`. Declared as
+     the variable the sticky header bleeds by, and then used for the padding
+     itself, so the surface that escapes and the space reserved for it are one
+     value rather than two that have to be kept equal by hand. */
+  --page-gutter: 1.25rem;
+  max-width: 105rem;
+  padding: 0 var(--page-gutter) 2.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+/* The heading mark sits on the line with the title rather than on its
+   baseline. */
+.all-dashboards-and-big-project .panel__header {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Roughly a centimetre between the axis caption and whatever follows it -
+   expressed in rem so it scales with the reader's text size rather than
+   pinning to a physical measure the browser only approximates anyway. */
+.all-dashboards-and-big-project .chart__caption {
+  margin-bottom: 2.4rem;
+}
+
+/* Team names identify their bar, so they are read first and weighted for it;
+   the numeric scale is secondary and takes the accent colour, as in the
+   reference. */
+.all-dashboards-and-big-project .recharts-yAxis .recharts-cartesian-axis-tick text {
+  fill: var(--color-heading);
+  font-weight: 700;
+  font-size: 0.83rem;
+}
+
+.all-dashboards-and-big-project .recharts-xAxis .recharts-cartesian-axis-tick text {
+  fill: var(--color-accent);
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+
+/* The exact value at the end of each bar. */
+.all-dashboards-and-big-project .recharts-label-list text {
+  fill: var(--color-heading);
+  font-weight: 700;
+  font-size: 0.83rem;
+}
+
+/* --- the atmosphere (Phase 16.1) ----------------------------------------- */
+
+/* The halo. Two wide radial washes at the page's outer edges plus a faint
+   vertical wash, painted on the scroll container rather than on the content
+   column - the glow belongs to the space around the page, and a gradient on
+   the column itself would tint the cards' own background instead.
+
+   Still scoped with `:has()`, so a route that has not opted into this family
+   inherits no background it was not designed against. The reference is
+   `visual-references/page-changes2.png`: a very light blue-white canvas with a
+   soft blue glow around the outer edges, and the cards left white on top of it.
+
+   `fixed` attachment so the wash stays put while a long page scrolls: a
+   gradient that scrolls with the content reads as a band moving up the screen,
+   which is the scrolling jank the contract warns against.
+
+   A halo, not a tint. `background-changes2.png` is a near-white core with blue
+   pressed hard against the left, right and lower edges; the first attempt at
+   it used alphas around 0.3 and produced a page whose median saturation
+   measured exactly zero - two thirds of it was pure white.
+
+   The core stays pale on purpose. The cards are white and their edges have to
+   remain findable, so the blue frames the page rather than flooding it.
+
+   Still viewport-anchored. That was reconsidered rather than kept by default:
+   on a 2700px dashboard a page-anchored halo puts its strongest blue where
+   nobody is looking and leaves the middle of the scroll bare, whereas the
+   reference is a halo framing *a screenful*. Fixed reproduces that at every
+   scroll position, which is measured below the fold as well as above it. */
+.app-shell:has(.all-dashboards-and-big-project) .app-shell__content {
+  background-color: #e8f0fd;
+  background-image:
+    /* The bright lower-left blob - the strongest colour in the reference. */
+    radial-gradient(
+      48% 40% at 1% 84%,
+      rgba(72, 158, 253, 0.96) 0%,
+      rgba(95, 172, 253, 0.52) 42%,
+      rgba(125, 188, 252, 0) 75%
+    ),
+    /* The right-hand band. */
+    radial-gradient(
+        35% 64% at 101% 50%,
+        rgba(104, 158, 250, 0.92) 0%,
+        rgba(128, 178, 251, 0.46) 44%,
+        rgba(152, 197, 252, 0) 77%
+      ),
+    /* Deepening into the lower-right corner. */
+    radial-gradient(
+        46% 44% at 100% 99%,
+        rgba(40, 102, 226, 0.95) 0%,
+        rgba(74, 133, 238, 0.6) 40%,
+        rgba(122, 172, 248, 0) 76%
+      ),
+    /* The left band, mirroring the right one. Without it the left edge went
+       pale between the upper corner and the lower blob. */
+    radial-gradient(
+        32% 60% at -1% 55%,
+        rgba(112, 173, 252, 0.66) 0%,
+        rgba(142, 194, 252, 0.34) 44%,
+        rgba(170, 211, 253, 0) 77%
+      ),
+    /* The cooler upper-left edge - lighter than the rest of the frame, which
+       is how the reference has it. */
+    radial-gradient(
+        30% 44% at -3% 11%,
+        rgba(163, 197, 251, 0.5) 0%,
+        rgba(190, 214, 252, 0.26) 46%,
+        rgba(212, 230, 253, 0) 79%
+      ),
+    /* A low wash tying the two bottom corners together. */
+    radial-gradient(
+        88% 28% at 50% 105%,
+        rgba(104, 166, 250, 0.62) 0%,
+        rgba(146, 193, 252, 0.3) 50%,
+        rgba(188, 217, 253, 0) 81%
+      ),
+    /* The pale core the cards sit on. */
+    radial-gradient(
+        54% 40% at 50% 36%,
+        rgba(251, 253, 255, 0.86) 0%,
+        rgba(243, 248, 255, 0.66) 48%,
+        rgba(234, 242, 254, 0) 79%
+      ),
+    linear-gradient(180deg, #e2edfc 0%, #eef5fe 34%, #e7f0fd 68%, #d5e5fb 100%);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+}
+
+/* The cards stay white against it. They are already `--color-surface`; this
+   says so explicitly because the whole point of the treatment is that the
+   atmosphere is behind the data, never on it. */
+.all-dashboards-and-big-project .panel,
+.all-dashboards-and-big-project .lifecycle {
+  background-color: var(--color-surface);
+}
+
+/* ---------------------------------------------------------------------------
+   Changes / Activities dashboard
    ---------------------------------------------------------------------------
    Built against `visual-references/page-changes.png`, which is the binding
    description of this page: a shallow title/filter row, a full-width lifecycle
    card, two equal timing cards side by side, and the composition card across
    the bottom.
 
-   Everything resolves to the tokens above rather than introducing a second
-   visual language, and every rule is scoped to this page's own block classes.
-   The one shared component the page mounts - `TimeRangeSelector` - is styled
-   from here under `.stats-filters`, never edited, because four dashboards
-   depend on it behaving identically.
-*/
+   The page's width and background are the shared foundation above, which this
+   page authored and no longer owns. What remains here is this page's own
+   furniture - the lifecycle card, the analytics row, the Top tables, the
+   composition card - under its own block classes.
 
-/* The reference runs the content to a narrow gutter at 1449px. The shared
-   `.page` frame caps at 84rem and centres, which on a wide screen would leave
-   the lifecycle strip stranded in the middle with the tables squeezed beside
-   it. Widened here only; every other page keeps the shared measure. */
-.change-dashboard {
-  /* This page's gutter, narrower than the shared `--page-pad`. Declared as the
-     variable the sticky header bleeds by, and then used for the padding itself,
-     so the surface that escapes and the space reserved for it are one value
-     rather than two that have to be kept equal by hand. */
-  --page-gutter: 1.25rem;
-  max-width: 96rem;
-  padding: 1.1rem var(--page-gutter) 2.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.95rem;
-}
+   Everything resolves to the tokens above rather than introducing a second
+   visual language. The one shared component the page mounts -
+   `TimeRangeSelector` - is styled from here under `.stats-filters`, never
+   edited, because four dashboards depend on it behaving identically.
+*/
 
 /* --- the shared statistics header ---------------------------------------- */
 
@@ -1635,7 +1813,13 @@ body {
 
 /* --- the analytics row --------------------------------------------------- */
 
-.change-dashboard__analytics {
+/* This row is the Changes page's own, and is named for it. It was briefly a
+   `__analytics` element of the shared family class, which is a contradiction:
+   the family block is mounted by five routes and only one of them has an
+   analytics row, so a BEM element hung off it promised something four pages do
+   not have. Page-specific furniture gets a page-specific class - which is also
+   the escape hatch the frozen family layer is meant to be extended through. */
+.changes-analytics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.05rem;
@@ -1643,7 +1827,7 @@ body {
 
 /* Both cards are the height of the taller one, and the Top table is pinned to
    the bottom of each - so the two tables line up and can be read across. */
-.change-dashboard__analytics > .panel {
+.changes-analytics > .panel {
   display: flex;
   flex-direction: column;
 }
@@ -1654,20 +1838,12 @@ body {
    taller one's height and pushes the reopen bar all the way down - leaving a
    table-sized hole between the chart's footer and the bar that reopens it.
    Collapsed, the bar follows the chart. */
-.change-dashboard__analytics .top-panel {
+.changes-analytics .top-panel {
   margin-top: auto;
 }
 
-.change-dashboard__analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]) {
+.changes-analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]) {
   margin-top: 0;
-}
-
-/* The heading mark sits on the line with the title rather than on its
-   baseline. Scoped: other dashboards align their header chips to the baseline
-   and are not part of this reference. */
-.change-dashboard .panel__header {
-  align-items: center;
-  gap: 0.5rem;
 }
 
 .panel__mark {
@@ -1715,34 +1891,9 @@ body {
   color: var(--color-text-soft);
 }
 
-/* Roughly a centimetre between the axis caption and whatever follows it -
-   expressed in rem so it scales with the reader's text size rather than
-   pinning to a physical measure the browser only approximates anyway. */
-.change-dashboard .chart__caption {
-  margin-bottom: 2.4rem;
-}
-
-/* Team names identify their bar, so they are read first and weighted for it;
-   the numeric scale is secondary and takes the accent colour, as in the
-   reference. */
-.change-dashboard .recharts-yAxis .recharts-cartesian-axis-tick text {
-  fill: var(--color-heading);
-  font-weight: 700;
-  font-size: 0.83rem;
-}
-
-.change-dashboard .recharts-xAxis .recharts-cartesian-axis-tick text {
-  fill: var(--color-accent);
-  font-weight: 600;
-  font-size: 0.78rem;
-}
-
-/* The exact value at the end of each bar. */
-.change-dashboard .recharts-label-list text {
-  fill: var(--color-heading);
-  font-weight: 700;
-  font-size: 0.83rem;
-}
+/* The axis-tick, value-label and caption treatments these charts are read with
+   are the shared family's, above: every dashboard in the family draws the same
+   chart furniture, so it is declared once rather than per page. */
 
 /* --- the Top tables ------------------------------------------------------ */
 
@@ -2015,11 +2166,11 @@ body {
    narrower than the table's floor and the reader would be scrolling both of
    them sideways, so they stack and each gets the whole page instead. */
 @media (max-width: 88rem) {
-  .change-dashboard__analytics {
+  .changes-analytics {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .change-dashboard__analytics .top-panel {
+  .changes-analytics .top-panel {
     margin-top: 1rem;
   }
 }
@@ -2616,6 +2767,78 @@ body {
 .knowledge__line {
   font-size: 0.78rem;
   color: var(--color-text-muted);
+}
+
+/* --- replacing the WhatsApp export from the browser ---------------------- */
+
+.knowledge__import {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  margin-top: 0.45rem;
+}
+
+/* A label, not a button: it points at a visually hidden `<input type="file">`,
+   which is the one reliable way to style a file picker without losing the
+   focus ring or the screen-reader announcement the real control provides. */
+.knowledge__import-button {
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.knowledge__import-button:hover {
+  border-color: var(--color-text-muted);
+}
+
+/* The focus ring belongs to the hidden input, so it has to be drawn on the
+   label the viewer can actually see. Without this the control is invisible to
+   a keyboard user at the moment they reach it. */
+.visually-hidden:focus-visible + .knowledge__import-button {
+  outline: 2px solid var(--color-accent, currentColor);
+  outline-offset: 2px;
+}
+
+/* The confirmation step: what the file holds, then yes or no.
+
+   Uses the control that is already here - `knowledge__import-button` - rather
+   than introducing a second button treatment, because this is one more state of
+   the same control rather than a new piece of furniture. */
+.knowledge__import-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+}
+
+.knowledge__import-cancel {
+  padding: 0.25rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.knowledge__import-cancel:hover {
+  border-color: var(--color-border-strong);
+}
+
+.knowledge__import-note {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.knowledge__import-note--error {
+  color: var(--color-danger, #be123c);
 }
 
 .knowledge__status {
@@ -3613,116 +3836,19 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
-   Changes dashboard atmosphere and header (Phase 16.1)
+   Shared statistics filters: the custom date fields
    ---------------------------------------------------------------------------
-   Scoped with `:has()` to the route that asked for it, so no other dashboard
-   inherits a background it was not designed against. The reference is
-   `visual-references/page-changes2.png`: a very light blue-white canvas with a
-   soft blue glow around the outer edges, and the dashboard's own cards left
-   white on top of it.
+   The atmosphere and page frame that used to head this section moved up to
+   *The shared dashboards-and-Big-Project foundation*, because they are no
+   longer the Changes dashboard's alone. The sticky title and filter region
+   went the same way earlier: it is `.stats-header`, the one component all four
+   dashboards mount, and its rule lives beside `--page-gutter` where the lesson
+   it learned here - bleed only as far as the parent already reserves - is
+   written down and enforced for every page rather than for one.
+
+   What is left is the shared `TimeRangeSelector`'s custom-range layout inside
+   `.stats-filters`, which every dashboard that offers a custom range gets.
    --------------------------------------------------------------------------- */
-
-/* The halo. Two wide radial washes at the page's outer edges plus a faint
-   vertical wash, painted on the scroll container rather than on the content
-   column - the glow belongs to the space around the dashboard, and a gradient
-   on the column itself would tint the cards' own background instead.
-
-   `fixed` attachment so the wash stays put while a long page scrolls: a
-   gradient that scrolls with the content reads as a band moving up the screen,
-   which is the scrolling jank the contract warns against. */
-/* A halo, not a tint. `background-changes2.png` is a near-white core with blue
-   pressed hard against the left, right and lower edges; the first attempt at
-   it used alphas around 0.3 and produced a page whose median saturation
-   measured exactly zero - two thirds of it was pure white.
-
-   The core stays pale on purpose. The cards are white and their edges have to
-   remain findable, so the blue frames the dashboard rather than flooding it.
-
-   Still viewport-anchored. That was reconsidered rather than kept by default:
-   on a 2700px dashboard a page-anchored halo puts its strongest blue where
-   nobody is looking and leaves the middle of the scroll bare, whereas the
-   reference is a halo framing *a screenful*. Fixed reproduces that at every
-   scroll position, which is measured below the fold as well as above it. */
-.app-shell:has(.change-dashboard) .app-shell__content {
-  background-color: #e8f0fd;
-  background-image:
-    /* The bright lower-left blob - the strongest colour in the reference. */
-    radial-gradient(
-      48% 40% at 1% 84%,
-      rgba(72, 158, 253, 0.96) 0%,
-      rgba(95, 172, 253, 0.52) 42%,
-      rgba(125, 188, 252, 0) 75%
-    ),
-    /* The right-hand band. */
-    radial-gradient(
-        35% 64% at 101% 50%,
-        rgba(104, 158, 250, 0.92) 0%,
-        rgba(128, 178, 251, 0.46) 44%,
-        rgba(152, 197, 252, 0) 77%
-      ),
-    /* Deepening into the lower-right corner. */
-    radial-gradient(
-        46% 44% at 100% 99%,
-        rgba(40, 102, 226, 0.95) 0%,
-        rgba(74, 133, 238, 0.6) 40%,
-        rgba(122, 172, 248, 0) 76%
-      ),
-    /* The left band, mirroring the right one. Without it the left edge went
-       pale between the upper corner and the lower blob. */
-    radial-gradient(
-        32% 60% at -1% 55%,
-        rgba(112, 173, 252, 0.66) 0%,
-        rgba(142, 194, 252, 0.34) 44%,
-        rgba(170, 211, 253, 0) 77%
-      ),
-    /* The cooler upper-left edge - lighter than the rest of the frame, which
-       is how the reference has it. */
-    radial-gradient(
-        30% 44% at -3% 11%,
-        rgba(163, 197, 251, 0.5) 0%,
-        rgba(190, 214, 252, 0.26) 46%,
-        rgba(212, 230, 253, 0) 79%
-      ),
-    /* A low wash tying the two bottom corners together. */
-    radial-gradient(
-        88% 28% at 50% 105%,
-        rgba(104, 166, 250, 0.62) 0%,
-        rgba(146, 193, 252, 0.3) 50%,
-        rgba(188, 217, 253, 0) 81%
-      ),
-    /* The pale core the cards sit on. */
-    radial-gradient(
-        54% 40% at 50% 36%,
-        rgba(251, 253, 255, 0.86) 0%,
-        rgba(243, 248, 255, 0.66) 48%,
-        rgba(234, 242, 254, 0) 79%
-      ),
-    linear-gradient(180deg, #e2edfc 0%, #eef5fe 34%, #e7f0fd 68%, #d5e5fb 100%);
-  background-attachment: fixed;
-  background-repeat: no-repeat;
-}
-
-/* The cards stay white against it. They are already `--color-surface`; this
-   says so explicitly because the whole point of the treatment is that the
-   atmosphere is behind the data, never on it. */
-.change-dashboard .panel,
-.change-dashboard .lifecycle {
-  background-color: var(--color-surface);
-}
-
-/* The sticky title and filter region this page used to own is now
-   `.stats-header`, the one component all four dashboards mount. Its rule lives
-   with the other three, up beside `--page-gutter`, which is where the lesson it
-   learned here - bleed only as far as the parent already reserves - is now
-   written down and enforced for every page rather than for this one. */
-
-/* The page's own top padding is now the sticky region's, so the first card
-   does not sit under a double gap. */
-.change-dashboard {
-  padding-top: 0;
-}
-
-/* --- the custom date fields ---------------------------------------------- */
 
 /* When `טווח מותאם` is chosen, the two date fields join the filter row instead
    of stacking underneath the range select.
@@ -3955,12 +4081,14 @@ body {
    --------------------------------------------------------------------------- */
 
 .bp-page {
+  padding-top: 0.5cm;
   display: flex;
   flex-direction: column;
   gap: 1.1rem;
 }
 
 .bp-terms {
+  max-width: 105rem;
   margin: 0.35rem 0 0;
   font-size: 0.88rem;
   color: var(--color-text-soft);
@@ -4053,15 +4181,21 @@ body {
 
 /* Side by side on the desktop viewport this page is designed against, because
    the two halves are read against each other - "we said we were blocked, is
-   there a Change for that?" should not be a scroll. Equal columns rather than a
-   dominant one: neither section is the subordinate of the other.
+   there a Change for that?" should not be a scroll.
 
-   `minmax(0, 1fr)` rather than `1fr`: a grid track's automatic minimum is its
-   content, so a long unbroken message or a wide table would push the column
-   past its share and take the page into horizontal overflow. */
+   The activities column is the wider of the two, and deliberately so. The two
+   sections are equals in importance but not in shape: the messages column is
+   prose, which reads well narrow, while the activities column is an
+   eight-column table whose cells do not wrap. Splitting the width evenly gave
+   the table less room than its content needed and pushed it into a scrollbar of
+   its own - so the space goes where the content is wide. They were 1fr/1fr.
+
+   `minmax(0, …)` rather than a bare fraction: a grid track's automatic minimum
+   is its content, so a long unbroken message or a wide table would push the
+   column past its share and take the page into horizontal overflow. */
 .bp-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
   gap: 1rem;
   align-items: start;
 }
@@ -4182,25 +4316,67 @@ body {
 
 /* --- the activity table -------------------------------------------------- */
 
-/* The table scrolls inside its own box rather than making the page scroll
-   sideways: nine columns of Hebrew and dates do not fit a narrow screen, and a
-   page that scrolls horizontally hides the navigation. */
-.bp-table__scroll {
-  overflow-x: auto;
+/* No inner scrollbar. The table used to scroll inside its own box, which made
+   the activity name a two-line stub with the rest behind a horizontal scroll
+   the reader had to discover - a second scrolling context inside a page that
+   already scrolls. The column that made it necessary (`מקור ההתאמה`) is gone
+   and the name column now wraps, so eight columns fit the width the section
+   has.
+
+   `overflow-x: clip` rather than `visible`: the table cannot push the page into
+   sideways scrolling even if a future column is added carelessly, but nothing
+   here is hidden behind a scrollbar in normal use. */
+.bp-table__wrap {
+  overflow-x: clip;
 }
 
+/* Automatic layout, so each column is the width its own content needs and the
+   name column - the only prose in the table - absorbs what is left over.
+
+   It was `table-layout: fixed`, which divided the width into one 30% share and
+   seven equal 10% ones regardless of what was in them. Every cell was also
+   `white-space: nowrap`, and a `td` overflows visibly by default: a team name,
+   a service or a planned window wider than its tenth did not wrap and did not
+   clip - it ran straight out of its cell and, in RTL, over the activity name
+   beside it. That is the collision this table had. */
 .bp-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.86rem;
+  table-layout: auto;
 }
 
+/* Every value cell wraps rather than truncating, ellipsising or overflowing.
+   Each property answers one of the ways the value used to be lost: `normal`
+   lets it wrap at all, `clip` and `visible` mean nothing is ever replaced by an
+   ellipsis, and `break-word` breaks a single token that is genuinely wider than
+   its column rather than letting it escape the cell.
+
+   `overflow-wrap: break-word` and deliberately **not** `word-break: break-word`
+   beside it. The two are not the pair they look like: `word-break: break-word`
+   also drops the column's intrinsic minimum to one character, and automatic
+   layout then happily hands a column less room than its content has words for.
+   Measured on the live page, it took the number column from the 89px
+   `CHG0030072` needs down to 83px and split the record number across two
+   lines - a value made less readable by the rule meant to keep it readable.
+   `overflow-wrap` alone breaks an oversized token without touching how the
+   column is sized. Only the activity name opts into `anywhere` below, because
+   it is the column that should give way.
+
+   `vertical-align: top` because rows now have height: a number or a state read
+   against the first line of the name it belongs to, not floating halfway down
+   beside it. */
 .bp-table th,
 .bp-table td {
   padding: 0.5rem 0.6rem;
   text-align: right;
+  vertical-align: top;
   border-bottom: 1px solid var(--color-border);
-  white-space: nowrap;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  min-width: 0;
 }
 
 .bp-table thead th {
@@ -4209,16 +4385,34 @@ body {
   font-size: 0.8rem;
 }
 
-/* The one column that may be long. Two lines, then an ellipsis - the full text
-   stays reachable through the title attribute and the source record. */
+/* The one column that is prose rather than a token, so it is the one that wraps
+   and the one given room to. A preference under automatic layout rather than a
+   decree: the name keeps roughly this share while the token columns take what
+   they need, and gives way first when they need more. */
+.bp-table__name-col {
+  width: 30%;
+}
+
+/* Shown in full, however many lines that takes. It used to clamp to two lines
+   with the remainder in a `title` tooltip: unreachable by touch, invisible
+   unless you think to hover, and absent when the page is printed. A truncated
+   activity name is the single thing this table exists to show.
+
+   `anywhere` here and nowhere else - this is the column that yields width to
+   its neighbours, so it is the one allowed to break a long token to do it. */
 .bp-table__name {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
+  display: block;
   white-space: normal;
-  max-width: 22rem;
+  overflow-wrap: anywhere;
+}
+
+/* The two planned-window columns. They wrap - between the date and the time,
+   which is the one space in them - but never inside either, so a row never
+   shows `10/09/202` above `6, 23:30`. Automatic layout always grants a column
+   the width of its longest word, so opting out of breaking here cannot put the
+   date back outside its cell. */
+.bp-table__when {
+  overflow-wrap: normal;
 }
 
 .bp-table__type {

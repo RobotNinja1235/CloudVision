@@ -37,14 +37,17 @@ export function ChangeActivityPage() {
   const allActivities = buildServiceNowTableUrl(config?.servicenow_base_url ?? null);
 
   return (
-    <section className="page change-dashboard" aria-labelledby="change-dashboard-title">
+    <section
+      className="page all-dashboards-and-big-project"
+      aria-labelledby="all-dashboards-and-big-project-title"
+    >
       {/* The shared header, which this page's own design became. The mark is a
           link to the whole `change_request` list, unfiltered; without a
           configured instance the header renders no mark at all, because the
           product's convention throughout is that a link to nowhere is worse
           than no link - it looks like it should work. */}
       <StatisticsHeader
-        titleId="change-dashboard-title"
+        titleId="all-dashboards-and-big-project-title"
         title="פעילויות"
         lead="מעקב וניהול פעילויות הארגון"
         sourceUrl={allActivities}
@@ -59,7 +62,11 @@ export function ChangeActivityPage() {
 
       <ChangeLifecycleFlow filters={filters} />
 
-      <div className="change-dashboard__analytics">
+      {/* This page's own row, under this page's own class. The shared
+          `all-dashboards-and-big-project` layer it sits inside is the frame and
+          the background that five routes share; the two timing cards are the
+          Changes dashboard's alone. */}
+      <div className="changes-analytics">
         <AverageOverrunChart filters={filters} />
         <AverageDelayChart filters={filters} />
       </div>

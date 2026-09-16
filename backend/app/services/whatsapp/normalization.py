@@ -1,27 +1,25 @@
-"""Canonical text, and the fingerprint derived from it.
+"""Canonical text, and the digest that identifies a whole export file.
 
-Normalisation here is deliberately *conservative*. The fingerprint decides
-whether two exports contain the same message, so anything this function
-removes becomes invisible to deduplication forever. Two messages that differ
-only in an emoji, a change number or a full stop are different messages, and
+Normalisation here is deliberately *conservative*. Two messages that differ only
+in an emoji, a change number or a full stop are different messages, and
 collapsing them would silently merge distinct operational events.
 
 So: Unicode composition and line-ending shape are normalised, because those
 are export artefacts. Nothing else is. No lowercasing, no punctuation
 stripping, no whitespace squeezing inside the body.
+
+**Message identity does not live here.** `message_fingerprint` did - a SHA-256
+over (version, timestamp, kind, sender, body) that decided whether two exports
+contained the same message - and it is gone with the `fingerprint` column
+migration `0027` removed. Identity is `source_key`, which is structural rather
+than hashed; see `app.services.whatsapp.source_key`. Normalisation is now what it
+says: canonical text, applied at comparison time, deciding nothing on its own.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import unicodedata
-from datetime import UTC
-
-from app.services.whatsapp.types import (
-    FINGERPRINT_VERSION,
-    WhatsAppMessageKind,
-)
 
 
 def normalize_body(value: str) -> str:
@@ -58,39 +56,6 @@ def normalize_sender(value: str | None) -> str | None:
     return cleaned or None
 
 
-def message_fingerprint(
-    *,
-    timestamp,  # noqa: ANN001 - datetime, kept loose so tests can pass any tz
-    kind: WhatsAppMessageKind,
-    sender_normalized: str | None,
-    body_normalized: str,
-) -> str:
-    """SHA-256 over the canonical semantic payload.
-
-    The payload contains only what makes a message *itself*. Nothing about
-    where it was seen - no file name, no file hash, no import id, no message
-    index, no line number, no ingestion time. Including any of those would
-    give the same message a different identity in every export, which is
-    precisely the deduplication this exists to provide.
-
-    The timestamp is normalised to UTC first, so an export read under one
-    configured timezone and re-read under another still resolves to the same
-    instant when it genuinely is one.
-    """
-    payload = {
-        "version": FINGERPRINT_VERSION,
-        "timestamp": timestamp.astimezone(UTC).isoformat(),
-        "kind": kind.value,
-        "sender": sender_normalized,
-        "body": body_normalized,
-    }
-    # sort_keys and fixed separators make the serialisation reproducible;
-    # ensure_ascii=False keeps Hebrew and emoji as themselves rather than as
-    # escape sequences, so the digest is over the real text.
-    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-
-
 def file_sha256(path, *, chunk_size: int = 1024 * 1024) -> str:  # noqa: ANN001
     """SHA-256 of the exact file bytes, read in bounded chunks.
 
@@ -107,7 +72,6 @@ def file_sha256(path, *, chunk_size: int = 1024 * 1024) -> str:  # noqa: ANN001
 
 __all__ = [
     "file_sha256",
-    "message_fingerprint",
     "normalize_body",
     "normalize_sender",
 ]

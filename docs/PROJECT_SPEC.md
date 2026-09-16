@@ -334,11 +334,26 @@ Recommended flow:
 1. Discover exports.
 2. Select newest valid export.
 3. Parse.
-4. Calculate canonical message fingerprints.
+4. Calculate canonical message identities.
 5. Store canonical messages and import occurrences.
 6. Reconcile/correlate messages with known ServiceNow records.
 7. Mark import successful.
 8. Only then archive or remove superseded export files according to configuration.
+
+> **How step 4 is implemented, since Phase 17.1.** This specification asked for a
+> *canonical message fingerprint*, and for several phases that was a SHA-256 over
+> the message's normalised content. It is now
+> `source_key = (epoch_seconds << 20) | ordinal_within_second` — one ordered
+> `BIGINT` derived from what the export says and where the message sits in it.
+> The requirement is unchanged and still met: a repeated export must not create a
+> second logical message. What changed is that identity is structural rather than
+> hashed, which also makes it the chronological order and the ingestion
+> watermark. See
+> [`operations/WHATSAPP_EXPORT_INGESTION.md`](operations/WHATSAPP_EXPORT_INGESTION.md).
+>
+> Step 1 has also moved: the ordinary arrival is an upload through the Knowledge
+> Sources page, which imports and publishes. Nothing polls the directory for a
+> change.
 
 ### Duplicate protection
 
@@ -346,7 +361,7 @@ WhatsApp exports can overlap.
 
 Use two layers:
 
-- Canonical message identity/fingerprint.
+- Canonical message identity (`source_key`).
 - Import occurrence/provenance.
 
 A repeated export must not create a second logical message.

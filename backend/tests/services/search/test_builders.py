@@ -259,7 +259,7 @@ class TestConversationDocuments:
             "source_import_id": 4,
             "grouping_version": "whatsapp-conversation-v1",
             "parser_version": "parser-v1",
-            "fingerprint_version": "fp-v1",
+            "message_version": "fp-v1",
             "messages": [
                 ("authored", "The payments migration is starting now"),
                 ("system", "Dana added Yossi"),
@@ -297,7 +297,7 @@ class TestConversationDocuments:
         metadata = self.build().metadata
         assert metadata["source_import_id"] == 4
         assert metadata["parser_version"] == "parser-v1"
-        assert metadata["fingerprint_version"] == "fp-v1"
+        assert metadata["message_version"] == "fp-v1"
         assert metadata["conversation_group_id"] == 11
 
     def test_correlation_results_are_not_copied_into_the_document(self) -> None:

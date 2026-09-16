@@ -808,7 +808,7 @@ def retire_orphaned_conversations(
     """Retire WhatsApp representations outside the accepted projection.
 
     ``None`` means no projection is eligible at all - no successful import
-    under the active parser and fingerprint versions - and every indexed
+    under the active parser and message versions - and every indexed
     conversation is therefore orphaned. That is the correct reading: there is
     no current WhatsApp projection, so nothing WhatsApp-shaped should be
     answering queries.

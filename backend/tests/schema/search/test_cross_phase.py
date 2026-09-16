@@ -45,6 +45,7 @@ from app.services.search.builders import SOURCE_WHATSAPP
 from app.services.search.embedding import DeterministicFakeEmbeddingBackend
 from app.services.search.generations import (
     FAILURE_BOUNDARY_UNSETTLED,
+    FAILURE_INCOMPLETE,
     CutoverCoordinator,
     GenerationBuilder,
     verify_completeness,
@@ -315,7 +316,9 @@ class TestNothingIsLostAroundACutover:
         assert stale_group_ids
 
         # A second import supersedes the first projection entirely.
-        add_whatsapp_projection(db, identifier_suffix="race-2", bodies=["second projection"])
+        add_whatsapp_projection(
+            db, supersede=True, identifier_suffix="race-2", bodies=["second projection"]
+        )
         db.commit()
 
         with session_factory() as session:
@@ -450,10 +453,20 @@ class TestEveryAuthoritativePublisherParticipates:
 
         assert "join_source_publication" in self._calls(InitialServiceNowImporter._write_page)
 
-    def test_the_whatsapp_projection_replacement_joins_it(self) -> None:
+    def test_every_whatsapp_projection_write_path_joins_it(self) -> None:
+        """**Both** of them, which is stricter than it was.
+
+        `run` used to do the writing itself, so one assertion covered it. A run
+        is now either an append - the ordinary path, which extends the tail
+        conversation and inserts the new ones - or a rebuild, which recomputes
+        the whole corpus. Both write authoritative projection state, so both
+        have to be inside the barrier, and a guard that still only looked at
+        `run` would pass while the path that actually runs every day escaped it.
+        """
         from app.services.whatsapp_correlation.service import WhatsAppCorrelationService
 
-        assert "join_source_publication" in self._calls(WhatsAppCorrelationService.run)
+        for path in (WhatsAppCorrelationService._append, WhatsAppCorrelationService._rebuild):
+            assert "join_source_publication" in self._calls(path), path.__name__
 
     def test_it_is_taken_before_the_first_write_not_after(self) -> None:
         """Order inside the transaction, not merely presence.
@@ -461,11 +474,31 @@ class TestEveryAuthoritativePublisherParticipates:
         Joining after the writes would leave them outside the barrier for the
         part that matters - a cutover could still take its proof between the
         first write and the join.
+
+        Each path is checked against its own first authoritative write: the
+        rebuild's is `delete_grouping`, and the append's is
+        `extend_conversation` (or `insert_conversation` when the delta starts a
+        new conversation rather than continuing one).
         """
         from app.services.whatsapp_correlation.service import WhatsAppCorrelationService
 
-        source = inspect.getsource(WhatsAppCorrelationService.run)
-        assert source.index("join_source_publication") < source.index("delete_grouping")
+        rebuild = inspect.getsource(WhatsAppCorrelationService._rebuild)
+        assert rebuild.index("join_source_publication") < rebuild.index("delete_grouping")
+
+        append = inspect.getsource(WhatsAppCorrelationService._append)
+        assert append.index("join_source_publication") < append.index("extend_conversation")
+        assert append.index("join_source_publication") < append.index("insert_conversation")
+
+    def test_the_boundary_moves_inside_the_barrier_too(self) -> None:
+        """Publishing is an authoritative write, and the loudest one.
+
+        The published boundary is what every reader resolves, so a cutover that
+        took its proof between the groups committing and the boundary moving
+        would see a projection nobody could reach yet.
+        """
+        from app.services.whatsapp_correlation.service import WhatsAppCorrelationService
+
+        assert "publish" in self._calls(WhatsAppCorrelationService.run)
 
 
 class TestPhase05CommitStaysAuthoritative:
@@ -598,7 +631,10 @@ class TestTheCutoverFinalisesAgainstTheCurrentProjection:
         def publish_b() -> None:
             with session_factory() as session:
                 add_whatsapp_projection(
-                    session, identifier_suffix="proj-b", bodies=["second projection body"]
+                    session,
+                    identifier_suffix="proj-b",
+                    bodies=["second projection body"],
+                    supersede=True,
                 )
                 session.commit()
 
@@ -656,7 +692,10 @@ class TestTheCutoverFinalisesAgainstTheCurrentProjection:
             published.append(suffix)
             with session_factory() as session:
                 add_whatsapp_projection(
-                    session, identifier_suffix=suffix, bodies=[f"projection {suffix}"]
+                    session,
+                    identifier_suffix=suffix,
+                    bodies=[f"projection {suffix}"],
+                    supersede=True,
                 )
                 session.commit()
 
@@ -711,7 +750,10 @@ class TestTheCutoverFinalisesAgainstTheCurrentProjection:
         def guard():  # type: ignore[no-untyped-def]
             with session_factory() as session:
                 add_whatsapp_projection(
-                    session, identifier_suffix=f"churn-{next(counter)}", bodies=["churn"]
+                    session,
+                    identifier_suffix=f"churn-{next(counter)}",
+                    bodies=["churn"],
+                    supersede=True,
                 )
                 session.commit()
             with original() as authority:
@@ -744,7 +786,9 @@ class TestTheCutoverFinalisesAgainstTheCurrentProjection:
         outcome = GenerationBuilder(session_factory, backend, engine=schema_engine).build()
         assert outcome.activated
 
-        add_whatsapp_projection(db, identifier_suffix="after-b", bodies=["after the cutover"])
+        add_whatsapp_projection(
+            db, supersede=True, identifier_suffix="after-b", bodies=["after the cutover"]
+        )
         db.commit()
 
         with session_factory() as session:
@@ -817,7 +861,9 @@ class TestCompletenessIsTwoSided:
         assert first.activated
         generation_id = first.generation_id
 
-        add_whatsapp_projection(db, identifier_suffix="ts-b", bodies=["only in projection B"])
+        add_whatsapp_projection(
+            db, supersede=True, identifier_suffix="ts-b", bodies=["only in projection B"]
+        )
         db.commit()
         self._forward_only(session_factory, backend, schema_engine)
 
@@ -903,7 +949,9 @@ class TestCompletenessIsTwoSided:
         assert outcome.activated
         generation_id = outcome.generation_id
 
-        add_whatsapp_projection(db, identifier_suffix="same-b", bodies=["identical body text"])
+        add_whatsapp_projection(
+            db, supersede=True, identifier_suffix="same-b", bodies=["identical body text"]
+        )
         db.commit()
         self._forward_only(session_factory, backend, schema_engine)
 
@@ -957,7 +1005,10 @@ class TestActivationRefusesObsoleteContent:
                     replaced.append(1)
                     with session_factory() as session:
                         add_whatsapp_projection(
-                            session, identifier_suffix="act-b", bodies=["projection B"]
+                            session,
+                            identifier_suffix="act-b",
+                            bodies=["projection B"],
+                            supersede=True,
                         )
                         session.commit()
                 return answer
@@ -969,13 +1020,22 @@ class TestActivationRefusesObsoleteContent:
 
         assert replaced, "the test must have replaced the projection mid-build"
         assert not outcome.activated, "a generation holding a replaced projection went live"
-        # Refused by the convergence loop rather than by the completeness gate:
-        # the cutover keeps finding obsolete content, releases to converge, and
-        # cannot clear it because retirement is disabled here. Both gates are
-        # real - this is simply the outer one, and it is the one that fires
-        # first. The contract itself is asserted directly above, in
-        # TestCompletenessIsTwoSided.
-        assert outcome.failure_reason == FAILURE_BOUNDARY_UNSETTLED
+        # Refused by the **completeness gate**, and that is a change worth
+        # naming. It used to be the convergence loop: the cutover kept finding
+        # obsolete content, released to converge, and could not clear it because
+        # retirement is disabled here - so the build eventually gave up with
+        # `boundary_never_settled`, which says "I tried repeatedly" rather than
+        # what was wrong.
+        #
+        # The published projection is a stored boundary now, so the gate can ask
+        # the question directly: this generation was built against A, the current
+        # projection is B, and the generation does not cover it. That is
+        # `boundary_not_covered`, and it fires earlier and says more.
+        #
+        # Both gates are still real, and convergence still succeeds where it can
+        # - `test_a_projection_that_moves_twice_still_ends_on_the_last_one` is
+        # exactly that case. What this test pins is the refusal, asserted above.
+        assert outcome.failure_reason == FAILURE_INCOMPLETE
 
         with session_factory() as session:
             active = repository.active_generation(session)
@@ -997,7 +1057,9 @@ class TestActivationRefusesObsoleteContent:
         later = GenerationBuilder(session_factory, backend, engine=schema_engine).build()
         assert later.activated
 
-        add_whatsapp_projection(db, identifier_suffix="prom-b", bodies=["projection B"])
+        add_whatsapp_projection(
+            db, supersede=True, identifier_suffix="prom-b", bodies=["projection B"]
+        )
         db.commit()
 
         outcome = GenerationBuilder(session_factory, backend, engine=schema_engine).promote(
@@ -1032,7 +1094,9 @@ class TestActivationRefusesObsoleteContent:
         second = GenerationBuilder(session_factory, backend, engine=schema_engine).build()
         assert second.activated
 
-        add_whatsapp_projection(db, identifier_suffix="roll-b", bodies=["projection B"])
+        add_whatsapp_projection(
+            db, supersede=True, identifier_suffix="roll-b", bodies=["projection B"]
+        )
         db.commit()
 
         rolled = GenerationBuilder(session_factory, backend, engine=schema_engine).roll_back()

@@ -97,6 +97,7 @@ function SectionState({
 export function BigProjectPage() {
   const [newestFirst, setNewestFirst] = useState(true);
   const [messageOffset, setMessageOffset] = useState(0);
+  const [sender, setSender] = useState("");
   const [filters, setFilters] = useState<ActivityFilters>({
     search: "",
     team: "",
@@ -105,7 +106,7 @@ export function BigProjectPage() {
   });
 
   const { data: config } = useUiConfig();
-  const messages = useProjectMessages(newestFirst, PAGE_SIZE, messageOffset);
+  const messages = useProjectMessages(newestFirst, PAGE_SIZE, messageOffset, sender);
   const activities = useProjectActivities(filters, PAGE_SIZE);
 
   const serviceNowBaseUrl = config?.servicenow_base_url ?? null;
@@ -138,14 +139,25 @@ export function BigProjectPage() {
     setMessageOffset(0);
   }
 
+  function narrowSender(next: string) {
+    // Same reasoning as `narrow`: a narrower population makes the current page
+    // number meaningless, and page four of six results is an empty list the
+    // reader cannot explain.
+    setSender(next);
+    setMessageOffset(0);
+  }
+
   return (
-    <main className="page bp-page" aria-labelledby="big-project-title">
+    <main
+      className="page bp-page all-dashboards-and-big-project"
+      aria-labelledby="big-project-title"
+    >
       <header className="page-head">
         <h1 id="big-project-title" className="page__title">
           הפרויקט הגדול
         </h1>
         <p className="page-head__lead">
-          מעקב אחר התקדמות הפרויקט והפעילויות הקשורות אליו, מתוך WhatsApp ומתוך ServiceNow.
+          מעקב אחר התקדמות הפרויקט הגדול והפעילויות הקשורות אליו, מתוך WhatsApp ומתוך ServiceNow.
         </p>
         {terms.length > 0 ? (
           <p className="bp-terms">
@@ -175,6 +187,21 @@ export function BigProjectPage() {
                 <option value="oldest">הישן ביותר קודם</option>
               </select>
             </label>
+            <label className="bp-controls__field">
+              <span className="bp-controls__label">שולח</span>
+              <select
+                className="bp-controls__select"
+                value={sender}
+                onChange={(event) => narrowSender(event.target.value)}
+              >
+                <option value="">כל השולחים</option>
+                {(messages.data?.senders ?? []).map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
           <SectionState
@@ -183,11 +210,16 @@ export function BigProjectPage() {
             onRetry={() => void messages.refetch()}
             isEmpty={(messages.data?.items.length ?? 0) === 0}
             emptyMessage={
-              // The one distinction still worth drawing: nothing was ever
-              // imported, versus an import that never discussed the project.
+              // Three different facts, not one. Nothing was ever imported;
+              // an import that never discussed the project; or a sender filter
+              // that excluded everything - the last is the reader's own doing
+              // and saying "no project data" would send them looking for a
+              // problem that is one dropdown away.
               messages.data && !messages.data.projection_available
                 ? "לא יובא קובץ WhatsApp, ולכן אין הודעות להציג."
-                : NO_DATA_MESSAGE
+                : sender
+                  ? `לא נמצאו הודעות על הפרויקט הגדול מאת ${sender}`
+                  : NO_DATA_MESSAGE
             }
           >
             <>

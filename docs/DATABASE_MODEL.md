@@ -159,7 +159,8 @@ are bypassed by a second importer, a manual fix, or two runs racing.
 |---|---|
 | No duplicate source row | `PRIMARY KEY (sys_id)` per mirror |
 | No duplicate cross-source identity | `UNIQUE(source_name, source_table, source_record_id)` |
-| No duplicate canonical message | `UNIQUE(fingerprint)` |
+| No duplicate canonical message | `UNIQUE(source_key)` |
+| One ingestion boundary per stream | `UNIQUE(stream_name)` on `whatsapp_sync_state` |
 | No duplicate provenance row | `UNIQUE(source_import_id, source_message_index)` |
 | No duplicate correlation | `UNIQUE(whatsapp_message_id, source_record_id)` |
 | No duplicate group membership | `UNIQUE(conversation_group_id, whatsapp_message_occurrence_id)` |
@@ -266,8 +267,22 @@ erDiagram
     }
     whatsapp_messages {
         bigint id PK
-        varchar fingerprint UK "logical identity"
+        bigint source_key UK "identity, instant and order in one"
+        text sender_raw "NULL means a system line"
         text message_text
+        bigint ingest_batch_id FK "which upload introduced it"
+    }
+    whatsapp_sync_state {
+        bigint id PK
+        varchar stream_name UK "one row per stream"
+        bigint last_source_key "committed ingestion boundary"
+        bigint search_acked_source_key "lags when indexing failed"
+    }
+    whatsapp_ingest_batches {
+        bigint id PK
+        varchar status "running/published/failed"
+        bigint watermark_before "the boundary it moved"
+        bigint watermark_after
     }
     whatsapp_message_occurrences {
         bigint id PK
@@ -390,30 +405,56 @@ operational events is inflated.
 
 ```text
 Export A ─┐
-          ├─► one row in whatsapp_messages          (UNIQUE fingerprint)
-Export B ─┘   two rows in whatsapp_message_occurrences
+          ├─► one row in whatsapp_messages          (UNIQUE source_key)
+Export B ─┘   one occurrence for the import that introduced it
 ```
 
 Provenance grows; facts do not.
 
-The fingerprint is SHA-256 over the message's timestamp, kind, sender and
-normalised body — and nothing about where it was seen. A file name, import id
-or message index in the payload would give the same message a different
-identity in every export, which would destroy exactly the deduplication this
-split exists to provide. See
+**Identity is `source_key`**: `(epoch_seconds << 20) | ordinal_within_second`,
+one ordered `BIGINT` holding when the message was sent and where it sat within
+that second — and nothing about where it was *seen*. A file name, import id or
+message index in the payload would give the same message a different identity in
+every export, destroying exactly the deduplication this split exists to provide.
+
+Because it is ordered, it is also the ingestion watermark. Since Phase 17.1 an
+import writes occurrences only for the messages it **introduced**: a successor
+export repeats the whole conversation, and everything at or below
+`whatsapp_sync_state.last_source_key` is skipped before any work is done on it.
+That is why Export B above adds no second occurrence for a message it merely
+repeats. See
 [`operations/WHATSAPP_EXPORT_INGESTION.md`](operations/WHATSAPP_EXPORT_INGESTION.md).
 
-`source_imports.source_identifier` carries **both** semantic versions
-alongside the file digest — `parser_version+fingerprint_version:sha256` —
-while `content_hash` keeps the raw digest. The generic
-`UNIQUE(source_name, source_identifier)` would otherwise let a successful
-import under one set of semantics permanently block reprocessing the same
-bytes under a later one.
+A consequence worth stating: **no single import holds the whole conversation**,
+so conversation grouping reads the canonical message stream ordered by
+`source_key` rather than one import's occurrences. Scoping it to an import would
+make the published projection the last upload's tail.
 
-A change to the fingerprint scheme is additionally gated: importing under a
-new scheme beside rows written under an old one would let the same message
-exist twice, so the importer refuses until an operator acknowledges the
-migration.
+It replaced a SHA-256 fingerprint over (timestamp, kind, sender, normalised
+body) in migration `0027_whatsapp_source_key`, which removed six columns with
+it — see
+[`architecture/WHATSAPP_COLUMN_REVIEW.md`](architecture/WHATSAPP_COLUMN_REVIEW.md).
+
+`source_imports.source_identifier` carries the semantic versions alongside the
+file digest — `parser_version+message_version+noise_version:sha256` — while
+`content_hash` keeps the raw digest. The generic
+`UNIQUE(source_name, source_identifier)` would otherwise let a successful import
+under one set of semantics permanently block reprocessing the same bytes under a
+later one.
+
+`message_version` was `fingerprint_version` until the fingerprint architecture
+was retired; the value is unchanged, because it is written into every stored
+identifier. What it names is which rules turn a parsed line into a stored
+message — not a hashing scheme, which is what the old name pointed at and which
+no longer exists.
+
+A scheme change needs no *mixture* gate any more. It used to: identity was the
+fingerprint, so two schemes in one table meant one message could exist twice, and
+a structural key cannot be computed two ways. What a version bump does still
+need is that the previous reading be cleared first — under new rules the same
+lines take different keys, so importing on top of the old reading would store
+both. That refusal is the interpretation guard, and `--reinterpret` is the way
+through it.
 
 ### 3.2 One link per pair, many evidences
 
@@ -434,24 +475,47 @@ a link left holding no evidence at all is deleted. See
 
 ### 3.2a A conversation is scoped, not floating
 
-A conversation group records **which import** it was derived from, **which
-algorithm version** decided its boundaries and **which gap** that algorithm
-used. Without those, a rerun cannot tell "the same grouping again" from "a
-different grouping that happens to overlap", and changing the gap would
-silently reuse rows computed under the old one. A partial unique index makes
-the identity a database guarantee and stays partial so a future grouping not
-scoped to one import is not forced into this shape.
+A conversation group is identified by **which algorithm version** decided its
+boundaries, **which gap** that algorithm used, and the **`source_key` of its
+first message**. Without the first two, a rerun cannot tell "the same grouping
+again" from "a different grouping that happens to overlap", and changing the gap
+would silently reuse rows computed under the old one. The third is what makes a
+conversation the same conversation across uploads. A partial unique index
+(`uq_conversation_groups_identity`) makes that a database guarantee and stays
+partial, so a future grouping not derived from the canonical stream is not forced
+into this shape.
+
+**The import is provenance, not identity.** Until migration `0029` the identity
+was `(source_import_id, algorithm_version, gap, start_index)`, where the index
+was a position within one import. Under incremental ingestion an import is only
+the messages it introduced, so both halves moved on every upload: a conversation
+nobody had touched acquired a new identity each time a successor export arrived,
+its search documents were retired and rebuilt for nothing, and the same
+conversation accumulated one row per import. `start_source_key` is a global,
+ordered, content-derived fact instead, so an untouched conversation keeps its
+identity for ever and one that gains messages at its end keeps it too.
+`source_import_id` still records which run last wrote the group, and nothing
+selects by it.
 
 Membership points at an **occurrence**, not at the canonical message. Phase 03
 assumed a message appears at most once per group; real exports disproved it,
-because minute precision means two identical messages seconds apart share one
+because minute precision meant two identical messages seconds apart shared one
 fingerprint and one canonical row while being two distinct positions in the
 conversation. Migration `0010` replaced the constraint.
 
-Because a link points at the canonical message rather than the occurrence, a
-repeated message whose occurrences sit in conversations implying *different*
-records receives no context-only link: one row cannot assert two mutually
-exclusive subjects.
+Since Phase 17.1 that no longer arises, and the constraint is kept for the
+weaker reason that membership is genuinely a property of an appearance. Two
+identical lines now get two `source_key` values and so are two messages, and the
+grouping stream is deduplicated on the canonical message — so one message
+belongs to exactly one conversation. The context-conflict rule below is
+therefore a guard with nothing left to reconcile: a repeated message whose
+occurrences implied *different* records used to receive no context-only link,
+because one row cannot assert two mutually exclusive subjects.
+
+The scope columns also changed meaning slightly. A grouping run still records
+which import it was attributed to, but it groups the **whole corpus**, and
+`start_source_message_index` is the group's position in that run's own stream
+rather than an offset into one export.
 
 ### 3.3 One person, many roles
 
@@ -637,6 +701,13 @@ gives and defers the history decision.
 | `0014_changeforge_source_exact` | the Change source column set reduced to what the contract actually reads |
 | `0015_change_u_state_u_type` | Change lifecycle and activity type move to the instance's custom `u_state` / `u_type` |
 | `0016_change_display_names` | `assignment_group` and `business_service` stored as display names, as `TEXT` |
+| … | |
+| `0025_whatsapp_monitor_state` | `whatsapp_monitor_state` — what the scheduler knows about the watched export |
+| `0026_whatsapp_message_columns` | `whatsapp_messages` loses `metadata`, `updated_at` and `reply_to_message_id`; the JSONB payload becomes typed booleans |
+| `0027_whatsapp_source_key` | **compact identity**: `source_key` replaces `fingerprint` and six columns with it; adds `whatsapp_sync_state` (the ingestion watermark) and `whatsapp_ingest_batches` |
+| `0028_monitor_signature` | `whatsapp_monitor_state` loses `signature_mtime_ns` / `signature_size` — a timestamp-preserving replacement of equal length was invisible to them. (The hash-every-cycle rule that briefly replaced them is also gone: since Phase 17.1 the upload is the arrival, and an idle cycle reads no file at all.) |
+| `0029_publication_authority` | **publication is not ingestion**: `whatsapp_sync_state` gains `published_source_key` / `published_at`, and conversation identity becomes `(algorithm_version, gap, start_source_key)` — the import-scoped `uq_conversation_groups_scope` is dropped |
+| `0030_repair_published_projection` | repairs the membership `0029`'s collapse of overlapping-but-not-nested copies dropped, and clears a search acknowledgement that claimed coverage under identities the projection had stopped using |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.
@@ -644,9 +715,22 @@ reference `sync_runs`, then everything referencing both.
 Downgrade drops only CloudVision-created tables. The `vector` extension is
 left installed — it is a database-wide object other schemas may depend on.
 
-Verified: `upgrade head` from an empty database, full downgrade to `0001` and
-back, and `alembic revision --autogenerate` producing an **empty** diff, which
-proves models and migrations agree.
+Verified: `upgrade head` from an empty database, and a full downgrade and
+re-upgrade across the data-carrying migrations with rows present.
+
+> **`alembic check` does not currently pass, and saying so is the point.** This
+> section used to claim an empty autogenerate diff. It is not empty: the
+> comparison reports a missing `ix_change_request_u_type`, two check constraints
+> whose generated names differ from the ones in the migrations
+> (`cloud_service_dependencies`, `company_search_revisions`), a dropped
+> `ck_change_request_db_change_type_allowed`, and a server default on
+> `company_search_revisions.revision`.
+>
+> None of it is WhatsApp, search or projection state; it is ChangeForge and
+> company-knowledge drift that predates Phase 17.1, and it is recorded here
+> rather than repaired here because repairing it means a migration against
+> tables this phase has no business touching. **The claim was the problem** - a
+> document asserting a gate that fails is worse than one naming the gap.
 
 ### 4.1 AI deployment-profile amendment has no relational migration
 

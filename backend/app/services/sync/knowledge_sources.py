@@ -47,6 +47,7 @@ from app.models.common import SOURCE_SERVICENOW, SOURCE_WHATSAPP
 from app.models.dci import DciObservation
 from app.models.sync import SourceImport, SyncRun
 from app.models.whatsapp import WhatsAppMessage, WhatsAppMessageOccurrence
+from app.services.whatsapp.source_key import occurred_at
 
 #: A source that has data and a time to prove it.
 STATUS_READY = "ready"
@@ -137,8 +138,11 @@ def whatsapp_status(session: Session) -> WhatsAppSourceStatus:
     if latest is None:
         return WhatsAppSourceStatus(status=STATUS_EMPTY)
 
-    contains_through = session.execute(
-        select(func.max(WhatsAppMessage.message_timestamp))
+    # The newest message this import carried. `max(source_key)` is the newest
+    # *instant* because the key's high bits are the timestamp, so the ordering
+    # that used to need a timestamp column is the same ordering here.
+    newest_key = session.execute(
+        select(func.max(WhatsAppMessage.source_key))
         .select_from(WhatsAppMessageOccurrence)
         .join(
             WhatsAppMessage,
@@ -146,6 +150,7 @@ def whatsapp_status(session: Session) -> WhatsAppSourceStatus:
         )
         .where(WhatsAppMessageOccurrence.source_import_id == latest.id)
     ).scalar_one_or_none()
+    contains_through = occurred_at(newest_key) if newest_key is not None else None
 
     return WhatsAppSourceStatus(
         status=STATUS_READY,

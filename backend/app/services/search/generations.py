@@ -249,7 +249,8 @@ def verify_completeness(
             select(func.count())
             .select_from(group)
             .where(
-                group.c.source_import_id == whatsapp.source_import_id,
+                group.c.start_source_key.isnot(None),
+                group.c.start_source_key <= whatsapp.published_source_key,
                 group.c.group_type == GROUP_TYPE,
                 group.c.algorithm_version == whatsapp.grouping_version,
                 group.c.metadata["conversation_key"].astext.is_(None),
@@ -832,7 +833,9 @@ class GenerationBuilder:
                     select(func.count())
                     .select_from(ConversationGroup.__table__)
                     .where(
-                        ConversationGroup.source_import_id == boundary.whatsapp.source_import_id,
+                        ConversationGroup.start_source_key.is_not(None),
+                        ConversationGroup.start_source_key
+                        <= boundary.whatsapp.published_source_key,
                         ConversationGroup.group_type == GROUP_TYPE,
                         ConversationGroup.algorithm_version == boundary.whatsapp.grouping_version,
                     )

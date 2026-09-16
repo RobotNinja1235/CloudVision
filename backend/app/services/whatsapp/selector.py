@@ -38,6 +38,23 @@ ARCHIVE_DIR_NAME = "archive"
 
 SUPPORTED_SUFFIX = ".txt"
 
+#: The one canonical export, and the one an upload replaces.
+#:
+#: Nothing polls it: the upload is the arrival and records what it did. The name
+#: is fixed so that the upload, the CLI and the scheduler all mean one file.
+#:
+#: A fixed name rather than "the newest `.txt`", because the workflow this
+#: exists for is replacing the *same* file in place. Picking the newest would
+#: make an operator's leftover export silently become the current projection,
+#: and it would make "unchanged" impossible to define. The manual import command
+#: still accepts any file, which is where choosing belongs.
+#:
+#: It lives here rather than in the scheduler because three callers need it now -
+#: the scheduler, the upload endpoint and the runbook - and a constant that
+#: decides where an upload lands must not be owned by a module the web process
+#: has no reason to import.
+MONITORED_EXPORT_NAME = "_chat.txt"
+
 #: Suffixes a download or an editor leaves behind mid-write.
 TEMP_SUFFIXES: tuple[str, ...] = (".tmp", ".part", ".crdownload", ".partial", ".swp", "~")
 

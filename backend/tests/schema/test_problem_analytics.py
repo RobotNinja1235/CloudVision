@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from itertools import count as count_up
 
 import pytest
 from sqlalchemy import Engine, text
@@ -32,8 +33,13 @@ from app.models.sync import SourceRecord
 from app.models.whatsapp import WhatsAppMessage
 from app.schemas.time_range import TimeRange
 from app.services.analytics import problem_activity
+from app.services.whatsapp.source_key import encode
 
 pytestmark = pytest.mark.integration
+
+#: Within-second ordinals, so every fixture message gets a distinct
+#: `source_key` even when several are placed at the same instant.
+_ordinals = count_up()
 
 TZ = "Asia/Jerusalem"
 TEAM_A = "a" * 32
@@ -163,10 +169,10 @@ def link_message(db: Session, problem: Problem, text_: str, *, status: str = "co
         record = row.id
 
     message = WhatsAppMessage(
-        fingerprint=f"fp-{text_}-{record}",
-        kind="authored",
-        message_timestamp=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
-        sender_normalized="דנה",
+        # One key per row: the ordinal is what keeps two messages in the same
+        # second distinct, which is what the old `fp-{text}-{record}` did.
+        source_key=encode(datetime(2026, 8, 10, 9, 0, tzinfo=UTC), next(_ordinals)),
+        sender_raw="דנה",
         message_text=text_,
     )
     db.add(message)
@@ -995,9 +1001,8 @@ class TestWhatsAppEnrichment:
     def test_a_message_cannot_create_a_problem(self, db: Session) -> None:
         """A message correlated to nothing that exists adds no row anywhere."""
         message = WhatsAppMessage(
-            fingerprint="orphan",
-            kind="authored",
-            message_timestamp=datetime(2026, 8, 10, tzinfo=UTC),
+            source_key=encode(datetime(2026, 8, 10, tzinfo=UTC), next(_ordinals)),
+            sender_raw="דנה",
             message_text="יש תקלה",
         )
         db.add(message)
