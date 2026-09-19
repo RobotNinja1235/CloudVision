@@ -120,7 +120,7 @@ export function ProblemTrendChart({
             {...chartMotion()}
             type="linear"
             dataKey="opened"
-            name="תקלות שנפתחו"
+            name="בעיות שנפתחו"
             stroke={BAR_COLOUR}
             strokeWidth={2}
             fill="url(#problem-volume)"
@@ -130,7 +130,7 @@ export function ProblemTrendChart({
       </ResponsiveContainer>
       <DataTable
         caption={caption}
-        columns={["תקופה", "תקלות שנפתחו"]}
+        columns={["תקופה", "בעיות שנפתחו"]}
         rows={data.map((point) => [point.label, point.opened])}
       />
     </>
@@ -168,7 +168,7 @@ export function ProblemStateChart({
           <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
           <YAxis type="category" dataKey="label" width={140} orientation="right" />
           <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="בעיות" radius={[0, 4, 4, 0]}>
             {data.map((point) => (
               <Cell
                 key={point.label}
@@ -182,7 +182,7 @@ export function ProblemStateChart({
       </ResponsiveContainer>
       <DataTable
         caption={caption}
-        columns={["מצב", "ערך מקור", "מספר תקלות"]}
+        columns={["מצב", "ערך מקור", "מספר בעיות"]}
         rows={states.map((bucket) => [bucket.label, bucket.display_value ?? "—", bucket.count])}
       />
       {onSelect ? <SelectList items={states} onSelect={onSelect} label={(b) => b.label} /> : null}
@@ -217,7 +217,7 @@ export function ProblemTeamChart({
           <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
           <YAxis type="category" dataKey="label" width={210} orientation="right" />
           <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="בעיות" radius={[0, 4, 4, 0]}>
             {data.map((point, index) => (
               <Cell
                 key={`${point.label}-${index}`}
@@ -229,7 +229,7 @@ export function ProblemTeamChart({
       </ResponsiveContainer>
       <DataTable
         caption={caption}
-        columns={["צוות", "מספר תקלות"]}
+        columns={["צוות", "מספר בעיות"]}
         rows={teams.map((team) => [problemTeamLabel(team), team.count])}
       />
       {onSelect ? <SelectList items={teams} onSelect={onSelect} label={problemTeamLabel} /> : null}
@@ -264,7 +264,7 @@ export function ProblemServiceChart({
           <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
           <YAxis type="category" dataKey="label" width={210} orientation="right" />
           <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="תקלות" radius={[0, 4, 4, 0]}>
+          <Bar {...chartMotion()} dataKey="value" name="בעיות" radius={[0, 4, 4, 0]}>
             {data.map((point, index) => (
               <Cell
                 key={`${point.label}-${index}`}
@@ -276,7 +276,7 @@ export function ProblemServiceChart({
       </ResponsiveContainer>
       <DataTable
         caption={caption}
-        columns={["שירות", "מספר תקלות"]}
+        columns={["שירות", "מספר בעיות"]}
         rows={services.map((service) => [problemServiceLabel(service), service.count])}
       />
       {onSelect ? (
@@ -309,7 +309,7 @@ function SelectList<T>({
       {items.map((item, index) => (
         <li key={index}>
           <button type="button" className="drill-list__button" onClick={() => onSelect(item)}>
-            {`הצג תקלות: ${label(item)}`}
+            {`הצג בעיות: ${label(item)}`}
           </button>
         </li>
       ))}

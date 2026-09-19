@@ -88,8 +88,13 @@ export const NAV_ROUTES: readonly NavRoute[] = [
         usesTimeFilter: true,
       },
       {
+        // **"בעיות", not "תקלות".** The product owner's terminology is settled:
+        // `תקלה`/`טיקט` names an Incident and `בעיה` names a Problem. While
+        // this said "תקלות", a user clicking it got Problem data under the word
+        // the assistant uses for the hundred-row Incident dataset - two parts
+        // of one product disagreeing about what the reader was looking at.
         path: "/statistics/problems",
-        label: "תקלות",
+        label: "בעיות",
         name: "Internal Problem Dashboard",
         implemented: true,
         phase: 16,

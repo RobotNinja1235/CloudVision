@@ -41,6 +41,7 @@ const recordSource = {
 const structuredSource = {
   evidence_id: "Q1",
   evidence_type: "structured",
+  display_label: "CloudVision · חישוב מהמסד",
   operation: "count_records",
   source_table: "change_request",
   value: 4,
@@ -222,7 +223,11 @@ describe("AI/Home", () => {
       await ask("מה קרה ב-CHG0012345?");
 
       expect(await screen.findByText("מקורות (1)")).toBeInTheDocument();
-      expect(screen.getByText("S1")).toBeInTheDocument();
+      // The origin and the record, not the citation token. "S1" is what the
+      // answer text points at; as a card heading it names nothing.
+      expect(screen.getByText("ServiceNow", { exact: false })).toBeInTheDocument();
+      expect(screen.getByText("CHG0012345")).toBeInTheDocument();
+      expect(screen.queryByText("S1")).not.toBeInTheDocument();
       expect(screen.getByText("database migration")).toBeInTheDocument();
     });
 
@@ -259,7 +264,10 @@ describe("AI/Home", () => {
       await ask("כמה שינויים היו החודש?");
 
       expect(await screen.findByText("תוצאת מסד נתונים")).toBeInTheDocument();
-      expect(screen.getByText("Q1")).toBeInTheDocument();
+      // A computed number has no record number to show, so its heading names
+      // what produced it: the database, not the citation token "Q1".
+      expect(screen.getByText("CloudVision · חישוב מהמסד")).toBeInTheDocument();
+      expect(screen.queryByText("Q1")).not.toBeInTheDocument();
     });
 
     it("labels which subsystem answered", async () => {

@@ -41,8 +41,15 @@ export const SUGGESTIONS: readonly Suggestion[] = [
     icon: "☁",
   },
   {
-    label: "אילו בקשות ממתינות לטיפול?",
-    question: "אילו בקשות ממתינות לטיפול?",
+    // "ממתינות לטיפול" until this was corrected. `sc_req_item` is the one
+    // mirror whose state choices discovery never captured from the instance's
+    // dictionary, so the assistant refuses a named state there rather than
+    // guessing a code - which meant the example question on the front page was
+    // one the product answers with a clarification. Open and closed it does
+    // know, from `active`, which the source documents as "whether the record is
+    // open".
+    label: "אילו בקשות פתוחות כרגע?",
+    question: "אילו בקשות פתוחות כרגע?",
     icon: "📄",
   },
 ] as const;

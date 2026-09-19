@@ -52,18 +52,21 @@ class TestCount:
         """ "No changes" and "the query failed" are different answers."""
         assert "0" in render_fact(_fact(StructuredOperation.COUNT_RECORDS, 0))
 
-    def test_the_table_is_named_in_hebrew(self) -> None:
-        """`incident` is a customer ticket; `problem` is an internal fault.
+    def test_the_table_is_named_in_the_words_the_question_used(self) -> None:
+        """`incident` is a תקלה here and `problem` is a בעיה.
 
-        The two labels were swapped, so a count over customer tickets was
-        rendered as תקלות - the word an operator uses for a broken service -
-        and read as an answer about the other dataset entirely.
+        These are the words the planner routes on, by the product owner's
+        ruling: asked "אילו תקלות פתוחות כרגע", they expect the incident
+        dataset. The renderer said the opposite - a count the planner took over
+        `incident` came back announced as "טיקטים" while a count over `problem`
+        called itself "תקלות" - so the answer contradicted the question on its
+        face, in the label rather than in the number.
         """
         ticket = _fact(StructuredOperation.COUNT_RECORDS, 3, table="incident")
         internal = _fact(StructuredOperation.COUNT_RECORDS, 3, table="problem")
 
-        assert "טיקטים" in render_fact(ticket)
-        assert "תקלות" in render_fact(internal)
+        assert "תקלות" in render_fact(ticket)
+        assert "בעיות" in render_fact(internal)
 
 
 class TestAverage:

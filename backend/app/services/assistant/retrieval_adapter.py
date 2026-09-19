@@ -103,6 +103,16 @@ def filters_for(plan: QuestionPlan) -> SearchFilters:
         # window the sentence also carried - the window describes which records
         # to consider, not which named record to believe in.
         return SearchFilters(source_tables=plan.source_tables, source_identities=exact)
+
+    # **A constraint with nowhere to apply must not become no constraint.** A
+    # service-scoped turn with no table scope produced `source_tables=()`,
+    # `source_identities=()` and `eligible_identities=None` - globally
+    # unconstrained retrieval, free to decorate a MongoDB answer with any
+    # document in the corpus. The structured half had resolved the service; the
+    # semantic half was told nothing about it.
+    if not plan.filters.retrievable_only and eligibility_for(plan) is None:
+        return SearchFilters(source_tables=plan.source_tables, source_identities=())
+
     return SearchFilters(
         source_tables=plan.source_tables,
         eligible_identities=eligibility_for(plan),
@@ -152,6 +162,19 @@ def retrieve(
 
 def exact_identities(refs: tuple[RecordRef, ...]) -> set[str]:
     return {ref.sys_id for ref in refs if ref.sys_id}
+
+
+def exact_identities_for(plan: QuestionPlan, table: str) -> tuple[str, ...]:
+    """The named records belonging to one dataset, for the structured half.
+
+    Scoped by table because a structured request names one, and a question can
+    name records in two: passing an incident's sys_id to a query over
+    ``change_request`` would match nothing and silently turn a resolved
+    reference into an empty answer.
+
+    Ordered, so a lookup over several records is stable between runs.
+    """
+    return tuple(ref.sys_id for ref in plan.exact_records if ref.table == table and ref.sys_id)
 
 
 __all__ = [

@@ -8,12 +8,13 @@ that passes until it embarrasses you.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 import pytest
 
+from app.services.assistant import time_ranges
 from app.services.assistant.plans import TimeAxis, TimeRange
 from app.services.assistant.time_ranges import resolve
 
@@ -44,15 +45,32 @@ class TestLongestPhraseWins:
 
         A shorter match here answers a different question than the one asked,
         and nothing in the output would show the substitution.
+
+        ``האחרון`` is *rolling* by the product owner's definition - the trailing
+        seven days, not the previous calendar week. The calendar reading now
+        belongs to ``הקודם``/``שעבר``, which is tested below.
         """
         window = _resolve("כמה שינויים היו השבוע האחרון?")
         assert window is not None
-        assert window.label == "השבוע שעבר"
+        assert window.label == "7 הימים האחרונים"
 
     def test_last_month_is_not_read_as_this_month(self) -> None:
         window = _resolve("מה קרה החודש האחרון?")
         assert window is not None
-        assert window.label == "החודש שעבר"
+        assert window.label == "30 הימים האחרונים"
+
+    def test_previous_is_the_calendar_period_and_last_is_rolling(self) -> None:
+        """The distinction Hebrew leaves to context, made explicit.
+
+        Both readings are legitimate and they select different records, so each
+        gets its own word rather than one silently standing for both.
+        """
+        rolling = _resolve("מה קרה בחודש האחרון?")
+        calendar = _resolve("מה קרה בחודש הקודם?")
+        assert rolling is not None and calendar is not None
+        assert rolling.label == "30 הימים האחרונים"
+        assert calendar.label == "החודש הקודם"
+        assert calendar.start.day == 1, "a calendar month starts on the first"
 
     def test_this_week_still_resolves_on_its_own(self) -> None:
         window = _resolve("כמה שינויים היו השבוע?")
@@ -158,14 +176,136 @@ class TestTimezone:
             resolve("מה קרה היום?", timezone="Mars/Olympus", now=NOW)
 
 
+class TestDirectionalOperators:
+    """ "Since X" and "until X" are spans, and both were read as a single day.
+
+    An independent review reproduced both: "מאז 2026-09-01" came back as
+    1 September alone rather than the seventeen days since, and "עד 2026-09-10"
+    as 10 September rather than everything before it. Each was a well-formed
+    answer to a question nobody had asked.
+    """
+
+    def test_since_runs_from_the_date_to_now(self) -> None:
+        # Before the frozen clock, so "since" has something to span.
+        window = _resolve("מה קרה מאז 2026-08-01?")
+        assert window is not None
+        assert window.start.date().isoformat() == "2026-08-01"
+        assert window.end == NOW.astimezone(window.end.tzinfo)
+        assert (window.end - window.start).days > 1, "a span collapsed to one day"
+
+    def test_until_runs_up_to_and_includes_the_date(self) -> None:
+        window = _resolve("מה קרה עד 2026-08-10?")
+        assert window is not None
+        assert window.end.date().isoformat() == "2026-08-11", "the named day was excluded"
+        assert window.start.year < 2000, "the left side was not opened"
+
+    def test_a_bare_date_is_still_that_single_day(self) -> None:
+        """The operators change the shape; without one, nothing changes."""
+        window = _resolve("מה קרה ב-2026-03-04?")
+        assert window is not None
+        assert (window.end - window.start).days == 1
+
+
+class TestAnExplicitYearIsKept:
+    def test_a_named_month_with_a_year_resolves_to_that_year(self) -> None:
+        """ "בספטמבר 2025" resolved to September *2026* - a full year out, and
+        labelled "חודש ספטמבר" so the substitution was invisible."""
+        window = _resolve("מה קרה בספטמבר 2025?")
+        assert window is not None
+        assert window.start.year == 2025
+        assert window.start.month == 9
+        assert "2025" in window.label
+
+    def test_a_named_month_without_a_year_still_means_the_recent_one(self) -> None:
+        window = _resolve("מה קרה בחודש אוגוסט?")
+        assert window is not None
+        assert (window.start.year, window.start.month) == (2026, 8)
+
+
+class TestMalformedTimeIsRefused:
+    """A date-shaped token that is not a date must never be dropped in silence."""
+
+    def test_an_impossible_date_does_not_raise(self) -> None:
+        """``2026-02-30`` parses as three integers and is not a date. It used to
+        raise ``ValueError`` out of the planner and into the request."""
+        resolution = time_ranges.resolve_window("מה קרה ב-2026-02-30?", timezone=TZ, now=NOW)
+        assert resolution.is_unresolved
+
+    def test_a_range_with_one_unreadable_endpoint_is_refused(self) -> None:
+        """It used to drop the endpoint it could not read and answer about the
+        first day of the range."""
+        resolution = time_ranges.resolve_window(
+            "מה קרה בין 2026-09-01 ל-99/99?", timezone=TZ, now=NOW
+        )
+        assert resolution.is_unresolved
+
+    @pytest.mark.parametrize("question", ["מה קרה בחודש הבא?", "מה קרה לפני שבוע?"])
+    def test_a_direction_with_no_defined_semantics_is_refused(self, question: str) -> None:
+        """Both fell through to the bare calendar matcher and came back as the
+        *current* period - the opposite of what was asked."""
+        resolution = time_ranges.resolve_window(question, timezone=TZ, now=NOW)
+        assert resolution.is_unresolved, f"{question} was answered as something else"
+
+
+class TestOneClock:
+    def test_a_bare_day_month_uses_the_callers_year(self) -> None:
+        """The short-date branch called ``datetime.now`` directly, so a frozen
+        clock and the question disagreed about which year "1/9" meant."""
+        past = datetime(2021, 5, 5, 12, 0, tzinfo=UTC)
+        window = time_ranges.resolve(" מה קרה ב-1/9?", timezone=TZ, now=past)
+        assert window is not None
+        assert window.start.year == 2021
+
+
+class TestDaylightSaving:
+    """Elapsed durations are physics; calendar periods are calendar.
+
+    Subtracting from a zone-aware datetime is wall-clock arithmetic, so on the
+    night Israel leaves daylight saving "the last 2 hours" spanned three real
+    ones - and the window was wrong exactly when an operator was most likely to
+    be looking at it.
+    """
+
+    #: 03:00 local on the morning the clocks go back, so two hours earlier
+    #: crosses the transition.
+    AFTER_FALL_BACK = datetime(2026, 10, 25, 1, 0, tzinfo=UTC)
+
+    @pytest.mark.parametrize("hours", [2, 24])
+    def test_a_rolling_window_spans_real_elapsed_time(self, hours: int) -> None:
+        window = time_ranges.resolve(
+            f"מה קרה ב-{hours} השעות האחרונות?", timezone=TZ, now=self.AFTER_FALL_BACK
+        )
+        assert window is not None
+        elapsed = window.end.astimezone(UTC) - window.start.astimezone(UTC)
+        assert elapsed == timedelta(hours=hours), "wall-clock arithmetic crossed a DST boundary"
+
+    def test_the_dual_form_spans_real_elapsed_time_too(self) -> None:
+        window = time_ranges.resolve(
+            "מה קרה בשעתיים האחרונות?", timezone=TZ, now=self.AFTER_FALL_BACK
+        )
+        assert window is not None
+        assert window.end.astimezone(UTC) - window.start.astimezone(UTC) == timedelta(hours=2)
+
+    def test_a_calendar_month_still_starts_at_local_midnight(self) -> None:
+        """Only elapsed durations moved to UTC. "This month" begins on the first
+        at local midnight, whatever the offset was then."""
+        window = time_ranges.resolve("מה קרה החודש?", timezone=TZ, now=self.AFTER_FALL_BACK)
+        assert window is not None
+        assert (window.start.hour, window.start.minute) == (0, 0)
+        assert window.start.day == 1
+
+
 class TestEnglish:
     @pytest.mark.parametrize(
         ("question", "label"),
         [
             ("what changed today?", "היום"),
             ("what changed yesterday?", "אתמול"),
-            ("what changed last week?", "השבוע שעבר"),
-            ("what changed last month?", "החודש שעבר"),
+            # English "last week"/"last month" are read as trailing windows, to
+            # match the Hebrew they sit beside in the same conversation.
+            ("what changed last week?", "7 הימים האחרונים"),
+            ("what changed last month?", "30 הימים האחרונים"),
+            ("what changed previous month?", "החודש הקודם"),
         ],
     )
     def test_english_phrases_resolve_to_the_same_windows(self, question: str, label: str) -> None:

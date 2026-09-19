@@ -45,7 +45,7 @@ import {
 /**
  * The Problem dashboard.
  *
- * A Problem is an internal cloud fault or outage — `תקלות`. A customer's ticket
+ * A Problem is an internal cloud fault or outage — `בעיות`. A customer's ticket
  * is an Incident and lives on its own page under `טיקטים`. Nothing here uses
  * that vocabulary, and nothing here counts one of those.
  *
@@ -69,7 +69,7 @@ import {
 
 /** Said wherever a resolution figure appears, so it is not read as throughput. */
 const RESOLUTION_NOTE =
-  "ממוצע משך הטיפול של תקלות שנפתחו בטווח ונרשם עבורן מועד טיפול. " +
+  "ממוצע משך הטיפול של בעיות שנפתחו בטווח ונרשם עבורן מועד טיפול. " +
   "מחושב ממועד הפתיחה ועד מועד הטיפול בלבד.";
 
 /** Said on the state panel, so `active` and `state` are not read as one field. */
@@ -106,7 +106,7 @@ export function ProblemsPage() {
     return (
       <main className="page all-dashboards-and-big-project" aria-labelledby="problems-title">
         <h1 id="problems-title" className="page-frame__title">
-          תקלות
+          בעיות
         </h1>
         <p className="panel__state panel__state--error" role="alert">
           {rangeError}
@@ -143,8 +143,8 @@ export function ProblemsPage() {
     <main className="page all-dashboards-and-big-project" aria-labelledby="problems-title">
       <StatisticsHeader
         titleId="problems-title"
-        title="תקלות"
-        lead="מעקב אחר נתוני תקלות פנימיות והשפעתן על שירותי הענן"
+        title="בעיות"
+        lead="מעקב אחר נתוני בעיות פנימיות והשפעתן על שירותי הענן"
         sourceUrl={allProblems}
         sourceLabel={STATISTICS_SOURCE_LABELS.problems}
       />
@@ -157,23 +157,23 @@ export function ProblemsPage() {
         <SummarySection summary={summary} />
 
         <Panel
-          title="תקלות שנפתחו לאורך זמן"
+          title="בעיות שנפתחו לאורך זמן"
           note={PROBLEM_AXIS_LABEL}
           isLoading={trend.isPending}
           error={trend.error}
           onRetry={() => void trend.refetch()}
           isEmpty={trendIsEmpty}
-          emptyMessage="לא נפתחו תקלות בטווח שנבחר."
+          emptyMessage="לא נפתחו בעיות בטווח שנבחר."
         >
           <ProblemTrendChart
             points={trend.data?.points ?? []}
             timezone={timezone}
-            caption="תקלות שנפתחו לאורך זמן"
+            caption="בעיות שנפתחו לאורך זמן"
           />
         </Panel>
 
         <Panel
-          title="תקלות לפי מצב"
+          title="בעיות לפי מצב"
           note={STATE_NOTE}
           isLoading={byState.isPending}
           error={byState.error}
@@ -183,7 +183,7 @@ export function ProblemsPage() {
           <p className="panel__axis">{PROBLEM_AXIS_LABEL}</p>
           <ProblemStateChart
             states={states}
-            caption="תקלות לפי מצב"
+            caption="בעיות לפי מצב"
             onSelect={(bucket) =>
               setDrill({
                 label: bucket.label,
@@ -194,7 +194,7 @@ export function ProblemsPage() {
         </Panel>
 
         <Panel
-          title="תקלות לפי צוות"
+          title="בעיות לפי צוות"
           note={TEAM_NOTE}
           isLoading={byTeam.isPending}
           error={byTeam.error}
@@ -204,7 +204,7 @@ export function ProblemsPage() {
           <p className="panel__axis">{PROBLEM_AXIS_LABEL}</p>
           <ProblemTeamChart
             teams={teams}
-            caption="תקלות לפי צוות"
+            caption="בעיות לפי צוות"
             onSelect={(bucket) =>
               setDrill({
                 label: problemTeamLabel(bucket),
@@ -215,7 +215,7 @@ export function ProblemsPage() {
         </Panel>
 
         <Panel
-          title="תקלות לפי שירות"
+          title="בעיות לפי שירות"
           isLoading={byService.isPending}
           error={byService.error}
           onRetry={() => void byService.refetch()}
@@ -224,7 +224,7 @@ export function ProblemsPage() {
           <p className="panel__axis">{PROBLEM_AXIS_LABEL}</p>
           <ProblemServiceChart
             services={services}
-            caption="תקלות לפי שירות"
+            caption="בעיות לפי שירות"
             onSelect={(bucket) =>
               setDrill({
                 label: problemServiceLabel(bucket),
@@ -235,7 +235,7 @@ export function ProblemsPage() {
         </Panel>
 
         <Panel
-          title="התקלות שטיפולן ארך הכי הרבה"
+          title="הבעיות שטיפולן ארך הכי הרבה"
           note={RESOLUTION_NOTE}
           isLoading={slowest.isPending}
           error={slowest.error}
@@ -247,7 +247,7 @@ export function ProblemsPage() {
         >
           <p className="panel__axis">{PROBLEM_AXIS_LABEL}</p>
           {slowestProblems.length === 0 ? (
-            <p className="panel__state">אין תקלות בטווח שנרשם עבורן משך טיפול.</p>
+            <p className="panel__state">אין בעיות בטווח שנרשם עבורן משך טיפול.</p>
           ) : (
             <ProblemTable
               problems={slowestProblems}
@@ -256,12 +256,12 @@ export function ProblemsPage() {
               baseUrl={baseUrl}
               timezone={timezone}
               onOpen={setOpenRecord}
-              caption="התקלות שטיפולן ארך הכי הרבה"
+              caption="הבעיות שטיפולן ארך הכי הרבה"
             />
           )}
           {slowest.data && slowest.data.excluded_count > 0 ? (
             <PopulationNote>
-              {`${slowest.data.excluded_count} תקלות בטווח ללא מועד טיפול תקין אינן מדורגות.`}
+              {`${slowest.data.excluded_count} בעיות בטווח ללא מועד טיפול תקין אינן מדורגות.`}
             </PopulationNote>
           ) : null}
         </Panel>
@@ -274,15 +274,15 @@ export function ProblemsPage() {
         <p className="dashboard__section-note">נתוני מצב נוכחי. אינם מושפעים מטווח הזמן שנבחר.</p>
 
         <Panel
-          title="התקלות הפתוחות והוותיקות ביותר"
+          title="הבעיות הפתוחות והוותיקות ביותר"
           isLoading={longestOpen.isPending}
           error={longestOpen.error}
           onRetry={() => void longestOpen.refetch()}
           isEmpty={openProblems.length === 0 && excludedFromRanking === 0}
-          emptyMessage="אין תקלות פתוחות."
+          emptyMessage="אין בעיות פתוחות."
         >
           {openProblems.length === 0 ? (
-            <p className="panel__state">אין תקלות פתוחות שניתן לדרג לפי מועד פתיחה.</p>
+            <p className="panel__state">אין בעיות פתוחות שניתן לדרג לפי מועד פתיחה.</p>
           ) : (
             <ProblemTable
               problems={openProblems}
@@ -291,7 +291,7 @@ export function ProblemsPage() {
               baseUrl={baseUrl}
               timezone={timezone}
               onOpen={setOpenRecord}
-              caption="התקלות הפתוחות והוותיקות ביותר"
+              caption="הבעיות הפתוחות והוותיקות ביותר"
             />
           )}
           {longestOpen.data ? <ExclusionNote data={longestOpen.data} timezone={timezone} /> : null}
@@ -376,7 +376,7 @@ function SummarySection({ summary }: { summary: ReturnType<typeof useProblemSumm
     <>
       <section className="dashboard__cards" aria-label="מדדים ראשיים">
         <SummaryCard
-          title="תקלות שנפתחו"
+          title="בעיות שנפתחו"
           value={data ? String(data.opened_count) : "—"}
           caption={PROBLEM_AXIS_LABEL}
           loading={summary.isPending}
@@ -384,13 +384,13 @@ function SummarySection({ summary }: { summary: ReturnType<typeof useProblemSumm
         <SummaryCard
           title="מתוכן עדיין פתוחות"
           value={data ? String(data.still_open_count) : "—"}
-          caption="מתוך התקלות שנפתחו בטווח"
+          caption="מתוך הבעיות שנפתחו בטווח"
           loading={summary.isPending}
         />
         <SummaryCard
           title="מתוכן נסגרו"
           value={data ? String(data.closed_count) : "—"}
-          caption="מתוך התקלות שנפתחו בטווח"
+          caption="מתוך הבעיות שנפתחו בטווח"
           loading={summary.isPending}
         />
         <SummaryCard
@@ -423,12 +423,12 @@ function SummaryQualifiers({
   const parts: string[] = [];
   if (data.unknown_active_count > 0) {
     parts.push(
-      `${data.unknown_active_count} תקלות ללא סימון פתיחה אינן נספרות כפתוחות ולא כסגורות.`,
+      `${data.unknown_active_count} בעיות ללא סימון פתיחה אינן נספרות כפתוחות ולא כסגורות.`,
     );
   }
   if (data.state_disagreement_count > 0) {
     parts.push(
-      `${data.state_disagreement_count} תקלות שבהן סימון הפתיחה והמצב במקור אינם מתיישבים; ` +
+      `${data.state_disagreement_count} בעיות שבהן סימון הפתיחה והמצב במקור אינם מתיישבים; ` +
         "הפילוח נקבע לפי סימון הפתיחה.",
     );
   }
@@ -569,10 +569,10 @@ function ExclusionNote({
 }) {
   const parts: string[] = [`נכון ל-${formatCapturedAt(data.captured_at, timezone)}.`];
   if (data.missing_opened_at_count > 0) {
-    parts.push(`${data.missing_opened_at_count} תקלות ללא מועד פתיחה אינן מדורגות.`);
+    parts.push(`${data.missing_opened_at_count} בעיות ללא מועד פתיחה אינן מדורגות.`);
   }
   if (data.invalid_future_opened_at_count > 0) {
-    parts.push(`${data.invalid_future_opened_at_count} תקלות עם מועד פתיחה עתידי אינן מדורגות.`);
+    parts.push(`${data.invalid_future_opened_at_count} בעיות עם מועד פתיחה עתידי אינן מדורגות.`);
   }
   return <PopulationNote>{parts.join(" ")}</PopulationNote>;
 }
@@ -605,12 +605,12 @@ function DrillDownPanel({
 
   return (
     <Panel
-      title={`תקלות: ${selection.label}`}
+      title={`בעיות: ${selection.label}`}
       isLoading={records.isPending}
       error={records.error}
       onRetry={() => void records.refetch()}
       isEmpty={!records.isPending && !records.error && problems.length === 0}
-      emptyMessage="אין תקלות בקטגוריה זו בטווח שנבחר."
+      emptyMessage="אין בעיות בקטגוריה זו בטווח שנבחר."
     >
       <button type="button" className="panel__retry" onClick={onClose}>
         סגור פירוט
@@ -622,10 +622,10 @@ function DrillDownPanel({
         baseUrl={baseUrl}
         timezone={timezone}
         onOpen={onOpen}
-        caption={`תקלות: ${selection.label}`}
+        caption={`בעיות: ${selection.label}`}
       />
       {total > problems.length ? (
-        <PopulationNote>{`מוצגות ${problems.length} מתוך ${total} תקלות.`}</PopulationNote>
+        <PopulationNote>{`מוצגות ${problems.length} מתוך ${total} בעיות.`}</PopulationNote>
       ) : null}
     </Panel>
   );
@@ -675,7 +675,7 @@ function ProblemDetailDialog({
     <section className="problem-detail" role="dialog" aria-modal="false" aria-labelledby={titleId}>
       <header className="problem-detail__header">
         <h2 id={titleId} className="problem-detail__title">
-          {record ? <bdi>{recordName(record)}</bdi> : "פרטי תקלה"}
+          {record ? <bdi>{recordName(record)}</bdi> : "פרטי בעיה"}
         </h2>
         <button ref={closeRef} type="button" className="panel__retry" onClick={onClose}>
           סגור
@@ -688,7 +688,7 @@ function ProblemDetailDialog({
         </p>
       ) : detail.error ? (
         <div className="panel__state panel__state--error" role="alert">
-          <p>לא הצלחתי לטעון את פרטי התקלה.</p>
+          <p>לא הצלחתי לטעון את פרטי הבעיה.</p>
           <button type="button" className="panel__retry" onClick={() => void detail.refetch()}>
             נסה שוב
           </button>
@@ -729,7 +729,7 @@ function ProblemDetailDialog({
           <section aria-label="הקשר מ-WhatsApp">
             <h3 className="problem-detail__heading">הקשר מ-WhatsApp</h3>
             {record.messages.length === 0 ? (
-              <p className="panel__state">אין הודעות מקושרות לתקלה זו.</p>
+              <p className="panel__state">אין הודעות מקושרות לבעיה זו.</p>
             ) : (
               <ul className="problem-detail__messages">
                 {record.messages.map((message) => (

@@ -226,10 +226,21 @@ class TestAcceptanceScenarios:
 
         result = _service(session_factory, backend, StubGateway()).ask("מה קרה ב-CHG0012345?")
 
-        records = [source for source in result.sources if source["source_identity"]]
+        # Two shapes of evidence now, and `.get` rather than `[...]` because of
+        # it: a named record is established in SQL *and* enriched by retrieval,
+        # so the turn carries a structured lookup beside the retrieved chunk.
+        # Before, the record's own state and dates depended entirely on whether
+        # the vector index happened to be up.
+        records = [source for source in result.sources if source.get("source_identity")]
         assert records
         assert {source["source_identity"] for source in records} == {"c" * 32}
         assert records[0]["evidence_type"] == "exact_record"
+
+        lookups = [
+            source for source in result.sources if source.get("operation") == "record_lookup"
+        ]
+        assert lookups, "the named record was not established in SQL"
+        assert [row["number"] for row in lookups[0]["value"]] == ["CHG0012345"]
 
     def test_no_evidence_is_stated_rather_than_filled_in(
         self,
@@ -692,7 +703,15 @@ class TestUnresolvedExactReferences:
         result = _service(session_factory, backend, StubGateway()).ask("מה קרה ב-CHG0012345?")
 
         assert result.status == "answered"
-        assert [source["source_identity"] for source in result.sources] == ["e" * 32]
+        # `.get`, because a named record now also carries a structured
+        # lookup: its own fields come from SQL rather than from whatever
+        # happened to rank closest to the question.
+        identities = [
+            source.get("source_identity")
+            for source in result.sources
+            if source.get("source_identity")
+        ]
+        assert identities == ["e" * 32]
 
     def test_a_pasted_servicenow_url_still_resolves(
         self,
@@ -711,7 +730,12 @@ class TestUnresolvedExactReferences:
         )
 
         assert result.status == "answered"
-        assert [source["source_identity"] for source in result.sources] == [sys_id]
+        identities = [
+            source.get("source_identity")
+            for source in result.sources
+            if source.get("source_identity")
+        ]
+        assert identities == [sys_id]
 
 
 class TestRetrievalAvailability:

@@ -38,7 +38,7 @@ from sqlalchemy import Select, distinct, func, nullslast, select, true
 from sqlalchemy.orm import Session
 
 from app.models.organization import Team
-from app.models.servicenow import INCIDENT_STATE_LABELS, Incident
+from app.models.servicenow import INCIDENT_STATE_HEBREW, INCIDENT_STATE_LABELS, Incident
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import (
     bucket_expression,
@@ -111,14 +111,7 @@ def state_label(state: int | None) -> tuple[str, str | None]:
     display = INCIDENT_STATE_LABELS.get(state)
     if display is None:
         return f"מצב {state}", None
-    return {
-        1: "חדש",
-        2: "בטיפול",
-        3: "בהמתנה",
-        6: "נפתר",
-        7: "סגור",
-        8: "בוטל",
-    }[state], display
+    return INCIDENT_STATE_HEBREW[state], display
 
 
 def priority_label(priority: int | None) -> str:

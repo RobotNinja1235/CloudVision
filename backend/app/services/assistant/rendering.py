@@ -28,19 +28,25 @@ from app.models.change_analysis import CHANGE_TYPE_SEED
 from app.models.servicenow import (
     CHANGE_TABLE,
     CHANGE_U_STATE_LABELS,
+    INCIDENT_STATE_HEBREW,
     INCIDENT_TABLE,
+    PROBLEM_STATE_HEBREW,
     PROBLEM_TABLE,
-    REQUEST_ITEM_TABLE,
 )
+from app.services.assistant.domain import ENTITY_NOUNS, ENTITY_SINGULARS
 from app.services.assistant.plans import AverageField, GroupDimension, StructuredOperation
 from app.services.assistant.structured_queries import StructuredFact
+from app.services.search.knowledge_builders import OPERATIONAL_STATUS_LABELS
 
-TABLE_NOUNS: dict[str, str] = {
-    CHANGE_TABLE: "שינויים",
-    INCIDENT_TABLE: "טיקטים",
-    PROBLEM_TABLE: "תקלות",
-    REQUEST_ITEM_TABLE: "בקשות",
-}
+#: What each dataset is called back to the user, read from the domain handbook.
+#:
+#: ``תקלות`` names **incidents** and ``בעיות`` names problems, matching the
+#: words the planner routes on - because they are now the same list. When they
+#: were two, they disagreed: a question the planner sent to ``incident`` came
+#: back labelled "טיקטים" while a count over ``problem`` announced itself as
+#: "תקלות", so the answer contradicted the question on its face, in the label
+#: rather than in the number.
+TABLE_NOUNS: dict[str, str] = ENTITY_NOUNS
 
 #: What each metric is called, in the words that match what it measures.
 #:
@@ -114,23 +120,42 @@ def _duration(seconds: float) -> str:
     return sign + " ו-".join(parts)
 
 
-def _group_key(dimension: GroupDimension | None, key: str) -> str:
+#: The state ladder each table's grouping keys belong to.
+#:
+#: One map per table, because the same column name means a different
+#: enumeration on each: 3 is "הסתיים" on a change and "בהמתנה" on an incident.
+#: Rendering every grouping through Change's labels put the wrong word beside
+#: the right number - the count was correct and the row was mislabelled, which
+#: nothing downstream could catch.
+#:
+#: ``sc_req_item`` is absent on purpose. Its choices were never captured from
+#: the instance's dictionary, so its keys are shown as the numbers they are.
+_STATE_LABELS_BY_TABLE: dict[str, dict[int, str]] = {
+    CHANGE_TABLE: CHANGE_U_STATE_LABELS,
+    INCIDENT_TABLE: INCIDENT_STATE_HEBREW,
+    PROBLEM_TABLE: PROBLEM_STATE_HEBREW,
+}
+
+
+def _group_key(dimension: GroupDimension | None, key: str, table: str) -> str:
     """A grouping key as a label where one exists, and untouched where none does.
 
-    ``TEAM``, ``SERVICE`` and ``CUSTOMER`` group by ServiceNow reference
-    sys_ids. There is no local catalogue that turns those back into names -
-    which is the same limitation that makes a service *term* unresolvable - so
-    the identity is shown as itself rather than guessed at.
+    ``TEAM`` and ``CUSTOMER`` group by ServiceNow reference sys_ids on three of
+    the four tables, and CloudVision holds no mapping for a customer at all, so
+    those identities are shown as themselves rather than guessed at. ``SERVICE``
+    is the one that changed: ``cmdb_ci_service`` is a real local catalogue now,
+    but the label still comes from the stored value here because this module
+    formats and never queries - resolving a sys_id would mean a session.
     """
     if not key:
         return "(ללא ערך)"
     if dimension is GroupDimension.STATE:
         # The grouping key arrives as text; the state codes are integers,
-        # because `change_request.u_state` is an Integer column. A non-numeric
-        # value is shown as itself rather than dropped - a state the instance
-        # added later is still a real answer.
+        # because these are Integer columns. A non-numeric value is shown as
+        # itself rather than dropped - a state the instance added later is still
+        # a real answer.
         try:
-            return CHANGE_U_STATE_LABELS.get(int(key), key)
+            return _STATE_LABELS_BY_TABLE.get(table, {}).get(int(key), key)
         except ValueError:
             return key
     if dimension is GroupDimension.CHANGE_TYPE:
@@ -157,12 +182,48 @@ def _average_field_of(fact: StructuredFact) -> AverageField | None:
         return None
 
 
+def _freshness_note(fact: StructuredFact) -> str:
+    """Why an empty answer is empty, when the source can say.
+
+    "אין תקלות" and "אין ל-CloudVision מידע" are different statements and a bare
+    zero reads as the second. The executor attaches the newest record's date on
+    exactly the paths that can come back empty, so the sentence is a fact rather
+    than an excuse - and it is absent entirely when there is nothing to say.
+    """
+    if fact.source_newest is None:
+        return ""
+    return f" הרשומה העדכנית ביותר במקור היא מ-{fact.source_newest.date().strftime('%d/%m/%Y')}."
+
+
 def render_fact(fact: StructuredFact) -> str:
     """One structured fact as a sentence. Formatting only."""
     noun = _table_noun(fact.table)
 
     if fact.operation is StructuredOperation.COUNT_RECORDS:
-        return f"כמות ה{noun}: {int(fact.value)}"
+        return f"כמות ה{noun}: {int(fact.value)}.{_freshness_note(fact)}".rstrip()
+
+    if fact.operation is StructuredOperation.SERVICE_LOOKUP:
+        services = list(fact.value or [])
+        if not services:
+            return "לא מצאתי את השירות בקטלוג השירותים של CloudVision."
+        lines: list[str] = []
+        for service in services:
+            # Only what the catalogue holds. A field it left empty is left out
+            # rather than filled in - a service answer that describes the
+            # technology instead of this deployment is the failure this path
+            # exists to avoid.
+            parts = [f"שירות {service.get('name') or ''}".strip()]
+            if service.get("number"):
+                parts.append(f"מספר בקטלוג: {service['number']}")
+            if service.get("assignment_group"):
+                parts.append(f"צוות אחראי: {service['assignment_group']}")
+            status = OPERATIONAL_STATUS_LABELS.get(service.get("operational_status"))
+            if status:
+                parts.append(f"סטטוס תפעולי: {status}")
+            if service.get("short_description"):
+                parts.append(str(service["short_description"]))
+            lines.append(" · ".join(part for part in parts if part))
+        return "\n".join(lines)
 
     if fact.operation is StructuredOperation.AVERAGE_FIELD:
         field = _average_field_of(fact)
@@ -183,26 +244,62 @@ def render_fact(fact: StructuredFact) -> str:
         label = DIMENSION_NOUNS.get(dimension, str(fact.unit or ""))  # type: ignore[arg-type]
         groups: dict[str, Any] = dict(fact.value or {})
         if not groups:
-            return f"אין {noun} שתואמים את השאלה."
+            return f"אין {noun} שתואמים את השאלה.{_freshness_note(fact)}"
         ordered = sorted(groups.items(), key=lambda item: (-int(item[1]), str(item[0])))
         lines = [f'פילוח {noun} לפי {label} (סה"כ {fact.contributing_count}):']
         for key, count in ordered[:MAX_GROUP_ROWS]:
-            lines.append(f"- {_group_key(dimension, str(key))}: {int(count)}")
+            lines.append(f"- {_group_key(dimension, str(key), fact.table)}: {int(count)}")
         remaining = len(ordered) - MAX_GROUP_ROWS
         if remaining > 0:
             lines.append(f"- ועוד {remaining} ערכים נוספים")
+        return "\n".join(lines)
+
+    if fact.operation is StructuredOperation.RECORD_LOOKUP:
+        rows = list(fact.value or [])
+        if not rows:
+            return "לא מצאתי את הרשומה בנתונים הקיימים של CloudVision."
+        # The singular from the handbook rather than the plural with a letter
+        # removed: "שינויים" minus its ending is "שינויי", which is a different
+        # word and not a noun anybody would write.
+        singular = ENTITY_SINGULARS.get(fact.table, noun)
+        lines = []
+        for row in rows:
+            number = row.get("number") or row.get("sys_id") or ""
+            description = row.get("short_description") or ""
+            state = _group_key(GroupDimension.STATE, str(row.get("state") or ""), fact.table)
+            parts = [f"{singular} {number}".strip(), description]
+            if state and state != "(ללא ערך)":
+                parts.append(f"סטטוס: {state}")
+            lines.append(" · ".join(part for part in parts if part))
         return "\n".join(lines)
 
     # Record lists. The summaries were built by the structured layer; this only
     # lays them out.
     rows = list(fact.value or [])
     if not rows:
-        return f"אין {noun} שתואמים את השאלה."
-    lines = [f"{noun} שנמצאו ({len(rows)}):"]
-    for row in rows[:MAX_GROUP_ROWS]:
+        return f"אין {noun} שתואמים את השאלה.{_freshness_note(fact)}"
+
+    # **The total, not the length of the page.** A listing answers "which ones",
+    # and a reader shown ten rows cannot tell a complete answer from a truncated
+    # one. When it is truncated the answer says so and says what would narrow
+    # it, instead of leaving the reader to assume ten is all there is.
+    total = max(fact.contributing_count, fact.offset + len(rows))
+    truncated = total > fact.offset + len(rows) or fact.offset > 0
+    heading = f"{noun} שנמצאו: {total}" if truncated else f"{noun} שנמצאו ({total}):"
+    # Which rows these are, not just how many. "להלן 10 האחרונים" is true of the
+    # first page and false of every one after it.
+    span = (
+        f"להלן {len(rows)} האחרונים"
+        if fact.offset == 0
+        else f"להלן רשומות {fact.offset + 1}-{fact.offset + len(rows)}"
+    )
+    lines = [f"{heading}. {span}:" if truncated else heading]
+    for row in rows:
         number = row.get("number") or row.get("sys_id") or ""
         description = row.get("short_description") or ""
         lines.append(f"- {number}: {description}".rstrip(": "))
+    if truncated:
+        lines.append("אפשר לצמצם לפי צוות, שירות, סטטוס או טווח זמן, או לבקש לראות את כולם.")
     return "\n".join(lines)
 
 

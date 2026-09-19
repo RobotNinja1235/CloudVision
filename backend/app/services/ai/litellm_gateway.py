@@ -55,6 +55,7 @@ class LiteLLMGateway:
     ) -> None:
         self._model = model
         self._api_key = api_key
+        self._max_output_tokens = config.max_output_tokens
         self._client = httpx.Client(
             base_url=config.base_url.rstrip("/"),
             timeout=config.timeout_seconds,
@@ -92,6 +93,12 @@ class LiteLLMGateway:
             "temperature": 0,
             "stream": False,
         }
+        # A ceiling on the answer, when one is configured. Omitted rather than
+        # sent as null so a gateway that does not understand the field is
+        # unaffected. See `LLMGatewayConfig.max_output_tokens` for the runaway
+        # this bounds.
+        if self._max_output_tokens:
+            payload["max_tokens"] = self._max_output_tokens
         started = time.perf_counter()
         try:
             response = self._client.post(COMPLETIONS_PATH, json=payload, headers=self._headers())

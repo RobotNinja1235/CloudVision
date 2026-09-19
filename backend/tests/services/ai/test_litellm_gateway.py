@@ -112,6 +112,39 @@ class TestRequest:
         assert recorder.payload()["stream"] is False
 
 
+class TestTheAnswerIsBounded:
+    """A timeout decides how long we wait; only a ceiling decides how long it runs.
+
+    Measured on this deployment: a request with no ceiling generated 15,675
+    tokens against a 4,096-token server context from a 1,325-token prompt. Once
+    generation crossed the context, llama.cpp shifted it and kept four tokens -
+    discarding the instructions and the question - so the model had nothing left
+    telling it to stop. The client gave up at 120 seconds and the user got a
+    degraded answer; the same question answers in eight seconds when bounded.
+
+    The GPU was not slow during any of that: 134 tokens/second throughout.
+    """
+
+    def test_a_configured_ceiling_is_sent(self) -> None:
+        recorder = Recorder(httpx.Response(200, json=envelope("ok")))
+
+        gateway(recorder, max_output_tokens=2048).complete("x")
+
+        assert recorder.payload()["max_tokens"] == 2048
+
+    def test_no_ceiling_means_the_field_is_absent_rather_than_null(self) -> None:
+        """A gateway that does not understand the field must be unaffected.
+
+        Sending ``"max_tokens": null`` is not the same as sending nothing: some
+        OpenAI-compatible servers reject an explicit null.
+        """
+        recorder = Recorder(httpx.Response(200, json=envelope("ok")))
+
+        gateway(recorder, max_output_tokens=None).complete("x")
+
+        assert "max_tokens" not in recorder.payload()
+
+
 class TestAuthentication:
     def test_the_key_goes_into_the_authorization_header_and_nowhere_else(self) -> None:
         recorder = Recorder(httpx.Response(200, json=envelope("ok")))

@@ -56,6 +56,15 @@ export interface TimeRangeSummary {
 export interface AssistantSource {
   evidence_id: string;
   evidence_type: string;
+  /**
+   * Where this came from, in words - "ServiceNow · CHG0030078".
+   *
+   * Built by the backend rather than assembled here, so a card rendered from a
+   * reopened conversation reads identically to the one the live turn showed.
+   * `evidence_id` stays in the payload because it is the token the answer text
+   * cites; it is not what a reader is shown.
+   */
+  display_label?: string | null;
   source_kind?: string | null;
   source_table?: string | null;
   source_identity?: string | null;

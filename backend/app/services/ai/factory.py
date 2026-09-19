@@ -48,6 +48,7 @@ def gateway_config(settings: Settings, *, base_url: str | None = None) -> LLMGat
         classifier_model=settings.ai_classifier_model,
         assistant_model=settings.ai_assistant_model,
         timeout_seconds=settings.ai_llm_timeout_seconds,
+        max_output_tokens=settings.ai_llm_max_output_tokens,
     )
 
 

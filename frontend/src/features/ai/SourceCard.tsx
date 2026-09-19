@@ -22,10 +22,18 @@ const ROLE_LABELS: Record<string, string> = {
   semantic: "רשומה",
 };
 
+/**
+ * What each dataset is called.
+ *
+ * `incident` is "תקלה" and `problem` is "בעיה", matching the words the
+ * assistant routes questions on. They were the other way round, so a card
+ * answering a question about תקלות was labelled "טיקט" while a problem record
+ * claimed to be a תקלה - the label contradicted the question that produced it.
+ */
 const TABLE_LABELS: Record<string, string> = {
   change_request: "שינוי",
-  incident: "טיקט",
-  problem: "תקלה",
+  incident: "תקלה",
+  problem: "בעיה",
   sc_req_item: "בקשה",
   conversation_groups: "שיחה",
   cloud_service_profile: "שירות",
@@ -73,6 +81,50 @@ function formatTimestamp(value?: string | null): string | null {
   });
 }
 
+/**
+ * The headline value, when a structured result has one that is a value.
+ *
+ * `String(source.value)` was applied to everything, and a listing's value is an
+ * array of row objects — so a question that returned records displayed the
+ * string `[object Object]` where its answer should have been. A count has a
+ * headline; a list and a lookup have rows, and those are rendered as rows.
+ */
+function scalarOf(source: AssistantSource): string | null {
+  const value = source.value;
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") {
+    return String(value);
+  }
+  return null;
+}
+
+/** The rows a listing or a lookup returned, when it returned any. */
+function rowsOf(source: AssistantSource): Record<string, unknown>[] {
+  const value = source.value;
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(
+    (row): row is Record<string, unknown> => typeof row === "object" && row !== null,
+  );
+}
+
+/** A grouped breakdown, which arrives as a plain key-to-count object. */
+function groupsOf(source: AssistantSource): [string, number][] {
+  const value = source.value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return [];
+  }
+  return Object.entries(value as Record<string, unknown>)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    .sort((left, right) => right[1] - left[1]);
+}
+
+/** How many rows a card shows before it stops. A card is not a report. */
+const MAX_CARD_ROWS = 10;
+
 function teamLabel(source: AssistantSource): string | null {
   const metadata = source.metadata ?? {};
   for (const key of ["team", "assignment_group", "team_name"]) {
@@ -92,9 +144,23 @@ export function SourceCard({ source }: { source: AssistantSource }) {
     ? (TABLE_LABELS[source.source_table] ?? source.source_table)
     : null;
   const origin = source.source_kind ? (ORIGIN_LABELS[source.source_kind] ?? null) : null;
+  const reference = source.source_reference?.trim() || null;
+  // Built from the parts rather than printed as one string, so the record
+  // number can carry its own direction: "CHG0012345" inside an RTL line is
+  // reordered by the bidirectional algorithm into something meaningless.
+  //
+  // The backend's label is the fallback, for a card that has no parts to build
+  // from - a structured fact has no origin and no number, and its label names
+  // the query that produced it. `evidence_id` is the last resort and a poor
+  // one: "S1" is the token the answer text cites, and as a heading it names
+  // nothing at all.
+  const fallbackHeading = source.display_label?.trim() || source.evidence_id;
   const timestamp = formatTimestamp(source.source_timestamp);
   const team = teamLabel(source);
   const detailId = `source-detail-${source.evidence_id}`;
+  const scalarValue = structured ? scalarOf(source) : null;
+  const rows = structured ? rowsOf(source) : [];
+  const groups = structured ? groupsOf(source) : [];
 
   return (
     <li className="source-card">
@@ -105,28 +171,32 @@ export function SourceCard({ source }: { source: AssistantSource }) {
         aria-expanded={expanded}
         aria-controls={detailId}
       >
-        <span className="source-card__id">{source.evidence_id}</span>
-        {origin ? (
-          <span
-            className={
-              source.source_kind === GENERAL_KNOWLEDGE
-                ? "source-card__origin source-card__origin--general"
-                : "source-card__origin"
-            }
-          >
-            {origin}
-          </span>
-        ) : null}
+        <span
+          className={
+            source.source_kind === GENERAL_KNOWLEDGE
+              ? "source-card__origin source-card__origin--general"
+              : "source-card__origin"
+          }
+        >
+          {origin || reference ? (
+            <>
+              {origin}
+              {origin && reference ? " · " : null}
+              {reference ? (
+                // Technical identifiers stay left-to-right inside the RTL line.
+                <span className="technical" dir="ltr">
+                  {reference}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            fallbackHeading
+          )}
+        </span>
         <span className="source-card__kind">{kindLabel}</span>
         {table ? <span className="source-card__table">{table}</span> : null}
-        {source.source_reference ? (
-          // Technical identifiers stay left-to-right inside the RTL line.
-          <span className="technical" dir="ltr">
-            {source.source_reference}
-          </span>
-        ) : null}
-        {structured && source.value !== undefined && source.value !== null ? (
-          <span className="source-card__value">{String(source.value)}</span>
+        {structured && scalarValue !== null ? (
+          <span className="source-card__value">{scalarValue}</span>
         ) : null}
         <span className="source-card__chevron" aria-hidden="true">
           {expanded ? "▾" : "◂"}
@@ -134,6 +204,41 @@ export function SourceCard({ source }: { source: AssistantSource }) {
       </button>
 
       {source.title ? <p className="source-card__title">{source.title}</p> : null}
+
+      {/* Records and breakdowns, rendered as what they are. These used to be
+          stringified into `[object Object]`, which told a reader nothing and
+          hid the answer they had asked for. Bounded, because a source card is
+          a check on the answer rather than a report. */}
+      {rows.length > 0 ? (
+        <ul className="source-card__rows">
+          {rows.slice(0, MAX_CARD_ROWS).map((row, index) => (
+            <li key={String(row.sys_id ?? row.number ?? index)} className="source-card__row">
+              <span className="technical" dir="ltr">
+                {String(row.number ?? row.name ?? row.sys_id ?? "")}
+              </span>
+              {typeof row.short_description === "string" && row.short_description ? (
+                <span className="source-card__row-text">{row.short_description}</span>
+              ) : null}
+            </li>
+          ))}
+          {rows.length > MAX_CARD_ROWS ? (
+            <li className="source-card__row source-card__row--more">
+              ועוד {rows.length - MAX_CARD_ROWS} רשומות
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
+
+      {rows.length === 0 && groups.length > 0 ? (
+        <ul className="source-card__rows">
+          {groups.slice(0, MAX_CARD_ROWS).map(([key, count]) => (
+            <li key={key} className="source-card__row">
+              <span className="source-card__row-text">{key || "(ללא ערך)"}</span>
+              <span className="source-card__value">{count}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <div id={detailId} className="source-card__detail" hidden={!expanded}>
         <dl className="source-card__facts">

@@ -28,7 +28,7 @@ from sqlalchemy import Engine, delete
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.organization import Team
-from app.models.servicenow import CHANGE_TABLE
+from app.models.servicenow import CHANGE_TABLE, CmdbCiService
 from app.services.assistant import entities
 from app.services.assistant.plans import PlanFilters, TimeAxis, TimeRange
 from app.services.assistant.structured_queries import eligible_identities
@@ -231,19 +231,23 @@ class TestBothPathsShareOneDefinition:
 
 @pytest.fixture
 def clean_teams(db: Session) -> Session:
-    """Empty ``teams`` around each resolution test.
+    """Empty the resolution catalogues around each resolution test.
 
-    The search fixture truncates source and index tables; the organisation
-    tables are not its business, so leftovers from one test would otherwise
-    decide the next one - and "is this name ambiguous?" is exactly the question
-    a stray row silently changes the answer to.
+    The search fixture truncates source and index tables; the organisation and
+    catalogue tables are not its business, so leftovers from one test would
+    otherwise decide the next one - and "is this name ambiguous?" is exactly the
+    question a stray row silently changes the answer to.
     """
-    db.execute(delete(Team))
-    db.commit()
+
+    def empty() -> None:
+        db.execute(delete(Team))
+        db.execute(delete(CmdbCiService))
+        db.commit()
+
+    empty()
     yield db
     db.rollback()
-    db.execute(delete(Team))
-    db.commit()
+    empty()
 
 
 class TestEntityResolutionRefusesToGuess:
@@ -371,18 +375,59 @@ class TestEntityResolutionRefusesToGuess:
         assert not resolution.resolved
         assert resolution.needs_clarification
 
-    def test_services_and_customers_say_the_mapping_is_missing(self, clean_teams: Session) -> None:
-        db = clean_teams
+    def test_a_customer_says_the_mapping_is_missing(self, clean_teams: Session) -> None:
         """Honest about the limit rather than silently returning no records.
 
-        CloudVision holds these as reference sys_ids with no local catalogue.
-        "I cannot map that name" and "there are no such records" are different
-        statements, and only one of them is true.
+        ``company`` is a reference sys_id and CloudVision holds no customer
+        catalogue to join it against. "I cannot map that name" and "there are no
+        such records" are different statements, and only one of them is true.
+
+        Services used to sit here for the same stated reason, and the reason had
+        stopped being true: ``cmdb_ci_service`` is a real local catalogue. See
+        :class:`TestServiceResolution` below.
         """
-        for resolution in (
-            entities.resolve_service(db, "Payments"),
-            entities.resolve_customer(db, "Contoso"),
-        ):
-            assert not resolution.resolved
-            assert resolution.needs_clarification
-            assert "מיפוי מקומי" in resolution.clarification
+        resolution = entities.resolve_customer(clean_teams, "Contoso")
+        assert not resolution.resolved
+        assert resolution.needs_clarification
+        assert "מיפוי מקומי" in resolution.clarification
+
+
+class TestServiceResolution:
+    """A service name to what the mirror stores for it.
+
+    The catalogue is read for real here rather than mocked: resolution is a
+    question about data, and a test that stubs the catalogue proves only that
+    the code calls it.
+    """
+
+    def test_an_empty_catalogue_says_so_rather_than_inventing_a_miss(
+        self, clean_teams: Session
+    ) -> None:
+        """Nothing to check a name against is a different answer from "no such
+        service", and a reader cannot tell them apart from "לא מצאתי"."""
+        resolution = entities.resolve_service(clean_teams, "Payments")
+        assert not resolution.resolved
+        assert "ריק" in resolution.clarification
+
+    def test_a_catalogued_service_resolves_to_both_stored_forms(self, clean_teams: Session) -> None:
+        """Change stores the display name, Incident stores the sys_id.
+
+        Both come back, and the one that does not belong to the queried table
+        matches nothing - a 32-character sys_id never equals a service name.
+        """
+        db = clean_teams
+        db.add(
+            CmdbCiService(
+                sys_id="e" * 32,
+                name="MongoDB",
+                number="BSN0001058",
+                sys_updated_on=NOW,
+                sys_created_on=NOW,
+            )
+        )
+        db.commit()
+
+        for term in ("MongoDB", "mongodb", "mongo", "Mongo DB", "BSN0001058"):
+            resolution = entities.resolve_service(db, term)
+            assert resolution.resolved, term
+            assert set(resolution.identities) == {"MongoDB", "e" * 32}, term

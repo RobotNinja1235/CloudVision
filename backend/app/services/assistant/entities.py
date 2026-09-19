@@ -22,9 +22,24 @@ mirror holding display names it matched nothing, so every question about a team
 was answered "לא מצאתי צוות בשם 'Software'" - a false statement about data
 sitting in the column, and one a reader has no way to see through.
 
-**Services and customers cannot.** ``business_service`` and ``company`` are
-reference sys_ids on the mirror, and nothing local maps a display name to them.
-There is no table to join, so there is no deterministic answer.
+**Services can now, and for the same reason teams can.** ``cmdb_ci_service`` is
+a real local catalogue - name, number, short description, operational status and
+owning group - and the mirror is asymmetric in exactly the way it is for teams:
+``change_request.business_service`` holds the display name ("OpenShift"),
+``incident``/``problem``/``sc_req_item`` hold the referenced ``sys_id``. So a
+resolved service returns both forms, and the one that does not belong to the
+target table matches nothing.
+
+This module used to state the opposite - that ``business_service`` was a sys_id
+everywhere with nothing local to join - and returned a clarification for every
+service term without looking. That was true when it was written and stopped
+being true twice over: migration ``0016`` moved the Change column to display
+names, and the service catalogue arrived. The stale premise is what made
+"מהו שירות MongoDB" unanswerable while MongoDB sat in the catalogue as
+BSN0001058, visible on CloudVision's own Services page.
+
+**Customers still cannot.** ``company`` remains a reference sys_id and there is
+no customer catalogue to join, so that resolver stays a clarification.
 
 What this module will not do is guess. An unresolvable term becomes a
 clarification, because the alternatives are worse in a way the user cannot
@@ -38,13 +53,82 @@ service catalogue arrives, resolution improves here and nowhere else.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.organization import Team
-from app.models.servicenow import ChangeRequest
+from app.models.servicenow import ChangeRequest, CmdbCiService, SysUserGroup
+
+#: Short forms operators type, mapped to the catalogue name they mean.
+#:
+#: Keys and values are both in :func:`_normalise_service` form, so the table is
+#: consulted after case and separators have already been taken out of play - it
+#: only has to carry the abbreviations that are *not* substrings of the real
+#: name. "postgres" and "mongo" need no entry; containment already finds them.
+#:
+#: Every entry names a service that exists in this catalogue, and nothing here
+#: is a guess about what two products have in common: OpenShift is not aliased
+#: from "k8s", because a question about Kubernetes is not a question about
+#: OpenShift and answering it as one would be wrong in a way the reader cannot
+#: see.
+SERVICE_ALIASES = {
+    "pg": "postgresql",
+    "psql": "postgresql",
+    "ocp": "openshift",
+    "vm": "virtualmachines",
+    "vms": "virtualmachines",
+    "lb": "loadbalancer",
+    "s3": "objectstorage",
+    "objectstore": "objectstorage",
+    "apigw": "apigateway",
+    "fw": "firewall",
+    "logs": "logging",
+    "prom": "prometheus",
+    "ai": "aiservices",
+}
+
+#: The fuzzy pass needs a floor. One and two character terms prefix half the
+#: catalogue by accident, and a match made that way is indistinguishable from a
+#: real one in the answer. Short forms that genuinely mean something are in
+#: :data:`SERVICE_ALIASES`, which is exact and runs first.
+_MIN_CONTAINMENT = 3
+
+#: What counts as part of a word, for deciding whether a catalogue name was
+#: *named* or merely appears inside something else.
+#:
+#: Both alphabets, because the corpus mixes them in one sentence: "ב-metadata"
+#: has a Latin letter on the left of "data" and "בשירותMongoDB" would have a
+#: Hebrew one. Substring matching with no boundary resolved "metadata" to the
+#: Data team and "notMongoDB" to MongoDB - two confident answers about entities
+#: the question never named.
+_WORD_CHARACTER = re.compile(r"[0-9A-Za-z֐-׿]")
+
+
+def _is_standalone(text: str, start: int, length: int) -> bool:
+    """Whether ``text[start:start+length]`` is a whole token, not part of one."""
+    before = text[start - 1] if start > 0 else ""
+    after = text[start + length] if start + length < len(text) else ""
+    return not (_WORD_CHARACTER.match(before) or _WORD_CHARACTER.match(after))
+
+
+def _find_standalone(text: str, name: str, start: int = 0) -> int:
+    """The first index where ``name`` appears as a whole token, or ``-1``."""
+    index = text.find(name, start)
+    while index != -1 and not _is_standalone(text, index, len(name)):
+        index = text.find(name, index + 1)
+    return index
+
+
+#: The word immediately before a name, when the question says which kind of
+#: thing it is. Anchored to the end of the text preceding the match, so it reads
+#: the one word that qualifies *this* occurrence rather than any word anywhere
+#: in the question. The optional Hebrew maqaf and hyphen are there because
+#: "צוות-Compute" is how people type it as often as not.
+_TEAM_MARKED = re.compile(r"(?:צוות|team)\s*[-־]?\s*$", re.IGNORECASE)
+_SERVICE_MARKED = re.compile(r"(?:שירות|service)\s*[-־]?\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -82,6 +166,28 @@ def change_team_names(session: Session) -> tuple[str, ...]:
         .distinct()
     ).scalars()
     return tuple(sorted({str(name).strip() for name in rows if str(name).strip()}))
+
+
+def _team_vocabulary(session: Session) -> tuple[str, ...]:
+    """Every name that means "a team" here, from all three places one lives.
+
+    The Change mirror's own display values, CloudVision's ``teams`` catalogue,
+    and ``sys_user_group`` - which is where most of them actually are, because
+    Incident, Problem and Request Item store the group's ``sys_id`` and the
+    mirror of that table is what turns it back into a name.
+
+    Used to notice that a word is spoken for twice. "Compute" is a group in
+    ``sys_user_group`` and a service in ``cmdb_ci_service``; reading only the
+    Change mirror would have missed that, because no Change happens to be
+    assigned to Compute.
+    """
+    names: set[str] = set(change_team_names(session))
+    for source in (
+        select(Team.display_name).where(Team.display_name.isnot(None)),
+        select(SysUserGroup.name).where(SysUserGroup.name.isnot(None)),
+    ):
+        names.update(str(name).strip() for name in session.execute(source).scalars())
+    return tuple(sorted(name for name in names if name))
 
 
 def resolve_team(session: Session, term: str) -> Resolution:
@@ -146,6 +252,26 @@ def resolve_team(session: Session, term: str) -> Resolution:
     )
 
 
+def mentions(
+    session: Session, question: str
+) -> tuple[tuple[Resolution, ...], tuple[Resolution, ...]]:
+    """The teams and the services one question names, over one span budget.
+
+    Returns ``(teams, services)``. Services are matched **first** and the text
+    they matched is blanked before teams are looked for, because the two
+    catalogues share words: "Storage" is a team here and the tail of three
+    service names, so "על איזה התכוונת? Object Storage" resolved the service
+    *and* filtered by the Storage team - an intersection of two constraints
+    where the user stated one, quietly answering about a narrower population.
+
+    Longest name first within each pass, for the same reason it always was: a
+    name that contains another must not be decided by the shorter one.
+    """
+    services, remaining = _service_mentions(session, question)
+    teams = _team_mentions(session, remaining)
+    return teams, services
+
+
 def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     """Every known team the question names, matched by full display name.
 
@@ -159,7 +285,14 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     not decided by the shorter one. Names already matched are blanked out of
     the working copy so an overlapping shorter name cannot match the same span
     twice.
+
+    Callers that also resolve services want :func:`mentions`, which runs both
+    over one span budget so the two catalogues cannot claim the same words.
     """
+    return _team_mentions(session, question)
+
+
+def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     lowered = question.lower()
     rows = session.execute(
         select(Team.display_name, Team.servicenow_group_sys_id).where(
@@ -173,6 +306,20 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     for name, identity in rows:
         by_name.setdefault(str(name).lower(), []).append(identity)
 
+    # **``sys_user_group`` is where the identities actually are.** Incident,
+    # Problem and Request Item store ``assignment_group`` as the group's sys_id,
+    # and ``teams`` - CloudVision's own mapping - is empty on this deployment.
+    # Reading only it meant "התקלות של צוות Data" resolved to the *name* "Data",
+    # which no incident's column can equal, and the answer was a confident zero
+    # about a team with work in the mirror.
+    groups = session.execute(
+        select(SysUserGroup.name, SysUserGroup.sys_id).where(SysUserGroup.name.isnot(None))
+    ).all()
+    for name, identity in groups:
+        candidates = by_name.setdefault(str(name).strip().lower(), [])
+        if identity not in candidates:
+            candidates.append(identity)
+
     # The Change mirror's own names join the same catalogue. A team appearing
     # in both contributes its name *and* its identity, so one question can be
     # answered about either kind of table without the caller choosing first.
@@ -184,14 +331,35 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     found: list[Resolution] = []
     remaining = lowered
     for name in sorted(by_name, key=len, reverse=True):
-        if not name or name not in remaining:
+        if not name:
             continue
-        remaining = remaining.replace(name, " " * len(name))
+        # The first *standalone* occurrence the question does not mark as a
+        # service. Two guards, and each caught a real defect:
+        #
+        # Boundaries, because "data" sits inside "metadata" and "כמה תקלות יש
+        # ב-metadata" came back filtered to the Data team.
+        #
+        # The service marker, because the two catalogues share words - "Storage"
+        # is a team and the tail of three service names - and "בשירות storage"
+        # says which one it means. Reading it as a team as well added a
+        # constraint nobody stated.
+        start = _find_standalone(remaining, name)
+        while start != -1 and _SERVICE_MARKED.search(remaining[:start]):
+            start = _find_standalone(remaining, name, start + len(name))
+        if start == -1:
+            continue
+        remaining = remaining[:start] + " " * len(name) + remaining[start + len(name) :]
         identities = by_name[name]
-        # More than one *catalogue* row is an ambiguity. A name sitting beside
-        # its own identity is not: they are two spellings of one team, and
-        # both are needed because the two mirrors store different ones.
-        catalogue_rows = [value for value in identities if value != name]
+        # More than one *identity* under one name is an ambiguity. A name
+        # sitting beside its own identity is not: they are two spellings of one
+        # team, and both are needed because the mirrors store different ones -
+        # Change keeps the display name and the other three keep the sys_id.
+        #
+        # Compared without case, because the key is lowered and the stored
+        # display name is not. Comparing them directly counted "Data" as a
+        # second catalogue row beside its own group, and a team that exists
+        # exactly once was refused as ambiguous.
+        catalogue_rows = {value for value in identities if value.lower() != name}
         if len(catalogue_rows) > 1:
             found.append(
                 Resolution(clarification=f"יש כמה צוותים בשם '{name}'. לאיזה מהם התכוונת?")
@@ -201,20 +369,199 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     return tuple(found)
 
 
-def resolve_service(session: Session, term: str) -> Resolution:
-    """Always a clarification, and the message says why.
+def service_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
+    """Every catalogue service the question names, matched by full name.
 
-    CloudVision holds ``business_service`` as a reference sys_id with no local
-    catalogue to translate a name into one. Returning "no records" for a
-    service the user can see in ServiceNow would be a worse answer than
-    admitting the mapping is missing.
+    The same inversion :func:`team_mentions` uses, and for the same reason: a
+    pattern that pulls one token out after the word "שירות" cannot see "Object
+    Storage", and most questions never say "שירות" at all. "כמה תקלות היו
+    ב-MongoDB?" names a service as plainly as a question can.
+
+    **Some names belong to a team and to a service at once.** "Compute" is a
+    cloud team in ``sys_user_group`` and a cloud service in the catalogue, and
+    the two filters select different records. What decides is the word in front
+    of it - "צוות Compute" is a team, "שירות Compute" is a service - and a bare
+    "Compute" with neither word is genuinely ambiguous, so it asks. Guessing
+    would answer about the wrong population, and dropping it would answer about
+    every one.
     """
+    return _service_mentions(session, question)[0]
+
+
+def _service_mentions(session: Session, question: str) -> tuple[tuple[Resolution, ...], str]:
+    """Service mentions, and the question with their words blanked out.
+
+    The second return value is what makes :func:`mentions` work: a team pass run
+    over the original text would match "Storage" inside "Object Storage" and add
+    a constraint the question never carried.
+    """
+    lowered = question.lower()
+    shared_with_teams = {name.lower() for name in _team_vocabulary(session)}
+
+    rows = session.execute(
+        select(CmdbCiService.name, CmdbCiService.sys_id).where(CmdbCiService.name.isnot(None))
+    ).all()
+    by_name: dict[str, list[str]] = {}
+    for name, identity in rows:
+        cleaned = str(name).strip()
+        if len(_normalise_service(cleaned)) < _MIN_CONTAINMENT:
+            continue
+        by_name.setdefault(cleaned.lower(), []).append(identity)
+        by_name[cleaned.lower()].insert(0, cleaned)
+
+    found: list[Resolution] = []
+    remaining = lowered
+    for name in sorted(by_name, key=len, reverse=True):
+        # The first *standalone* occurrence this question does not mark as a
+        # team. Standalone because "notMongoDB" contains "mongodb" and used to
+        # resolve to it; marked because a name can appear twice - "צוות Compute
+        # שמחזיק את שירות Compute" - and the marked-as-team one must not decide.
+        start = _find_standalone(remaining, name)
+        while start != -1 and _TEAM_MARKED.search(remaining[:start]):
+            start = _find_standalone(remaining, name, start + len(name))
+        if start == -1:
+            continue
+        if name in shared_with_teams and not _SERVICE_MARKED.search(remaining[:start]):
+            found.append(
+                Resolution(
+                    clarification=(
+                        f"'{by_name[name][0]}' הוא גם שם של צוות וגם שם של שירות. "
+                        "על איזה מהם התכוונת לשאול?"
+                    )
+                )
+            )
+            continue
+        remaining = remaining[:start] + " " * len(name) + remaining[start + len(name) :]
+        identities = by_name[name]
+        # Two catalogue rows under one name is a real ambiguity. The display
+        # name sitting beside its sys_id is not - see the module docstring.
+        if len(identities) > 2:
+            found.append(Resolution(clarification=_ambiguous([name])))
+        else:
+            found.append(Resolution(identities=tuple(identities)))
+    return tuple(found), remaining
+
+
+def resolve_service(session: Session, term: str) -> Resolution:
+    """One service from the local catalogue, or a question worth asking.
+
+    Four passes, narrowest first, and the order is the whole design: an exact
+    name must never lose to a fuzzy match, and a fuzzy match that hits several
+    services must ask rather than pick.
+
+    1. the catalogue's own number (``BSN0001058``), which is unambiguous;
+    2. the name, normalised - case, surrounding whitespace, and the separators
+       people vary freely ("Mongo DB", "mongo-db", "MONGODB");
+    3. a known alias, for the short forms operators actually type;
+    4. containment, accepted only when exactly one service matches.
+
+    Returns both the display name and the ``sys_id``, because the mirror stores
+    one or the other depending on the table - see the module docstring.
+    """
+    term = term.strip()
+    if not term:
+        return Resolution(clarification="על איזה שירות תרצה לשאול?")
+
+    rows = session.execute(
+        select(CmdbCiService.name, CmdbCiService.sys_id, CmdbCiService.number).where(
+            CmdbCiService.name.isnot(None)
+        )
+    ).all()
+    if not rows:
+        return Resolution(
+            clarification=(
+                "קטלוג השירותים של CloudVision ריק כרגע, ולכן אינני יכול לאמת שם שירות. "
+                "אפשר לציין מספר רשומה (למשל CHG0012345)?"
+            )
+        )
+
+    wanted = _normalise_service(term)
+    by_number = {(number or "").lower(): (name, sys_id) for name, sys_id, number in rows}
+    if term.lower() in by_number:
+        name, sys_id = by_number[term.lower()]
+        return Resolution(identities=(name, sys_id))
+
+    exact = [(name, sys_id) for name, sys_id, _ in rows if _normalise_service(name) == wanted]
+    if len(exact) == 1:
+        return Resolution(identities=(exact[0][0], exact[0][1]))
+    if len(exact) > 1:
+        return Resolution(clarification=_ambiguous([name for name, _ in exact]))
+
+    aliased = SERVICE_ALIASES.get(wanted)
+    if aliased is not None:
+        alias_hits = [
+            (name, sys_id) for name, sys_id, _ in rows if _normalise_service(name) == aliased
+        ]
+        if len(alias_hits) == 1:
+            return Resolution(identities=(alias_hits[0][0], alias_hits[0][1]))
+
+    # **A prefix of a catalogue name, and nothing else.** "mongo" opens
+    # "mongodb"; that is the abbreviation people actually type.
+    #
+    # Containment in the other direction is what made this dangerous, and an
+    # independent review reproduced it: "mongodb" is inside "notMongoDB", inside
+    # "MongoDBCluster" and inside "XMongoDB", so all three resolved confidently
+    # to MongoDB. A term that *contains* a service name is not that service -
+    # it is a different word that happens to spell one.
+    #
+    # A whole *word* of the name counts too: "storage" is one of the two words
+    # in "Object Storage", and asking about storage is a real question even
+    # though it names three services. That is a token match, not containment -
+    # "notmongodb" is not a word of "MongoDB".
+    #
+    # Bounded to one hit either way: "mon" prefixes both MongoDB and Monitoring
+    # and "storage" is a word in three names, and guessing between them is how
+    # an answer about the wrong service gets made.
+    partial = (
+        [
+            (name, sys_id)
+            for name, sys_id, _ in rows
+            if _normalise_service(name).startswith(wanted) or wanted in _name_words(name)
+        ]
+        if len(wanted) >= _MIN_CONTAINMENT
+        else []
+    )
+    if len(partial) == 1:
+        return Resolution(identities=(partial[0][0], partial[0][1]))
+    if len(partial) > 1:
+        return Resolution(clarification=_ambiguous([name for name, _ in partial]))
+
     return Resolution(
         clarification=(
-            f"אין ל-CloudVision מיפוי מקומי של שם השירות '{term.strip()}' למזהה שירות. "
-            "אפשר לציין מספר רשומה (למשל CHG0012345) או לשאול על הצוות?"
+            f"לא מצאתי שירות בשם '{term}' בקטלוג השירותים של CloudVision. "
+            "אפשר לבדוק את השם בעמוד 'צוותי הענן', או לציין מספר רשומה (למשל CHG0012345)?"
         )
     )
+
+
+def _normalise_service(name: str | None) -> str:
+    """One spelling for the many a service name is written in.
+
+    Case, surrounding whitespace and the separators that carry no meaning here -
+    spaces, hyphens, underscores, dots. "Mongo DB", "mongo-db" and "MONGODB" are
+    the same service and must not depend on which the user typed.
+    """
+    if not name:
+        return ""
+    return re.sub(r"[\s\-_.]+", "", name).lower()
+
+
+def _name_words(name: str | None) -> set[str]:
+    """The separate words a service name is made of, normalised.
+
+    "Object Storage" is two words, and a question about storage names one of
+    them. Matching on the words rather than on any substring is what keeps
+    "storage" a candidate while leaving "notmongodb" out.
+    """
+    if not name:
+        return set()
+    return {_normalise_service(word) for word in re.split(r"[\s\-_.]+", name) if word}
+
+
+def _ambiguous(names: list[str]) -> str:
+    """Ask, naming the real candidates rather than asking the user to guess."""
+    shown = ", ".join(sorted(names)[:6])
+    return f"יש כמה שירותים שמתאימים לשם הזה: {shown}. על איזה מהם התכוונת לשאול?"
 
 
 def resolve_customer(session: Session, term: str) -> Resolution:
@@ -231,7 +578,9 @@ __all__ = [
     "Resolution",
     "change_team_names",
     "resolve_customer",
+    "mentions",
     "resolve_service",
     "resolve_team",
+    "service_mentions",
     "team_mentions",
 ]

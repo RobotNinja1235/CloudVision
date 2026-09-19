@@ -124,7 +124,7 @@ describe("application shell", () => {
       // Exact names, not substrings: "תיאום פעילויות" contains "פעילויות",
       // so a regex matches two different destinations.
       const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
-      for (const label of ["פעילויות", "תקלות", "בקשות", "טיקטים"]) {
+      for (const label of ["פעילויות", "בעיות", "בקשות", "טיקטים"]) {
         expect(within(nav).getByRole("link", { name: label })).toBeInTheDocument();
       }
     });

@@ -111,9 +111,9 @@ describe("Navigation labels", () => {
     renderWithProviders(<App />, { route: "/statistics/changes/today" });
 
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
-    // `incident` is a customer ticket and `problem` is an internal fault;
+    // `incident` is a ticket - תקלה/טיקט - and `problem` is a בעיה;
     // the two labels were on the wrong destinations until Phase 15.1.
-    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "תקלות", "צוותי הענן"]) {
+    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "בעיות", "צוותי הענן"]) {
       expect(within(nav).getByText(label)).toBeVisible();
     }
   });
@@ -122,7 +122,7 @@ describe("Navigation labels", () => {
     renderWithProviders(<App />, { route: "/statistics/changes/today" });
 
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
-    for (const old of ["סטטיסטיקות ענן", "פעילויות שינוי", "תקלות וקריאות", "בעיות", "צוותי ענן"]) {
+    for (const old of ["סטטיסטיקות ענן", "פעילויות שינוי", "תקלות וקריאות", "צוותי ענן"]) {
       expect(within(nav).queryByText(old)).toBeNull();
     }
   });
@@ -215,7 +215,7 @@ describe("dismissing the Cloud Statistics menu", () => {
 
     const nav = await openMenu();
 
-    for (const label of ["פעילויות", "תקלות", "בקשות", "טיקטים"]) {
+    for (const label of ["פעילויות", "בעיות", "בקשות", "טיקטים"]) {
       const link = within(nav).getByRole("link", { name: label });
       // Drawn, not typed: an emoji would render in the platform's own colour
       // and shape rather than as one of the blue set the header shows.

@@ -44,6 +44,7 @@ from app.models.correlation import MessageRecordLink
 from app.models.organization import Team
 from app.models.servicenow import (
     PROBLEM_RESOLVED_STATES,
+    PROBLEM_STATE_HEBREW,
     PROBLEM_STATE_LABELS,
     PROBLEM_TABLE,
     CmdbCiService,
@@ -144,14 +145,7 @@ def state_label(state: int | None) -> tuple[str, str | None]:
     display = PROBLEM_STATE_LABELS.get(state)
     if display is None:
         return f"מצב {state}", None
-    return {
-        101: "חדש",
-        102: "בהערכה",
-        103: "ניתוח שורש",
-        104: "בתיקון",
-        106: "נפתר",
-        107: "סגור",
-    }[state], display
+    return PROBLEM_STATE_HEBREW[state], display
 
 
 def _seconds(expression: Any) -> Any:

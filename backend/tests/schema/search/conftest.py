@@ -209,8 +209,18 @@ def add_change(
     title: str = "Migrate the payments database",
     updated: datetime = NOW,
     created: datetime | None = None,
+    started: datetime | None = None,
     description: str | None = "Move the primary to the new cluster.",
 ) -> ChangeRequest:
+    """One change, with a planned execution window like every real one has.
+
+    ``start_date`` is populated by default because the mirror populates it: all
+    forty changes on the deployment carry one, and a change is placed in time by
+    when it ran or is due to run rather than by when its row appeared. A fixture
+    that left it NULL described a record ServiceNow does not produce, and every
+    windowed question over it counted zero - which looked like a planner bug and
+    was a fixture that had no activity to find.
+    """
     row = ChangeRequest(
         sys_id=sys_id,
         number=number,
@@ -218,6 +228,7 @@ def add_change(
         description=description,
         sys_updated_on=updated,
         sys_created_on=created or updated,
+        start_date=started if started is not None else (created or updated),
         u_state=3,
         u_type=0,
     )

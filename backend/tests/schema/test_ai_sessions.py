@@ -627,14 +627,22 @@ class TestSourcesStayWithTheirOwnAnswer:
         # them, which is what the page renders as the badge on a source card -
         # and nothing is invented for the fields it never had.
         #
+        # `display_label` is the one field that is *computed* rather than stored,
+        # and it is the difference between a card headed "ServiceNow ·
+        # CHG0030162" and one headed "S1". It is built from columns this row
+        # does hold, so an old conversation reads like a new one instead of
+        # falling back to a citation token that names nothing.
+        #
         # The full live-to-replay equality is proved against real turns in
         # `tests/schema/test_ai_source_replay.py`.
         replayed = answers[0]["sources"][0]
         assert replayed["source_kind"] == "servicenow"
         assert replayed["source_reference"] == "CHG0030162"
+        assert replayed["display_label"] == "ServiceNow · CHG0030162"
         assert set(replayed) == {
             "evidence_id",
             "evidence_type",
+            "display_label",
             "source_kind",
             "source_table",
             "source_identity",
@@ -645,4 +653,4 @@ class TestSourcesStayWithTheirOwnAnswer:
             "source_timestamp",
         }
         assert replayed["score"] is None
-        assert "title" not in replayed
+        assert "title" not in replayed, "a field this row never held was invented"

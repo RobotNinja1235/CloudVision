@@ -45,6 +45,7 @@ from app.models.servicenow import (
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
+    SERVICE_TABLE,
 )
 from app.services.search.builders import WHATSAPP_PROJECTION_TABLE
 
@@ -71,6 +72,16 @@ STRUCTURED_TABLES: frozenset[str] = frozenset(
 MAX_RESULT_LIMIT = 50
 DEFAULT_RESULT_LIMIT = 10
 
+#: How many records a listing shows in full before it summarises instead.
+#:
+#: A question like "אילו תקלות פתוחות כרגע?" wants the records when there are a
+#: few and the number when there are many. Thirty is the line the product owner
+#: drew: at or below it the answer is the list, above it the answer is the count
+#: plus the most recent :data:`DEFAULT_RESULT_LIMIT` and an offer to narrow.
+#: Showing ten of sixty-five without saying so is the failure this prevents -
+#: the reader has no way to tell a complete list from a truncated one.
+FULL_LIST_THRESHOLD = 30
+
 
 class Route(StrEnum):
     STRUCTURED = "structured"
@@ -93,6 +104,13 @@ class StructuredOperation(StrEnum):
     GROUP_COUNT = "group_count"
     AVERAGE_FIELD = "average_field"
     LATEST_RECORDS = "latest_records"
+    #: One service from the catalogue, as itself.
+    #:
+    #: "מהו שירות MongoDB" is a lookup, not a search and not a count. Answering
+    #: it with the number of changes that touched MongoDB is answering a
+    #: different question with a real number, and answering it with the nearest
+    #: retrieved paragraph describes the technology rather than this deployment.
+    SERVICE_LOOKUP = "service_lookup"
 
 
 class GroupDimension(StrEnum):
@@ -110,6 +128,22 @@ class GroupDimension(StrEnum):
     SERVICE = "service"
     CUSTOMER = "customer"
     PRIORITY = "priority"
+
+
+class Lifecycle(StrEnum):
+    """Open or closed, as a question means it rather than as a code list.
+
+    Kept apart from the raw state codes on purpose. "כמה תקלות פתוחות" is a
+    question every mirror can answer, and answering it by naming state codes
+    would need a different list for each table and would break the day the
+    instance adds a choice. Each table resolves this against its own
+    authoritative column - ``active`` where the source provides it, ``u_state``
+    on Change, which ChangeForge dropped ``active`` from - so the meaning is
+    one thing and only the column behind it differs.
+    """
+
+    OPEN = "open"
+    CLOSED = "closed"
 
 
 class AverageField(StrEnum):
@@ -144,6 +178,15 @@ class TimeAxis(StrEnum):
     UPDATED = "updated"
     PLANNED_START = "planned_start"
     ACTUAL_START = "actual_start"
+    #: When the activity actually began, falling back to when it was planned to.
+    #:
+    #: The canonical answer to "recent activities", which is not the same as
+    #: either column alone: a change that has run has an actual start, one that
+    #: is scheduled has only a planned start, and asking about "activities last
+    #: week" means both. Kept as its own axis rather than silently coalescing
+    #: inside ``ACTUAL_START`` so a question that really does mean "actually
+    #: started" can still say so.
+    ACTIVITY_START = "activity_start"
 
 
 @dataclass(frozen=True)
@@ -196,12 +239,16 @@ class PlanFilters:
     services: tuple[str, ...] = ()
     customers: tuple[str, ...] = ()
     states: tuple[int, ...] = ()
+    #: Open or closed, resolved per table against whichever column the source
+    #: makes authoritative. Separate from ``states`` because it is the one
+    #: lifecycle question every mirror can answer - see :class:`Lifecycle`.
+    lifecycle: Lifecycle | None = None
     change_types: tuple[str, ...] = ()
 
     @property
     def retrievable_only(self) -> bool:
         """Whether every filter here can be honoured by semantic retrieval."""
-        return not (self.teams or self.services or self.customers)
+        return not (self.teams or self.services or self.customers or self.lifecycle)
 
     @property
     def is_empty(self) -> bool:
@@ -214,21 +261,41 @@ class PlanFilters:
         adds it to the team and window already in play; a follow-up that names
         a *different* team replaces the team rather than searching both, since
         "ומה עם צוות אחסון?" is a change of subject and not an addition to it.
+
+        **Some dimensions replace each other**, and treating them as independent
+        was a reproducible defect. ``states`` and ``lifecycle`` are two spellings
+        of one question - which part of the lifecycle - so a turn that names
+        either must clear both. Left per-field, "כמה תקלות פתוחות" followed by
+        "וכמה סגורות?" produced *closed* AND *active*: an impossible
+        intersection, answered with a confident zero, having been asked twice
+        about two populations that each really exist.
         """
+        # One group, replaced whole. Silence on both keeps what was in play.
+        if self.states or self.lifecycle is not None:
+            states, lifecycle = self.states, self.lifecycle
+        else:
+            states, lifecycle = earlier.states, earlier.lifecycle
+
         return PlanFilters(
             teams=self.teams or earlier.teams,
             services=self.services or earlier.services,
             customers=self.customers or earlier.customers,
-            states=self.states or earlier.states,
+            states=states,
+            lifecycle=lifecycle,
             change_types=self.change_types or earlier.change_types,
         )
 
-    def as_dict(self) -> dict[str, list[str] | list[int]]:
+    def as_dict(self) -> dict[str, list[str] | list[int] | str | None]:
         return {
             "teams": list(self.teams),
             "services": list(self.services),
             "customers": list(self.customers),
             "states": list(self.states),
+            # Carried into the fact's provenance like every other filter. A
+            # constraint that narrowed the population and does not appear beside
+            # the number is a silent assumption, which is the one thing this
+            # dictionary exists to prevent.
+            "lifecycle": str(self.lifecycle) if self.lifecycle else None,
             "change_types": list(self.change_types),
         }
 
@@ -247,9 +314,21 @@ class StructuredRequest:
     group_by: GroupDimension | None = None
     average_field: AverageField | None = None
     limit: int = DEFAULT_RESULT_LIMIT
+    #: Where a listing resumes. Non-zero only when the user asked to continue
+    #: one already on screen - "תראה לי עוד" is a request for the *next* ten,
+    #: and answering it with the same ten is answering nothing.
+    offset: int = 0
 
     def __post_init__(self) -> None:
-        if self.table not in STRUCTURED_TABLES:
+        # The catalogue is queryable for exactly one operation. It carries no
+        # state, no window and no assignment dimension, so letting a count or a
+        # grouping name it would offer aggregates over a lookup table that mean
+        # nothing - which is why this is an operation-scoped exception rather
+        # than a fifth member of ``STRUCTURED_TABLES``.
+        if self.operation is StructuredOperation.SERVICE_LOOKUP:
+            if self.table != SERVICE_TABLE:
+                raise ValueError("a service lookup reads the service catalogue")
+        elif self.table not in STRUCTURED_TABLES:
             raise ValueError(f"{self.table} is not a table structured queries may use")
         if self.operation is StructuredOperation.GROUP_COUNT and self.group_by is None:
             raise ValueError("group_count needs a dimension to group by")
@@ -260,6 +339,10 @@ class StructuredRequest:
                 raise ValueError("the averageable fields are Phase 06 change metrics")
         if not 1 <= self.limit <= MAX_RESULT_LIMIT:
             raise ValueError(f"limit must be between 1 and {MAX_RESULT_LIMIT}")
+        if self.offset < 0:
+            raise ValueError("offset cannot be negative")
+        if self.offset and self.operation is not StructuredOperation.LIST_RECORDS:
+            raise ValueError("only a listing can resume from an offset")
 
 
 @dataclass(frozen=True)
@@ -280,15 +363,58 @@ class ConversationContext:
     exact_records: tuple[RecordRef, ...] = ()
     filters: PlanFilters = field(default_factory=PlanFilters)
     time_range: TimeRange | None = None
+    #: The question that ended in a clarification, kept so the reply to it can
+    #: be understood.
+    #:
+    #: A clarification turn used to establish nothing, so "יש כמה שירותים
+    #: שמתאימים... על איזה התכוונת?" followed by "Object Storage" was planned as
+    #: a brand-new question - two words, no table, no window - and answered by
+    #: semantic search over an unrelated record. Asking a question and then
+    #: ignoring the answer is worse than not asking.
+    pending_question: str = ""
+    #: The question CloudVision offered to answer instead, when the
+    #: clarification proposed one. This is what "כן" means.
+    pending_proposal: str = ""
+    #: Where the listing on screen stopped, when there is more of it. Zero when
+    #: the last turn showed everything, or was not a listing at all - which is
+    #: what lets "תראה לי עוד" answer "that was all of them" rather than
+    #: silently starting the same list again.
+    next_offset: int = 0
+    #: The dataset that listing was over, so a continuation resumes the same
+    #: one rather than the table a bare "עוד" would default to.
+    listed_table: str = ""
+    #: The shape of answer the conversation is giving, so a refinement refines
+    #: it instead of replacing it.
+    #:
+    #: "תראה לי את התקלות של Data" followed by "ומה בשבוע האחרון?" used to come
+    #: back as a *count*: the follow-up named no operation of its own, so the
+    #: planner fell through to its aggregate default and the user who had asked
+    #: to see records was shown a number instead.
+    operation: str = ""
+    #: The dimension a preserved grouping grouped by. Carried beside the
+    #: operation because ``group_count`` without one is not a request.
+    group_by: str = ""
 
     @property
     def is_empty(self) -> bool:
+        """Whether this establishes a *population* a follow-up could refer to.
+
+        A pending clarification is deliberately not part of it. "כמה מהם היו
+        מיגרציות?" needs a set to refer to, and a question that was asked back
+        rather than answered established none - so that follow-up must still
+        clarify rather than inherit a question mark.
+        """
         return not (
             self.source_tables
             or self.exact_records
             or self.time_range is not None
+            or self.listed_table
             or self.filters != PlanFilters()
         )
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(self.pending_question)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -299,6 +425,12 @@ class ConversationContext:
             ],
             "filters": self.filters.as_dict(),
             "time_range": self.time_range.as_dict() if self.time_range else None,
+            "pending_question": self.pending_question,
+            "pending_proposal": self.pending_proposal,
+            "next_offset": self.next_offset,
+            "listed_table": self.listed_table,
+            "operation": self.operation,
+            "group_by": self.group_by,
         }
 
     @classmethod
@@ -331,6 +463,9 @@ class ConversationContext:
                 services=tuple(str(v) for v in raw_filters.get("services", [])),
                 customers=tuple(str(v) for v in raw_filters.get("customers", [])),
                 states=tuple(int(v) for v in raw_filters.get("states", [])),
+                lifecycle=(
+                    Lifecycle(raw_filters["lifecycle"]) if raw_filters.get("lifecycle") else None
+                ),
                 change_types=tuple(str(v) for v in raw_filters.get("change_types", [])),
             )
             window = payload.get("time_range")
@@ -351,6 +486,24 @@ class ConversationContext:
             exact_records=records,
             filters=filters,
             time_range=time_range,
+            pending_question=str(payload.get("pending_question") or ""),
+            pending_proposal=str(payload.get("pending_proposal") or ""),
+            next_offset=max(int(payload.get("next_offset") or 0), 0),
+            listed_table=(
+                str(payload.get("listed_table"))
+                if payload.get("listed_table") in SUPPORTED_TABLES
+                else ""
+            ),
+            # Re-validated against the enums rather than trusted: what comes
+            # back out of JSON is not typed until it has been checked.
+            operation=(
+                str(payload["operation"])
+                if payload.get("operation") in set(StructuredOperation)
+                else ""
+            ),
+            group_by=(
+                str(payload["group_by"]) if payload.get("group_by") in set(GroupDimension) else ""
+            ),
         )
 
 
@@ -364,10 +517,18 @@ class QuestionPlan:
     newline, every character. It is what gets embedded, what the model is
     asked about, and what is stored as the user's turn.
 
-    ``normalized_question`` is that text with runs of whitespace collapsed,
-    and it exists for deterministic planner work only: matching a team name,
-    spotting a record number, deciding a route. Collapsing whitespace makes
-    those comparisons stable, and it is the wrong thing to send anywhere else.
+    ``normalized_question`` is the planner's working copy, and it exists for
+    deterministic planner work only: matching a team name, spotting a record
+    number, deciding a route. Usually it is ``question`` with runs of whitespace
+    collapsed, which makes those comparisons stable.
+
+    **It is not always the same text.** A turn that answers a clarification is
+    completed from the question it answers - "Object Storage" is planned as
+    "כמה שינויים היו בשירות storage? Object Storage" - because those two words
+    are the missing piece of a sentence rather than a question of their own.
+    That completion never reaches the user or the record: ``question`` is still
+    what they typed, and ``semantic_query`` carries the completed text to
+    retrieval explicitly rather than by accident.
 
     One field served both until Phase 15.1's remediation, so a question typed
     across two lines reached the embedding model and the prompt reflowed. The
@@ -390,6 +551,10 @@ class QuestionPlan:
     filters: PlanFilters = field(default_factory=PlanFilters)
     structured_request: StructuredRequest | None = None
     clarification_question: str = ""
+    #: The question CloudVision offered to answer instead, in full, when the
+    #: clarification proposed one. Stored so a bare "כן" has something to mean;
+    #: never shown, because the clarification text already says it in Hebrew.
+    clarification_proposal: str = ""
     #: References the question spelled correctly that name nothing CloudVision
     #: holds. Kept rather than dropped: forgetting that an exact record was
     #: asked for is what turns "CHG0099999 does not exist" into a broad
@@ -436,11 +601,21 @@ class QuestionPlan:
         tables = self.source_tables
         if not tables and self.structured_request is not None:
             tables = (self.structured_request.table,)
+        # A clarification carries the question it could not answer, so the reply
+        # to it is planned as a reply rather than as a new question. Any other
+        # route clears it: the conversation moved on, and a stale pending
+        # question would attach itself to something unrelated later.
+        clarifying = self.route is Route.CLARIFICATION
+        request = self.structured_request
         return ConversationContext(
             source_tables=tables,
             exact_records=self.exact_records,
             filters=self.filters,
             time_range=self.time_range,
+            pending_question=self.normalized_question if clarifying else "",
+            pending_proposal=self.clarification_proposal if clarifying else "",
+            operation=str(request.operation) if request is not None else "",
+            group_by=str(request.group_by) if request and request.group_by else "",
         )
 
     def as_dict(self) -> dict[str, object]:
@@ -471,12 +646,14 @@ class QuestionPlan:
 
 __all__ = [
     "DEFAULT_RESULT_LIMIT",
+    "FULL_LIST_THRESHOLD",
     "MAX_RESULT_LIMIT",
     "STRUCTURED_TABLES",
     "SUPPORTED_TABLES",
     "AverageField",
     "ConversationContext",
     "GroupDimension",
+    "Lifecycle",
     "PlanFilters",
     "QuestionPlan",
     "RecordRef",

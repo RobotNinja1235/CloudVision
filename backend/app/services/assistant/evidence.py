@@ -27,12 +27,34 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from app.services.assistant.structured_queries import StructuredFact
+from app.services.assistant.structured_queries import STRUCTURED_LABEL, StructuredFact
 from app.services.search.retrieval import SearchResult
 
 SEMANTIC = "semantic"
 EXACT_RECORD = "exact_record"
 STRUCTURED = "structured"
+
+#: What each producer is called in front of a reader.
+#:
+#: ``S1`` and ``Q1`` are citation tokens: they exist so the model can point at a
+#: piece of evidence and so the answer text can be checked against the package.
+#: They are not names. Shown on a source card they tell a reader nothing about
+#: where the fact came from, and "S2" beside a paragraph about a database
+#: migration reads as a redaction rather than a citation.
+#:
+#: So every evidence item also carries a label naming its origin - "ServiceNow ·
+#: CHG0030078" - built here rather than in the frontend, because the same label
+#: has to appear in a reopened conversation, and a card rendered from stored
+#: history must not disagree with the live one.
+#: The structured path's label lives beside the fact it describes, in
+#: :mod:`structured_queries`, and is re-exported here so both halves of the
+#: evidence package are named from one place.
+SOURCE_LABELS: dict[str, str] = {
+    "servicenow": "ServiceNow",
+    "whatsapp": "WhatsApp",
+    "company_knowledge": "ידע ארגוני",
+    "general_knowledge": "ידע כללי",
+}
 
 
 @dataclass
@@ -57,10 +79,24 @@ class RecordEvidence:
     score: float | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def display_label(self) -> str:
+        """Where this came from, in the words a reader uses.
+
+        The record number when there is one, because that is what an operator
+        types into ServiceNow and reads off a ticket. A WhatsApp excerpt has no
+        number, so the producer's name stands alone rather than being padded
+        with a sys_id nobody can use.
+        """
+        origin = SOURCE_LABELS.get(self.source_kind, self.source_kind)
+        reference = (self.source_reference or "").strip()
+        return f"{origin} · {reference}" if reference else origin
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "evidence_id": self.evidence_id,
             "evidence_type": self.evidence_type,
+            "display_label": self.display_label,
             "source_kind": self.source_kind,
             "source_table": self.source_table,
             "source_identity": self.source_identity,
@@ -208,6 +244,8 @@ def from_results(
 
 __all__ = [
     "SOURCE_GENERAL_KNOWLEDGE",
+    "SOURCE_LABELS",
+    "STRUCTURED_LABEL",
     "EXACT_RECORD",
     "SEMANTIC",
     "STRUCTURED",

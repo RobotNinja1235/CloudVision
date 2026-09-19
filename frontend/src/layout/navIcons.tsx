@@ -43,7 +43,7 @@ const MARKS: Record<string, ReactNode> = {
       <rect x="16.6" y="3" width="4.4" height="18" rx="1" />
     </svg>
   ),
-  // תקלות - an internal fault.
+  // בעיות - an internal fault.
   "/statistics/problems": (
     <svg {...STROKE}>
       <path d="M12 3.6 21 19.4H3z" />

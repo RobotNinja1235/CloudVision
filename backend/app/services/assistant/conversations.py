@@ -15,6 +15,7 @@ what was true.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,7 +29,12 @@ from app.models.assistant import (
     AiMessage,
     AiMessageSource,
 )
-from app.services.assistant.evidence import STRUCTURED, EvidencePackage
+from app.services.assistant.evidence import (
+    SOURCE_LABELS,
+    STRUCTURED,
+    STRUCTURED_LABEL,
+    EvidencePackage,
+)
 from app.services.assistant.plans import ConversationContext
 
 #: Titles are a truncation of the first question. Long enough to recognise a
@@ -82,6 +88,15 @@ def inherited_context(session: Session, conversation_id: int, *, limit: int) -> 
     The most recent turn that recorded a context wins. Older ones are not
     merged in: a conversation that moved from one team to another has moved,
     and unioning the two would answer about both.
+
+    **A pending clarification is read from the immediately preceding turn
+    only**, and travels with whichever population is in play. The two answer
+    different questions: the population is what the conversation is about and
+    survives a clarification, while "what did I just ask back?" is true of one
+    turn and stops being true the moment another answers. Taking both from the
+    same row would make a clarification erase the team and window already
+    established - the conversation would have to start again because it was
+    asked a question.
     """
     rows = (
         session.execute(
@@ -96,13 +111,20 @@ def inherited_context(session: Session, conversation_id: int, *, limit: int) -> 
         .scalars()
         .all()
     )
-    for extra in rows:
+    pending = ConversationContext()
+    for position, extra in enumerate(rows):
         if not isinstance(extra, dict):
             continue
         context = ConversationContext.from_dict(extra.get(CONTEXT_KEY))
+        if position == 0:
+            pending = context
         if not context.is_empty:
-            return context
-    return ConversationContext()
+            return replace(
+                context,
+                pending_question=pending.pending_question,
+                pending_proposal=pending.pending_proposal,
+            )
+    return pending
 
 
 def append_turn(
@@ -228,6 +250,15 @@ def last_assistant_message_id(session: Session, conversation_id: int) -> int:
 PAYLOAD = "payload"
 
 
+def _legacy_label(source: AiMessageSource) -> str:
+    """The display label for a row written before labels were stored."""
+    if source.evidence_type == STRUCTURED:
+        return STRUCTURED_LABEL
+    origin = SOURCE_LABELS.get(source.source_kind or "", source.source_kind or "")
+    reference = (source.source_reference or "").strip()
+    return f"{origin} · {reference}" if origin and reference else (origin or reference)
+
+
 def replayed_source(source: AiMessageSource) -> dict[str, Any]:
     """One stored source, as the turn that cited it returned it.
 
@@ -250,6 +281,10 @@ def replayed_source(source: AiMessageSource) -> dict[str, Any]:
     legacy: dict[str, Any] = {
         "evidence_id": source.evidence_id,
         "evidence_type": source.evidence_type,
+        # Rebuilt from the columns the old row does have, so a conversation
+        # written before the label existed still shows where its evidence came
+        # from rather than falling back to "S1" in the card's title.
+        "display_label": _legacy_label(source),
         "source_kind": source.source_kind,
         "source_table": source.source_table,
         "source_identity": source.source_identity,

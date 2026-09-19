@@ -93,13 +93,42 @@ def record_not_found_message(references: tuple[str, ...]) -> str:
     )
 
 
-def partial_message(reason: str = "") -> str:
-    """A hybrid answer that is half authoritative and half missing."""
-    del reason  # The reason is operator detail; the user needs the shape.
-    return (
-        "המספר להלן חושב ישירות ממסד הנתונים ולכן הוא מדויק, "
+#: Why the narrative half is missing, per failure. One clause each, phrased to
+#: follow "the number below is accurate, but …".
+_PARTIAL_REASONS: dict[AnswerStatus, str] = {
+    AnswerStatus.RETRIEVAL_UNAVAILABLE: (
         "אך החיפוש הסמנטי אינו זמין כרגע ולכן אין תיאור מבוסס של הרשומות."
-    )
+    ),
+    AnswerStatus.GATEWAY_UNAVAILABLE: (
+        "אך שירות ה-AI אינו זמין כרגע ולכן אין תיאור מבוסס של הרשומות."
+    ),
+    AnswerStatus.INVALID_MODEL_RESPONSE: (
+        "אך שירות ה-AI לא החזיר תשובה תקינה ולכן אין תיאור מבוסס של הרשומות. אפשר לנסות שוב."
+    ),
+}
+
+#: Used when the caller names no failure. Deliberately vague about the cause
+#: rather than confidently wrong about it.
+_PARTIAL_UNSPECIFIED = "אך אין כרגע תיאור מבוסס של הרשומות."
+
+
+def partial_message(failure: AnswerStatus | None = None) -> str:
+    """A hybrid answer that is half authoritative and half missing.
+
+    **Name the half that failed.** This used to blame the semantic search
+    whatever had actually gone wrong - it took a ``reason`` argument and threw
+    it away - and that is worse than saying nothing. A measured example: a
+    question whose retrieval succeeded in 231 ms was reported to the operator as
+    "semantic search is not available right now", because the *language model*
+    had failed. The message sent the investigation to the embedding container,
+    Docker and WSL, none of which was involved.
+
+    CloudVision already distinguishes these failures; :data:`MESSAGES` carries a
+    correct sentence for each. Only this function was discarding the
+    distinction.
+    """
+    tail = _PARTIAL_REASONS.get(failure, _PARTIAL_UNSPECIFIED) if failure else _PARTIAL_UNSPECIFIED
+    return f"המספר להלן חושב ישירות ממסד הנתונים ולכן הוא מדויק, {tail}"
 
 
 __all__ = [

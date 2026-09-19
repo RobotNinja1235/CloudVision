@@ -39,6 +39,22 @@ class LLMGatewayConfig:
     classifier_model: str | None = None
     assistant_model: str | None = None
     timeout_seconds: float = 60.0
+    #: Upper bound on tokens the model may generate for one answer.
+    #:
+    #: **This exists because an unbounded request can never fail fast.** A
+    #: request with no cap ran for the whole 120-second timeout and returned a
+    #: degraded answer: the server's context was 4096 tokens, generation crossed
+    #: it, and llama.cpp's context shift then discarded everything but the first
+    #: four tokens - the instructions and the question among them - so the model
+    #: had nothing left telling it to stop and produced 15,675 tokens before the
+    #: client gave up. Measured, in `server.log`, with the prompt at 1,325
+    #: tokens: the runaway was not a large prompt or a slow GPU (134 tok/s), it
+    #: was the absence of a ceiling.
+    #:
+    #: A cap does not change what the model is or what it knows. It changes the
+    #: failure mode from "two minutes, then no grounded answer at all" to "an
+    #: answer, truncated at worst".
+    max_output_tokens: int | None = None
 
     def sanitised_endpoint(self) -> str:
         """Scheme and host only - the supported way to show where this points."""

@@ -21,17 +21,35 @@
     Nothing here prunes, removes volumes, clears caches or touches exports.
     Running it twice is safe: the second run finds nothing to do and says so.
 
+    After CloudVision's own containers are stopped, the script can also reclaim
+    the WSL VM used by Docker Desktop - but only when doing so is provably safe:
+    there must be no other running Docker containers and no non-Docker WSL
+    distribution running. If either exists, WSL is deliberately left alone.
+    `-KeepContainers` or `-KeepWsl` also suppresses that final host-wide step.
+
+    VS Code's PowerShell Run button dot-sources the active script. This script
+    therefore returns to the terminal instead of calling `exit`; it publishes
+    success/failure through `$LASTEXITCODE` so callers such as
+    `start-cloudvision.ps1 -Restart` can still make a reliable decision.
+
 .EXAMPLE
     .\stop-cloudvision.ps1
 
 .EXAMPLE
     .\stop-cloudvision.ps1 -KeepContainers
+
+.EXAMPLE
+    .\stop-cloudvision.ps1 -KeepWsl
+
+    Stop CloudVision itself, but leave Docker Desktop / WSL available.
 #>
 [CmdletBinding()]
 param(
     # Leave PostgreSQL and the embedding service running; stop only the host
     # processes. Useful when restarting the application against a warm database.
     [switch]$KeepContainers,
+    # Leave Docker Desktop / WSL running even after CloudVision containers stop.
+    [switch]$KeepWsl,
     [int]$GracefulSeconds = 15
 )
 
@@ -41,50 +59,103 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RuntimeDir = Join-Path $RepoRoot '.runtime'
 
+# The rule that decides whether a host-wide teardown is provably safe. Kept in
+# its own file because it has to be testable with fabricated inventories - the
+# dangerous paths are the ones no test may reproduce for real.
+. (Join-Path $RepoRoot 'scripts\cloudvision-lifecycle.ps1')
+
 function Write-Step { param([string]$Text) Write-Host "  $Text" -ForegroundColor DarkGray }
 function Write-Good { param([string]$Text) Write-Host "  $Text" -ForegroundColor Green }
 function Write-Note { param([string]$Text) Write-Host "  $Text" -ForegroundColor DarkGray }
 function Write-Bad  { param([string]$Text) Write-Host "  $Text" -ForegroundColor Red }
 
-function Invoke-Native {
+function Stop-WslIfSafe {
     <#
-      Run an external program and return its exit code, without PowerShell
-      turning ordinary output into a fatal error.
+      Reclaim VmmemWSL without turning a CloudVision stop into a machine-wide
+      kill switch.
 
-      `taskkill` reports refused children on stderr, and `docker stop` reports
-      an already-stopped container the same way. Under
-      `$ErrorActionPreference = 'Stop'` the first such line would abort the
-      shutdown halfway - leaving some components stopped, some running, and the
-      operator with no clear state. Neither message is a failure here: the exit
-      code is the contract, and a partially-refused tree kill is handled by the
-      escalation below rather than by crashing.
+      `wsl --shutdown` is global. We therefore use it only after CloudVision's
+      containers are verified stopped, when Docker has no other running
+      containers, and when every running distro is Docker Desktop's own distro.
+      A user's Ubuntu/Debian/etc. is a hard veto.
     #>
-    param([string]$FilePath, [string[]]$Arguments)
-
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $FilePath @Arguments *> $null
-        return $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $previous
+    if ($KeepContainers) {
+        Write-Note 'WSL left running because -KeepContainers requires Docker to stay available'
+        return 'SKIPPED_KEEP_CONTAINERS'
     }
-}
-
-function Invoke-NativeText {
-    <#
-      As above, but returns the program's stdout so a state can be inspected.
-    #>
-    param([string]$FilePath, [string[]]$Arguments)
-
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & $FilePath @Arguments 2>$null
-        return @{ ExitCode = $LASTEXITCODE; Output = ($output -join "`n").Trim() }
-    } finally {
-        $ErrorActionPreference = $previous
+    if ($KeepWsl) {
+        Write-Note 'Docker Desktop / WSL left running (-KeepWsl)'
+        return 'SKIPPED_KEEP_WSL'
     }
+    if (-not (Get-Command 'wsl.exe' -ErrorAction SilentlyContinue)) {
+        Write-Note 'WSL is not installed; nothing to shut down'
+        return 'NOT_INSTALLED'
+    }
+
+    # **Fail closed.** Both inventories have to *prove* emptiness; an inventory
+    # that could not be taken vetoes exactly as an occupied one does.
+    $decision = Test-HostTeardownAllowed `
+        -DockerInventory (Get-DockerInventory) -WslInventory (Get-WslInventory)
+    if (-not $decision.Allowed) {
+        Write-Note $decision.Message
+        return $decision.Outcome
+    }
+
+    if (@(Get-RunningWslDistributions).Count -eq 0) {
+        # Nothing to reclaim. Said rather than done: a second stop used to run
+        # `docker desktop stop` and `wsl --shutdown` against an already-stopped
+        # machine and report both as if they had achieved something.
+        Write-Note 'WSL is not running; no VmmemWSL memory to release'
+        return 'ALREADY_STOPPED'
+    }
+
+    # If supported, ask Docker Desktop to stop itself first. This prevents its
+    # backend from immediately bringing docker-desktop back after WSL shuts down.
+    # Older Docker Desktop versions may not expose this command; that is not a
+    # reason to force-kill global Docker processes.
+    #
+    # Host-wide in its own right, so it is gated by the same decision - which
+    # was taken immediately above and is re-taken before the shutdown below.
+    if (Get-Command 'docker' -ErrorAction SilentlyContinue) {
+        $desktopStop = Invoke-Native -FilePath 'docker' -Arguments @('desktop', 'stop')
+        if ($desktopStop -eq 0) {
+            Write-Good 'Docker Desktop stopped'
+        } else {
+            Write-Note 'Docker Desktop CLI stop is unavailable or failed; attempting WSL shutdown without force-killing Docker processes'
+        }
+    }
+
+    # Re-validate immediately before the global operation. Another terminal
+    # could have launched a distro while Docker Desktop was stopping, and
+    # stopping Docker Desktop is itself a reason the next inventory might fail.
+    $decision = Test-HostTeardownAllowed `
+        -DockerInventory (Get-DockerInventory) -WslInventory (Get-WslInventory)
+    if (-not $decision.Allowed) {
+        Write-Note ('WSL shutdown cancelled - ' + $decision.Message)
+        return $decision.Outcome
+    }
+
+    Write-Step 'shutting down WSL to release VmmemWSL memory'
+    $code = Invoke-Native -FilePath 'wsl.exe' -Arguments @('--shutdown')
+    if ($code -ne 0) {
+        Write-Note 'WSL shutdown failed; CloudVision is stopped but VmmemWSL may remain'
+        return 'FAILED'
+    }
+
+    # Give Windows a moment to tear the VM down, then verify. Do not force any
+    # process if Docker Desktop decided to restart itself.
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 500
+        $stillRunning = @(Get-RunningWslDistributions)
+        if ($stillRunning.Count -eq 0) {
+            Write-Good 'WSL stopped; VmmemWSL memory can be released'
+            return 'STOPPED'
+        }
+    } while ((Get-Date) -lt $deadline)
+
+    Write-Note ('WSL started again or did not stop fully: ' + ($stillRunning -join ', '))
+    return 'RESTARTED_OR_STILL_RUNNING'
 }
 
 # The ownership rules, shared with start-cloudvision.ps1 so the script that
@@ -201,14 +272,29 @@ foreach ($component in @('scheduler', 'frontend', 'backend')) {
 $containersStopped = $true
 if ($KeepContainers) {
     Write-Note 'containers left running (-KeepContainers)'
+} elseif (-not (Test-DockerDaemon)) {
+    # A container cannot be running when the daemon that would run it is not.
+    #
+    # Checked first because every `docker` call below fails identically whether
+    # a container is absent or the daemon is unreachable, and the script used to
+    # report the second as the first: a second `stop` after a successful one
+    # printed "cloudvision-db is not present" about a container that exists and
+    # is merely stopped. That is a false statement about the system, which is
+    # exactly what this script must not produce - and re-stopping Docker and WSL
+    # afterwards was work with nothing left to do.
+    Write-Note 'Docker is not running, so no CloudVision container is either'
 } else {
     Write-Step 'stopping containers (stop, not down - nothing is removed)'
     Invoke-Native -FilePath 'docker' -Arguments @(
         'compose', '-f', (Join-Path $RepoRoot 'docker-compose.yml'), 'stop'
     ) | Out-Null
-    # The embedding container predates the compose declaration, so compose may
-    # not consider it one of its own. Stop it by name as well; already-stopped
-    # is not an error.
+    # Stopped by name as well, and kept deliberately after `compose stop` rather
+    # than removed once the embedding container gained Compose labels. Two
+    # reasons: an operator who started it outside Compose - which is how it ran
+    # for the first weeks - still gets it stopped, and `compose stop` covering it
+    # is a fact about the current labels rather than a guarantee. Stopping an
+    # already-stopped container is not an error, so the redundancy costs nothing
+    # and the omission would cost a container left serving.
     Invoke-Native -FilePath 'docker' -Arguments @('stop', 'cloudvision-e5') | Out-Null
 
     # Verified, not assumed: `docker stop` can time out on a container that
@@ -234,12 +320,28 @@ if ($KeepContainers) {
     }
 }
 
+# WSL is host-wide, so this is deliberately last and conditional. It never runs
+# while CloudVision containers are kept, while another Docker workload is alive,
+# or while a non-Docker WSL distribution is running.
+$wslOutcome = Stop-WslIfSafe
+if ($wslOutcome -eq 'FAILED') {
+    # CloudVision itself is stopped; surface WSL failure without pretending the
+    # application shutdown failed or force-killing an unrelated host process.
+    Write-Note 'CloudVision is stopped, but WSL memory was not fully reclaimed'
+}
+
 Write-Host ''
 Write-Host '  Nothing was deleted: no volumes, no model cache, no exports, no database.' -ForegroundColor DarkGray
 Write-Host ''
 
 if (-not $allStopped -or -not $containersStopped) {
     Write-Bad 'shutdown incomplete - see the components marked above'
-    exit 1
+    $global:LASTEXITCODE = 1
+    return
 }
-exit 0
+
+# Do not use `exit` here. VS Code's PowerShell Run command dot-sources the file,
+# and `exit` would close the integrated terminal. A normal invocation and a
+# dot-sourced invocation both return cleanly, while callers can inspect this.
+$global:LASTEXITCODE = 0
+return

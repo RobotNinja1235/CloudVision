@@ -31,7 +31,7 @@ and each is reported as itself. See :mod:`app.services.assistant.outcomes`.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -54,7 +54,12 @@ from app.services.assistant.outcomes import (
     partial_message,
     record_not_found_message,
 )
-from app.services.assistant.plans import QuestionPlan, Route
+from app.services.assistant.plans import (
+    ConversationContext,
+    QuestionPlan,
+    Route,
+    StructuredOperation,
+)
 from app.services.assistant.rendering import render_facts
 from app.services.assistant.structured_queries import UnsupportedQueryError
 from app.services.assistant.structured_queries import execute as execute_structured
@@ -194,6 +199,13 @@ class AssistantService:
                         plan.structured_request,
                         filters=plan.filters,
                         time_range=plan.time_range,
+                        # **The named records constrain the query.** The executor
+                        # has always accepted these and nothing passed them, so a
+                        # plan that had resolved INC0000001 executed over every
+                        # incident and reported the population as the answer.
+                        identities=retrieval_adapter.exact_identities_for(
+                            plan, plan.structured_request.table
+                        ),
                     )
                 package.facts.append(fact)
             except UnsupportedQueryError as exc:
@@ -271,8 +283,16 @@ class AssistantService:
             model_id = None
         else:
             try:
+                # The answer arrives already composed: authoritative facts from
+                # PostgreSQL, the model's prose after them and only if it did
+                # not contradict them. See `assistant.authority`.
                 generated = generate(self._gateway, plan.question, package, plan)
                 answer = generated.answer
+                if generated.rejected_prose:
+                    logger.warning(
+                        "assistant_contradicted_structured_fact",
+                        extra={"component": COMPONENT, "reason": generated.rejected_prose},
+                    )
                 cited = generated.cited_evidence_ids
                 model_id = generated.model_id or None
                 if status is not AnswerStatus.PARTIAL:
@@ -282,7 +302,11 @@ class AssistantService:
                         else AnswerStatus.ANSWERED
                     )
                 else:
-                    answer = f"{partial_message()}\n\n{answer}"
+                    # PARTIAL here can only have come from retrieval being
+                    # unavailable while facts survived (see above), so that is
+                    # the half to name. Passed explicitly rather than defaulted:
+                    # the default is now "unspecified", and it should be.
+                    answer = f"{partial_message(AnswerStatus.RETRIEVAL_UNAVAILABLE)}\n\n{answer}"
             except InvalidModelResponseError as exc:
                 # The endpoint answered; what it said cannot be validated. Its
                 # text never reaches the user - unvalidated model output shown
@@ -367,7 +391,9 @@ class AssistantService:
         cited = [fact.evidence_id for fact in package.facts]
 
         if plan.route is Route.HYBRID or current is AnswerStatus.PARTIAL:
-            return f"{partial_message()}\n\n{rendered}", cited, AnswerStatus.PARTIAL
+            # `failure` is what actually went wrong, so the message says so
+            # rather than blaming the semantic search by default.
+            return f"{partial_message(failure)}\n\n{rendered}", cited, AnswerStatus.PARTIAL
         return rendered, cited, AnswerStatus.ANSWERED
 
     def _finish(
@@ -405,7 +431,7 @@ class AssistantService:
                 latency_ms=int(timings.total),
                 insufficient_evidence=insufficient,
                 timings=timings.as_dict(),
-                context=plan.context,
+                context=_context_after(plan, package),
             )
             message_id = conversations.last_assistant_message_id(session, conversation_key)
             session.commit()
@@ -423,6 +449,37 @@ class AssistantService:
             gateway_available=gateway_available,
             retrieval_available=retrieval_available,
         )
+
+
+def _context_after(plan: QuestionPlan, package: EvidencePackage) -> ConversationContext:
+    """The plan's context, plus where a listing actually stopped.
+
+    The planner expresses intent and cannot know how many rows came back - the
+    executor decides that against the real total. So the page position is
+    recorded here, after the fact, which is the only place both are in hand.
+
+    ``next_offset`` is zero when everything was shown. That is what lets the
+    next "תראה לי עוד" say "that was all of them" instead of quietly starting
+    the same list over.
+    """
+    context = plan.context
+    request = plan.structured_request
+    if request is None or request.operation is not StructuredOperation.LIST_RECORDS:
+        return context
+
+    listed = next(
+        (fact for fact in package.facts if fact.operation is StructuredOperation.LIST_RECORDS),
+        None,
+    )
+    if listed is None:
+        return context
+
+    shown = request.offset + len(listed.value or [])
+    return replace(
+        context,
+        listed_table=request.table,
+        next_offset=shown if shown < listed.contributing_count else 0,
+    )
 
 
 __all__ = ["DEFAULT_CONTEXT_TURNS", "AssistantService", "TurnResult", "TurnTimings"]

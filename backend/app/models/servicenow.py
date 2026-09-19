@@ -215,6 +215,34 @@ PROBLEM_STATE_LABELS: dict[int, str] = {
 #: rather than quietly resolved in favour of one of them.
 PROBLEM_RESOLVED_STATES: frozenset[int] = frozenset({106, 107})
 
+#: The Hebrew each state is shown and asked for in.
+#:
+#: The instance labels these two tables in English; the product speaks Hebrew,
+#: and so do the people asking it questions. Both dashboards already rendered
+#: these words - each from its own inline copy - and the assistant needs the
+#: same words to recognise "כמה תקלות בהמתנה". Three copies of one mapping is
+#: two too many, so they live here beside the enumerations they translate.
+#:
+#: Every key is a key of the English map above. A state the instance adds later
+#: appears in neither, and is shown as its raw number rather than dropped.
+INCIDENT_STATE_HEBREW: dict[int, str] = {
+    1: "חדש",
+    2: "בטיפול",
+    3: "בהמתנה",
+    6: "נפתר",
+    7: "סגור",
+    8: "בוטל",
+}
+
+PROBLEM_STATE_HEBREW: dict[int, str] = {
+    101: "חדש",
+    102: "בהערכה",
+    103: "ניתוח שורש",
+    104: "בתיקון",
+    106: "נפתר",
+    107: "סגור",
+}
+
 
 def _sys_id() -> Mapped[str]:
     return mapped_column(String(SYS_ID_LENGTH), primary_key=True)
@@ -658,8 +686,10 @@ __all__ = [
     "CHANGE_U_TYPE_LABELS",
     "CHANGE_U_TYPE_UNIT_COORDINATION",
     "CHANGE_U_TYPE_VALUES",
+    "INCIDENT_STATE_HEBREW",
     "INCIDENT_STATE_LABELS",
     "PROBLEM_RESOLVED_STATES",
+    "PROBLEM_STATE_HEBREW",
     "PROBLEM_STATE_LABELS",
     "CHANGE_TABLE",
     "INCIDENT_TABLE",

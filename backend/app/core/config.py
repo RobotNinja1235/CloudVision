@@ -392,6 +392,29 @@ class Settings(BaseSettings):
     #: cannot stall a synchronisation page: classification is enrichment, and
     #: a mirror that is correct and late beats one that is blocked.
     ai_llm_timeout_seconds: float = 60.0
+    #: Ceiling on the tokens one answer may generate.
+    #:
+    #: A timeout alone is not a bound: it decides how long CloudVision waits,
+    #: not how long the model runs. With no ceiling, a reasoning model that
+    #: fails to emit a stop token generates until the client disconnects - and
+    #: on a server whose context is smaller than prompt-plus-answer, the context
+    #: shift that follows discards the instructions, so it *cannot* stop. That
+    #: was measured here: 1,325 prompt tokens, 15,675 generated, 120 seconds,
+    #: and a degraded answer where a grounded one was available in eight.
+    #:
+    #: 2048 is chosen to fit inside a 4096-token server context alongside a
+    #: normal CloudVision prompt, so the ceiling is reached before any context
+    #: shift is. Raise it only alongside the model server's own context.
+    #:
+    #: **The server's context is the other half of this setting**, and it is set
+    #: where the server runs rather than here: on this deployment Ollama is a
+    #: host process and takes ``OLLAMA_CONTEXT_LENGTH``, which defaults to 4096.
+    #: 2048 out of 4096 leaves a normal prompt barely enough room, so the
+    #: environment variable is set to 8192 - measured, and the value at which a
+    #: full answer stops being marginal. The ceiling here stays at 2048 either
+    #: way: it is what makes a runaway generation impossible, and a larger
+    #: server context is headroom rather than permission to remove the bound.
+    ai_llm_max_output_tokens: int = 2048
 
     #: Bounded assistant behaviour. Each of these is a cost an operator should
     #: be able to tune without a code change, and each has a hard ceiling
@@ -660,6 +683,15 @@ class Settings(BaseSettings):
     @field_validator("ai_llm_timeout_seconds")
     @classmethod
     def _timeout_must_be_positive(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("must be greater than zero")
+        return value
+
+    @field_validator("ai_llm_max_output_tokens")
+    @classmethod
+    def _output_ceiling_must_be_positive(cls, value: int) -> int:
+        # Zero would mean "generate nothing", which is not a bound anyone wants
+        # and would read as "unlimited" to the person who set it.
         if value <= 0:
             raise ValueError("must be greater than zero")
         return value

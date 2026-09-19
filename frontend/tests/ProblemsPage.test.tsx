@@ -1,7 +1,7 @@
 /**
  * The Problem dashboard page.
  *
- * A Problem is an internal fault or outage — `תקלות`. A customer's ticket is an
+ * A Problem is an internal fault or outage — `בעיות`. A customer's ticket is an
  * Incident and lives on its own page under `טיקטים`. The first thing these pin
  * is that the two vocabularies never meet.
  *
@@ -192,15 +192,15 @@ const DETAIL = {
 const DETAIL_WITHOUT_MESSAGES = { ...DETAIL, messages: [] };
 
 /** Wording the page renders, named so the cases below stay readable. */
-const TITLE = "תקלות";
-const SUBTITLE = "מעקב אחר נתוני תקלות פנימיות והשפעתן על שירותי הענן";
-const STATE_PANEL = "תקלות לפי מצב";
-const TEAM_PANEL = "תקלות לפי צוות";
-const SERVICE_PANEL = "תקלות לפי שירות";
-const TREND_PANEL = "תקלות שנפתחו לאורך זמן";
-const LONGEST_OPEN_PANEL = "התקלות הפתוחות והוותיקות ביותר";
-const SLOWEST_PANEL = "התקלות שטיפולן ארך הכי הרבה";
-const NO_MESSAGES = "אין הודעות מקושרות לתקלה זו.";
+const TITLE = "בעיות";
+const SUBTITLE = "מעקב אחר נתוני בעיות פנימיות והשפעתן על שירותי הענן";
+const STATE_PANEL = "בעיות לפי מצב";
+const TEAM_PANEL = "בעיות לפי צוות";
+const SERVICE_PANEL = "בעיות לפי שירות";
+const TREND_PANEL = "בעיות שנפתחו לאורך זמן";
+const LONGEST_OPEN_PANEL = "הבעיות הפתוחות והוותיקות ביותר";
+const SLOWEST_PANEL = "הבעיות שטיפולן ארך הכי הרבה";
+const NO_MESSAGES = "אין הודעות מקושרות לבעיה זו.";
 
 /** Overrides for one case, keyed by the path fragment they answer. */
 type Overrides = Record<string, unknown>;
@@ -328,7 +328,7 @@ describe("Problem dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
 
       expect(
-        await screen.findByText(/1 תקלות ללא סימון פתיחה אינן נספרות כפתוחות ולא כסגורות/),
+        await screen.findByText(/1 בעיות ללא סימון פתיחה אינן נספרות כפתוחות ולא כסגורות/),
       ).toBeInTheDocument();
     });
 
@@ -338,7 +338,7 @@ describe("Problem dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
 
       expect(
-        await screen.findByText(/2 תקלות שבהן סימון הפתיחה והמצב במקור אינם מתיישבים/),
+        await screen.findByText(/2 בעיות שבהן סימון הפתיחה והמצב במקור אינם מתיישבים/),
       ).toBeInTheDocument();
     });
 
@@ -349,7 +349,7 @@ describe("Problem dashboard", () => {
 
       const cards = await screen.findByRole("region", { name: "מדדים ראשיים" });
       expect(await within(cards).findByText("אין נתונים")).toBeInTheDocument();
-      expect(within(cards).getByText("אף תקלה בטווח לא נסגרה עם מועד טיפול")).toBeInTheDocument();
+      expect(within(cards).getByText("אף בעיה בטווח לא נסגרה עם מועד טיפול")).toBeInTheDocument();
     });
 
     it("shows an ellipsis while loading, never a zero", async () => {
@@ -468,9 +468,9 @@ describe("Problem dashboard", () => {
       // none", which is false in exactly the case a reader needs told.
       renderWithProviders(<App />, { route: ROUTE });
 
-      expect(await screen.findByText(/2 תקלות ללא מועד פתיחה אינן מדורגות/)).toBeInTheDocument();
+      expect(await screen.findByText(/2 בעיות ללא מועד פתיחה אינן מדורגות/)).toBeInTheDocument();
       expect(
-        await screen.findByText(/1 תקלות עם מועד פתיחה עתידי אינן מדורגות/),
+        await screen.findByText(/1 בעיות עם מועד פתיחה עתידי אינן מדורגות/),
       ).toBeInTheDocument();
     });
 
@@ -480,10 +480,10 @@ describe("Problem dashboard", () => {
 
       const panel = await screen.findByRole("region", { name: SLOWEST_PANEL });
       expect(
-        await within(panel).findByText("אין תקלות בטווח שנרשם עבורן משך טיפול."),
+        await within(panel).findByText("אין בעיות בטווח שנרשם עבורן משך טיפול."),
       ).toBeInTheDocument();
       expect(
-        within(panel).getByText(/12 תקלות בטווח ללא מועד טיפול תקין אינן מדורגות/),
+        within(panel).getByText(/12 בעיות בטווח ללא מועד טיפול תקין אינן מדורגות/),
       ).toBeInTheDocument();
     });
   });
@@ -532,9 +532,9 @@ describe("Problem dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
       await screen.findByRole("region", { name: TEAM_PANEL });
 
-      await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: פלטפורמה" }));
+      await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: פלטפורמה" }));
 
-      const panel = await screen.findByRole("region", { name: "תקלות: פלטפורמה" });
+      const panel = await screen.findByRole("region", { name: "בעיות: פלטפורמה" });
       expect(await within(panel).findByText("PRB0040062")).toBeInTheDocument();
     });
 
@@ -544,7 +544,7 @@ describe("Problem dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
       await screen.findByRole("region", { name: TEAM_PANEL });
 
-      await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: פלטפורמה" }));
+      await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: פלטפורמה" }));
 
       await waitFor(() =>
         expect(problemCalls().some((url) => url.includes(`team_id=${TEAM_ID}`))).toBe(true),
@@ -555,21 +555,21 @@ describe("Problem dashboard", () => {
       renderWithProviders(<App />, { route: ROUTE });
       await screen.findByRole("region", { name: TEAM_PANEL });
 
-      await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: פלטפורמה" }));
+      await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: פלטפורמה" }));
 
-      expect(await screen.findByText("מוצגות 1 מתוך 7 תקלות.")).toBeInTheDocument();
+      expect(await screen.findByText("מוצגות 1 מתוך 7 בעיות.")).toBeInTheDocument();
     });
 
     it("closes again", async () => {
       renderWithProviders(<App />, { route: ROUTE });
       await screen.findByRole("region", { name: TEAM_PANEL });
-      await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: פלטפורמה" }));
-      await screen.findByRole("region", { name: "תקלות: פלטפורמה" });
+      await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: פלטפורמה" }));
+      await screen.findByRole("region", { name: "בעיות: פלטפורמה" });
 
       await userEvent.click(screen.getByRole("button", { name: "סגור פירוט" }));
 
       await waitFor(() =>
-        expect(screen.queryByRole("region", { name: "תקלות: פלטפורמה" })).toBeNull(),
+        expect(screen.queryByRole("region", { name: "בעיות: פלטפורמה" })).toBeNull(),
       );
     });
   });
@@ -738,7 +738,7 @@ describe("Problem dashboard", () => {
       await screen.findByRole("region", { name: SERVICE_PANEL });
 
       expect(
-        await screen.findByRole("button", { name: "הצג תקלות: PostgreSQL" }),
+        await screen.findByRole("button", { name: "הצג בעיות: PostgreSQL" }),
       ).toBeInTheDocument();
     });
 

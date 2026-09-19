@@ -246,7 +246,7 @@ export function narrowingKey(chosen: Narrowing): string {
 }
 
 /** Said on every range panel: one axis, stated once. */
-export const PROBLEM_AXIS_LABEL = "לפי מועד פתיחת התקלה";
+export const PROBLEM_AXIS_LABEL = "לפי מועד פתיחת הבעיה";
 
 /**
  * What a team bucket is called.

@@ -487,6 +487,36 @@ body {
   font-weight: 700;
 }
 
+/* Structured rows: the records or the breakdown a card is standing on.
+   Rendered as rows because they are rows - stringifying them produced
+   "[object Object]" where the answer should have been. */
+.source-card__rows {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+}
+
+.source-card__row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  color: var(--color-text-muted);
+}
+
+.source-card__row-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-card__row--more {
+  font-style: italic;
+}
+
 .source-card__chevron {
   margin-inline-start: auto;
   color: var(--color-text-muted);

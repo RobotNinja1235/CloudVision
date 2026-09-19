@@ -21,6 +21,16 @@
     the same whether it is run from the repository, from another drive, or from
     a shortcut. Nothing here hard-codes an absolute path.
 
+    Docker Desktop / WSL lifecycle is handled conservatively. If the Docker
+    daemon is down, startup can launch Docker Desktop and wait for it; Docker
+    Desktop then starts its own WSL backend. CloudVision never starts an
+    arbitrary user distro directly.
+
+    VS Code's PowerShell Run button dot-sources the active script (for example
+    `. 'C:\\...\\start-cloudvision.ps1'`). This script deliberately uses
+    `return` rather than `exit`, so that execution finishes without closing the
+    integrated PowerShell terminal. `$LASTEXITCODE` is set to 0/1 for callers.
+
     What it deliberately does NOT do:
       * recreate the E5 container. It predates the compose declaration and
         carries a 2.1 GB model cache; it is started, never replaced.
@@ -56,6 +66,9 @@ param(
     #
     # Containers are deliberately not restarted: see the restart step below.
     [switch]$Restart,
+    # Do not launch Docker Desktop automatically when its daemon is down.
+    # Useful when the caller wants startup to be strictly observational.
+    [switch]$NoAutoStartDocker,
     # Seconds to wait for a dependency to become ready before giving up.
     [int]$ReadyTimeoutSeconds = 180
 )
@@ -118,6 +131,113 @@ function Invoke-NativeText {
     } finally {
         $ErrorActionPreference = $previous
     }
+}
+
+
+function Get-LabelValue {
+    <#
+      One label's value from a parsed `docker inspect` object, or ''.
+
+      A label name contains dots, which PowerShell reads as property access, and
+      a container with no labels at all yields `$null` rather than an empty map.
+      Going through `PSObject.Properties` handles both without the caller having
+      to quote anything - and, unlike a Go `--format` template, it cannot be
+      broken by how PowerShell passes arguments to a native program.
+    #>
+    param($Labels, [string]$Name)
+
+    if (-not $Labels) { return '' }
+    $property = $Labels.PSObject.Properties[$Name]
+    if (-not $property) { return '' }
+    return [string]$property.Value
+}
+
+function Test-DockerDaemon {
+    <# True only when the Docker CLI can actually reach the daemon. #>
+    if (-not (Get-Command 'docker' -ErrorAction SilentlyContinue)) { return $false }
+    return (Invoke-Native -FilePath 'docker' -Arguments @('info')) -eq 0
+}
+
+function Get-DockerDesktopExecutable {
+    <#
+      Locate Docker Desktop without hard-coding one machine's user profile.
+      The Program Files location is the normal system install; LocalAppData is
+      retained as a compatibility fallback for older/per-user installs.
+    #>
+    $candidates = @()
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe')
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Docker\Docker\Docker Desktop.exe')
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'Docker\Docker Desktop.exe')
+    }
+    return $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
+function Start-DockerDaemon {
+    <#
+      Bring Docker back only when CloudVision actually needs it.
+
+      If `stop-cloudvision.ps1` previously shut WSL down, there is no separate
+      WSL boot step here: Docker Desktop owns its WSL backend and starts it as
+      part of bringing the daemon online. Starting an arbitrary user's Ubuntu
+      distro would be both unnecessary and surprising.
+    #>
+    if (Test-DockerDaemon) {
+        Write-Good 'Docker daemon available'
+        $script:Status['Docker/WSL'] = 'READY'
+        return $true
+    }
+
+    if (-not (Get-Command 'docker' -ErrorAction SilentlyContinue)) {
+        Write-Bad 'Docker CLI is not installed or not on PATH.'
+        $script:Status['Docker/WSL'] = 'FAILED_NO_DOCKER_CLI'
+        return $false
+    }
+
+    if ($NoAutoStartDocker) {
+        Write-Bad 'Docker daemon is not available (-NoAutoStartDocker was specified).'
+        $script:Status['Docker/WSL'] = 'FAILED_NOT_RUNNING'
+        return $false
+    }
+
+    Write-Step 'Docker daemon is down; starting Docker Desktop (its WSL backend will start automatically)'
+
+    # Prefer Docker Desktop's own lifecycle command when the installed version
+    # exposes it. If that subcommand is unavailable, fall back to launching the
+    # desktop executable. Both are non-destructive and idempotent.
+    $desktopStarted = (Invoke-Native -FilePath 'docker' -Arguments @('desktop', 'start')) -eq 0
+    if (-not $desktopStarted) {
+        $desktopExe = Get-DockerDesktopExecutable
+        if (-not $desktopExe) {
+            Write-Bad 'Docker Desktop could not be located. Start it manually and retry.'
+            $script:Status['Docker/WSL'] = 'FAILED_DESKTOP_NOT_FOUND'
+            return $false
+        }
+        try {
+            Start-Process -FilePath $desktopExe | Out-Null
+            $desktopStarted = $true
+        } catch {
+            Write-Bad "Docker Desktop could not be started: $($_.Exception.Message)"
+            $script:Status['Docker/WSL'] = 'FAILED_DESKTOP_START'
+            return $false
+        }
+    }
+
+    $ready = Wait-For -What 'Docker Desktop / WSL backend' -TimeoutSeconds $ReadyTimeoutSeconds -Test {
+        Test-DockerDaemon
+    }
+    if (-not $ready) {
+        $script:Status['Docker/WSL'] = 'FAILED_TIMEOUT'
+        return $false
+    }
+
+    Write-Good 'Docker daemon available (Docker Desktop / WSL started as needed)'
+    $script:Status['Docker/WSL'] = 'READY'
+    return $true
 }
 
 function Get-EnvValue {
@@ -295,7 +415,8 @@ if ($Restart) {
     $stopScript = Join-Path $RepoRoot 'stop-cloudvision.ps1'
     if (-not (Test-Path $stopScript)) {
         Write-Bad "cannot restart: $stopScript is missing"
-        exit 1
+        $global:LASTEXITCODE = 1
+        return
     }
 
     & $stopScript -KeepContainers
@@ -306,7 +427,8 @@ if ($Restart) {
         # know which process would not exit.
         Write-Bad 'restart aborted: something this repository owns did not stop'
         Write-Note 'nothing was started. Investigate the process named above and retry.'
-        exit 1
+        $global:LASTEXITCODE = 1
+        return
     }
     Write-Good 'previous processes stopped'
     Write-Host ''
@@ -315,19 +437,20 @@ if ($Restart) {
 # --- 1. prerequisites ------------------------------------------------------
 if (-not (Test-Path $VenvPython)) {
     Write-Bad "backend virtualenv not found at backend\.venv - create it first"
-    exit 1
+    $global:LASTEXITCODE = 1
+    return
 }
 
-if ((Invoke-Native -FilePath 'docker' -Arguments @('info')) -ne 0) {
-    Write-Bad 'Docker daemon is not available. Start Docker Desktop and retry.'
-    exit 1
+if (-not (Start-DockerDaemon)) {
+    $global:LASTEXITCODE = 1
+    return
 }
-Write-Good 'Docker daemon available'
 
 # --- 2. containers ---------------------------------------------------------
 if (-not (Start-CloudVisionContainer -ContainerName 'cloudvision-db' -ComposeService 'db')) {
     Write-Bad 'could not start PostgreSQL'
-    exit 1
+    $global:LASTEXITCODE = 1
+    return
 }
 
 $dbPort = Get-EnvValue -Name 'POSTGRES_HOST_PORT' -Default '5433'
@@ -342,33 +465,44 @@ $dbReady = Wait-For -What 'PostgreSQL' -Test {
         -WarningAction SilentlyContinue -InformationLevel Quiet)
 }
 $script:Status['PostgreSQL'] = if ($dbReady) { 'READY' } else { 'FAILED' }
-if (-not $dbReady) { Write-Bad 'PostgreSQL never became healthy'; exit 1 }
+if (-not $dbReady) { Write-Bad 'PostgreSQL never became healthy'; $global:LASTEXITCODE = 1; return }
 Write-Good 'PostgreSQL healthy'
 
 $e5Port = Get-EnvValue -Name 'EMBEDDING_HOST_PORT' -Default '8081'
 
 if (-not (Start-CloudVisionContainer -ContainerName 'cloudvision-e5' -ComposeService 'embeddings')) {
     Write-Bad 'could not start the embedding service'
-    exit 1
+    $global:LASTEXITCODE = 1
+    return
 }
 
-# The embedding container predates its Compose declaration and carries no
-# Compose labels, so it is *compatible but unmanaged*. Saying it is
-# Compose-adopted would be untrue, and recreating it to make that true would
-# interrupt a working service to fix metadata. Instead: validate the runtime
-# configuration that actually matters, and report the real state including any
-# drift the owner may want to reconcile later.
-$e5Managed = (Invoke-NativeText -FilePath 'docker' -Arguments @(
-    'inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', 'cloudvision-e5'
-)).Output
+# Who owns the embedding container, and does its runtime match what is
+# declared? Both answers come from one `docker inspect` document.
+#
+# **Ownership used to be read through a Go template and was always wrong.** The
+# call was
+#   docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}'
+# and PowerShell strips those inner double quotes before `docker.exe` sees them,
+# so the template arrived as `{{index .Config.Labels com.docker.compose.project}}`
+# and Go parsed `com.docker...` as a function call:
+#   template parsing error: template: :1: function "com" not defined
+# That goes to stderr, which `Invoke-NativeText` discards, so the result was an
+# empty string - indistinguishable from "no such label". A Compose-managed
+# container was therefore reported as UNMANAGED_COMPATIBLE for as long as the
+# check existed. The comment beside it claimed the container "carries no Compose
+# labels", which was the conclusion drawn from the broken read rather than an
+# observation.
+#
+# The fix is to stop shelling out a second time: the JSON below is already being
+# fetched and parsed for the drift check, and reading a label off a parsed object
+# cannot be defeated by argument quoting. The same reasoning was already written
+# down for the drift fields; it simply had not been applied to ownership.
+$e5Managed = ''
 $e5Drift = @()
-# Inspected as one JSON document rather than through several Go `--format`
-# expressions: nested `index` templates do not survive PowerShell's argument
-# quoting, and a template that silently yields an empty string reports drift
-# that is not there. The whole object is unambiguous.
 $e5Json = (Invoke-NativeText -FilePath 'docker' -Arguments @('inspect', 'cloudvision-e5')).Output
 if ($e5Json) {
     $e5 = ($e5Json | ConvertFrom-Json)[0]
+    $e5Managed = Get-LabelValue -Labels $e5.Config.Labels -Name 'com.docker.compose.project'
     $expectedImage = 'ghcr.io/huggingface/text-embeddings-inference:cpu-1.9'
     if ($e5.Config.Image -ne $expectedImage) {
         $e5Drift += "image: running='$($e5.Config.Image)' declared='$expectedImage'"
@@ -397,10 +531,14 @@ if ($e5Drift.Count -gt 0) {
     # Reconciling the restart policy means recreating the container, which
     # interrupts a working service; that is the owner's call, not this script's.
     $script:Status['Embedding drift'] = "DRIFT_$($e5Drift.Count)_NEEDS_OWNER_DECISION"
+} elseif ($e5Json) {
+    # Stated rather than left blank. "No drift line" and "the check did not run"
+    # look identical in a summary, and only one of them is reassuring.
+    $script:Status['Embedding drift'] = 'NONE'
 }
 $e5Ready = Wait-For -What 'Embedding service' -Test { Test-HttpOk "http://127.0.0.1:$e5Port/info" }
 $script:Status['Embedding'] = if ($e5Ready) { 'READY' } else { 'FAILED' }
-if (-not $e5Ready) { Write-Bad 'embedding service never answered'; exit 1 }
+if (-not $e5Ready) { Write-Bad 'embedding service never answered'; $global:LASTEXITCODE = 1; return }
 Write-Good 'Embedding service ready'
 
 # --- 3. migrations ---------------------------------------------------------
@@ -408,7 +546,7 @@ Write-Step 'applying database migrations'
 $migrated = (Invoke-Native -FilePath $VenvPython -Arguments @('-m', 'alembic', 'upgrade', 'head') `
     -WorkingDirectory $BackendDir) -eq 0
 $script:Status['Migrations'] = if ($migrated) { 'APPLIED' } else { 'FAILED' }
-if (-not $migrated) { Write-Bad 'alembic upgrade head failed'; exit 1 }
+if (-not $migrated) { Write-Bad 'alembic upgrade head failed'; $global:LASTEXITCODE = 1; return }
 Write-Good 'Migrations applied'
 
 # --- 4. backend ------------------------------------------------------------
@@ -419,7 +557,7 @@ Start-Tracked -Name 'backend' -FilePath $VenvPython `
 
 $apiReady = Wait-For -What 'Backend' -Test { Test-HttpOk "http://127.0.0.1:$apiPort/api/health" }
 $script:Status['Backend'] = if ($apiReady) { 'READY' } else { 'FAILED' }
-if (-not $apiReady) { Write-Bad 'backend never answered /api/health'; exit 1 }
+if (-not $apiReady) { Write-Bad 'backend never answered /api/health'; $global:LASTEXITCODE = 1; return }
 Write-Good 'Backend ready'
 
 # --- 5. frontend -----------------------------------------------------------
@@ -493,12 +631,17 @@ foreach ($entry in $script:Status.GetEnumerator()) {
         'ENABLED'   { 'Green' }
         'DISABLED*' { 'DarkGray' }
         'SKIPPED'   { 'DarkGray' }
+        # Healthy: the container is owned by this repository's Compose project
+        # and its runtime matches what is declared.
+        'COMPOSE:*'  { 'Green' }
+        'NONE'       { 'Green' }
         # Informational states. Drift and unmanaged-but-compatible ownership are
         # facts an operator should see, not reasons to fail a startup that
         # otherwise reached every component.
         'UNMANAGED*' { 'Yellow' }
-        'COMPOSE:*'  { 'DarkGray' }
         'DRIFT_*'    { 'Yellow' }
+        # Anything this switch does not recognise is a failure by default, which
+        # is why every new status value must be added here deliberately.
         default     { 'Red' }
     }
     # Only red is a failure. Yellow is something to know about.
@@ -507,5 +650,12 @@ foreach ($entry in $script:Status.GetEnumerator()) {
 }
 Write-Host ''
 
-if ($failed) { exit 1 }
-exit 0
+if ($failed) {
+    $global:LASTEXITCODE = 1
+    return
+}
+
+# VS Code's Run button dot-sources PowerShell files. Returning keeps the
+# integrated terminal alive; `$LASTEXITCODE` preserves a machine-readable result.
+$global:LASTEXITCODE = 0
+return

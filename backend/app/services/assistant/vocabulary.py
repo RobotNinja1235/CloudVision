@@ -22,10 +22,22 @@ Two lists that must agree are one list too many.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from functools import lru_cache
 
 from app.models.change_analysis import CHANGE_TYPE_SEED
-from app.models.servicenow import CHANGE_U_STATE_LABELS, CHANGE_U_TYPE_LABELS
-from app.services.assistant.plans import AverageField, GroupDimension, TimeAxis
+from app.models.servicenow import (
+    CHANGE_TABLE,
+    CHANGE_U_STATE_LABELS,
+    CHANGE_U_TYPE_LABELS,
+    INCIDENT_STATE_HEBREW,
+    INCIDENT_STATE_LABELS,
+    INCIDENT_TABLE,
+    PROBLEM_STATE_HEBREW,
+    PROBLEM_STATE_LABELS,
+    PROBLEM_TABLE,
+)
+from app.services.assistant.plans import AverageField, GroupDimension, Lifecycle, TimeAxis
 
 # ---------------------------------------------------------------------------
 # Averages
@@ -149,12 +161,20 @@ TIME_AXIS_PHRASES: tuple[tuple[str, TimeAxis], ...] = (
 #: Six entries, not eight. The built-in ServiceNow ladder had an Assess (-4)
 #: and a Review (0) that ``u_state`` does not; keeping phrases for them would
 #: map a question onto a code no Change can hold.
+#:
+#: ``נפתחו``/``opened`` are deliberately absent. They are time-axis language -
+#: :data:`TIME_AXIS_PHRASES` reads them as ``CREATED`` - and listing them here
+#: too made "כמה שינויים נפתחו החודש?" count only the changes still sitting in
+#: New, while the caller believed it had counted everything opened that month.
 _STATE_HEBREW: dict[int, tuple[str, ...]] = {
-    -5: ("חדש", "חדשים", "חדשות", "נפתחו"),
+    -5: ("חדש", "חדשים", "חדשות"),
     -3: ("ממתין לביצוע", "ממתינים לביצוע", "בהמתנה לביצוע"),
     -2: ("ממתין לאישור", "ממתינים לאישור", "באישור", "בהמתנה לאישור"),
     -1: ("בביצוע", "מתבצע", "מתבצעים", "בעבודה"),
-    3: ("הסתיים", "הסתיימו", "סגור", "סגורים", "שנסגרו"),
+    # "סגור"/"סגורים" are lifecycle words and live in :data:`LIFECYCLE_PHRASES`.
+    # Here they gave "כמה שינויים סגורים" a second, narrower meaning than the
+    # same word had on every other table.
+    3: ("הסתיים", "הסתיימו", "שהסתיימו"),
     4: ("בוטל", "בוטלו", "מבוטל", "מבוטלים"),
 }
 
@@ -166,18 +186,15 @@ _STATE_HEBREW: dict[int, tuple[str, ...]] = {
 #: distinction visible: nothing here is a value CloudVision compares against or
 #: renders, only a phrase it recognises.
 _STATE_ENGLISH: dict[int, tuple[str, ...]] = {
-    -5: ("new", "opened"),
+    -5: ("new",),
     -3: ("awaiting execution", "pending execution"),
     -2: ("awaiting approval", "pending approval"),
     -1: ("implement", "in progress", "executing"),
-    3: ("closed", "finished", "completed", "done"),
+    3: ("finished", "completed", "done"),
     4: ("canceled", "cancelled"),
 }
 
-#: Phrase to raw ``u_state`` code, for ``change_request`` only. Other mirrors
-#: use ServiceNow's built-in ``state`` with different enumerations, and
-#: CloudVision has not validated theirs - so a state word on an incident
-#: question is refused rather than mapped by analogy.
+#: Phrase to raw ``u_state`` code, for ``change_request``.
 STATE_PHRASES: tuple[tuple[str, int], ...] = tuple(
     sorted(
         (
@@ -193,6 +210,121 @@ STATE_PHRASES: tuple[tuple[str, int], ...] = tuple(
         reverse=True,
     )
 )
+
+#: Extra phrasings for the built-in ``state`` ladders, beside their own labels.
+#:
+#: Incident and Problem each run their own enumeration - 1-8 and 101-107 - and
+#: both were captured from the instance's own choice metadata by Phase 02
+#: discovery, which is what makes them mappable at all. They are *not* reached
+#: through a shared table: the same column name on the two tables answers
+#: different questions, and one list would map a question onto a code the other
+#: table cannot hold.
+#: **The generic open/closed words are deliberately absent.**
+#:
+#: "סגור" is a *lifecycle* question, and the lifecycle has one authority per
+#: table - ``active`` where the source provides it. Listing it here as well gave
+#: the same question two answers: "כמה בעיות סגורות" counted state 107 and
+#: returned seven, while ``active`` said nine, and both were defensible. One
+#: meaning, decided once; a question that names a state from the ladder -
+#: "הסתיימו", "נפתרו", "בהמתנה" - still gets that exact state.
+_INCIDENT_EXTRA: dict[int, tuple[str, ...]] = {
+    1: ("חדשה", "חדשות", "חדשים"),
+    2: ("בטיפול", "מטופלות", "מטופלים", "in progress", "בעבודה"),
+    3: ("בהמתנה", "ממתינות", "ממתינים", "on hold", "pending"),
+    6: ("נפתרו", "נפתרה", "resolved"),
+    8: ("בוטלו", "מבוטלות", "מבוטלים", "canceled", "cancelled"),
+}
+
+_PROBLEM_EXTRA: dict[int, tuple[str, ...]] = {
+    101: ("חדשה", "חדשות", "חדשים"),
+    102: ("בהערכה", "assess"),
+    103: ("ניתוח שורש", "root cause", "בניתוח"),
+    104: ("בתיקון", "fix in progress", "בתיקונים"),
+    106: ("נפתרו", "נפתרה", "resolved"),
+}
+
+#: Ladder labels that are generic lifecycle words rather than state names.
+#: Filtered out of the built tables for the reason above - the instance labels
+#: incident 7 and problem 107 "Closed", and that label is the lifecycle question.
+_LIFECYCLE_WORDS: frozenset[str] = frozenset({"closed", "open", "סגור", "פתוח"})
+
+
+def _state_table(
+    labels: dict[int, str], hebrew: dict[int, str], extra: dict[int, tuple[str, ...]]
+) -> tuple[tuple[str, int], ...]:
+    return tuple(
+        sorted(
+            {
+                (phrase.lower(), code)
+                for code in labels
+                for phrase in (labels[code], hebrew[code], *extra.get(code, ()))
+                if phrase.lower() not in _LIFECYCLE_WORDS
+            },
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
+    )
+
+
+INCIDENT_STATE_PHRASES = _state_table(INCIDENT_STATE_LABELS, INCIDENT_STATE_HEBREW, _INCIDENT_EXTRA)
+PROBLEM_STATE_PHRASES = _state_table(PROBLEM_STATE_LABELS, PROBLEM_STATE_HEBREW, _PROBLEM_EXTRA)
+
+#: Which table's ladder to read a state word against.
+#:
+#: ``sc_req_item`` is absent, and that is the finding rather than an omission:
+#: discovery captured its state choices from sample records rather than from the
+#: instance's choice dictionary, and the captured set contains no terminal state
+#: at all. Naming those numbers would be a guess wearing a label, so a specific
+#: state word on a request item is refused. Open and closed still work there,
+#: because ``active`` is a documented source fact - see :data:`LIFECYCLE_PHRASES`.
+STATE_PHRASES_BY_TABLE: dict[str, tuple[tuple[str, int], ...]] = {
+    CHANGE_TABLE: STATE_PHRASES,
+    INCIDENT_TABLE: INCIDENT_STATE_PHRASES,
+    PROBLEM_TABLE: PROBLEM_STATE_PHRASES,
+}
+
+#: Words that ask for a lifecycle position rather than a particular state.
+#:
+#: This is the question every mirror can answer - "כמה תקלות פתוחות", "אילו
+#: בקשות עדיין פתוחות" - and until it existed the assistant answered it with
+#: "אני יודע לסנן לפי סטטוס על שינויים בלבד", which was true of the state codes
+#: and false of the question.
+#:
+#: **Negation flips these rather than deleting them.** "כמה תקלות אינן סגורות"
+#: used to lose the constraint outright and count all hundred - a question about
+#: a subset answered with the population, which is the failure mode this whole
+#: layer exists to prevent. The complement of open is closed and the complement
+#: of closed is open, so the negated form has an answer and is given one.
+LIFECYCLE_PHRASES: tuple[tuple[str, Lifecycle], ...] = tuple(
+    sorted(
+        (
+            ("still open", Lifecycle.OPEN),
+            ("עדיין פתוחות", Lifecycle.OPEN),
+            ("עדיין פתוחים", Lifecycle.OPEN),
+            ("פתוחות", Lifecycle.OPEN),
+            ("פתוחים", Lifecycle.OPEN),
+            ("פתוחה", Lifecycle.OPEN),
+            ("פתוח", Lifecycle.OPEN),
+            ("open", Lifecycle.OPEN),
+            ("active", Lifecycle.OPEN),
+            ("סגורות", Lifecycle.CLOSED),
+            ("סגורים", Lifecycle.CLOSED),
+            ("סגורה", Lifecycle.CLOSED),
+            ("סגור", Lifecycle.CLOSED),
+            ("שנסגרו", Lifecycle.CLOSED),
+            ("נסגרו", Lifecycle.CLOSED),
+            ("closed", Lifecycle.CLOSED),
+        ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+)
+
+#: The other side of each, for a negated phrase.
+_OPPOSITE: dict[Lifecycle, Lifecycle] = {
+    Lifecycle.OPEN: Lifecycle.CLOSED,
+    Lifecycle.CLOSED: Lifecycle.OPEN,
+}
 
 #: Phrase to raw ``u_type`` code - the instance's operational activity type.
 #:
@@ -255,6 +387,48 @@ CHANGE_TYPE_KEYS: frozenset[str] = frozenset(key for key, _, _, _ in CHANGE_TYPE
 
 
 # ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
+
+#: Hebrew attaches its prepositions and article to the following word, and the
+#: article is absorbed when a preposition precedes it - so a phrase has to be
+#: recognised through whatever prefix it was written with. Same reasoning, and
+#: the same construction, as the time parser's.
+_CLITIC = r"(?:[בלכמשו]ה?|ה|מ)?"
+_EDGE = r"(?:^|[^\w֐-׿])"
+
+#: Hebrew also inflects by *suffix*, which is why the right edge matters as much
+#: as the left: without it the state label "נפתח" matches inside "נפתחו", and
+#: "כמה שינויים נפתחו החודש?" - a question about *when* - silently became a
+#: question about the New state, counting nine changes instead of every change
+#: opened that month.
+_TAIL = r"(?![\w֐-׿])"
+
+#: A negation directly in front of a phrase inverts it. "לא סגורות" is not a
+#: question about the Closed state; reading it as one returns the exact
+#: complement of what was asked, with a real number attached.
+_NEGATION = re.compile(r"(?:לא|אינם|אינן|אינו|not)\s*$", re.IGNORECASE)
+
+
+@lru_cache(maxsize=4096)
+def _pattern(phrase: str) -> re.Pattern[str]:
+    return re.compile(f"{_EDGE}{_CLITIC}{re.escape(phrase)}{_TAIL}", re.IGNORECASE)
+
+
+def _mentions_phrase(lowered: str, phrase: str) -> bool:
+    """Whether the question says this phrase, as a word, and does not negate it.
+
+    Every occurrence is considered: a question can name the same word twice and
+    negate only one of them, and the un-negated occurrence is the one that
+    decides.
+    """
+    for match in _pattern(phrase).finditer(lowered):
+        if not _NEGATION.search(lowered[: match.start()]):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Lookups
 # ---------------------------------------------------------------------------
 
@@ -267,7 +441,7 @@ def _first_phrase[T](question: str, table: tuple[tuple[str, T], ...]) -> T | Non
     """
     lowered = question.lower()
     for phrase, meaning in sorted(table, key=lambda item: len(item[0]), reverse=True):
-        if phrase.lower() in lowered:
+        if _mentions_phrase(lowered, phrase.lower()):
             return meaning
     return None
 
@@ -306,14 +480,93 @@ def time_axis(question: str) -> TimeAxis | None:
     return _first_phrase(question, TIME_AXIS_PHRASES)
 
 
-def states(question: str) -> tuple[int, ...]:
-    """Every change state the question named, in a stable order."""
+def states(question: str, table: str = CHANGE_TABLE) -> tuple[int, ...]:
+    """Every state of *this table's* ladder the question named.
+
+    The table is part of the question. "סגורות" is state 3 on a change, 7 on an
+    incident and 107 on a problem, and reading one ladder for all three would
+    filter on a code the table cannot hold - a query that runs, returns zero,
+    and reports it as the answer.
+
+    Empty for a table whose enumeration CloudVision has not verified. That is a
+    refusal for the caller to act on, not a licence to answer unfiltered; see
+    :data:`STATE_PHRASES_BY_TABLE`.
+    """
     lowered = question.lower()
     found: list[int] = []
-    for phrase, code in STATE_PHRASES:
-        if phrase in lowered and code not in found:
+    for phrase, code in STATE_PHRASES_BY_TABLE.get(table, ()):
+        if code not in found and _mentions_phrase(lowered, phrase):
             found.append(code)
     return tuple(sorted(found))
+
+
+def mentions_any(question: str, phrases: Sequence[str]) -> bool:
+    """Whether the question says any of these, as words rather than substrings.
+
+    Exposed because the planner needs the same matching this module uses. A
+    plain ``in`` test is wrong in Hebrew far more often than it looks: "עוד"
+    sits inside "עודכנו", so a bare substring check reads "how many changes were
+    *updated* this month" as a request to show more of the previous list.
+    """
+    lowered = question.lower()
+    return any(_mentions_phrase(lowered, phrase.lower()) for phrase in phrases)
+
+
+def knows_states(table: str) -> bool:
+    """Whether this table's state enumeration is one CloudVision verified."""
+    return table in STATE_PHRASES_BY_TABLE
+
+
+def names_any_state(question: str) -> bool:
+    """Whether the question names a state belonging to *any* known ladder.
+
+    Used to tell "asked about no state" from "asked about a state this table
+    cannot express". The second must be refused: "אילו בקשות בטיפול?" names a
+    real Incident state, and ``sc_req_item`` has no verified enumeration to map
+    it onto, so counting every request item would answer a broader question
+    while looking like the answer to the narrower one.
+    """
+    lowered = question.lower()
+    return any(
+        _mentions_phrase(lowered, phrase)
+        for ladder in STATE_PHRASES_BY_TABLE.values()
+        for phrase, _ in ladder
+    )
+
+
+def lifecycle(question: str) -> Lifecycle | None:
+    """Open or closed, if the question asked in those terms.
+
+    **A negated phrase resolves to its opposite**, rather than vanishing.
+    "כמה תקלות אינן סגורות" used to lose the constraint entirely and count all
+    hundred - a question about a subset answered with the whole population, and
+    the answer looked exactly like a correct one.
+    """
+    lowered = question.lower()
+    for phrase, meaning in sorted(LIFECYCLE_PHRASES, key=lambda item: len(item[0]), reverse=True):
+        for match in _pattern(phrase.lower()).finditer(lowered):
+            negated = _NEGATION.search(lowered[: match.start()]) is not None
+            return _OPPOSITE[meaning] if negated else meaning
+    return None
+
+
+def negates_a_state(question: str) -> bool:
+    """Whether the question negates a *named* state from some ladder.
+
+    "אינן בטיפול" has no single complement - the other five codes are not one
+    state - so the caller refuses rather than dropping the constraint. Open and
+    closed are different: they are each other's complement, and
+    :func:`lifecycle` resolves them.
+    """
+    lowered = question.lower()
+    if lifecycle(question) is not None:
+        return False
+    for ladder in STATE_PHRASES_BY_TABLE.values():
+        for phrase, _ in ladder:
+            for match in _pattern(phrase).finditer(lowered):
+                if _NEGATION.search(lowered[: match.start()]):
+                    return True
+    return False
 
 
 def change_types(question: str) -> tuple[str, ...]:
@@ -321,7 +574,7 @@ def change_types(question: str) -> tuple[str, ...]:
     lowered = question.lower()
     found: list[str] = []
     for phrase, key in ALL_CHANGE_TYPE_PHRASES:
-        if phrase in lowered and key not in found:
+        if key not in found and _mentions_phrase(lowered, phrase):
             found.append(key)
     return tuple(sorted(found))
 
@@ -332,11 +585,20 @@ __all__ = [
     "AVERAGE_PHRASES",
     "CHANGE_TYPE_KEYS",
     "GROUP_PHRASES",
+    "INCIDENT_STATE_PHRASES",
+    "LIFECYCLE_PHRASES",
+    "PROBLEM_STATE_PHRASES",
     "STATE_PHRASES",
+    "STATE_PHRASES_BY_TABLE",
     "TIME_AXIS_PHRASES",
     "average_field",
     "change_types",
     "group_dimension",
+    "knows_states",
+    "lifecycle",
+    "mentions_any",
+    "names_any_state",
+    "negates_a_state",
     "states",
     "time_axis",
     "wants_average",
