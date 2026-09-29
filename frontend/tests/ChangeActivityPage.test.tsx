@@ -682,11 +682,14 @@ describe("the reference composition", () => {
     // reader recognises. `Asia/Jerusalem` is a database key and belongs in no
     // cell of any table.
     // Both boundaries of the same activity, each as its own isolated run so
-    // the RTL cell cannot reorder the date and the time.
-    const stamps = await within(panel).findAllByText(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
+    // the RTL cell cannot reorder the date and the time. Written without the
+    // year so the activity's name gets the width; the full stamp, year
+    // included, is the title.
+    const stamps = await within(panel).findAllByText(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
     expect(stamps).toHaveLength(2);
     for (const stamp of stamps) {
       expect(stamp.tagName).toBe("BDI");
+      expect(stamp.getAttribute("title")).toMatch(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
     }
     expect(screen.queryByText(/Asia\/Jerusalem/)).toBeNull();
   });

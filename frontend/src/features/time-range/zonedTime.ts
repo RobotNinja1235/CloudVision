@@ -103,6 +103,15 @@ export function isValidTimeZone(timeZone: string): boolean {
   }
 }
 
+/** The full wall-clock reading in `timeZone` at a given instant. */
+export function zonedClockAt(
+  instant: number,
+  timeZone: string,
+): ZonedDate & { hour: number; minute: number } {
+  const { year, month, day, hour, minute } = wallClockAt(instant, timeZone);
+  return { year, month, day, hour, minute };
+}
+
 /** The calendar date in `timeZone` at a given instant. */
 export function zonedDateAt(instant: number, timeZone: string): ZonedDate {
   const { year, month, day } = wallClockAt(instant, timeZone);

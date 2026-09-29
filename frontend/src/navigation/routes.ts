@@ -122,10 +122,11 @@ export const NAV_ROUTES: readonly NavRoute[] = [
     path: "/coordination",
     label: "תיאום פעילויות",
     name: "Activity Coordination",
-    implemented: false,
+    implemented: true,
     phase: 18,
-    // Phase 18 owns its own week navigation. Mounting the dashboard filter
-    // here would give that page two competing time controls.
+    // The page has its own week presets and day/week/month calendar. Mounting
+    // the dashboard filter here would give it two competing time controls, and
+    // its window is a set of local dates rather than the shared `{from,to}`.
     usesTimeFilter: false,
   },
   {

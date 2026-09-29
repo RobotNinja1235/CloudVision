@@ -329,6 +329,46 @@ class Settings(BaseSettings):
     #: the page receives the resulting records.
     big_project_terms: str = ""
 
+    # --- Activity coordination (Phase 18) ----------------------------------
+    #: The `change_request.u_state` values the coordination board leaves out.
+    #:
+    #: Comma separated integers, like the other list settings here. The default
+    #: is the company's Canceled state (`u_state = 4`): a called-off activity is
+    #: not something a planning meeting coordinates. It is configuration rather
+    #: than a constant because the project asked for cancellation to be a
+    #: configurable state rule, not a hard-coded one - and it is `u_state`, never
+    #: ServiceNow's built-in `state`, whose ladder merely looks similar.
+    #:
+    #: An empty value excludes nothing. A NULL `u_state` is never excluded by
+    #: this rule: an activity whose lifecycle is unknown is not a cancelled one.
+    activity_coordination_excluded_states: str = "4"
+    #: How long discovered ServiceNow metadata - the Change form layout, a
+    #: related table's columns and parent reference - is reused before being
+    #: read again. Metadata changes when an administrator edits a form, not
+    #: between two clicks, and re-reading it on every modal would multiply the
+    #: GETs each open costs.
+    activity_coordination_metadata_ttl_seconds: int = 600
+
+    @field_validator("activity_coordination_excluded_states")
+    @classmethod
+    def _integer_list(cls, value: str) -> str:
+        for part in value.split(","):
+            cleaned = part.strip()
+            if cleaned and not cleaned.lstrip("-").isdigit():
+                raise ValueError(
+                    "ACTIVITY_COORDINATION_EXCLUDED_STATES must be comma-separated integers"
+                )
+        return value
+
+    @property
+    def activity_coordination_excluded_u_states(self) -> frozenset[int]:
+        """The configured exclusion set, parsed."""
+        return frozenset(
+            int(part.strip())
+            for part in self.activity_coordination_excluded_states.split(",")
+            if part.strip()
+        )
+
     # --- AI gateway and embedding backend (Phase 01 amendment) -------------
     # Two separate capabilities. A local embedding model must not be forced
     # through LiteLLM merely because the LLMs are.

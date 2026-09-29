@@ -32,6 +32,7 @@ import {
   TYPES_SUBTITLE,
   TYPES_TITLE,
   formatDateTime,
+  formatDayMonthTime,
   formatDuration,
   formatHours,
   formatPercent,
@@ -223,7 +224,11 @@ function TopTable({
             <tr key={row.sys_id}>
               {columns.map((column) => (
                 <td key={column.header} className={column.flag ? "top-table__flag" : undefined}>
-                  {column.cell(row)}
+                  {column.flag ? (
+                    <span className="top-table__flag-chip">{column.cell(row)}</span>
+                  ) : (
+                    column.cell(row)
+                  )}
                 </td>
               ))}
             </tr>
@@ -279,9 +284,12 @@ function Description({ row }: { row: TopActivity }) {
  * `<bdi>` and not a `<span dir="ltr">`: the element exists precisely to stop a
  * run of neutral characters inside it from being reordered by the surrounding
  * paragraph, which is what turns `04/09/2026 15:17` into `15:17 04/09/2026`.
+ *
+ * Written without the year, so the activity's name gets the width; the full
+ * stamp is the element's title.
  */
 function Stamp({ iso, timezone }: { iso: string | null; timezone: string }) {
-  return <bdi>{formatDateTime(iso, timezone)}</bdi>;
+  return <bdi title={formatDateTime(iso, timezone)}>{formatDayMonthTime(iso, timezone)}</bdi>;
 }
 
 /** One bar per team, drawn from values a caller has already put in axis units. */

@@ -99,6 +99,18 @@ export function formatDateTime(iso: string | null, timeZone: string): string {
 }
 
 /**
+ * `formatDateTime` without the year: `08/09 20:46`.
+ *
+ * For the Top-delay table, where two full stamps took more than a third of the
+ * row and left the activity's name the narrowest column. The full stamp, year
+ * included, stays one hover away as the cell's title.
+ */
+export function formatDayMonthTime(iso: string | null, timeZone: string): string {
+  const full = formatDateTime(iso, timeZone);
+  return full === "—" ? full : full.replace(/^(\d{2}\/\d{2})\/\d{4}/, "$1");
+}
+
+/**
  * The date-only half of `formatDateTime`, for a table cell that has no use
  * for a time of day - a planned start/end column, say.
  *

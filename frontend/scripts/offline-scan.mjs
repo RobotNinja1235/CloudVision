@@ -43,6 +43,10 @@ export const ALLOWED = [
   { host: "redux.js.org", why: "documentation link inside an error message" },
   { host: "redux-toolkit.js.org", why: "documentation link inside an error message" },
   { host: "bit.ly", why: "documentation link inside an error message" },
+  // React Router's `useSearchParams` warns about missing URLSearchParams
+  // support with a polyfill link. Bundled since Phase 18, the first page to
+  // keep its state in the address bar; a console string, not a request.
+  { host: "github.com", why: "polyfill link inside a React Router warning" },
   // CloudVision's own default API base, and React Router's internal fallback
   // origin. Both are the local machine.
   { host: "localhost", why: "local API base / router fallback origin" },

@@ -691,11 +691,12 @@ describe("Incident dashboard", () => {
     it("leaves the remaining statistics destinations as placeholders", async () => {
       // Moved from /statistics/requests to /statistics/problems when Phase 15
       // shipped, on to /big-project when Phase 16 shipped, and on to
-      // /coordination when Phase 17 built the Big Project page: the assertion
-      // is about whatever is still unbuilt.
-      renderWithProviders(<App />, { route: "/coordination" });
+      // /coordination when Phase 17 built the Big Project page, and on to /dci
+      // when Phase 18 built Activity Coordination: the assertion is about
+      // whatever is still unbuilt.
+      renderWithProviders(<App />, { route: "/dci" });
 
-      expect(await screen.findByText(/שלב 18/)).toBeInTheDocument();
+      expect(await screen.findByText(/שלב 20/)).toBeInTheDocument();
     });
   });
 

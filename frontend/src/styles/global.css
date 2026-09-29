@@ -10,6 +10,9 @@
    would have been a diff across every file for no visual gain, and would have
    buried the actual redesign inside it.
    --------------------------------------------------------------------------- */
+html {
+  font-size: 80%;
+}
 
 :root {
   /* Brand navy, from the approved header in both references. A gradient
@@ -1280,6 +1283,24 @@ body {
   font-size: 0.78rem;
 }
 
+/* Recharts 3 draws tick labels in a layer of their own
+   (`.recharts-yAxis-tick-labels`), outside `.recharts-yAxis`, so the rule above
+   no longer reaches them. Restated here for every dashboard in the family, a
+   step larger than before so each bar's owner - a team, a state, a priority, a
+   service - reads first.
+
+   Bar charts only: in this family every bar chart is horizontal, so its Y axis
+   is the category axis. The trend charts are line charts whose Y axis is a
+   numeric scale, and that stays secondary. */
+.all-dashboards-and-big-project
+  .recharts-wrapper:has(.recharts-bar)
+  .recharts-yAxis-tick-labels
+  text {
+  fill: var(--color-heading);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
 /* The exact value at the end of each bar. */
 .all-dashboards-and-big-project .recharts-label-list text {
   fill: var(--color-heading);
@@ -1958,9 +1979,11 @@ body {
   outline-offset: -2px;
 }
 
+/* Bold, never heavier: on Windows 800 selects Segoe UI Black, which has no
+   Hebrew glyphs, so Hebrew text falls back to Times New Roman. */
 .top-panel__title {
   font-weight: 700;
-  font-size: 0.93rem;
+  font-size: 1.12rem;
   color: var(--color-heading);
 }
 
@@ -1986,34 +2009,44 @@ body {
   min-width: 38rem;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: 0.82rem;
+  font-size: 0.95rem;
 }
 
+/* Body text in the heading ink and a medium weight: at the previous regular
+   weight and body colour the rows read as grey on a bright page, and these
+   two tables are the part of the dashboard people act on. */
 .top-table th,
 .top-table td {
-  padding: 0.42rem 0.38rem;
+  padding: 0.5rem 0.4rem;
   text-align: start;
   white-space: nowrap;
   border-bottom: 1px solid var(--color-border);
+  color: var(--color-heading);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* A tinted header row, ruled off from the body: at this density the header is
    what a reader keeps returning to, and an unruled one dissolves into the
    first row. */
 .top-table th {
-  background-color: var(--color-accent-soft);
+  background-color: #dcebfd;
   color: var(--color-heading);
   font-weight: 700;
-  font-size: 0.82rem;
-  border-bottom: 1px solid var(--color-border-strong);
+  font-size: 0.95rem;
+  border-bottom: 2px solid var(--color-accent-border);
+}
+
+.top-table tbody tr:nth-child(even) td {
+  background-color: #f8fbff;
 }
 
 .top-table tbody tr:last-child td {
   border-bottom: 0;
 }
 
-.top-table tbody tr:hover {
-  background-color: var(--color-surface-muted);
+.top-table tbody tr:hover td {
+  background-color: var(--color-accent-soft);
 }
 
 /* The activity-name column carries the only free text here, so it takes
@@ -2051,6 +2084,7 @@ body {
   min-height: 2.6em;
   max-height: 2.6em;
   white-space: normal;
+  font-weight: 600;
 }
 
 /* The other cells centre against that two-line box rather than sitting on its
@@ -2059,22 +2093,26 @@ body {
   vertical-align: middle;
 }
 
+/* Every column but the name is sized to the widest value it holds, measured in
+   the browser at the dashboard's width, plus a few pixels; the name takes what
+   is left. */
 .top-table th:nth-child(1),
 .top-table td:nth-child(1) {
-  width: 14%;
+  width: 14.5%;
 }
 
 /* `Help Desk` is the widest real team name on this instance and it must fit:
    an ellipsised team is a dimension the reader cannot identify. */
 .top-table th:nth-child(3),
 .top-table td:nth-child(3) {
-  width: 12.5%;
+  width: 11.5%;
 }
 
-/* Two durations and a percentage: compact, and the name takes the rest. */
+/* Two durations and a percentage: compact, and the name takes the rest. The
+   ranked column is wide enough for its chip around a five-digit percentage. */
 .top-table--overrun th:nth-child(2),
 .top-table--overrun td:nth-child(2) {
-  width: 33.5%;
+  width: 31.5%;
 }
 
 .top-table--overrun th:nth-child(4),
@@ -2086,7 +2124,7 @@ body {
 
 .top-table--overrun th:nth-child(6),
 .top-table--overrun td:nth-child(6) {
-  width: 13%;
+  width: 15.5%;
 }
 
 /* Two full timestamps, which are the widest values in either table. */
@@ -2095,19 +2133,21 @@ body {
    name would cost the reader more than it bought. */
 .top-table--delay th:nth-child(2),
 .top-table--delay td:nth-child(2) {
-  width: 22.5%;
+  width: 30.5%;
 }
 
+/* `08/09 20:46` - the year is dropped to give the name the width, and kept in
+   the stamp's title. */
 .top-table--delay th:nth-child(4),
 .top-table--delay td:nth-child(4),
 .top-table--delay th:nth-child(5),
 .top-table--delay td:nth-child(5) {
-  width: 18.5%;
+  width: 13.5%;
 }
 
 .top-table--delay th:nth-child(6),
 .top-table--delay td:nth-child(6) {
-  width: 14%;
+  width: 16.5%;
 }
 
 /* A value too wide for its column is clipped rather than allowed to widen the
@@ -2125,8 +2165,24 @@ body {
   font-weight: 700;
 }
 
+/* The ranked value as a tinted chip, so the column the table is sorted by is
+   the first thing the eye lands on in every row. */
+.top-table td.top-table__flag {
+  color: #a11b1b;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.top-table__flag-chip {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-error-surface);
+}
+
 .top-table__record {
   color: var(--color-accent);
+  font-weight: 600;
   text-decoration: underline;
 }
 
@@ -4485,4 +4541,1143 @@ body {
 .bp-paging__status {
   font-size: 0.82rem;
   color: var(--color-text-muted);
+}
+
+/* ---------------------------------------------------------------------------
+   Activity coordination (Phase 18)
+   ---------------------------------------------------------------------------
+   Scoped under `coord-` and `modal-`. The board is nearly full width - it is
+   the page - so it does not sit in the `.page` measure the dashboards use.
+
+   Colour on this page identifies a team. Status and risk are badges inside
+   the record modal and never recolour a card on the board.
+   --------------------------------------------------------------------------- */
+
+.coord-page,
+.coord-dialog {
+  --coord-grid: #dce7f2;
+  --coord-grid-strong: #bfd0e6;
+  --coord-weekend: #edf1f7;
+  --coord-ink: #101b53;
+  --coord-muted: #5f6b82;
+  --coord-active: #087cff;
+  --coord-card-h: 2.6rem;
+}
+
+.coord-page {
+  padding: 0.9rem 1.25rem 2rem;
+  min-width: 0;
+}
+
+/* --- toolbar --- */
+
+/* Three equal-sided regions, so the title is centred in the page itself and
+   not in whatever gap two unequal button groups leave. RTL: the first column
+   is the right one. */
+.coord-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  min-height: 4.25rem;
+  margin-bottom: 0.6rem;
+}
+
+.coord-toolbar__group {
+  display: flex;
+  gap: 0.65rem;
+}
+
+.coord-toolbar__views {
+  justify-self: start;
+}
+
+.coord-toolbar__presets {
+  justify-self: end;
+}
+
+.coord-btn {
+  height: 2.45rem;
+  min-width: 7.6rem;
+  padding: 0 1.1rem;
+  border: 1px solid #d6e0ed;
+  border-radius: 0.4rem;
+  background-color: #f7f9fc;
+  color: var(--coord-ink);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.coord-btn:hover {
+  border-color: #b9cbe3;
+  background-color: #ffffff;
+}
+
+.coord-btn[aria-pressed="true"] {
+  border-color: var(--coord-active);
+  background-color: var(--coord-active);
+  color: #ffffff;
+}
+
+.coord-btn:focus-visible,
+.coord-step:focus-visible {
+  outline: 3px solid #8fbfff;
+  outline-offset: 2px;
+}
+
+.coord-toolbar__center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.75rem;
+  min-width: 0;
+}
+
+.coord-toolbar__heading {
+  text-align: center;
+}
+
+.coord-toolbar__title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--coord-ink);
+  white-space: nowrap;
+}
+
+.coord-toolbar__subtitle {
+  margin: 0.05rem 0 0;
+  font-size: 0.9rem;
+  color: #33406a;
+}
+
+.coord-step {
+  display: inline-flex;
+  padding: 0.35rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: none;
+  color: var(--coord-ink);
+  cursor: pointer;
+}
+
+.coord-step:hover {
+  background-color: #e9f0fa;
+}
+
+/* --- notices --- */
+
+.coord-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.coord-notices:not(:empty) {
+  margin-bottom: 0.6rem;
+}
+
+.coord-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 0.45rem;
+  background-color: var(--color-accent-soft);
+  font-size: 0.88rem;
+  color: var(--coord-ink);
+}
+
+.coord-notice--warn {
+  display: block;
+  border-color: #f0d99a;
+  background-color: var(--color-warn-surface);
+}
+
+.coord-notice--warn summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.coord-notice--warn ul {
+  margin: 0.4rem 0 0;
+  padding-inline-start: 1.2rem;
+}
+
+.coord-notice--error {
+  border-color: #f2b8b8;
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+}
+
+.coord-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.coord-link-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* --- the board --- */
+
+/* A faint blue glow under the mouse, across every view of the board. Drawn
+   above the board but transparent to the pointer, so nothing underneath loses
+   a click; positioned from --spot-x/--spot-y, which BoardSpotlight writes. */
+.coord-spotlight {
+  position: relative;
+  border-radius: 0.5rem;
+}
+
+.coord-spotlight::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  background: radial-gradient(
+    11rem circle at var(--spot-x, -100rem) var(--spot-y, -100rem),
+    rgba(8, 124, 255, 0.22),
+    rgba(8, 124, 255, 0.04) 45%,
+    transparent 72%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.coord-spotlight[data-spotlight="on"]::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coord-spotlight::after {
+    transition: none;
+  }
+}
+
+@media (hover: none) {
+  .coord-spotlight::after {
+    display: none;
+  }
+}
+
+.coord-board {
+  border: 1px solid var(--coord-grid);
+  border-radius: 0.5rem;
+  background-color: #ffffff;
+  overflow: hidden;
+}
+
+.coord-scroll {
+  overflow-x: auto;
+}
+
+.coord-row {
+  display: grid;
+  grid-template-columns: var(--coord-cols);
+}
+
+.coord-row--weeks,
+.coord-row--days {
+  border-bottom: 1px solid var(--coord-grid);
+}
+
+.coord-weekhead {
+  padding: 0.55rem 0.5rem;
+  border-inline-start: 2px solid var(--coord-grid-strong);
+  background-color: #f8fbff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-align: center;
+  color: var(--coord-ink);
+}
+
+.coord-weekhead:first-child {
+  border-inline-start: 0;
+}
+
+.coord-dayhead {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.05rem;
+  min-width: 0;
+  padding: 0.45rem 0.2rem;
+  border-inline-start: 1px solid var(--coord-grid);
+  font-size: 0.85rem;
+  color: var(--coord-ink);
+}
+
+.coord-dayhead:first-child,
+.coord-band > .coord-cell:nth-child(2) {
+  border-inline-start: 0;
+}
+
+/* Week and date headers are buttons: a week shows that week alone, a date
+   shows that day. The cell keeps its borders and weekend shade; the button
+   fills it, so the whole header is the target. */
+.coord-head--clickable {
+  padding: 0;
+}
+
+.coord-headbutton {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0.55rem 0.5rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.coord-headbutton--day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.05rem;
+  padding: 0.45rem 0.2rem;
+}
+
+.coord-headbutton:hover {
+  background-color: rgba(8, 124, 255, 0.07);
+}
+
+.coord-headbutton:focus-visible {
+  outline: 2px solid var(--coord-active);
+  outline-offset: -2px;
+}
+
+.coord-dayhead__name {
+  font-weight: 700;
+}
+
+.coord-dayhead__date {
+  font-size: 0.8rem;
+  color: var(--coord-muted);
+}
+
+.coord-dayhead--weekend,
+.coord-cell--weekend {
+  background-color: var(--coord-weekend);
+}
+
+.coord-dayhead--week-start,
+.coord-cell--week-start {
+  border-inline-start: 2px solid var(--coord-grid-strong);
+}
+
+/* The team gutter is the last track, which the RTL grid puts on the physical
+   left. Sticky, so a scrolled four-week board keeps its team names. */
+.coord-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  padding: 0 0.9rem;
+  border-inline-start: 1px solid var(--coord-grid);
+  background-color: #ffffff;
+  /* A soft edge toward the dates, so a board wider than the screen shows
+     that cards continue beneath the team names. */
+  box-shadow: 6px 0 8px -7px rgba(16, 39, 82, 0.22);
+  direction: ltr;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--coord-ink);
+}
+
+.coord-gutter__dot {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+}
+
+.coord-gutter__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coord-band {
+  row-gap: 0.35rem;
+  border-bottom: 1px solid var(--coord-grid);
+}
+
+.coord-band:last-child {
+  border-bottom: 0;
+}
+
+.coord-cell {
+  border-inline-start: 1px solid var(--coord-grid);
+}
+
+.coord-empty {
+  margin: 0;
+  padding: 2.25rem 1rem;
+  text-align: center;
+  color: var(--coord-muted);
+}
+
+.coord-asof {
+  margin: 0.6rem 0 0;
+  font-size: 0.8rem;
+  color: var(--color-text-soft);
+}
+
+/* --- cards --- */
+
+.coord-card {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.05rem;
+  min-width: 0;
+  margin: 0 0.15rem;
+  padding: 0.3rem 0.45rem;
+  border: 0;
+  border-left: 5px solid var(--card-accent);
+  container: coord-card / inline-size;
+  border-radius: 0.3rem;
+  background-color: var(--card-fill);
+  color: #16223f;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.coord-card:hover {
+  filter: brightness(0.97);
+}
+
+.coord-card:focus-visible {
+  outline: 3px solid #1668dc;
+  outline-offset: 1px;
+}
+
+.coord-card--rtl .coord-card__time {
+  text-align: right;
+}
+
+.coord-card--selected {
+  box-shadow: 0 0 0 2px var(--card-accent);
+}
+
+/* The whole name, wrapped - never cut to "…". A lane grows to fit its longest
+   title. Words wrap whole; an English word too long for its date is hyphenated
+   (the title carries `lang`), and only then broken. */
+.coord-card__title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+.coord-card__time {
+  font-size: 0.85rem;
+  line-height: 1.2;
+  color: #3b4868;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* A card one narrow date wide - a Friday or Saturday on a three-week board -
+   keeps its full text in a smaller face rather than one letter per line. */
+@container coord-card (max-width: 3.75rem) {
+  .coord-card__title {
+    font-size: 0.68rem;
+    line-height: 1.2;
+  }
+
+  .coord-card__time {
+    font-size: 0.62rem;
+  }
+}
+
+/* Earlier dates are on the right, so an activity that began before what is
+   shown continues off the right edge, and one that runs on continues off the
+   left. */
+.coord-card--continues-before {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  box-shadow: inset -3px 0 0 0 color-mix(in srgb, var(--card-accent) 55%, transparent);
+}
+
+.coord-card--continues-after {
+  border-left-style: dashed;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.coord-card--day {
+  position: absolute;
+  margin: 0;
+  justify-content: flex-start;
+  padding-top: 0.3rem;
+}
+
+/* A short activity drawn taller than its interval so it stays readable: the
+   accent edge keeps the true length, so the card does not claim more time. */
+.coord-card--short {
+  padding-left: calc(0.55rem + 5px);
+  border-left-width: 0;
+}
+
+.coord-card--short::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 5px;
+  height: var(--true-height);
+  background-color: var(--card-accent);
+}
+
+/* --- the day --- */
+
+.coord-day {
+  position: relative;
+}
+
+.coord-day__scroll {
+  max-height: calc(100vh - 12.75rem);
+  min-height: 24rem;
+  overflow-y: auto;
+}
+
+.coord-day__more {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  padding: 0.2rem 0.85rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: var(--shadow-sm);
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+
+.coord-day__more--above {
+  top: 0.4rem;
+}
+
+.coord-day__more--below {
+  bottom: 0.4rem;
+}
+
+.coord-day__canvas {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.75rem;
+}
+
+.coord-day__area {
+  position: relative;
+  margin: 0 0.35rem;
+}
+
+.coord-day__line {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px solid var(--coord-grid);
+}
+
+.coord-day__gutter {
+  position: relative;
+  border-inline-start: 1px solid var(--coord-grid);
+}
+
+.coord-day__tick {
+  position: absolute;
+  inset-inline: 0;
+  font-size: 0.8rem;
+  text-align: center;
+  color: var(--coord-muted);
+  transform: translateY(-50%);
+}
+
+.coord-day__tick:first-child {
+  transform: none;
+}
+
+.coord-day__empty {
+  position: absolute;
+  inset-inline: 0;
+  top: 6rem;
+}
+
+/* --- the month --- */
+
+.coord-dayhead--month {
+  padding: 0.6rem 0.2rem;
+  font-size: 0.95rem;
+}
+
+.coord-month__week {
+  min-height: 6.5rem;
+  row-gap: 0.3rem;
+  border-bottom: 1px solid var(--coord-grid);
+}
+
+.coord-month__week:last-child {
+  border-bottom: 0;
+}
+
+.coord-month__cell {
+  position: relative;
+}
+
+.coord-month__cell:first-child {
+  border-inline-start: 0;
+}
+
+.coord-month__date {
+  position: absolute;
+  top: 0.35rem;
+  left: 0.55rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+.coord-month__cell--outside {
+  background-color: #fafbfd;
+}
+
+.coord-month__cell--outside .coord-month__date {
+  color: #a9b3c4;
+}
+
+/* --- skeletons --- */
+
+.coord-toolbar--loading {
+  display: flex;
+  justify-content: center;
+}
+
+.coord-skeleton-toolbar {
+  width: 22rem;
+  height: 2.5rem;
+  border-radius: 0.4rem;
+}
+
+.coord-skeleton-label {
+  width: 70%;
+  height: 0.9rem;
+  border-radius: 0.3rem;
+}
+
+.coord-skeleton-card {
+  margin: 0 0.2rem;
+  border-radius: 0.3rem;
+}
+
+.coord-skeleton-day {
+  position: absolute;
+  inset-inline: 10% 30%;
+  top: 22rem;
+  height: 8rem;
+  border-radius: 0.3rem;
+}
+
+.coord-skeleton-row {
+  display: block;
+  height: 0.95rem;
+  margin: 0.35rem 0;
+  border-radius: 0.3rem;
+}
+
+.coord-skeleton-row--short {
+  width: 55%;
+}
+
+/* --- modal --- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 3.6rem 1rem 1rem;
+  background-color: rgba(21, 33, 58, 0.58);
+}
+
+.modal-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 4.6rem);
+  border-radius: 0.6rem;
+  background-color: #ffffff;
+  box-shadow: 0 24px 60px rgba(9, 28, 66, 0.3);
+  outline: none;
+}
+
+.coord-dialog {
+  width: min(100%, clamp(51.75rem, 61.6vw, 70rem));
+  color: var(--color-text);
+  font-family: inherit;
+}
+
+/* Title on the physical left, status and close on the right, as in the
+   reference; the title still comes first for a screen reader. */
+.coord-dialog__header {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.coord-dialog__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+  outline: none;
+}
+
+.coord-dialog__actions {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.coord-dialog__close {
+  display: inline-flex;
+  padding: 0.3rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: none;
+  color: var(--coord-ink);
+  cursor: pointer;
+}
+
+.coord-dialog__close:hover {
+  background-color: #eef3fa;
+}
+
+.coord-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.65rem 1rem;
+  overflow-y: auto;
+}
+
+.coord-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.45rem 1rem;
+  font-size: 0.85rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.coord-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.coord-source-link:hover {
+  text-decoration: underline;
+}
+
+.coord-source-link--unavailable {
+  font-weight: 500;
+  color: var(--coord-muted);
+}
+
+.coord-note {
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.45rem;
+  background-color: var(--color-surface-muted);
+  font-size: 0.88rem;
+}
+
+.coord-note p {
+  margin: 0 0 0.3rem;
+}
+
+.coord-freshness {
+  margin: 0;
+  padding: 0.45rem 0.8rem;
+  border-radius: 0.4rem;
+  background-color: var(--color-warn-surface);
+  font-size: 0.85rem;
+  color: var(--color-warn);
+}
+
+.coord-summary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.45rem 0.9rem;
+  margin: 0;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid #e3ecf7;
+  border-radius: 0.5rem;
+  background-color: #f8fbff;
+}
+
+.coord-summary__item dt {
+  font-size: 0.7rem;
+  color: var(--coord-muted);
+}
+
+.coord-summary__item dd {
+  margin: 0.05rem 0 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+.coord-value--empty {
+  font-weight: 400;
+  color: #8a96ab;
+}
+
+.coord-team {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.coord-team__dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+}
+
+.coord-state,
+.coord-risk {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.6rem;
+  border: 1px solid #d5dbe5;
+  border-radius: 999px;
+  background-color: #f2f4f7;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--coord-muted);
+}
+
+.coord-state--open {
+  border-color: #cfd6e2;
+  background-color: #eef1f6;
+  color: #3b4453;
+}
+
+.coord-state--waiting,
+.coord-risk {
+  border-color: #f3d98f;
+  background-color: #fdf4de;
+  color: #8a6100;
+}
+
+.coord-state--active {
+  border-color: #bcd8fb;
+  background-color: #e5f0fe;
+  color: #0f4fb0;
+}
+
+.coord-state--done {
+  border-color: #9ed8b9;
+  background-color: #e6f6ee;
+  color: #147a4a;
+}
+
+.coord-narrative {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid #e3ecf7;
+  border-radius: 0.5rem;
+}
+
+.coord-narrative__item h3,
+.coord-form-section h3 {
+  margin: 0 0 0.15rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+.coord-narrative__item p {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.coord-form-details {
+  border: 1px solid var(--color-border);
+  border-radius: 0.45rem;
+  padding: 0.3rem 0.7rem;
+}
+
+.coord-form-details summary {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+  cursor: pointer;
+}
+
+.coord-form-section {
+  margin-top: 0.75rem;
+}
+
+.coord-form-section dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
+
+.coord-form-section dt {
+  font-size: 0.76rem;
+  color: var(--coord-muted);
+}
+
+.coord-form-section dd {
+  margin: 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.coord-form-excluded {
+  margin: 0.75rem 0 0;
+  font-size: 0.78rem;
+  color: var(--coord-muted);
+}
+
+/* Four full-width sections, then total rollback (narrow, physical left) and
+   risk management (wide, physical right) sharing the last row. */
+.coord-related-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-auto-flow: row dense;
+  gap: 0.45rem;
+}
+
+.coord-related--full {
+  grid-column: 1 / -1;
+}
+
+.coord-related--wide {
+  grid-column: 1;
+}
+
+.coord-related--narrow {
+  grid-column: 2;
+}
+
+.coord-related {
+  min-width: 0;
+  border: 1px solid #d9e5f3;
+  border-radius: 0.45rem;
+  overflow: hidden;
+}
+
+.coord-related__head {
+  margin: 0;
+}
+
+.coord-related__head button {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.28rem 0.65rem;
+  border: 0;
+  background-color: #eaf2fc;
+  color: var(--coord-ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.coord-related__label {
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.coord-related__count {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-related__technical {
+  flex: 1;
+  font-size: 0.7rem;
+  color: var(--coord-muted);
+  text-align: start;
+}
+
+.coord-related__head svg {
+  transition: none;
+}
+
+.coord-related__head svg:not(.is-open) {
+  transform: rotate(90deg);
+}
+
+.coord-related__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.76rem;
+  color: var(--coord-muted);
+}
+
+.coord-related__state--error,
+.coord-related__state--forbidden {
+  color: var(--color-error);
+}
+
+.coord-related__table-wrap {
+  overflow-x: auto;
+}
+
+.coord-related__table-wrap:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.coord-related__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.72rem;
+}
+
+.coord-related__table th {
+  padding: 0.22rem 0.55rem;
+  border-bottom: 1px solid #e3ecf7;
+  background-color: #f7f9fc;
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.coord-related__table td {
+  padding: 0.22rem 0.55rem;
+  border-bottom: 1px solid #eef2f8;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.coord-related__footer {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.2rem 0.65rem;
+  font-size: 0.7rem;
+  color: var(--coord-muted);
+}
+
+/* --- narrower screens --- */
+
+@media (max-width: 1180px) {
+  .coord-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .coord-toolbar__center {
+    order: -1;
+  }
+
+  .coord-toolbar__views,
+  .coord-toolbar__presets {
+    justify-self: center;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .coord-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .coord-narrative {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .coord-page {
+    padding: 0.75rem 0.75rem 1.5rem;
+  }
+
+  .coord-btn {
+    min-width: 0;
+  }
+
+  .coord-toolbar__title {
+    font-size: 1.15rem;
+    white-space: normal;
+  }
+
+  .modal-overlay {
+    padding: 0.5rem;
+  }
+
+  .modal-dialog {
+    max-height: calc(100vh - 1rem);
+  }
+
+  .coord-related-grid,
+  .coord-narrative,
+  .coord-form-section dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .coord-related--wide,
+  .coord-related--narrow {
+    grid-column: 1;
+  }
 }

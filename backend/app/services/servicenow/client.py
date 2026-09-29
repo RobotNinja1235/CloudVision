@@ -312,6 +312,42 @@ class ServiceNowClient:
         )
         return self._parse_result(response, path, expect_list=True)
 
+    def get_records_page(
+        self,
+        table: str,
+        *,
+        query: str | None = None,
+        fields: Sequence[str] | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        display_value: bool | str = False,
+    ) -> tuple[list[dict[str, Any]], int | None]:
+        """Read a page of records together with the source's total for the query.
+
+        The total comes from the Table API's ``X-Total-Count`` header, which
+        counts every row matching the query rather than the page. ``None`` when
+        the instance did not send one: a page's length is not a total, and
+        reporting it as one would make "the first hundred" look like "all".
+        """
+        path = f"{TABLE_API_PREFIX}/{validate_table_name(table)}"
+        response = self._get(
+            path,
+            self._build_params(
+                query=query,
+                fields=fields,
+                limit=limit,
+                offset=offset,
+                display_value=display_value,
+            ),
+        )
+        records = self._parse_result(response, path, expect_list=True)
+        raw_total = response.headers.get("X-Total-Count")
+        try:
+            total = int(raw_total) if raw_total is not None else None
+        except ValueError:
+            total = None
+        return records, total
+
     def get_record(
         self,
         table: str,
