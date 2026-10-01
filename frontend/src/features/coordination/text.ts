@@ -3,15 +3,25 @@
  * component files so the components stay components.
  */
 
-import type { CoordinationActivity, FieldValue } from "@/types/coordination";
+import type { Approval, CoordinationActivity, FieldValue } from "@/types/coordination";
 
 import { fullDateTime } from "./calendar";
 import { NO_TEAM_LABEL } from "./teamPalette";
 
 /**
+ * What an approval is called, wherever it is shown - the card's name, the
+ * stamp's tooltip, the record's chip and bar. One word for one state, so the
+ * same approval is never "approved" in one place and something else in another.
+ */
+export function approvalLabel(approval: Approval): string {
+  return approval.plan_changed ? "אושרה לתזמון קודם" : "מאושר";
+}
+
+/**
  * What a card says to a screen reader: what the colour and the position say to
  * a sighted reader - the team, the full interval, and whether it runs past the
- * edge of what is shown.
+ * edge of what is shown - and what its stamp says: that the coordination
+ * meeting approved it, or approved it for a schedule it no longer has.
  */
 export function accessibleName(
   activity: CoordinationActivity,
@@ -28,6 +38,7 @@ export function accessibleName(
   ];
   if (continuesBefore) parts.push("התחילה לפני הטווח המוצג");
   if (continuesAfter) parts.push("נמשכת אחרי הטווח המוצג");
+  if (activity.approval) parts.push(approvalLabel(activity.approval));
   return parts.join(", ");
 }
 
@@ -48,6 +59,21 @@ export function formatInstant(value: string | null, timeZone: string): string | 
   if (!value) return null;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? value : fullDateTime(parsed, timeZone);
+}
+
+/** A file's size as a person reads it: "850 B", "1.5 KB", "12 MB". */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const shown =
+    value >= 10 || Number.isInteger(value) ? String(Math.round(value)) : value.toFixed(1);
+  return `${shown} ${units[unit]}`;
 }
 
 /** One source value as a person reads it, or null when the source holds none. */

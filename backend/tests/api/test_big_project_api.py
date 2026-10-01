@@ -29,6 +29,7 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.big_project import ActivitiesResponse, ProjectMessagesResponse
+from app.schemas.time_range import OpenWindow
 from app.services.big_project import membership
 from app.services.big_project.terms import CANONICAL_PHRASE
 
@@ -387,16 +388,232 @@ class TestValidation:
         assert seen["sender"] == "דנה"
 
 
-class TestNoTimeContractIsInvented:
-    def test_neither_endpoint_declares_a_range_parameter(self, app: FastAPI) -> None:
-        """The Big Project route is not opted into the shared dashboard filter.
+class TestEachSectionHasItsOwnDateWindow:
+    """Date filters on both sections - and still no shared page-wide range.
 
-        Adding `from`/`to` here because every other statistics page has them
-        would give this page a second time contract, over two sections whose
-        natural clocks are different: a discussion happens when it is written,
-        and a Change is planned for a window that may be months away.
-        """
+    The route is not opted into the shared dashboard toolbar, because one range
+    over the page would have to mean both halves at once: a discussion happens
+    when it is written, and a Change is planned for a window that may be months
+    away. What each endpoint takes instead is its *own* optional `from`/`to`,
+    on the shared contract's half-open, timezone-aware instants, meaning that
+    endpoint's own clock.
+    """
+
+    PATHS = (f"{PREFIX}/messages", f"{PREFIX}/activities")
+
+    def test_both_endpoints_declare_from_and_to_and_no_timezone(self, app: FastAPI) -> None:
         paths = app.openapi()["paths"]
-        for path in (f"{PREFIX}/messages", f"{PREFIX}/activities"):
-            declared = {parameter["name"] for parameter in paths[path]["get"].get("parameters", [])}
-            assert not ({"from", "to", "timezone"} & declared)
+        for path in self.PATHS:
+            declared = {parameter["name"] for parameter in paths[path]["get"]["parameters"]}
+            assert {"from", "to"} <= declared, path
+            # The zone only ever turned a calendar day into an instant, and the
+            # page has already done that.
+            assert "timezone" not in declared, path
+
+    def test_neither_bound_is_required(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_projection(monkeypatch)
+        _empty_services(monkeypatch)
+
+        with TestClient(configured_app) as client:
+            for path in self.PATHS:
+                assert client.get(path).status_code == 200, path
+
+    def test_the_activity_window_reaches_the_service_as_instants(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def _capture(*_a: object, **kwargs: object) -> tuple[list, int]:
+            seen.update(kwargs)
+            return [], 0
+
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(membership, "list_activities", _capture)
+        monkeypatch.setattr(membership, "count_undated_activities", lambda *a, **k: 0)
+
+        with TestClient(configured_app) as client:
+            response = client.get(
+                f"{PREFIX}/activities",
+                params={"from": "2026-08-10T00:00:00+03:00", "to": "2026-08-13T00:00:00+03:00"},
+            )
+
+        assert response.status_code == 200
+        window = seen["window"]
+        assert isinstance(window, OpenWindow)
+        assert window.start_utc is not None and window.start_utc.isoformat() == (
+            "2026-08-09T21:00:00+00:00"
+        )
+        assert window.end_utc is not None and window.end_utc.isoformat() == (
+            "2026-08-12T21:00:00+00:00"
+        )
+
+    def test_the_message_window_reaches_the_service_too(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def _capture(*_a: object, **kwargs: object) -> tuple[list, int]:
+            seen.update(kwargs)
+            return [], 0
+
+        _no_projection(monkeypatch)
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(
+            "app.api.routes.big_project.message_rules.list_project_messages", _capture
+        )
+
+        with TestClient(configured_app) as client:
+            client.get(f"{PREFIX}/messages", params={"from": "2026-08-10T00:00:00+03:00"})
+
+        window = seen["window"]
+        assert isinstance(window, OpenWindow)
+        assert window.start is not None
+        assert window.end is None
+
+    @pytest.mark.parametrize("path", PATHS)
+    @pytest.mark.parametrize(
+        ("params", "reason"),
+        [
+            ({"from": "2026-08-13T00:00:00+03:00", "to": "2026-08-10T00:00:00+03:00"}, "reversed"),
+            ({"from": "2026-08-10T00:00:00+03:00", "to": "2026-08-10T00:00:00+03:00"}, "empty"),
+            ({"from": "2026-08-10T00:00:00"}, "a naive lower bound"),
+            ({"to": "not a date"}, "not a timestamp"),
+        ],
+    )
+    def test_an_invalid_window_is_refused_not_guessed(
+        self, configured_app: FastAPI, path: str, params: dict[str, str], reason: str
+    ) -> None:
+        with TestClient(configured_app) as client:
+            assert client.get(path, params=params).status_code == 422, reason
+
+    def test_free_text_reaches_the_message_service(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def _capture(*_a: object, **kwargs: object) -> tuple[list, int]:
+            seen.update(kwargs)
+            return [], 0
+
+        _no_projection(monkeypatch)
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(
+            "app.api.routes.big_project.message_rules.list_project_messages", _capture
+        )
+
+        with TestClient(configured_app) as client:
+            client.get(f"{PREFIX}/messages", params={"search": "גיבוי"})
+
+        assert seen["search"] == "גיבוי"
+
+    def test_a_message_search_is_bounded_like_the_activity_one(
+        self, configured_app: FastAPI
+    ) -> None:
+        with TestClient(configured_app) as client:
+            assert client.get(f"{PREFIX}/messages?search={'x' * 500}").status_code == 422
+
+    def test_the_sort_reaches_the_activity_service_and_is_bounded(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, object]] = []
+
+        def _capture(*_a: object, **kwargs: object) -> tuple[list, int]:
+            calls.append(dict(kwargs))
+            return [], 0
+
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(membership, "list_activities", _capture)
+
+        with TestClient(configured_app) as client:
+            assert client.get(f"{PREFIX}/activities").status_code == 200
+            assert client.get(f"{PREFIX}/activities?sort=team").status_code == 200
+            assert (
+                client.get(f"{PREFIX}/activities?sort=planned_end&direction=asc").status_code == 200
+            )
+            # Only the table's own columns, in either direction - anything else is
+            # a 422 rather than a column name handed towards a query.
+            assert client.get(f"{PREFIX}/activities?sort=u_state").status_code == 422
+            assert client.get(f"{PREFIX}/activities?sort=team;drop").status_code == 422
+            assert client.get(f"{PREFIX}/activities?direction=sideways").status_code == 422
+
+        # No sort asked for means the service's own default order, and a header
+        # click starts descending: the service is told "descending" either way.
+        assert (calls[0]["sort"], calls[0]["descending"]) == (None, True)
+        assert (calls[1]["sort"], calls[1]["descending"]) == ("team", True)
+        assert (calls[2]["sort"], calls[2]["descending"]) == ("planned_end", False)
+
+    def test_every_sort_key_the_route_accepts_is_one_the_service_knows(self, app: FastAPI) -> None:
+        schema = app.openapi()["paths"][f"{PREFIX}/activities"]["get"]["parameters"]
+        sort = next(parameter for parameter in schema if parameter["name"] == "sort")
+        listed: set[str] = set()
+        for option in sort["schema"].get("anyOf", []):
+            listed.update(option.get("enum", []))
+
+        # The route spells the keys out as a `Literal` so the documented schema
+        # lists them; this is what stops that list drifting from the service's.
+        assert listed == set(membership.SORT_KEYS)
+
+    def test_the_state_filter_is_gone(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def _capture(*_a: object, **kwargs: object) -> tuple[list, int]:
+            seen.update(kwargs)
+            return [], 0
+
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(membership, "list_activities", _capture)
+
+        with TestClient(configured_app) as client:
+            body = client.get(f"{PREFIX}/activities?state=3").json()
+
+        # The owner asked for the filter and its logic to be deleted, with the
+        # column kept. A leftover `state` parameter is ignored by FastAPI, so what
+        # has to hold is that nothing reads it and nothing answers with options.
+        assert "state" not in seen
+        assert "states" not in body
+
+    def test_nothing_is_counted_as_undated_without_a_window(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _must_not_run(*_a: object, **_k: object) -> int:
+            raise AssertionError("undated activities were counted without a date window")
+
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(membership, "count_undated_activities", _must_not_run)
+
+        with TestClient(configured_app) as client:
+            body = client.get(f"{PREFIX}/activities").json()
+
+        assert body["undated_count"] == 0
+
+    def test_the_undated_count_follows_every_other_filter(
+        self, configured_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def _count(_session: object, _terms: object, **kwargs: object) -> int:
+            seen.update(kwargs)
+            return 4
+
+        _empty_services(monkeypatch)
+        monkeypatch.setattr(membership, "count_undated_activities", _count)
+
+        with TestClient(configured_app) as client:
+            body = client.get(
+                f"{PREFIX}/activities",
+                params={
+                    "from": "2026-08-10T00:00:00+03:00",
+                    "search": "storage",
+                    "team": "Data",
+                    "service": "PostgreSQL",
+                },
+            ).json()
+
+        assert body["undated_count"] == 4
+        # The count describes the same population the list does, minus only the
+        # date window - which is the one filter that cannot place these rows.
+        assert seen == {"search": "storage", "team": "Data", "service": "PostgreSQL"}

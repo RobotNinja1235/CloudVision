@@ -646,11 +646,43 @@ body {
 .app-shell__brand {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.65rem;
   font-weight: 700;
-  font-size: 1.2rem;
-  letter-spacing: -0.01em;
-  margin-inline-end: 0.5rem;
+  font-size: 1.55rem;
+  letter-spacing: 0.01em;
+  margin-inline-end: 0.9rem;
+  cursor: default;
+}
+
+/* The wordmark is white that catches the light: a pale-blue band sits outside
+   the text until the pointer arrives, and then slides across it. The fill is
+   transparent only where `background-clip: text` is supported; elsewhere the
+   `color` is the plain white it always was. */
+.app-shell__title {
+  color: #ffffff;
+  background-image: linear-gradient(
+    100deg,
+    #ffffff 0%,
+    #ffffff 38%,
+    #a9d2ff 50%,
+    #ffffff 62%,
+    #ffffff 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  transition: background-position 900ms ease;
+}
+
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .app-shell__title {
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+}
+
+.app-shell__brand:hover .app-shell__title {
+  background-position: 0 0;
 }
 
 .app-shell__logo {
@@ -663,6 +695,14 @@ body {
   background-color: rgba(255, 255, 255, 0.14);
   font-size: 1.1rem;
   line-height: 1;
+  transition:
+    transform 320ms cubic-bezier(0.3, 1.6, 0.5, 1),
+    background-color 200ms ease;
+}
+
+.app-shell__brand:hover .app-shell__logo {
+  transform: translateY(-2px) rotate(-8deg) scale(1.1);
+  background-color: rgba(255, 255, 255, 0.22);
 }
 
 /* The shared filter bar reads as part of the page it filters, not as a second
@@ -699,7 +739,7 @@ body {
 .app-nav__list {
   display: flex;
   align-items: center;
-  gap: 0.15rem;
+  gap: 0.3rem;
   flex-wrap: wrap;
 }
 
@@ -710,25 +750,43 @@ body {
 .app-nav__link {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.45rem 0.85rem;
+  gap: 0.4rem;
+  padding: 0.5rem 1.05rem;
   border-radius: var(--radius-md);
   border: 0;
   background: transparent;
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(255, 255, 255, 0.88);
   text-decoration: none;
   font: inherit;
-  font-size: 0.94rem;
+  /* Larger than the 0.94rem it was, and a step heavier. Never above 700: the
+     Segoe UI weights above it are the Black face, which has no Hebrew. */
+  font-size: 1.12rem;
+  font-weight: 600;
+  letter-spacing: 0.005em;
   cursor: pointer;
   white-space: nowrap;
+  /* The underline and the band of light below are drawn inside the link and
+     clipped to its rounded corners. */
+  position: relative;
+  overflow: hidden;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color 140ms ease,
+    color 160ms ease,
+    text-shadow 220ms ease,
+    opacity 200ms ease,
+    transform 280ms cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
 .app-nav__link:hover {
   background-color: rgba(255, 255, 255, 0.12);
   color: #ffffff;
+  text-shadow: 0 0 14px rgba(255, 255, 255, 0.5);
+}
+
+/* The press: a dip while the button is down and a spring back on release. The
+   transition's overshoot is the click. */
+.app-nav__link:active {
+  transform: scale(0.95);
 }
 
 /* Focus must stay visible: this navigation is keyboard-operable by design. */
@@ -739,8 +797,13 @@ body {
 
 /* The active destination is a solid pill, as in both references - a
    translucent wash on a gradient reads differently at each end of the header,
-   which is exactly the wrong behaviour for the one item that must be obvious. */
-.app-nav__link--active {
+   which is exactly the wrong behaviour for the one item that must be obvious.
+
+   Under the pointer too: the hover wash is the more specific rule, so without
+   the second selector the pill turned into that wash the moment you clicked
+   its link - the pointer is still on it - and only came back when you moved. */
+.app-nav__link--active,
+.app-nav__link--active:hover {
   background-color: var(--color-accent);
   color: #ffffff;
   font-weight: 700;
@@ -758,8 +821,125 @@ body {
   opacity: 0.9;
 }
 
+/* --- what the header's links do ------------------------------------------- *
+
+   All of it is CSS. Nothing is measured and nothing runs in script, so nothing
+   can fall behind the pointer, and none of it depends on a setting: it simply
+   runs.
+
+   Over a link: an underline grows from the middle of the label, the label lifts
+   a pixel, and the other links step back so the one under the pointer is the one
+   you see. */
+
+.app-nav__list > .app-nav__item > .app-nav__link::after {
+  content: "";
+  position: absolute;
+  inset-inline: 1.05rem;
+  bottom: 0.32rem;
+  height: 2px;
+  border-radius: 2px;
+  background-color: currentColor;
+  transform: scaleX(0);
+  transition: transform 320ms cubic-bezier(0.3, 1.5, 0.5, 1);
+  pointer-events: none;
+}
+
+.app-nav__list > .app-nav__item > .app-nav__link:hover {
+  transform: translateY(-1px);
+}
+
+.app-nav__list > .app-nav__item > .app-nav__link:hover::after {
+  transform: scaleX(1);
+}
+
+/* The page you are on already says so with its pill. */
+.app-nav__list > .app-nav__item > .app-nav__link--active::after {
+  display: none;
+}
+
+/* As specific as the hover rule above and after it: a link that is pressed is
+   also hovered, and the press has to win. */
+.app-nav__list > .app-nav__item > .app-nav__link:active {
+  transform: scale(0.95);
+}
+
+.app-nav__list:has(> .app-nav__item > .app-nav__link:hover)
+  > .app-nav__item
+  > .app-nav__link:not(:hover, .app-nav__link--active) {
+  opacity: 0.68;
+}
+
+/* Choosing a page. The link you land on pops, a ring of light spreads from it,
+   and a band of light crosses it once in the direction the text is read.
+
+   It runs when the link becomes the active one - the moment the click took
+   effect - so it needs no script, and it plays once on a fresh load as the page
+   announces itself. Top-level links only: the dropdown has its own entrance
+   below. No fill-mode, so when it ends the hover and press transforms are free
+   to apply again. */
+@keyframes app-nav-arrive {
+  0% {
+    transform: scale(0.9);
+    box-shadow:
+      0 0 0 0 rgba(150, 200, 255, 0.75),
+      0 1px 6px rgba(8, 37, 84, 0.45);
+  }
+
+  55% {
+    transform: scale(1.06);
+  }
+
+  100% {
+    transform: none;
+    box-shadow:
+      0 0 0 12px rgba(150, 200, 255, 0),
+      0 1px 6px rgba(8, 37, 84, 0.45);
+  }
+}
+
+@keyframes app-nav-shine {
+  from {
+    background-position: -30% 0;
+  }
+
+  to {
+    background-position: 130% 0;
+  }
+}
+
+.app-nav__list > .app-nav__item > .app-nav__link--active {
+  animation: app-nav-arrive 560ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
+}
+
+.app-nav__list > .app-nav__item > .app-nav__link--active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(
+    105deg,
+    transparent 38%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 62%
+  );
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+  background-position: -30% 0;
+  animation: app-nav-shine 820ms ease-out 160ms both;
+  pointer-events: none;
+}
+
+/* --- the dropdown --------------------------------------------------------- */
+
 .app-nav__chevron {
-  font-size: 0.7rem;
+  width: 0.85rem;
+  height: 0.85rem;
+  flex: none;
+  transition: transform 300ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+/* The turn is the click feedback; `aria-expanded` carries the state itself. */
+.app-nav__group-toggle[aria-expanded="true"] .app-nav__chevron {
+  transform: rotate(180deg);
 }
 
 /* A white card rather than a darker slab of the header, matching the
@@ -775,26 +955,82 @@ body {
   background-color: var(--color-surface);
   box-shadow: var(--shadow-lg);
   z-index: 50;
+  transform-origin: top;
+}
+
+/* The menu drops in, and its rows follow one after another. Only while it is
+   showing: a hidden menu runs nothing. */
+@keyframes app-nav-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes app-nav-row {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.app-nav__submenu:not([hidden]) {
+  animation: app-nav-drop 240ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.app-nav__submenu:not([hidden]) > .app-nav__item {
+  animation: app-nav-row 300ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.app-nav__submenu:not([hidden]) > .app-nav__item:nth-child(2) {
+  animation-delay: 45ms;
+}
+
+.app-nav__submenu:not([hidden]) > .app-nav__item:nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.app-nav__submenu:not([hidden]) > .app-nav__item:nth-child(4) {
+  animation-delay: 135ms;
 }
 
 /* Each destination's mark, on the leading edge of its row. */
 .app-nav__icon {
-  width: 1.05rem;
-  height: 1.05rem;
+  width: 1.2rem;
+  height: 1.2rem;
   flex: none;
+  transition: transform 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
 .app-nav__submenu .app-nav__link {
   display: flex;
   width: 100%;
   color: var(--color-text);
-  font-size: 0.92rem;
+  font-size: 1.02rem;
+  text-shadow: none;
   border-radius: var(--radius-sm);
 }
 
+/* The row leans toward the page it opens and its mark turns to look at you. */
 .app-nav__submenu .app-nav__link:hover {
   background-color: var(--color-accent-soft);
   color: var(--color-accent-strong);
+  text-shadow: none;
+  transform: translateX(-4px);
+}
+
+.app-nav__submenu .app-nav__link:hover .app-nav__icon {
+  transform: scale(1.2) rotate(-8deg);
 }
 
 .app-nav__submenu .app-nav__link:focus-visible {
@@ -1837,6 +2073,34 @@ body {
   color: var(--stage-done-text);
 }
 
+/* The same five colours by name, for the dashboards whose stages are not the
+   Change request's `u_state` numbers. A stage chooses a tone; the tone chooses
+   the colour; and the Change strip keeps addressing its own by state above. */
+.lifecycle__shape[data-tone="open"] {
+  background-color: var(--stage-open);
+  color: var(--stage-open-text);
+}
+
+.lifecycle__shape[data-tone="approve"] {
+  background-color: var(--stage-approve);
+  color: var(--stage-approve-text);
+}
+
+.lifecycle__shape[data-tone="execute"] {
+  background-color: var(--stage-execute);
+  color: var(--stage-execute-text);
+}
+
+.lifecycle__shape[data-tone="progress"] {
+  background-color: var(--stage-progress);
+  color: var(--stage-progress-text);
+}
+
+.lifecycle__shape[data-tone="done"] {
+  background-color: var(--stage-done);
+  color: var(--stage-done-text);
+}
+
 .lifecycle__shape:hover {
   filter: brightness(1.05);
 }
@@ -1864,13 +2128,18 @@ body {
 
 /* --- the analytics row --------------------------------------------------- */
 
-/* This row is the Changes page's own, and is named for it. It was briefly a
-   `__analytics` element of the shared family class, which is a contradiction:
-   the family block is mounted by five routes and only one of them has an
-   analytics row, so a BEM element hung off it promised something four pages do
+/* This row began as the Changes page's own and is named for it. It was briefly
+   a `__analytics` element of the shared family class, which is a contradiction:
+   the family block is mounted by five routes and only one of them had an
+   analytics row, so a BEM element hung off it promised something four pages did
    not have. Page-specific furniture gets a page-specific class - which is also
-   the escape hatch the frozen family layer is meant to be extended through. */
-.changes-analytics {
+   the escape hatch the frozen family layer is meant to be extended through.
+
+   Tickets, Requests and Faults are built in the same format now, and their row is
+   `.stats-analytics`: the same rules under a name that does not say it belongs to
+   one page. */
+.changes-analytics,
+.stats-analytics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.05rem;
@@ -1878,7 +2147,8 @@ body {
 
 /* Both cards are the height of the taller one, and the Top table is pinned to
    the bottom of each - so the two tables line up and can be read across. */
-.changes-analytics > .panel {
+.changes-analytics > .panel,
+.stats-analytics > .panel {
   display: flex;
   flex-direction: column;
 }
@@ -1889,11 +2159,13 @@ body {
    taller one's height and pushes the reopen bar all the way down - leaving a
    table-sized hole between the chart's footer and the bar that reopens it.
    Collapsed, the bar follows the chart. */
-.changes-analytics .top-panel {
+.changes-analytics .top-panel,
+.stats-analytics .top-panel {
   margin-top: auto;
 }
 
-.changes-analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]) {
+.changes-analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]),
+.stats-analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]) {
   margin-top: 0;
 }
 
@@ -2243,6 +2515,209 @@ body {
   flex: none;
 }
 
+/* --- shared by Tickets, Requests and Faults ------------------------------- */
+
+/* A section of the page: the two things these dashboards say are different
+   enough to be kept apart - what happened in the chosen range, and what is true
+   right now - each under its own heading, and each a stack of the same cards the
+   Changes page is built from. */
+.stats-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.stats-section > .dashboard__section-title {
+  margin: 0.35rem 0 0;
+}
+
+.stats-section > .dashboard__section-note {
+  margin: -0.55rem 0 0;
+}
+
+/* Which population a card describes. Two cards in one row can answer different
+   questions, and nothing in a bar chart says so; the chip does. Blue for "the
+   range you chose", teal for "right now" - and the words say it too, so the
+   colour is never the only signal. */
+.panel__badge {
+  margin-inline-start: auto;
+  padding: 0.1rem 0.65rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.panel__badge[data-scope="now"] {
+  border-color: #8fd3c4;
+  background-color: #e3f6f1;
+  color: #0b5d4b;
+}
+
+/* Beside the title, after the chip: a card that can be dismissed puts its button
+   here, where it is reachable whatever the card holds - an empty list included. */
+.panel__action {
+  margin-inline-start: 0.5rem;
+}
+
+.panel__action .panel__retry {
+  margin-top: 0;
+}
+
+.top-panel__badge {
+  margin-inline: auto 0.5rem;
+}
+
+/* The page's key figures, under the strip they belong to: the numbers the
+   lifecycle cannot show, set off by a hairline so the card still reads as one
+   thing. The metric cards keep their own markup and their own states; only the
+   frame they would have drawn is dropped, because the lifecycle card is it. */
+.lifecycle .dashboard__cards,
+.lifecycle .dashboard__cards-error {
+  margin-top: 1rem;
+  padding-top: 0.95rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.lifecycle .dashboard__cards {
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.5rem 1.25rem;
+}
+
+.lifecycle .metric-card {
+  background: none;
+  border: 0;
+  border-inline-start: 3px solid var(--color-accent-border);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0.1rem 0.85rem;
+}
+
+.lifecycle .metric-card__title {
+  color: var(--color-heading);
+  font-size: 0.9rem;
+}
+
+.lifecycle .metric-card__value {
+  font-size: 1.7rem;
+}
+
+/* The states off the strip's path, as buttons under it: they are real records
+   with nowhere else to open from. Small and quiet - the strip is the figure. */
+.lifecycle__off-path {
+  margin: 0.6rem 0 0;
+}
+
+/* A strip with only a stage or two - a table whose rows all share one state -
+   would otherwise stretch each chevron across the whole card. They keep the size
+   they have in a full strip and sit at its leading edge. */
+.lifecycle__flow--few {
+  justify-content: flex-start;
+  /* No terminal circle to make room for, so no taller than a chevron. */
+  min-height: var(--stage-height);
+}
+
+.lifecycle__flow--few .lifecycle__stage {
+  flex: 0 1 22rem;
+}
+
+/* What the strip counts, in words, under it: arrivals by the state each ended up
+   in, and what is off the path. Small and muted - it qualifies the numbers above
+   it rather than competing with them. */
+.lifecycle__caption {
+  margin: 0.6rem 0 0;
+  font-size: 0.84rem;
+  color: var(--color-text-soft);
+}
+
+/* The three Top tables of the other dashboards. They share the Change tables'
+   first and third columns - number and team - and divide the rest by what they
+   hold. Every figure is sized to the widest value it can hold; the description
+   takes what is left, and none of them may clip: a half-rendered record number
+   is a link a reader cannot recognise. */
+.top-table--aged th:nth-child(2),
+.top-table--aged td:nth-child(2) {
+  width: 34%;
+}
+
+.top-table--aged th:nth-child(4),
+.top-table--aged td:nth-child(4) {
+  width: 17%;
+}
+
+.top-table--aged th:nth-child(5),
+.top-table--aged td:nth-child(5) {
+  width: 23%;
+}
+
+.top-table--resolved th:nth-child(2),
+.top-table--resolved td:nth-child(2) {
+  width: 27%;
+}
+
+.top-table--resolved th:nth-child(4),
+.top-table--resolved td:nth-child(4),
+.top-table--resolved th:nth-child(5),
+.top-table--resolved td:nth-child(5) {
+  width: 13.5%;
+}
+
+.top-table--resolved th:nth-child(6),
+.top-table--resolved td:nth-child(6) {
+  width: 20%;
+}
+
+/* Faults carry a service, a lifecycle state and a link to the source as well, so
+   the table is the widest of the family and is drawn across the page. Eight
+   columns: number, description, state, team, service, opened, the ranked figure
+   and the link. */
+.top-table--faults {
+  min-width: 60rem;
+}
+
+.top-table--faults th:nth-child(1),
+.top-table--faults td:nth-child(1) {
+  width: 11%;
+}
+
+.top-table--faults th:nth-child(2),
+.top-table--faults td:nth-child(2) {
+  width: 22%;
+}
+
+.top-table--faults th:nth-child(3),
+.top-table--faults td:nth-child(3) {
+  width: 9%;
+}
+
+.top-table--faults th:nth-child(4),
+.top-table--faults td:nth-child(4) {
+  width: 14%;
+}
+
+.top-table--faults th:nth-child(5),
+.top-table--faults td:nth-child(5) {
+  width: 14%;
+}
+
+.top-table--faults th:nth-child(6),
+.top-table--faults td:nth-child(6) {
+  width: 10%;
+}
+
+.top-table--faults th:nth-child(7),
+.top-table--faults td:nth-child(7) {
+  width: 14%;
+}
+
+.top-table--faults th:nth-child(8),
+.top-table--faults td:nth-child(8) {
+  width: 6%;
+}
+
 /* --- narrower viewports --------------------------------------------------
    The desktop reference is the acceptance target; these keep the same page
    readable when there is not room for it, without rearranging the desktop. */
@@ -2252,11 +2727,13 @@ body {
    narrower than the table's floor and the reader would be scrolling both of
    them sideways, so they stack and each gets the whole page instead. */
 @media (max-width: 88rem) {
-  .changes-analytics {
+  .changes-analytics,
+  .stats-analytics {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .changes-analytics .top-panel {
+  .changes-analytics .top-panel,
+  .stats-analytics .top-panel {
     margin-top: 1rem;
   }
 }
@@ -2848,6 +3325,41 @@ body {
 .knowledge__name {
   font-weight: 600;
   font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* The link to the source itself: a small blue mark beside its name, as on the
+   dashboards' titles. It grows a little under the pointer and nothing more - the
+   card around it is not a button, and the mark must not look like the status. */
+.knowledge__link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  transition:
+    background-color 140ms ease,
+    transform 200ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.knowledge__link:hover {
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  transform: scale(1.12);
+}
+
+.knowledge__link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.knowledge__link-icon {
+  width: 1.05rem;
+  height: 1.05rem;
 }
 
 .knowledge__line {
@@ -3634,14 +4146,6 @@ body {
   }
 }
 
-/* Respect the setting. A sweeping gradient behind every panel is exactly the
-   kind of motion people turn this on to stop. */
-@media (prefers-reduced-motion: reduce) {
-  .skeleton {
-    animation: none;
-  }
-}
-
 /* --- responsive ----------------------------------------------------------- */
 
 @media (max-width: 60rem) {
@@ -3688,9 +4192,6 @@ body {
 /* The reference opens every data page the same way: a mark, the name, and one
    line saying what the page is. The line is description, never a metric - a
    header is the last place to put a number nobody can trace. */
-.page-head {
-  margin-bottom: 1.1rem;
-}
 
 .page-head .page__title,
 .page-head .page-frame__title {
@@ -3956,11 +4457,21 @@ body {
 }
 
 /* Three columns while a custom range is active, and the card widens to take
-   them. The date pair is the narrow one: the two main fields keep the width
-   they have. */
+   them. The date pair is exactly as wide as its two fields need - the first
+   column is `max-content` - and the range select and the team field share the
+   rest the way they do without a custom range, so they keep their width. The
+   card grows on its leading edge, toward the title - the controls are pinned to
+   the far edge, so widening the row there is what makes the room - and every
+   other selection leaves the card exactly as it was. */
+.stats-header__controls:has(.time-range__custom) {
+  max-width: 65rem;
+  flex-basis: 52rem;
+}
+
 .stats-filters:has(.time-range__custom) {
-  max-width: 58rem;
-  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1fr) minmax(0, 1fr);
+  flex: 1 1 100%;
+  max-width: 65rem;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr);
 }
 
 /* Visually to the right of the range select in RTL, without touching the
@@ -3969,17 +4480,21 @@ body {
 .stats-filters .time-range__custom {
   order: -1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, max-content);
   grid-template-rows: auto auto;
   grid-auto-flow: column;
-  gap: 0.3rem 0.5rem;
+  gap: 0.3rem 0.75rem;
   align-content: start;
 }
 
-/* The date inputs carry their own calendar mark and are narrower than the
-   selects beside them, as the contract asks. */
+/* A date input is as wide as its value and its calendar mark and no wider
+   (`max-content`; about 9.3rem for `dd/mm/yyyy`). It used to fill a column the
+   width of a select, which made a ten-character date look like a text field
+   with a lot of nothing in it. Narrower than the range and team selects beside
+   it, as the owner asked - and a field that also carries a time (the DCI history
+   range) takes the width that needs, with no rule of its own. */
 .stats-filters .time-range__date {
-  width: 100%;
+  width: max-content;
   min-width: 0;
   height: 2.55rem;
   border: 1px solid var(--color-border-strong);
@@ -4164,17 +4679,34 @@ body {
    Two sections, one evidence list and one table. Built from the tokens the
    rest of the product uses rather than a palette of its own, so the page reads
    as CloudVision and a theme change reaches it too.
+
+   The sections are generous on purpose: each is a card of its own, with room
+   to read in, and what each is *for* - the words of a message, the name of an
+   activity - is the largest and darkest thing in it. The labels around them
+   (who, when, which team) are smaller and quieter, and the phrase that put a
+   record on the page is marked where it occurs.
    --------------------------------------------------------------------------- */
 
+/* Wider than the family it belongs to. The shared `.all-dashboards-and-big-project`
+   layer caps at 105rem - about 1340px - and is frozen; this page asked for more:
+   two sections side by side, one of them an eight-column table, want the room.
+   125rem is 1600px at the product's 12.8px root, which on a 1912px screen leaves
+   the margin the owner drew (about 150px a side). The sticky header inside it
+   follows, so the title and the range control line up with the sections below.
+
+   No top padding: the sticky `.stats-header` region carries it, as on the
+   dashboards - the page used to have its own `page-head` and half a centimetre
+   here, which would now be a double gap. */
 .bp-page {
-  padding-top: 0.5cm;
+  max-width: 125rem;
+  padding-top: 0;
   display: flex;
   flex-direction: column;
   gap: 1.1rem;
 }
 
 .bp-terms {
-  max-width: 105rem;
+  max-width: 125rem;
   margin: 0.35rem 0 0;
   font-size: 0.88rem;
   color: var(--color-text-soft);
@@ -4188,7 +4720,14 @@ body {
 .bp-section {
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 1rem;
+  padding: 1.5rem 1.6rem 1.6rem;
+  /* Room to be a section even when a filter leaves one row in it. */
+  min-height: 34rem;
+}
+
+.bp-section .panel__title {
+  font-size: 1.4rem;
 }
 
 /* --- section states ------------------------------------------------------ */
@@ -4197,6 +4736,7 @@ body {
   margin: 0;
   padding: 0.9rem 0;
   color: var(--color-text-muted);
+  font-size: 1rem;
 }
 
 .bp-state--error {
@@ -4231,11 +4771,36 @@ body {
 
 /* --- filters ------------------------------------------------------------- */
 
+/* A grid of equal columns, so the fields line up in rows instead of trailing off
+   at their own widths. Each section arranges its own: the narrow messages column
+   is two across - the order and the sender, then the search the full width, then
+   the two dates - and the wide activities column is three across, which is six
+   fields in two full rows. The dates are always a pair on a row of their own. */
 .bp-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem 1rem;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem 0.9rem;
+  align-items: end;
+}
+
+.bp-controls--activities {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.bp-controls__field--wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  .bp-controls,
+  .bp-controls--activities {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The section's heading and, only when something is filtered, the way back. */
+.bp-section__header {
+  justify-content: space-between;
 }
 
 .bp-controls__field {
@@ -4246,21 +4811,68 @@ body {
 }
 
 .bp-controls__label {
-  font-size: 0.8rem;
-  color: var(--color-text-muted);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--color-heading);
 }
 
 .bp-controls__select,
 .bp-controls__input {
-  height: 2.4rem;
-  min-width: 12rem;
-  padding-inline: 0.6rem;
+  width: 100%;
+  min-width: 0;
+  height: 2.6rem;
+  padding-inline: 0.7rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   background-color: var(--color-surface);
   color: var(--color-text);
   font: inherit;
+  font-size: 0.95rem;
+}
+
+.bp-controls__select:focus-visible,
+.bp-controls__input:focus-visible,
+.bp-controls__clear:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.bp-controls__clear {
+  height: 2.3rem;
+  padding-inline: 0.9rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bp-controls__clear:hover {
+  background-color: var(--color-surface);
+}
+
+/* Said once under the message fields: how a message comes to be tied to an
+   activity. A statement about the filter's section, so it sits with the fields
+   rather than inside every card that has nothing to link. */
+.bp-controls__hint {
+  margin: -0.4rem 0 0;
+  font-size: 0.84rem;
+  color: var(--color-text-muted);
+}
+
+/* What the range left out. A statement about the filter, so it sits with the
+   filter rather than in the list. */
+.bp-controls__note {
+  margin: 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-md);
   font-size: 0.9rem;
+  border: 1px solid var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-heading);
 }
 
 /* --- the two columns ----------------------------------------------------- */
@@ -4282,8 +4894,8 @@ body {
 .bp-columns {
   display: grid;
   grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
-  gap: 1rem;
-  align-items: start;
+  gap: 1.1rem;
+  align-items: stretch;
 }
 
 /* Below the desktop breakpoint two columns make both unusable rather than one,
@@ -4302,46 +4914,46 @@ body {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
+  gap: 0.9rem;
 }
 
 .bp-message {
-  padding: 0.8rem 0.95rem;
+  padding: 1.05rem 1.2rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background-color: var(--color-surface);
   /* The leading edge in RTL is the right one, which is where the eye starts. */
-  border-inline-start: 3px solid var(--color-accent);
+  border-inline-start: 4px solid var(--color-accent);
 }
 
 .bp-message__header {
   display: flex;
   align-items: baseline;
-  gap: 0.5rem;
+  gap: 0.7rem;
   flex-wrap: wrap;
-  margin-bottom: 0.4rem;
+  margin-bottom: 0.6rem;
 }
 
 .bp-message__time {
-  font-size: 0.82rem;
+  font-size: 0.88rem;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .bp-message__sender {
-  font-size: 0.82rem;
-  font-weight: 600;
+  font-size: 1rem;
+  font-weight: 700;
   color: var(--color-heading);
 }
 
 /* A label, not a warning. A routine message is ordinary operational traffic and
    is styled as a quiet aside rather than as a problem. */
 .bp-message__tag {
-  padding: 0.05rem 0.45rem;
+  padding: 0.05rem 0.55rem;
   border-radius: 999px;
   background-color: var(--color-background);
   color: var(--color-text-muted);
-  font-size: 0.72rem;
+  font-size: 0.78rem;
 }
 
 /* `pre-wrap` so the source's own line breaks survive: a roll-call is a list,
@@ -4349,11 +4961,23 @@ body {
    long URL or identifier cannot widen the column. */
 .bp-message__text {
   margin: 0;
-  color: var(--color-text);
-  font-size: 0.9rem;
-  line-height: 1.55;
+  color: var(--color-heading);
+  font-size: 1.1rem;
+  line-height: 1.75;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* The phrase that put this record in the project, where it occurs. A soft
+   highlight and a heavier weight - 700 and no more: the heavier cuts of this
+   typeface have no Hebrew, and the browser would draw the letters in a
+   different font. */
+.bp-mark {
+  padding: 0 0.15em;
+  border-radius: 0.25em;
+  background-color: #fff0a8;
+  color: inherit;
+  font-weight: 700;
 }
 
 /* Clamped, never truncated: the full text stays in the DOM for search and for a
@@ -4366,14 +4990,14 @@ body {
 }
 
 .bp-message__expand {
-  margin-top: 0.4rem;
-  padding: 0.25rem 0.6rem;
+  margin-top: 0.5rem;
+  padding: 0.3rem 0.7rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   background-color: transparent;
   color: var(--color-accent);
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 0.88rem;
   cursor: pointer;
 }
 
@@ -4382,8 +5006,8 @@ body {
 }
 
 .bp-message__related {
-  margin: 0.45rem 0 0;
-  font-size: 0.84rem;
+  margin: 0.6rem 0 0;
+  font-size: 0.92rem;
 }
 
 .bp-message__related--none {
@@ -4428,7 +5052,7 @@ body {
 .bp-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.86rem;
+  font-size: 0.97rem;
   table-layout: auto;
 }
 
@@ -4454,7 +5078,7 @@ body {
    beside it. */
 .bp-table th,
 .bp-table td {
-  padding: 0.5rem 0.6rem;
+  padding: 0.7rem 0.7rem;
   text-align: right;
   vertical-align: top;
   border-bottom: 1px solid var(--color-border);
@@ -4468,7 +5092,59 @@ body {
 .bp-table thead th {
   color: var(--color-text-muted);
   font-weight: 600;
-  font-size: 0.8rem;
+  font-size: 0.86rem;
+}
+
+/* A header is a button, so the column sorts from the keyboard as well as the
+   pointer - and it looks like the header it was, not like a button. The mark
+   beside the label says which way the list runs: two faint chevrons mean "this
+   sorts", and the one in force is solid and in the accent colour. `aria-sort` on
+   the `th` carries the same fact for a screen reader. */
+.bp-table__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: inherit;
+}
+
+.bp-table__sort:hover {
+  color: var(--color-heading);
+}
+
+.bp-table__sort:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+
+.bp-table__sort-mark {
+  width: 0.62rem;
+  height: 0.86rem;
+  flex: none;
+  fill: currentColor;
+  opacity: 0.55;
+}
+
+.bp-table thead th[aria-sort="ascending"],
+.bp-table thead th[aria-sort="descending"] {
+  color: var(--color-heading);
+}
+
+.bp-table thead th[aria-sort="ascending"] .bp-table__sort-mark,
+.bp-table thead th[aria-sort="descending"] .bp-table__sort-mark {
+  fill: var(--color-accent);
+  opacity: 1;
+}
+
+/* The record number is the way into ServiceNow, so it reads as one. */
+.bp-table td:first-child a {
+  font-weight: 700;
 }
 
 /* The one column that is prose rather than a token, so it is the one that wraps
@@ -4490,6 +5166,12 @@ body {
   display: block;
   white-space: normal;
   overflow-wrap: anywhere;
+  /* What the row is *called* is what the table is for: larger and darker than
+     the team, the state and the dates that describe it. */
+  color: var(--color-heading);
+  font-size: 1.08rem;
+  font-weight: 600;
+  line-height: 1.55;
 }
 
 /* The two planned-window columns. They wrap - between the date and the time,
@@ -4524,12 +5206,12 @@ body {
 }
 
 .bp-paging__button {
-  padding: 0.35rem 0.9rem;
+  padding: 0.4rem 1rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   background-color: var(--color-surface);
   font: inherit;
-  font-size: 0.85rem;
+  font-size: 0.92rem;
   cursor: pointer;
 }
 
@@ -4539,7 +5221,7 @@ body {
 }
 
 .bp-paging__status {
-  font-size: 0.82rem;
+  font-size: 0.9rem;
   color: var(--color-text-muted);
 }
 
@@ -4562,6 +5244,15 @@ body {
   --coord-muted: #5f6b82;
   --coord-active: #087cff;
   --coord-card-h: 2.6rem;
+  /* The meeting's approval. Green is "approved"; orange is "approved for a
+     schedule the activity no longer has". Neither is a team colour - those
+     belong to the cards. */
+  --coord-approved: #127044;
+  --coord-approved-surface: #e3f6ec;
+  --coord-approved-border: #86d3a9;
+  --coord-stale: #8f3300;
+  --coord-stale-surface: #ffe9da;
+  --coord-stale-border: #ea8a45;
 }
 
 .coord-page {
@@ -4763,12 +5454,6 @@ body {
   opacity: 1;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .coord-spotlight::after {
-    transition: none;
-  }
-}
-
 @media (hover: none) {
   .coord-spotlight::after {
     display: none;
@@ -4945,6 +5630,43 @@ body {
   color: var(--color-text-soft);
 }
 
+/* How far the meeting has got: a count and a thin bar, above the board. */
+.coord-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.7rem;
+  margin: 0 0 0.55rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--coord-ink);
+}
+
+.coord-progress__bar {
+  flex: 0 0 9rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background-color: var(--coord-grid);
+  overflow: hidden;
+}
+
+.coord-progress__fill {
+  display: block;
+  height: 100%;
+  background-color: var(--coord-approved);
+  transition: width 320ms ease;
+}
+
+.coord-progress__outdated {
+  color: var(--coord-stale);
+}
+
+/* The records being loaded behind the board: said, but never loudly. */
+.coord-progress__loading {
+  font-weight: 500;
+  color: var(--coord-muted);
+}
+
 /* --- cards --- */
 
 .coord-card {
@@ -5005,6 +5727,37 @@ body {
   text-align: left;
   white-space: normal;
   overflow-wrap: break-word;
+}
+
+/* The mark beside a title: a small round stamp. A mark and never a colour - a
+   card's colour is its team's, and an approval is a fact about the meeting that
+   must not repaint it. It sits in the title's own flow, so it takes no corner
+   of the card, never covers a word, and wraps with the text on a narrow card. */
+.coord-stamp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1em;
+  height: 1.1em;
+  margin-inline-end: 0.3em;
+  border-radius: 999px;
+  background-color: var(--coord-approved);
+  color: #ffffff;
+  font-size: 0.92em;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: -0.14em;
+}
+
+.coord-stamp__icon {
+  width: 74%;
+  height: 74%;
+}
+
+/* Approved for a schedule the activity no longer has. */
+.coord-stamp--stale {
+  background-color: var(--coord-stale-border);
+  color: #3b1700;
 }
 
 /* A card one narrow date wide - a Friday or Saturday on a three-week board -
@@ -5300,12 +6053,27 @@ body {
   overflow-y: auto;
 }
 
+/* The body scrolls; its parts keep the height they have. A part with
+   `overflow: hidden` - the files panel, a related table - would otherwise be
+   squeezed by the column's flex shrink to a line when the window is shorter than
+   the record, which is exactly when the body has to scroll instead. */
+.coord-dialog__body > * {
+  flex-shrink: 0;
+}
+
 .coord-dialog__footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
   padding: 0.45rem 1rem;
   font-size: 0.85rem;
   border-top: 1px solid var(--color-border);
+}
+
+.coord-dialog__fetched {
+  font-size: 0.75rem;
+  color: var(--coord-muted);
 }
 
 .coord-source-link {
@@ -5347,27 +6115,270 @@ body {
   color: var(--color-warn);
 }
 
-.coord-summary {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 0.45rem 0.9rem;
+/* --- approval in the record --- */
+
+/* The status in the header: a word and a glyph, and nothing to press. */
+.coord-approval-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.7rem;
+  border: 1px solid var(--coord-approved-border);
+  border-radius: 999px;
+  background-color: var(--coord-approved-surface);
+  color: var(--coord-approved);
+  font-size: 0.85rem;
+  font-weight: 700;
+  animation: coord-chip-in 320ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+@keyframes coord-chip-in {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.coord-approval-chip__icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.coord-approval-chip__bang {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background-color: var(--coord-stale);
+  color: #ffffff;
+  font-size: 0.75rem;
+  line-height: 1;
+}
+
+.coord-approval-chip--stale {
+  border-color: var(--coord-stale-border);
+  background-color: var(--coord-stale-surface);
+  color: var(--coord-stale);
+}
+
+/* The approval's controls: the button that gives it, the one that takes it back,
+   and a short line saying when. A button's worth of the record's top corner - the
+   status itself is the header's chip, so nothing here is a panel of its own. */
+.coord-approval {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.7rem;
+  min-width: 0;
+}
+
+.coord-approval__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.coord-approval__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 2rem;
+  padding-inline: 0.85rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 0.45rem;
+  background-color: #ffffff;
+  color: var(--coord-ink);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.coord-approval__button:hover {
+  background-color: #f3f7fc;
+}
+
+.coord-approval__button--primary {
+  border-color: var(--coord-approved);
+  background-color: var(--coord-approved);
+  color: #ffffff;
+}
+
+.coord-approval__button--primary:hover {
+  background-color: #0e5c37;
+}
+
+.coord-approval__button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.coord-approval__button:focus-visible {
+  outline: 3px solid #1668dc;
+  outline-offset: 2px;
+}
+
+.coord-approval__button-icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.coord-approval__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.coord-approval__text p {
   margin: 0;
-  padding: 0.55rem 0.8rem;
+  font-size: 0.78rem;
+  color: var(--coord-muted);
+}
+
+/* The interval is one thing: it moves to the next line whole rather than
+   breaking after the dash. */
+.coord-approval__plan {
+  white-space: nowrap;
+}
+
+.coord-approval__text .coord-approval__warning {
+  margin-top: 0.1rem;
+  color: var(--coord-stale);
+  font-weight: 600;
+}
+
+.coord-approval__error {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0.4rem 0.7rem;
+  border-radius: 0.4rem;
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+  font-size: 0.85rem;
+}
+
+/* --- the bar at the top of a record --- */
+
+/* One slim row: the approval's controls in the physical right corner and the
+   choice to show ServiceNow's field names in the left. Neither is a panel and
+   neither takes the row to itself. */
+.coord-record-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+
+.coord-names-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-inline-start: auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.coord-names-toggle input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--coord-active);
+  cursor: pointer;
+}
+
+.coord-names-toggle:has(input:checked) {
+  color: var(--coord-ink);
+}
+
+.coord-names-toggle:has(input:focus-visible) {
+  border-radius: 0.3rem;
+  outline: 3px solid #1668dc;
+  outline-offset: 2px;
+}
+
+/* --- the form fields --- */
+
+.coord-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.65rem 0.85rem;
   border: 1px solid #e3ecf7;
   border-radius: 0.5rem;
   background-color: #f8fbff;
 }
 
-.coord-summary__item dt {
-  font-size: 0.7rem;
+.coord-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem 1.1rem;
+  margin: 0;
+}
+
+.coord-fact dt,
+.coord-text-field h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.45rem;
+  margin: 0 0 0.12rem;
+  font-size: 0.72rem;
+  font-weight: 600;
   color: var(--coord-muted);
 }
 
-.coord-summary__item dd {
-  margin: 0.05rem 0 0;
-  font-size: 0.78rem;
+.coord-fact dd {
+  margin: 0;
+  font-size: 0.86rem;
   font-weight: 700;
   color: var(--coord-ink);
+  overflow-wrap: anywhere;
+}
+
+.coord-text-field {
+  padding-top: 0.5rem;
+  border-top: 1px solid #e3ecf7;
+}
+
+.coord-text-field p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.coord-text-field[data-field="short_description"] p {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+/* The ServiceNow technical name, beside a label when the reader asked for it. */
+.coord-tech {
+  padding: 0.02rem 0.35rem;
+  border: 1px solid #cfdcee;
+  border-radius: 0.3rem;
+  background-color: #eef4fc;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: #36507a;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .coord-value--empty {
@@ -5387,8 +6398,7 @@ body {
   border-radius: 50%;
 }
 
-.coord-state,
-.coord-risk {
+.coord-state {
   display: inline-flex;
   align-items: center;
   padding: 0.08rem 0.6rem;
@@ -5406,8 +6416,7 @@ body {
   color: #3b4453;
 }
 
-.coord-state--waiting,
-.coord-risk {
+.coord-state--waiting {
   border-color: #f3d98f;
   background-color: #fdf4de;
   color: #8a6100;
@@ -5423,73 +6432,6 @@ body {
   border-color: #9ed8b9;
   background-color: #e6f6ee;
   color: #147a4a;
-}
-
-.coord-narrative {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.9rem;
-  padding: 0.5rem 0.8rem;
-  border: 1px solid #e3ecf7;
-  border-radius: 0.5rem;
-}
-
-.coord-narrative__item h3,
-.coord-form-section h3 {
-  margin: 0 0 0.15rem;
-  font-size: 0.74rem;
-  font-weight: 700;
-  color: var(--coord-ink);
-}
-
-.coord-narrative__item p {
-  margin: 0;
-  font-size: 0.74rem;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.coord-form-details {
-  border: 1px solid var(--color-border);
-  border-radius: 0.45rem;
-  padding: 0.3rem 0.7rem;
-}
-
-.coord-form-details summary {
-  font-size: 0.76rem;
-  font-weight: 700;
-  color: var(--coord-ink);
-  cursor: pointer;
-}
-
-.coord-form-section {
-  margin-top: 0.75rem;
-}
-
-.coord-form-section dl {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.5rem 1rem;
-  margin: 0;
-}
-
-.coord-form-section dt {
-  font-size: 0.76rem;
-  color: var(--coord-muted);
-}
-
-.coord-form-section dd {
-  margin: 0;
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.coord-form-excluded {
-  margin: 0.75rem 0 0;
-  font-size: 0.78rem;
-  color: var(--coord-muted);
 }
 
 /* Four full-width sections, then total rollback (narrow, physical left) and
@@ -5611,6 +6553,133 @@ body {
   overflow-wrap: anywhere;
 }
 
+.coord-related__table th .coord-tech {
+  margin-inline-start: 0.4rem;
+}
+
+/* --- files --- */
+
+.coord-files__head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 0.28rem 0.65rem;
+  background-color: #eaf2fc;
+  color: var(--coord-ink);
+}
+
+.coord-files__body {
+  padding: 0.45rem 0.65rem 0.6rem;
+}
+
+.coord-files__groups {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.coord-files__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.45rem;
+  margin: 0 0 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+.coord-files__empty {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #8a96ab;
+}
+
+.coord-files__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.coord-file {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid #d9e5f3;
+  border-radius: 0.45rem;
+  background-color: #ffffff;
+}
+
+.coord-file__preview,
+.coord-file__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 3.4rem;
+  height: 3.4rem;
+  border-radius: 0.35rem;
+  overflow: hidden;
+  background-color: #eef4fc;
+  color: #36507a;
+}
+
+.coord-file__image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.coord-file__meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.coord-file__name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.coord-file__name:hover {
+  text-decoration: underline;
+}
+
+.coord-file__details {
+  font-size: 0.7rem;
+  color: var(--coord-muted);
+}
+
+.coord-file__download {
+  display: inline-flex;
+  flex: none;
+  padding: 0.3rem;
+  border-radius: 0.4rem;
+  color: var(--coord-ink);
+}
+
+.coord-file__download:hover {
+  background-color: #eef3fa;
+}
+
+.coord-file__name:focus-visible,
+.coord-file__preview:focus-visible,
+.coord-file__download:focus-visible {
+  outline: 3px solid #1668dc;
+  outline-offset: 2px;
+}
+
 .coord-related__footer {
   display: flex;
   align-items: center;
@@ -5639,11 +6708,7 @@ body {
     justify-content: center;
   }
 
-  .coord-summary {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .coord-narrative {
+  .coord-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -5671,13 +6736,1950 @@ body {
   }
 
   .coord-related-grid,
-  .coord-narrative,
-  .coord-form-section dl {
+  .coord-facts {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .coord-related--wide,
   .coord-related--narrow {
     grid-column: 1;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   DCI topology and statistics (Phase 20)
+   ---------------------------------------------------------------------------
+   Built against `docs/phases/20/PHASE_20_REFERENCE_OVERVIEW.png` and
+   `PHASE_20_REFERENCE_PAIR_DETAIL.png`: the dominant topology on a light,
+   dotted canvas, four white site cards, one tile per real pair filled with its
+   health, the selected pair's circuits in a drawer on the physical right, and
+   the history underneath.
+
+   The page mounts the shared dashboards layer for its width and background and
+   adds only `dci-` classes of its own; nothing here edits the frozen layer.
+
+   Health colours are tokens named for the state, not the hue, and each pairs a
+   dark text colour with a pale surface at a contrast that reads as text. Colour
+   is never the only signal: every tile, row and pill also carries the state's
+   name and a glyph shaped for it.
+
+   Lines rarely fail, so what a failure means depends on how many lines of the
+   same kind are left: some down with redundancy remaining is amber, one line
+   left is orange, and none left - an outage - is the one state drawn as a solid
+   strong red with white text. The outage tokens are for filled surfaces; the
+   `critical` ones stay the dark red that reads on a pale one.
+   --------------------------------------------------------------------------- */
+
+.dci-page {
+  --dci-drawer-width: 30rem;
+  --dci-link: #2f6fd6;
+  --dci-healthy: #127044;
+  --dci-healthy-surface: #e3f6ec;
+  --dci-healthy-border: #86d3a9;
+  --dci-partial: #7a5500;
+  --dci-partial-surface: #fdf1cf;
+  --dci-partial-border: #e9bf4f;
+  --dci-at-risk: #8f3300;
+  --dci-at-risk-surface: #ffe9da;
+  --dci-at-risk-border: #ea8a45;
+  --dci-critical: #a61d1d;
+  --dci-critical-surface: #fde6e6;
+  --dci-critical-border: #ec9a9a;
+  --dci-outage: #c4121f;
+  --dci-outage-edge: #8c0c16;
+  --dci-outage-ink: #ffffff;
+  --dci-unknown: #4d586e;
+  --dci-unknown-surface: #eceff4;
+  --dci-unknown-border: #b9c2d0;
+  /* The line of a connection, in the hue of the tile that sits on it. A tile's
+     own fill is pale, and a pale hairline on a pale canvas is not a line, so
+     these are the same hues at a strength a graphic needs (3:1 against the
+     canvas - see dciContrast.test.ts). */
+  --dci-healthy-line: #1f9d63;
+  --dci-partial-line: #b07d00;
+  --dci-at-risk-line: #d9650f;
+  --dci-critical-line: #c4121f;
+  --dci-unknown-line: #7d8aa1;
+}
+
+/* The drawer sits on the physical right, so the page gives up exactly that
+   much on the right - and on a screen wide enough to hold both, stays centred.
+   `margin-right` rather than a logical property on purpose: in this RTL page
+   `inline-end` is the left. Below 1100px the drawer overlays instead, because a
+   page squeezed beside a 30rem panel would no longer be readable. */
+@media (min-width: 1100px) {
+  .dci-page--drawer-open {
+    margin-right: max(var(--dci-drawer-width), calc((100% - 105rem) / 2));
+  }
+}
+
+/* --- the page title -------------------------------------------------------- */
+
+/* A plain title and one line under it, in the size the other dashboards give
+   theirs. There is no filter band above the topology: the picture on this page
+   is always now, so nothing up here has a control to carry. */
+.dci-intro {
+  padding-block: 0.85rem 0.25rem;
+}
+
+.dci-intro__title {
+  margin: 0;
+  font-size: 2.35rem;
+  line-height: 1.15;
+  color: var(--color-heading);
+}
+
+.dci-intro__lead {
+  margin: 0.25rem 0 0;
+  color: var(--color-text-soft);
+  font-size: 1rem;
+}
+
+@media (max-width: 820px) {
+  .dci-intro__title {
+    font-size: 1.9rem;
+  }
+}
+
+/* --- header controls ------------------------------------------------------ */
+
+.stats-filters__select--dci-scope {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='5' r='2.6'/%3E%3Ccircle cx='5' cy='18' r='2.6'/%3E%3Ccircle cx='19' cy='18' r='2.6'/%3E%3Cpath d='M10.7 7.3 6.4 15.6M13.3 7.3l4.3 8.3M7.6 18h8.8'/%3E%3C/svg%3E"),
+    var(--field-chevron);
+}
+
+/* --- source notices -------------------------------------------------------- */
+
+.dci-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.dci-banner {
+  margin: 0;
+  padding: 0.7rem 1rem;
+  border: 1px solid;
+  border-radius: var(--radius-md);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.dci-banner--error {
+  background-color: var(--color-error-surface);
+  border-color: #f0b3b3;
+  color: var(--color-error);
+}
+
+.dci-banner--warn {
+  background-color: var(--color-warn-surface);
+  border-color: #efd28a;
+  color: var(--color-warn);
+}
+
+.dci-banner--info {
+  background-color: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+  color: var(--color-heading);
+}
+
+.dci-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.6rem 0 0;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-accent-soft);
+  color: var(--color-heading);
+  font-size: 0.9rem;
+}
+
+.dci-notice--warn {
+  background-color: var(--color-warn-surface);
+  border-color: #efd28a;
+  color: var(--color-warn);
+}
+
+.dci-notice__dismiss {
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  padding: 0.15rem 0.65rem;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.dci-notice__dismiss:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.dci-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.6rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+/* What the history is read over, and in what size of bucket: quieter than the
+   scope, which is the one a reader changes. */
+.dci-chip--range,
+.dci-chip--bucket {
+  border-color: var(--color-border-strong);
+  background-color: var(--color-surface);
+  color: var(--color-text-soft);
+}
+
+/* --- the topology panel ---------------------------------------------------- */
+
+.dci-topology {
+  padding: 1rem 1.1rem 1.1rem;
+}
+
+.dci-topology__header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+}
+
+.dci-topology__title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dci-topology__title-row .panel__title {
+  font-size: 1.2rem;
+}
+
+.dci-topology__title-row .panel__title:focus {
+  outline: none;
+}
+
+.dci-topology__mark {
+  width: 1.6rem;
+  height: 1.6rem;
+  color: var(--color-accent);
+}
+
+.dci-topology__meta {
+  margin: 0;
+  margin-inline-start: auto;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.dci-view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.dci-view-toggle__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 0;
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.8rem;
+  cursor: pointer;
+}
+
+.dci-view-toggle__button + .dci-view-toggle__button {
+  border-inline-start: 1px solid var(--color-border-strong);
+}
+
+.dci-view-toggle__button[aria-pressed="true"] {
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-weight: 600;
+}
+
+.dci-view-toggle__button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.dci-view-toggle__button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.dci-view-toggle__icon {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.dci-topology__skeleton {
+  display: block;
+  height: 460px;
+  margin-top: 0.75rem;
+  border-radius: var(--radius-lg);
+}
+
+/* A refresh failed while older data stays on screen. The states are left
+   exactly as the backend said them - they are only dimmed, and the notice
+   above says why. */
+.dci-topology--outdated .dci-stage {
+  filter: saturate(0.35);
+  opacity: 0.85;
+}
+
+/* --- the map --------------------------------------------------------------- */
+
+/* The reference's backdrop is a dotted map. A dot grid keeps the texture
+   without claiming any geography: the sites' positions are slots, not places. */
+.dci-canvas {
+  margin-top: 0.75rem;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background-color: #f6f9ff;
+  background-image: radial-gradient(circle, rgba(47, 111, 214, 0.14) 1px, transparent 1.5px);
+  background-size: 14px 14px;
+}
+
+.dci-stage {
+  position: relative;
+  margin: 0 auto;
+}
+
+.dci-stage__links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+}
+
+/* A connection is drawn in the colour of its state: the same connection as the
+   tile on it, so the picture no longer says two things about one circuit. The
+   group carries the colour (`currentColor`), the path and the two end rings take
+   it. A state with no word of its own yet falls back to the old blue. */
+.dci-link {
+  color: var(--dci-link);
+}
+
+.dci-link--healthy {
+  color: var(--dci-healthy-line);
+}
+
+.dci-link--partial {
+  color: var(--dci-partial-line);
+}
+
+.dci-link--at-risk {
+  color: var(--dci-at-risk-line);
+}
+
+.dci-link--critical {
+  color: var(--dci-critical-line);
+}
+
+.dci-link--unknown {
+  color: var(--dci-unknown-line);
+}
+
+.dci-link__path {
+  stroke: currentColor;
+  stroke-width: 2.4;
+  opacity: 0.92;
+}
+
+.dci-link__end {
+  fill: var(--color-surface);
+  stroke: currentColor;
+  stroke-width: 2.4;
+}
+
+/* An outage is the one state that must be seen from across the room: heavier. */
+.dci-link--critical .dci-link__path {
+  stroke-width: 3.4;
+  opacity: 1;
+}
+
+/* No evidence is drawn as no evidence: a broken line, not a confident one. */
+.dci-link--unknown .dci-link__path {
+  stroke-dasharray: 7 6;
+}
+
+/* The selected connection keeps its state colour - the selection is the
+   thickness and the halo, not a different hue that would hide the state. */
+.dci-link--selected .dci-link__path {
+  stroke-width: 4.6;
+  opacity: 1;
+  filter: drop-shadow(0 0 3px currentColor);
+}
+
+/* Two names with the circuit drawn between them. */
+.dci-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: nowrap;
+}
+
+.dci-pair__site {
+  white-space: nowrap;
+}
+
+.dci-pair__glyph {
+  width: 2.5rem;
+  height: 1rem;
+  flex: none;
+  color: var(--color-accent);
+}
+
+.dci-site {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.85rem 0.8rem 0.7rem;
+  overflow: hidden;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transition:
+    box-shadow 150ms ease,
+    transform 150ms ease;
+}
+
+.dci-site:hover {
+  box-shadow: var(--shadow-lg);
+  transform: translateY(-1px);
+}
+
+/* The state of the data centre is the worst of the connections that end at it,
+   as a stripe along the card's top edge: the card stays a white card, and the
+   stripe is the same colour the tiles use for that state. */
+.dci-site::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 5px;
+  background-color: transparent;
+}
+
+.dci-site--healthy::before {
+  background-color: var(--dci-healthy);
+}
+
+.dci-site--partial::before {
+  background-color: var(--dci-partial-border);
+}
+
+.dci-site--at-risk::before {
+  background-color: var(--dci-at-risk-border);
+}
+
+.dci-site--critical {
+  border-color: var(--dci-outage);
+}
+
+.dci-site--critical::before {
+  background-color: var(--dci-outage);
+}
+
+.dci-site--unknown::before {
+  background-color: var(--dci-unknown-border);
+}
+
+/* The open card is ringed like the open tile. */
+.dci-site--selected {
+  z-index: 3;
+  box-shadow:
+    0 0 0 3px var(--color-surface),
+    0 0 0 6px var(--color-accent-strong),
+    var(--shadow-md);
+}
+
+/* The name is the button, stretched over the whole card, so a click anywhere on
+   the card opens it and the keyboard reaches it as one named control. */
+.dci-site__open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dci-site__open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.dci-site__open:focus-visible {
+  outline: none;
+}
+
+.dci-site:has(.dci-site__open:focus-visible) {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.dci-site__icon {
+  flex: none;
+  width: 2.1rem;
+  height: 2.1rem;
+  margin-top: 0.1rem;
+  color: var(--color-accent);
+}
+
+.dci-site__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+/* A long name wraps and is clamped to two lines inside the fixed card; the
+   whole name stays in the text and in the title. */
+.dci-site__name {
+  margin: 0;
+  font-size: 1.12rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--color-heading);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.dci-site__meta {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--color-text-muted);
+}
+
+.dci-site__counts {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.dci-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 600;
+}
+
+.dci-count__glyph {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.dci-count--up {
+  color: var(--dci-healthy);
+}
+
+.dci-count--down {
+  color: var(--dci-critical);
+}
+
+.dci-count--unknown {
+  color: var(--dci-unknown);
+}
+
+/* The whole tile is the state - not a dot on a white card. */
+.dci-tile {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  padding: 0.35rem 0.55rem;
+  border: 1.5px solid;
+  border-radius: var(--radius-md);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition:
+    box-shadow 150ms ease,
+    transform 150ms ease;
+}
+
+.dci-tile:hover {
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+.dci-tile:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+/* Selection is a ring around the health colour, never a replacement for it. */
+.dci-tile--selected {
+  z-index: 3;
+  box-shadow:
+    0 0 0 3px var(--color-surface),
+    0 0 0 6px var(--color-accent-strong),
+    var(--shadow-md);
+}
+
+.dci-tile--healthy {
+  background-color: var(--dci-healthy-surface);
+  border-color: var(--dci-healthy-border);
+  color: var(--dci-healthy);
+}
+
+.dci-tile--partial {
+  background-color: var(--dci-partial-surface);
+  border-color: var(--dci-partial-border);
+  color: var(--dci-partial);
+}
+
+.dci-tile--at-risk {
+  background-color: var(--dci-at-risk-surface);
+  border-color: var(--dci-at-risk-border);
+  color: var(--dci-at-risk);
+}
+
+/* An outage is the one state drawn solid: strong red, white text. Everything
+   else on the map is a pale tile with dark text, so this is what the eye lands
+   on. */
+.dci-tile--critical {
+  background-color: var(--dci-outage);
+  border-color: var(--dci-outage-edge);
+  color: var(--dci-outage-ink);
+}
+
+.dci-tile--critical .dci-tile__count,
+.dci-tile--critical .dci-tile__detail {
+  color: var(--dci-outage-ink);
+}
+
+.dci-tile--unknown {
+  background-color: var(--dci-unknown-surface);
+  border-color: var(--dci-unknown-border);
+  color: var(--dci-unknown);
+}
+
+.dci-tile__top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  font-size: 0.98rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dci-tile__glyph {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.dci-tile__sep {
+  opacity: 0.55;
+}
+
+.dci-tile__count {
+  color: var(--color-heading);
+}
+
+.dci-tile__detail {
+  max-width: 100%;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* How many lines of each family are up, out of how many it has: the whole
+   redundancy story in two small numbers. Each chip is toned by the state the
+   backend gave that family, on a near-white fill so it reads on any tile. */
+.dci-tile__ratios {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+}
+
+.dci-ratio {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.4rem;
+  border: 1px solid;
+  border-radius: var(--radius-pill);
+  background-color: rgba(255, 255, 255, 0.86);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.dci-ratio--up {
+  border-color: var(--dci-healthy-border);
+  color: var(--dci-healthy);
+}
+
+.dci-ratio--partial {
+  border-color: var(--dci-partial-border);
+  color: var(--dci-partial);
+}
+
+.dci-ratio--at-risk {
+  border-color: var(--dci-at-risk-border);
+  color: var(--dci-at-risk);
+}
+
+.dci-ratio--down {
+  border-color: var(--dci-critical-border);
+  color: var(--dci-critical);
+}
+
+.dci-ratio--unknown {
+  border-color: var(--dci-unknown-border);
+  color: var(--dci-unknown);
+}
+
+.dci-stage__empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 24rem;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.dci-legend {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  font-size: 0.84rem;
+  color: var(--color-text-muted);
+}
+
+.dci-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.dci-legend__glyph {
+  width: 1rem;
+  height: 1rem;
+}
+
+.dci-legend__item--healthy strong,
+.dci-legend__item--healthy .dci-legend__glyph {
+  color: var(--dci-healthy);
+}
+
+.dci-legend__item--partial strong,
+.dci-legend__item--partial .dci-legend__glyph {
+  color: var(--dci-partial);
+}
+
+.dci-legend__item--at-risk strong,
+.dci-legend__item--at-risk .dci-legend__glyph {
+  color: var(--dci-at-risk);
+}
+
+.dci-legend__item--critical strong,
+.dci-legend__item--critical .dci-legend__glyph {
+  color: var(--dci-critical);
+}
+
+.dci-legend__item--unknown strong,
+.dci-legend__item--unknown .dci-legend__glyph {
+  color: var(--dci-unknown);
+}
+
+/* --- the list view --------------------------------------------------------- */
+
+.dci-list {
+  margin-top: 0.75rem;
+}
+
+.dci-list__sites {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0;
+}
+
+.dci-list__site {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  font-size: 0.88rem;
+}
+
+.dci-list__site-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+  color: var(--color-accent);
+}
+
+.dci-list__site-name {
+  font-weight: 700;
+  color: var(--color-heading);
+}
+
+.dci-list__site-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dci-list__site-open:hover .dci-list__site-name {
+  text-decoration: underline;
+}
+
+.dci-list__site-open:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.dci-list__site--selected {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+}
+
+.dci-list__site-meta {
+  color: var(--color-text-muted);
+}
+
+/* The shared table widens its second column for descriptions; here the second
+   column is a short state pill. */
+.dci-list__table td:nth-child(2) {
+  min-width: 0;
+}
+
+.dci-list__open {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dci-list__open:hover {
+  text-decoration: underline;
+}
+
+.dci-list__open:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.dci-list__row--selected {
+  background-color: var(--color-accent-soft);
+}
+
+.dci-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.08rem 0.55rem;
+  border: 1px solid;
+  border-radius: var(--radius-pill);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.dci-pill__glyph {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.dci-pill--healthy {
+  background-color: var(--dci-healthy-surface);
+  border-color: var(--dci-healthy-border);
+  color: var(--dci-healthy);
+}
+
+.dci-pill--partial {
+  background-color: var(--dci-partial-surface);
+  border-color: var(--dci-partial-border);
+  color: var(--dci-partial);
+}
+
+.dci-pill--at-risk {
+  background-color: var(--dci-at-risk-surface);
+  border-color: var(--dci-at-risk-border);
+  color: var(--dci-at-risk);
+}
+
+.dci-pill--critical {
+  background-color: var(--dci-outage);
+  border-color: var(--dci-outage-edge);
+  color: var(--dci-outage-ink);
+}
+
+.dci-pill--unknown {
+  background-color: var(--dci-unknown-surface);
+  border-color: var(--dci-unknown-border);
+  color: var(--dci-unknown);
+}
+
+/* --- the pair drawer ------------------------------------------------------- */
+
+/* Fixed to the physical right under the navigation. Physical `right`, not a
+   logical inset: the owner's reference puts it on the right, and in RTL the
+   logical end is the left. */
+.dci-drawer {
+  position: fixed;
+  top: var(--header-height);
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  width: min(var(--dci-drawer-width), 100vw);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+  box-shadow: -8px 0 28px rgba(9, 28, 66, 0.12);
+}
+
+/* Below the content-shift width the drawer is a sheet over the page, and it
+   rises over the navigation too: the navigation wraps onto more lines on
+   narrow screens, and a drawer starting one header-height down would slide
+   its own title and close button underneath it. */
+@media (max-width: 1099px) {
+  .dci-drawer {
+    top: 0;
+    z-index: 45;
+    box-shadow: -12px 0 36px rgba(9, 28, 66, 0.24);
+  }
+}
+
+@media (max-width: 600px) {
+  .dci-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+}
+
+.dci-drawer__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.1rem 0.85rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.dci-drawer__title {
+  min-width: 0;
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--color-heading);
+}
+
+/* One site name, never broken inside itself - the break after the hyphen in
+   `DC East-01` put half a name on each line. Too long for the drawer, it is
+   shortened on screen and stays whole in the text and its title. */
+.dci-drawer__site {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.dci-drawer__title:focus {
+  outline: none;
+}
+
+.dci-drawer__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.dci-drawer__close:hover {
+  background-color: var(--color-surface-muted);
+  color: var(--color-heading);
+}
+
+.dci-drawer__close:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.dci-drawer__close-icon {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.dci-drawer__body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 0.9rem 1.1rem 1.5rem;
+}
+
+/* The body scrolls; its sections keep their height. Left to shrink, a family
+   section clipped its own last lines instead of letting the drawer scroll to
+   them. */
+.dci-drawer__body > * {
+  flex-shrink: 0;
+}
+
+.dci-drawer__summary {
+  padding: 0.75rem 0.9rem;
+  border: 1px solid;
+  border-radius: var(--radius-lg);
+}
+
+.dci-drawer__summary--healthy {
+  background-color: var(--dci-healthy-surface);
+  border-color: var(--dci-healthy-border);
+}
+
+.dci-drawer__summary--partial {
+  background-color: var(--dci-partial-surface);
+  border-color: var(--dci-partial-border);
+}
+
+.dci-drawer__summary--at-risk {
+  background-color: var(--dci-at-risk-surface);
+  border-color: var(--dci-at-risk-border);
+}
+
+.dci-drawer__summary--critical {
+  background-color: var(--dci-critical-surface);
+  border-color: var(--dci-outage);
+}
+
+.dci-drawer__summary--unknown {
+  background-color: var(--dci-unknown-surface);
+  border-color: var(--dci-unknown-border);
+}
+
+.dci-drawer__state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.dci-drawer__state strong {
+  font-size: 1.08rem;
+}
+
+.dci-drawer__summary--healthy .dci-drawer__state {
+  color: var(--dci-healthy);
+}
+
+.dci-drawer__summary--partial .dci-drawer__state {
+  color: var(--dci-partial);
+}
+
+.dci-drawer__summary--at-risk .dci-drawer__state {
+  color: var(--dci-at-risk);
+}
+
+.dci-drawer__summary--critical .dci-drawer__state {
+  color: var(--dci-critical);
+}
+
+.dci-drawer__summary--unknown .dci-drawer__state {
+  color: var(--dci-unknown);
+}
+
+.dci-drawer__state-glyph {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.dci-drawer__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0.6rem 0 0;
+}
+
+.dci-drawer__facts div {
+  display: flex;
+  flex-direction: column;
+}
+
+.dci-drawer__facts dt {
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+.dci-drawer__facts dd {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--color-heading);
+}
+
+.dci-drawer__freshness,
+.dci-drawer__note {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+
+.dci-drawer__freshness {
+  margin-top: 0.5rem;
+}
+
+.dci-drawer__history {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dci-drawer__history:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.dci-drawer__history-icon {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.dci-drawer__loading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.dci-family {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.dci-family__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-surface-muted);
+}
+
+.dci-family__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-heading);
+}
+
+.dci-family--absent {
+  padding: 0.6rem 0.8rem;
+}
+
+.dci-family--absent .dci-family__title {
+  margin-bottom: 0.2rem;
+}
+
+.dci-family__absent {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.dci-family__chip {
+  padding: 0.08rem 0.5rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.dci-family__chip--up {
+  border-color: var(--dci-healthy-border);
+  color: var(--dci-healthy);
+}
+
+.dci-family__chip--partial {
+  border-color: var(--dci-partial-border);
+  color: var(--dci-partial);
+}
+
+.dci-family__chip--at-risk {
+  border-color: var(--dci-at-risk-border);
+  color: var(--dci-at-risk);
+}
+
+.dci-family__chip--down {
+  border-color: var(--dci-critical-border);
+  color: var(--dci-critical);
+}
+
+.dci-family__chip--unknown {
+  border-color: var(--dci-unknown-border);
+  color: var(--dci-unknown);
+}
+
+.dci-family__lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* The state stripe runs down the row's physical left, as in the reference -
+   the logical end of an RTL row. */
+.dci-line {
+  padding: 0.6rem 0.8rem;
+  border-bottom: 1px solid var(--color-border);
+  border-inline-end: 4px solid transparent;
+}
+
+.dci-line:last-child {
+  border-bottom: 0;
+}
+
+.dci-line--up {
+  border-inline-end-color: var(--dci-healthy);
+}
+
+.dci-line--down {
+  border-inline-end-color: var(--dci-critical);
+  background-color: var(--dci-critical-surface);
+}
+
+.dci-line--unknown {
+  border-inline-end-color: var(--dci-unknown);
+  background-color: #f5f6f9;
+}
+
+.dci-line__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.dci-line__name {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-heading);
+  overflow-wrap: anywhere;
+}
+
+.dci-line__state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.dci-line--up .dci-line__state {
+  color: var(--dci-healthy);
+}
+
+.dci-line--down .dci-line__state {
+  color: var(--dci-critical);
+}
+
+.dci-line--unknown .dci-line__state {
+  color: var(--dci-unknown);
+}
+
+.dci-line__glyph {
+  width: 1rem;
+  height: 1rem;
+}
+
+.dci-line__reason,
+.dci-line__measurements,
+.dci-line__meta {
+  margin: 0.25rem 0 0;
+  font-size: 0.82rem;
+}
+
+.dci-line__reason {
+  color: var(--dci-unknown);
+}
+
+.dci-line__measurements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.8rem;
+  color: var(--color-text);
+}
+
+.dci-line__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.05rem 0.5rem;
+  color: var(--color-text-muted);
+}
+
+.dci-line__meta > span + span::before {
+  content: "·";
+  margin-inline-end: 0.5rem;
+}
+
+/* The one fact an operator acts on for a line that is down: since when. */
+.dci-line__fell {
+  margin: 0.25rem 0 0;
+  font-size: 0.82rem;
+  color: var(--color-text);
+}
+
+.dci-line__fell strong {
+  font-weight: 700;
+  color: var(--dci-critical);
+}
+
+/* --- the site drawer ------------------------------------------------------- */
+
+/* The same surface as the pair drawer - this only adds the title's icon. */
+.dci-site-drawer .dci-drawer__title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.dci-site-drawer__icon {
+  flex: none;
+  width: 1.9rem;
+  height: 1.9rem;
+  color: var(--color-accent);
+}
+
+.dci-connections {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* One connection of the site. The stripe on its end is the state, as on a line
+   row in the pair drawer; the row is a button that opens that pair. */
+.dci-connection {
+  border-bottom: 1px solid var(--color-border);
+  border-inline-end: 4px solid transparent;
+}
+
+.dci-connection:last-child {
+  border-bottom: 0;
+}
+
+.dci-connection--healthy {
+  border-inline-end-color: var(--dci-healthy);
+}
+
+.dci-connection--partial {
+  border-inline-end-color: var(--dci-partial-border);
+}
+
+.dci-connection--at-risk {
+  border-inline-end-color: var(--dci-at-risk-border);
+}
+
+.dci-connection--critical {
+  border-inline-end-color: var(--dci-outage);
+}
+
+.dci-connection--unknown {
+  border-inline-end-color: var(--dci-unknown-border);
+}
+
+.dci-connection__open {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 0.65rem 0.8rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dci-connection__open:hover {
+  background-color: var(--color-surface-muted);
+}
+
+.dci-connection__open:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.dci-connection__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.dci-connection__peer {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-heading);
+  overflow-wrap: anywhere;
+}
+
+.dci-connection__ratios {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.4rem;
+}
+
+.dci-connection__lines {
+  margin-inline-start: auto;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+
+.dci-connection__down {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0 0.8rem 0.65rem;
+}
+
+/* The line's name above, when it fell below: two rows every time, so a list of
+   several reads as a column and not as a ragged mix of one- and two-line rows. */
+.dci-connection__down > li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--radius-md);
+  background-color: var(--dci-critical-surface);
+}
+
+.dci-connection__down .dci-line__fell {
+  margin: 0;
+}
+
+.dci-connection__down-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--dci-critical);
+}
+
+/* --- the history ----------------------------------------------------------- */
+
+.dci-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+/* The heading and what it is read over on the leading edge, the section's own
+   filters on the trailing one - the same arrangement the other dashboards give
+   their header, here owned by the one section the filters reach. */
+.dci-history__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+}
+
+.dci-history__title {
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+
+.dci-history__filters {
+  flex: 1 1 26rem;
+  max-width: 44rem;
+}
+
+/* A custom range gives the card the room for its two dates, as on the other
+   dashboards - and the title yields it on the row rather than the card being
+   squeezed. */
+.dci-history__filters:has(.time-range__custom) {
+  flex: 1 1 60rem;
+  max-width: 74rem;
+}
+
+.dci-history__header .dashboard__section-title {
+  margin-top: 0.4rem;
+}
+
+.dci-history__header .dashboard__section-title:focus {
+  outline: none;
+}
+
+.dci-history__header .dashboard__section-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.2rem 0 0;
+}
+
+.dci-history__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  align-items: stretch;
+  gap: 0.95rem;
+}
+
+.dci-history__loading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.dci-history__coverage {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+/* --- the summary strip ----------------------------------------------------- */
+
+/* Four numbers before any chart: what happened, how bad, how long, how much of
+   it anyone saw. Each card carries its tone on its leading edge and in its mark,
+   and nowhere else - the number itself is always the heading colour, so a reader
+   scanning the row reads values, not a rainbow. */
+.dci-kpis {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.85rem;
+}
+
+.dci-kpi {
+  --kpi-accent: var(--color-accent);
+  --kpi-soft: var(--color-accent-soft);
+  --kpi-ink: var(--color-accent-strong);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding: 1rem 1.1rem 1rem 1rem;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.dci-kpi::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 4px;
+  background-color: var(--kpi-accent);
+}
+
+.dci-kpi--good {
+  --kpi-accent: var(--dci-healthy-line);
+  --kpi-soft: var(--dci-healthy-surface);
+  --kpi-ink: var(--dci-healthy);
+}
+
+.dci-kpi--bad {
+  --kpi-accent: var(--dci-critical-line);
+  --kpi-soft: var(--dci-critical-surface);
+  --kpi-ink: var(--dci-critical);
+}
+
+.dci-kpi--warn {
+  --kpi-accent: var(--dci-at-risk-line);
+  --kpi-soft: var(--dci-at-risk-surface);
+  --kpi-ink: var(--dci-at-risk);
+}
+
+.dci-kpi__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.85rem;
+  background-color: var(--kpi-soft);
+  color: var(--kpi-ink);
+}
+
+.dci-kpi__glyph {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.dci-kpi__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.dci-kpi__label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text-soft);
+}
+
+.dci-kpi__value {
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--color-heading);
+  font-variant-numeric: tabular-nums;
+}
+
+.dci-kpi__note {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--color-text-muted);
+}
+
+/* --- the history cards ----------------------------------------------------- */
+
+/* One frame for every block under the topology, so they read as one family: a
+   tinted mark, a title, and what the block counts. */
+.dci-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  padding: 1.05rem 1.2rem 1.15rem;
+  border-radius: var(--radius-lg);
+}
+
+.dci-card__header {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.dci-card__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 0.75rem;
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.dci-card__glyph {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.dci-card__heading {
+  min-width: 0;
+}
+
+.dci-card__title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--color-heading);
+}
+
+.dci-card__subtitle {
+  margin: 0.12rem 0 0;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+
+/* What the source cannot tell us: a limit, so one quiet line. */
+.dci-metrics {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.9rem;
+  padding: 0.85rem 1.15rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background-color: rgba(255, 255, 255, 0.6);
+}
+
+.dci-metrics__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.65rem;
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-muted);
+}
+
+.dci-metrics__glyph {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.dci-metrics__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 1rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dci-metrics__title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--color-heading);
+}
+
+.dci-metrics__list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+}
+
+.dci-metrics__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.18rem 0.7rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.82rem;
+}
+
+.dci-metrics__item strong {
+  color: var(--color-heading);
+}
+
+.dci-metrics__note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+/* --- the outage table ------------------------------------------------------ */
+
+.dci-outages th,
+.dci-outages td {
+  padding: 0.7rem 0.85rem;
+  vertical-align: middle;
+}
+
+.dci-outages thead th {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-soft);
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* The line's own name, as a badge: it is what a person says out loud. */
+.dci-outage__line {
+  display: inline-block;
+  padding: 0.1rem 0.55rem;
+  border-radius: 0.5rem;
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The type of the line - the data circuit or the management one - by name and by
+   hue, so a column of them scans. The name is the signal; the hue is help. */
+.dci-type {
+  display: inline-block;
+  padding: 0.1rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.dci-type--data {
+  border-color: #bcd0f7;
+  background-color: #e8f0ff;
+  color: #1f4fb4;
+}
+
+.dci-type--oob {
+  border-color: #d3c1f5;
+  background-color: #f1e9ff;
+  color: #5a2fb0;
+}
+
+.dci-outage__duration {
+  color: var(--color-heading);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dci-continuity {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.dci-continuity--whole {
+  border-color: var(--dci-healthy-border);
+  background-color: var(--dci-healthy-surface);
+  color: var(--dci-healthy);
+}
+
+.dci-continuity--gap {
+  border-color: var(--dci-partial-border);
+  background-color: var(--dci-partial-surface);
+  color: var(--dci-partial);
+}
+
+/* An outage that has not ended is the one row that asks for attention. */
+.dci-outages__row--ongoing {
+  background-color: rgba(253, 230, 230, 0.55);
+}
+
+.dci-outages__row--ongoing > :first-child {
+  box-shadow: inset -3px 0 0 var(--dci-outage);
+}
+
+.dci-outage__when--ongoing {
+  color: var(--dci-critical);
+  font-weight: 700;
+}
+
+.dci-outage__glyph {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.dci-outage__when {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.dci-outage__tag {
+  padding: 0.04rem 0.4rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.dci-outage__tag--confirmed {
+  border-color: var(--dci-healthy-border);
+  background-color: var(--dci-healthy-surface);
+  color: var(--dci-healthy);
+}
+
+.dci-outage__muted {
+  color: var(--color-text-muted);
+}
+
+/* This page's filter card holds two fields, not one. They sit side by side
+   while each keeps room for its text, and stack when it would not - the shared
+   card's equal columns never wrap, which on a phone left two selects too narrow
+   to show what was selected. Scoped to this page: the card itself is shared. */
+.dci-page .stats-filters:not(:has(.time-range__custom)) {
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+}
+
+@media (max-width: 820px) {
+  .dci-topology__meta {
+    margin-inline-start: 0;
+    flex-basis: 100%;
   }
 }

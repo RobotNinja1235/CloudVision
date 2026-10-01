@@ -23,6 +23,15 @@ export interface UiConfig {
    * to a filtered list in their own session.
    */
   servicenow_base_url: string | null;
+  /**
+   * The DCI dashboard's address in Grafana, or null when none is configured.
+   *
+   * A link for a person to open, and nothing the application requests: the
+   * browser never calls Grafana. Scheme, host, port and path only - the backend
+   * strips everything else, and `usableBaseUrl` refuses anything that is not
+   * http(s) on this side as well.
+   */
+  grafana_dashboard_url: string | null;
 }
 
 export const UI_CONFIG_QUERY_KEY = ["ui-config"] as const;
@@ -76,6 +85,7 @@ export async function fetchUiConfig(): Promise<UiConfig> {
     // navigation this application did not intend - cheap to check, and the
     // check is the only thing between the API and the address bar.
     servicenow_base_url: usableBaseUrl(raw?.servicenow_base_url),
+    grafana_dashboard_url: usableBaseUrl(raw?.grafana_dashboard_url),
   };
 }
 

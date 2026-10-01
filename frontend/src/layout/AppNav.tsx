@@ -156,9 +156,22 @@ function NavGroup({ group }: { group: NavRoute }) {
         onClick={() => setOpen((current) => !current)}
       >
         {group.label}
-        <span className="app-nav__chevron" aria-hidden="true">
-          {open ? "▾" : "◂"}
-        </span>
+        {/* One chevron that turns, rather than two glyphs swapped in text:
+            the turn is the click feedback, and `aria-expanded` already carries
+            the state for anyone who cannot see it. */}
+        <svg
+          className="app-nav__chevron"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
       </button>
       <ul id={panelId} className="app-nav__submenu" hidden={!open}>
         {(group.children ?? []).map((child) => (

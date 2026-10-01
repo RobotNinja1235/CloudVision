@@ -146,4 +146,103 @@ def time_range_query(
 
 TimeRangeDep = Annotated[TimeRange, Depends(time_range_query)]
 
-__all__ = ["TimeRange", "TimeRangeDep", "time_range_query"]
+
+class OpenWindow(BaseModel):
+    """A window either end of which may be missing: since, until, both or neither.
+
+    The optional counterpart of :class:`TimeRange`, for a filter a reader may
+    leave open - each of the Big Project's two sections takes one. It keeps every
+    rule that makes the shared contract trustworthy: an end that is given is a
+    timezone-aware instant, the bracket is half-open (``start <= t < end``), and
+    a window with both ends must be ordered. It drops only the rule that both
+    ends exist, because "since the first of September" is a question with no
+    upper bound, and inventing one would answer a different question.
+
+    There is no ``timezone`` field. The zone only ever mattered for turning a
+    calendar day into an instant, which the caller has already done; two instants
+    with offsets are the whole of what a query needs.
+    """
+
+    start: datetime | None = Field(default=None, description="Inclusive lower bound, when given")
+    end: datetime | None = Field(default=None, description="Exclusive upper bound, when given")
+
+    @field_validator("start", "end")
+    @classmethod
+    def _must_be_aware(cls, value: datetime | None) -> datetime | None:
+        """Reject a naive timestamp for the reason :class:`TimeRange` does."""
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamps must carry a timezone offset")
+        return value
+
+    @model_validator(mode="after")
+    def _must_be_ordered(self) -> OpenWindow:
+        """An empty or reversed window is a mistake, not a query."""
+        if self.start is not None and self.end is not None and self.start >= self.end:
+            raise ValueError("'from' must be strictly before 'to'")
+        return self
+
+    @property
+    def active(self) -> bool:
+        """Whether either end is given - that is, whether this narrows anything."""
+        return self.start is not None or self.end is not None
+
+    @property
+    def start_utc(self) -> datetime | None:
+        """The lower bound in UTC, for comparison against stored timestamps."""
+        return self.start.astimezone(UTC) if self.start is not None else None
+
+    @property
+    def end_utc(self) -> datetime | None:
+        """The upper bound in UTC. Still exclusive."""
+        return self.end.astimezone(UTC) if self.end is not None else None
+
+    def applies_to(self, column: Any) -> list[Any]:
+        """The SQL predicates for the ends that are given, over one column.
+
+        Empty when neither is, so a caller composes the result into its own
+        query without a branch. The half-open bracket lives here, as it does on
+        :class:`TimeRange`.
+        """
+        predicates: list[Any] = []
+        if self.start_utc is not None:
+            predicates.append(column >= self.start_utc)
+        if self.end_utc is not None:
+            predicates.append(column < self.end_utc)
+        return predicates
+
+
+def open_window_query(
+    start: Annotated[
+        datetime | None,
+        Query(alias="from", description="Inclusive ISO-8601 lower bound, with an offset"),
+    ] = None,
+    end: Annotated[
+        datetime | None,
+        Query(alias="to", description="Exclusive ISO-8601 upper bound, with an offset"),
+    ] = None,
+) -> OpenWindow:
+    """FastAPI dependency yielding a validated, possibly open-ended window.
+
+    Absent parameters are an open window, which is the ordinary "no date filter".
+    Errors take the same path as :func:`time_range_query`'s - re-raised as
+    request-validation errors, with the rejected value left out of the body - so
+    a reversed window is a 422 and not a 500.
+    """
+    try:
+        return OpenWindow(start=start, end=end)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_input=False)) from exc
+
+
+OpenWindowDep = Annotated[OpenWindow, Depends(open_window_query)]
+
+__all__ = [
+    "OpenWindow",
+    "OpenWindowDep",
+    "TimeRange",
+    "TimeRangeDep",
+    "open_window_query",
+    "time_range_query",
+]

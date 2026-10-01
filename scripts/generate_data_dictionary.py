@@ -68,6 +68,8 @@ OWNERSHIP: dict[str, str] = {
     # and "how the technology works" is the point of the whole subsystem.
     "knowledge_imports": "CloudVision metadata",
     "knowledge_documents": "Offline knowledge",
+    # What people decided on the coordination board; never written to ServiceNow.
+    "activity_approval_events": "CloudVision local",
 }
 
 PURPOSE: dict[str, str] = {
@@ -160,6 +162,13 @@ PURPOSE: dict[str, str] = {
         "Superseded and retired versions keep their rows, because an answer that "
         "cited one has to stay checkable. This is reference material about "
         "technologies - never a fact about this deployment."
+    ),
+    "activity_approval_events": (
+        "What the coordination meeting approved: one row per approval or withdrawal of "
+        "an approval of a Change, never updated or deleted - the latest row for a Change "
+        "is its current state. Keyed by the Change's `sys_id` with no foreign key, so a "
+        "re-import of the mirror neither blocks nor erases it; each approval stores the "
+        "planned window it was given for, so a later reschedule is visible."
     ),
 }
 

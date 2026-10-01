@@ -28,6 +28,7 @@ from app.services.big_project.membership import (
     ProjectActivity,
     activity_sys_ids,
     count_activities,
+    count_undated_activities,
     list_activities,
     list_dimensions,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "activity_sys_ids",
     "count_activities",
     "count_project_messages",
+    "count_undated_activities",
     "is_routine",
     "list_activities",
     "list_dimensions",

@@ -26,6 +26,9 @@
  */
 export type TimePreset =
   | "custom"
+  | "last_hour"
+  | "last_3_hours"
+  | "last_12_hours"
   | "today"
   | "yesterday"
   | "last_week"
@@ -34,6 +37,14 @@ export type TimePreset =
   | "last_3_months"
   | "last_6_months"
   | "last_year";
+
+/**
+ * The presets the three-hour-and-shorter question needs, which only the DCI page
+ * has. A line that fell an hour ago is a question about the last hour; no
+ * dashboard of tickets or Changes asks it, so the shared list below does not
+ * offer it and a selection made here is never carried to one of them.
+ */
+export const HOUR_PRESETS = ["last_hour", "last_3_hours", "last_12_hours"] as const;
 
 /** Every preset in the order the selector offers them. */
 export const TIME_PRESETS: readonly TimePreset[] = [
@@ -48,8 +59,14 @@ export const TIME_PRESETS: readonly TimePreset[] = [
   "custom",
 ] as const;
 
+/** The DCI page's presets: the hour ones first, then everything the others offer. */
+export const DCI_TIME_PRESETS: readonly TimePreset[] = [...HOUR_PRESETS, ...TIME_PRESETS];
+
 /** Hebrew labels for the product UI. English identifiers stay in code. */
 export const TIME_PRESET_LABELS: Record<TimePreset, string> = {
+  last_hour: "שעה אחרונה",
+  last_3_hours: "3 שעות אחרונות",
+  last_12_hours: "12 שעות אחרונות",
   today: "היום",
   yesterday: "אתמול",
   last_week: "שבוע אחרון",

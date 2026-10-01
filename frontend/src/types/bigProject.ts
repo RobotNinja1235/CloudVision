@@ -94,6 +94,37 @@ export interface ActivitiesResponse {
   offset: number;
   teams: string[];
   services: string[];
+  /**
+   * With a date window, how many of the otherwise-filtered activities have no
+   * planned start and so cannot be placed in it. Zero without a window.
+   */
+  undated_count: number;
+}
+
+/**
+ * The columns of the activity table a header can sort by, in the API's own
+ * words - one per visible column. The sort is the server's: the table is paged,
+ * so a browser sorting what it holds would reorder 25 rows of thousands.
+ */
+export const ACTIVITY_SORT_KEYS = [
+  "number",
+  "name",
+  "team",
+  "service",
+  "planned_start",
+  "planned_end",
+  "state",
+  "type",
+] as const;
+
+export type ActivitySortKey = (typeof ACTIVITY_SORT_KEYS)[number];
+
+export type SortDirection = "asc" | "desc";
+
+/** A column and its direction. Absent means the server's default order. */
+export interface ActivitySort {
+  key: ActivitySortKey;
+  direction: SortDirection;
 }
 
 /**

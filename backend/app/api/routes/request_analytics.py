@@ -1,8 +1,12 @@
 """Request dashboard endpoints.
 
-Seven read-only endpoints: five range-scoped and two current-state snapshots.
-Thin by design - parse, delegate, serialise. Every number is computed by
-PostgreSQL in the service layer.
+Nine read-only endpoints: six range-scoped, two current-state snapshots and the
+list of teams the page's selector offers. Thin by design - parse, delegate,
+serialise. Every number is computed by PostgreSQL in the service layer.
+
+Every one of the first eight takes an optional `team` - one assignment group, by
+its ServiceNow `sys_id` - which narrows the whole response to that group and
+changes no axis. The selector's own list takes no parameter at all.
 
 The split between the two kinds is enforced here rather than described. Range
 endpoints take `TimeRangeDep`; snapshot endpoints take no time parameter at all,
@@ -20,13 +24,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 
-from app.api.deps import SessionDep
-from app.schemas.analytics import AppliedRange
+from app.api.deps import SessionDep, TeamQuery
+from app.models.servicenow import RequestItem
+from app.schemas.analytics import AppliedRange, TeamOption, TeamOptionsResponse
 from app.schemas.request_analytics import (
     OldestOpenRequest,
     OldestOpenRequestsResponse,
     OpenRequestsResponse,
     PriorityBucket,
+    RequestLifecycleResponse,
     RequestPriorityResponse,
     RequestSummaryResponse,
     RequestTeamBucket,
@@ -40,6 +46,7 @@ from app.schemas.request_analytics import (
 )
 from app.schemas.time_range import TimeRange, TimeRangeDep
 from app.services.analytics import request_activity
+from app.services.analytics.common import team_options
 
 router = APIRouter(prefix="/analytics/requests")
 
@@ -107,14 +114,16 @@ def _applied(window: TimeRange) -> AppliedRange:
     status_code=status.HTTP_200_OK,
     summary="How many requested items were opened in the selected range",
 )
-def read_summary(session: SessionDep, window: TimeRangeDep) -> RequestSummaryResponse:
+def read_summary(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> RequestSummaryResponse:
     """R1 - one figure, on the one axis this table offers.
 
     There is no companion completion figure. `sc_req_item` carries no closure
     timestamp, so a "resolved in this period" count has nothing truthful to
     read, and it is deferred rather than approximated.
     """
-    data = request_activity.summary(session, window)
+    data = request_activity.summary(session, window, team=team)
     return RequestSummaryResponse(
         applied_range=_applied(window),
         opened_count=data["opened_count"],
@@ -127,13 +136,15 @@ def read_summary(session: SessionDep, window: TimeRangeDep) -> RequestSummaryRes
     status_code=status.HTTP_200_OK,
     summary="Requests opened in the range, by assignment group",
 )
-def read_by_team(session: SessionDep, window: TimeRangeDep) -> RequestTeamResponse:
+def read_by_team(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> RequestTeamResponse:
     """R2 - grouped by the raw ServiceNow identity, named afterwards.
 
     `total` equals the sum of the bucket counts: a NULL group is its own bucket
     and mapping is resolved after aggregation, so nothing can be dropped.
     """
-    buckets, total = request_activity.opened_by_team(session, window)
+    buckets, total = request_activity.opened_by_team(session, window, team=team)
     return RequestTeamResponse(
         applied_range=_applied(window),
         teams=[RequestTeamBucket(**bucket) for bucket in buckets],
@@ -147,7 +158,9 @@ def read_by_team(session: SessionDep, window: TimeRangeDep) -> RequestTeamRespon
     status_code=status.HTTP_200_OK,
     summary="Requests opened in the range, by raw urgency value",
 )
-def read_by_urgency(session: SessionDep, window: TimeRangeDep) -> RequestUrgencyResponse:
+def read_by_urgency(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> RequestUrgencyResponse:
     """R3 - how much of the intake was marked at each urgency level.
 
     A report of how requests were *marked*. It asserts nothing about whether any
@@ -155,7 +168,7 @@ def read_by_urgency(session: SessionDep, window: TimeRangeDep) -> RequestUrgency
     carry, and `impact` is not mirrored either, so even ServiceNow's own
     derivation cannot be re-checked.
     """
-    buckets, total = request_activity.opened_by_urgency(session, window)
+    buckets, total = request_activity.opened_by_urgency(session, window, team=team)
     return RequestUrgencyResponse(
         applied_range=_applied(window),
         urgencies=[UrgencyBucket(**bucket) for bucket in buckets],
@@ -169,14 +182,16 @@ def read_by_urgency(session: SessionDep, window: TimeRangeDep) -> RequestUrgency
     status_code=status.HTTP_200_OK,
     summary="Requests opened in the range, by raw priority value",
 )
-def read_by_priority(session: SessionDep, window: TimeRangeDep) -> RequestPriorityResponse:
+def read_by_priority(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> RequestPriorityResponse:
     """R4 - the same treatment as R3, on a different source field.
 
     Kept separate rather than derived from urgency. With `impact` absent there
     is no accepted rule relating the two, so presenting one as a function of the
     other would invent the rule it appeared to verify.
     """
-    buckets, total = request_activity.opened_by_priority(session, window)
+    buckets, total = request_activity.opened_by_priority(session, window, team=team)
     return RequestPriorityResponse(
         applied_range=_applied(window),
         priorities=[PriorityBucket(**bucket) for bucket in buckets],
@@ -190,13 +205,15 @@ def read_by_priority(session: SessionDep, window: TimeRangeDep) -> RequestPriori
     status_code=status.HTTP_200_OK,
     summary="Request volume over time",
 )
-def read_trend(session: SessionDep, window: TimeRangeDep) -> RequestTrendResponse:
+def read_trend(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> RequestTrendResponse:
     """R5 - one series, because there is one axis.
 
     The series total is the sum of the returned points, so a caller deciding
     emptiness from the total is reading the same data the chart draws.
     """
-    data = request_activity.opened_trend(session, window)
+    data = request_activity.opened_trend(session, window, team=team)
     return RequestTrendResponse(
         applied_range=_applied(window),
         timezone=window.timezone,
@@ -210,20 +227,21 @@ def read_trend(session: SessionDep, window: TimeRangeDep) -> RequestTrendRespons
 
 @router.get(
     "/open",
-    dependencies=[only_query_params()],
+    dependencies=[only_query_params("team")],
     response_model=OpenRequestsResponse,
     status_code=status.HTTP_200_OK,
     summary="Currently open requests, by state",
 )
-def read_open(session: SessionDep) -> OpenRequestsResponse:
+def read_open(session: SessionDep, team: TeamQuery = None) -> OpenRequestsResponse:
     """S1 - current state, deliberately unfilterable by the dashboard range.
 
-    Takes no parameters at all, and rejects any that are sent. "How many are
-    open" is a question about now; answering it under a date filter would make
-    it look like a range metric, which is the confusion the two-section split
-    exists to prevent.
+    Takes no time parameter, and rejects any that is sent; the one thing it
+    accepts is a `team`. "How many are open" is a question about now; answering
+    it under a date filter would make it look like a range metric, which is the
+    confusion the two-section split exists to prevent. Narrowing to one team
+    changes who is counted, never when.
     """
-    data = request_activity.open_by_state(session)
+    data = request_activity.open_by_state(session, team=team)
     return OpenRequestsResponse(
         captured_at=data["captured_at"].isoformat(),
         states=[StateBucket(**bucket) for bucket in data["states"]],
@@ -234,13 +252,14 @@ def read_open(session: SessionDep) -> OpenRequestsResponse:
 
 @router.get(
     "/open/oldest",
-    dependencies=[only_query_params("limit")],
+    dependencies=[only_query_params("limit", "team")],
     response_model=OldestOpenRequestsResponse,
     status_code=status.HTTP_200_OK,
     summary="The longest-standing currently open requests",
 )
 def read_oldest_open(
     session: SessionDep,
+    team: TeamQuery = None,
     limit: Annotated[
         int,
         Query(
@@ -259,12 +278,47 @@ def read_oldest_open(
     Its ``captured_at`` is its own. This is a separate request from ``/open``
     and the two are not one atomic snapshot; nothing may assume they match.
     """
-    data = request_activity.oldest_open(session, limit=limit)
+    data = request_activity.oldest_open(session, limit=limit, team=team)
     return OldestOpenRequestsResponse(
         captured_at=data["captured_at"].isoformat(),
         requests=[OldestOpenRequest(**record) for record in data["requests"]],
         missing_opened_at_count=data["missing_opened_at_count"],
         invalid_future_opened_at_count=data["invalid_future_opened_at_count"],
+    )
+
+
+@router.get(
+    "/teams",
+    dependencies=[only_query_params()],
+    response_model=TeamOptionsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Every assignment group the request mirror holds, for the team selector",
+)
+def read_teams(session: SessionDep) -> TeamOptionsResponse:
+    """Not range-scoped: the selector narrows the whole page, so a team with no
+    work in the current window must still be selectable."""
+    return TeamOptionsResponse(
+        teams=[
+            TeamOption(**option) for option in team_options(session, RequestItem.assignment_group)
+        ]
+    )
+
+
+@router.get(
+    "/lifecycle",
+    response_model=RequestLifecycleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Requests opened in the range, by the state each carries now",
+)
+def read_lifecycle(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> RequestLifecycleResponse:
+    """Single-axis: filtered on ``opened_at`` alone, every state included."""
+    states, total = request_activity.lifecycle(session, window, team=team)
+    return RequestLifecycleResponse(
+        applied_range=_applied(window),
+        states=[StateBucket(**bucket) for bucket in states],
+        total=total,
     )
 
 

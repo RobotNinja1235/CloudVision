@@ -1,13 +1,23 @@
 import { formatDate } from "@/features/changes/formatting";
 import { colourForType } from "@/features/changes/palette";
 import { buildServiceNowRecordUrl } from "@/features/changes/serviceNowLinks";
-import type { ProjectActivity } from "@/types/bigProject";
+import type { ActivitySort, ActivitySortKey, ProjectActivity } from "@/types/bigProject";
+
+import { HighlightedText } from "./highlight";
 
 /**
  * The ServiceNow activity table - `פעילויות ServiceNow`.
  *
  * A real `<table>` with real headers, because it is tabular data and a grid of
  * divs is unreadable to a screen reader.
+ *
+ * **Every header sorts.** Clicking one sorts the whole list by that column,
+ * descending; clicking it again reverses it. The sort is the server's - the table
+ * is paged, so sorting the page the browser holds would reorder 25 rows of
+ * thousands - and the header says which way it runs with `aria-sort`, which is
+ * what a screen reader announces, and a mark, which is what everyone else sees.
+ * A header is a button inside its `th`, so it is reachable and operable from the
+ * keyboard and its name is still the column's name.
  *
  * Two reuses worth naming. The activity type swatch comes from the Phase 16.1
  * fixed semantic palette, keyed by category name - so `תחזוקה` is the same pink
@@ -28,6 +38,10 @@ import type { ProjectActivity } from "@/types/bigProject";
  * anybody who does not think to hover, and absent from a printed page. A row is
  * as tall as its name needs.
  *
+ * **The name is also the most prominent thing in its row**, and the phrase that
+ * put the activity in the project - its `matched_terms` - is marked inside it,
+ * so the reason for the row being here is visible in the row.
+ *
  * **No value is truncated, and no cell runs over its neighbour.** Every value
  * cell wraps (see `.bp-table th, .bp-table td`); the two planned-window cells
  * carry `bp-table__when` so they wrap between the date and the time and never
@@ -39,30 +53,94 @@ import type { ProjectActivity } from "@/types/bigProject";
  * whose workstation is set to America/Los_Angeles.
  */
 
+/**
+ * The columns, in reading order, with the header the owner named for each.
+ * "מצב" is "סטטוס" and "סוג פעילות" is "סוג"; the two dates say what they are.
+ */
+const ACTIVITY_COLUMNS: readonly {
+  key: ActivitySortKey;
+  label: string;
+  className?: string;
+}[] = [
+  { key: "number", label: "מספר" },
+  { key: "name", label: "שם הפעילות", className: "bp-table__name-col" },
+  { key: "team", label: "צוות" },
+  { key: "service", label: "שירות" },
+  { key: "planned_start", label: "תאריך התחלה" },
+  { key: "planned_end", label: "תאריך סיום" },
+  { key: "state", label: "סטטוס" },
+  { key: "type", label: "סוג" },
+];
+
+/** What a header announces. `none` for a column the list is not sorted by. */
+function ariaSort(
+  sort: ActivitySort | null,
+  key: ActivitySortKey,
+): "ascending" | "descending" | "none" {
+  if (sort?.key !== key) return "none";
+  return sort.direction === "asc" ? "ascending" : "descending";
+}
+
+/**
+ * The mark beside a header. Two faint chevrons say "this sorts"; the one the
+ * list runs by is solid and points the way it runs - down for descending, up for
+ * ascending. Decorative: `aria-sort` carries the meaning.
+ */
+function SortMark({ direction }: { direction: "asc" | "desc" | null }) {
+  return (
+    <svg
+      className="bp-table__sort-mark"
+      viewBox="0 0 10 14"
+      aria-hidden="true"
+      focusable="false"
+      data-direction={direction ?? "none"}
+    >
+      <path
+        className="bp-table__sort-up"
+        d="M5 1.2 8.6 5.6H1.4Z"
+        opacity={direction === "desc" ? 0.18 : 1}
+      />
+      <path
+        className="bp-table__sort-down"
+        d="M5 12.8 1.4 8.4H8.6Z"
+        opacity={direction === "asc" ? 0.18 : 1}
+      />
+    </svg>
+  );
+}
+
 export function ActivityList({
   activities,
   serviceNowBaseUrl,
   timeZone,
+  sort,
+  onSort,
 }: {
   activities: ProjectActivity[];
   serviceNowBaseUrl: string | null;
   timeZone: string;
+  /** The column the list is sorted by, or null while it is in its default order. */
+  sort: ActivitySort | null;
+  onSort: (key: ActivitySortKey) => void;
 }) {
   return (
     <div className="bp-table__wrap">
       <table className="bp-table">
         <thead>
           <tr>
-            <th scope="col">מספר</th>
-            <th scope="col" className="bp-table__name-col">
-              שם הפעילות
-            </th>
-            <th scope="col">צוות</th>
-            <th scope="col">שירות</th>
-            <th scope="col">התחלה מתוכננת</th>
-            <th scope="col">סיום מתוכנן</th>
-            <th scope="col">מצב</th>
-            <th scope="col">סוג פעילות</th>
+            {ACTIVITY_COLUMNS.map((column) => (
+              <th
+                key={column.key}
+                scope="col"
+                className={column.className}
+                aria-sort={ariaSort(sort, column.key)}
+              >
+                <button type="button" className="bp-table__sort" onClick={() => onSort(column.key)}>
+                  {column.label}
+                  <SortMark direction={sort?.key === column.key ? sort.direction : null} />
+                </button>
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -80,7 +158,12 @@ export function ActivityList({
                   )}
                 </td>
                 <td className="bp-table__name-col">
-                  <span className="bp-table__name">{activity.short_description ?? "—"}</span>
+                  <span className="bp-table__name">
+                    <HighlightedText
+                      text={activity.short_description ?? "—"}
+                      terms={activity.matched_terms}
+                    />
+                  </span>
                 </td>
                 <td>{activity.team}</td>
                 <td>{activity.service}</td>

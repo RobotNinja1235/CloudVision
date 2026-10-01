@@ -573,6 +573,156 @@ try {
     Remove-Item $outside -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# --- service endpoint -------------------------------------------------------
+#
+# Ownership proves a process is this checkout's. It does not prove it is the
+# *main* service: a temporary uvicorn on 8001 and a second Vite on 5174 are from
+# the same checkout and must be neither adopted nor stopped as the real ones.
+Write-Host ''
+Write-Host ' service endpoint' -ForegroundColor DarkGray
+
+# Whether a process listens is a question about the machine, so it is answered
+# here from a list instead of from the network stack. Defined after the module is
+# loaded, which is what makes this definition the one the rules call.
+$script:FakeListeners = @()
+function Test-ProcessListensOn {
+    param([int]$ProcessId, [int]$Port)
+    return ($script:FakeListeners -contains "${ProcessId}:${Port}")
+}
+
+$uvicorn = "`"$REPO\backend\.venv\Scripts\python.exe`" -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+$vite = "`"node`"   `"$REPO\frontend\node_modules\.bin\..\vite\bin\vite.js`""
+
+function Test-BackendEndpoint {
+    param([string]$CommandLine, [string]$Port = '8000')
+    return [bool](Test-ExpectedEndpoint -Process (New-FakeProcess -CommandLine $CommandLine) -Role 'backend' -BackendPort $Port)
+}
+
+function Test-FrontendEndpoint {
+    param([string]$CommandLine, [int]$ProcessId = 5100)
+    return [bool](Test-ExpectedEndpoint -Process (New-FakeProcess -ProcessId $ProcessId -Name 'node.exe' -CommandLine $CommandLine) `
+        -Role 'frontend' -BackendPort '8000')
+}
+
+Assert-That 'the backend on the configured port is the endpoint' (Test-BackendEndpoint $uvicorn)
+Assert-That 'a backend on another port is a temporary one' (-not (Test-BackendEndpoint ($uvicorn -replace '--port 8000', '--port 8001')))
+Assert-That '--port=VALUE is read like --port VALUE' (Test-BackendEndpoint ($uvicorn -replace '--port 8000', '--port=8000'))
+Assert-That 'the configured port is compared, not assumed to be 8000' (Test-BackendEndpoint ($uvicorn -replace '--port 8000', '--port 8123') -Port '8123')
+Assert-That 'a backend with no explicit port is not adoptable' (-not (Test-BackendEndpoint ($uvicorn -replace ' --port 8000', '')))
+Assert-That 'a --port with no value is refused' (-not (Test-BackendEndpoint ($uvicorn -replace ' --port 8000', ' --port')))
+
+Assert-That 'the scheduler has no endpoint to compare' (
+    [bool](Test-ExpectedEndpoint -Process (New-FakeProcess) -Role 'scheduler' -BackendPort '8000')
+)
+Assert-That 'an unknown role is never an endpoint' (
+    -not [bool](Test-ExpectedEndpoint -Process (New-FakeProcess) -Role 'database' -BackendPort '8000')
+)
+
+$script:FakeListeners = @()
+Assert-That 'Vite pinned to 5173 with --strictPort is the frontend' (Test-FrontendEndpoint "$vite --port 5173 --strictPort")
+Assert-That 'Vite on 5174 is a temporary one' (-not (Test-FrontendEndpoint "$vite --port 5174 --strictPort"))
+Assert-That '--port=5173 with --strictPort is read too' (Test-FrontendEndpoint "$vite --port=5173 --strictPort")
+Assert-That 'Vite told 5173 but not strict could land elsewhere, so the listener decides' (
+    -not (Test-FrontendEndpoint "$vite --port 5173")
+)
+Assert-That 'Vite with no port that is not listening is not adoptable' (-not (Test-FrontendEndpoint $vite))
+
+$script:FakeListeners = @('5100:5173')
+Assert-That 'Vite with no port that listens on 5173 is the frontend' (Test-FrontendEndpoint $vite)
+Assert-That 'a non-strict Vite that does listen on 5173 is the frontend' (Test-FrontendEndpoint "$vite --port 5173")
+Assert-That 'another process holding 5173 does not make this one the frontend' (-not (Test-FrontendEndpoint $vite -ProcessId 5200))
+
+# --- who answers on a port ---------------------------------------------------
+#
+# "Backend READY" used to mean "something answered /api/health". A stranger
+# already holding the port answers it just as well, and our own server exits.
+Write-Host ''
+Write-Host ' who answers on a port' -ForegroundColor DarkGray
+
+$script:FakeOwned = @()
+function Find-OwnedProcess {
+    param([string]$Role, [string]$RepoRoot)
+    return $script:FakeOwned
+}
+
+$ours = New-FakeProcess -ProcessId 6100 -CommandLine $uvicorn
+$script:FakeOwned = @($ours)
+
+$script:FakeListeners = @('6100:8000')
+Assert-That 'the port is served by our own backend' (Test-ServedByOwnedProcess -Role 'backend' -Port 8000 -RepoRoot $REPO)
+
+$script:FakeListeners = @('9999:8000')
+Assert-That 'a stranger on the port is not our backend answering' (
+    -not (Test-ServedByOwnedProcess -Role 'backend' -Port 8000 -RepoRoot $REPO)
+)
+
+$script:FakeListeners = @()
+Assert-That 'our backend not listening yet is not served' (
+    -not (Test-ServedByOwnedProcess -Role 'backend' -Port 8000 -RepoRoot $REPO)
+)
+
+$script:FakeOwned = @()
+$script:FakeListeners = @('9999:8000')
+Assert-That 'with no backend of ours at all, nothing is served by it' (
+    -not (Test-ServedByOwnedProcess -Role 'backend' -Port 8000 -RepoRoot $REPO)
+)
+
+# The venv launcher and its worker are one component; either may be the listener.
+$worker = New-FakeProcess -ProcessId 6101 -CommandLine $uvicorn
+$script:FakeOwned = @($ours, $worker)
+$script:FakeListeners = @('6101:8000')
+Assert-That 'the worker behind the launcher may be the one listening' (
+    Test-ServedByOwnedProcess -Role 'backend' -Port 8000 -RepoRoot $REPO
+)
+
+# --- reading .env ------------------------------------------------------------
+#
+# The start and the stop script read APP_PORT through this one function. If they
+# read it differently, stop would compare against a port start never used.
+Write-Host ''
+Write-Host ' reading .env' -ForegroundColor DarkGray
+
+$envFile = Join-Path ([System.IO.Path]::GetTempPath()) ("cvenv-" + [guid]::NewGuid().ToString('N'))
+try {
+    Assert-That 'a missing file gives the default' ((Get-EnvValue -Name 'APP_PORT' -Default '8000' -EnvFile $envFile) -eq '8000')
+
+    $lines = @(
+        '# APP_PORT=1111',
+        '  #APP_PORT=2222',
+        'XAPP_PORT=3333',
+        'APP_PORT = 8001',
+        'QUOTED="8002"',
+        "SINGLE='8003'",
+        'COMMENTED=8004   # the api',
+        'HASH_IN_VALUE=https://host/path#fragment',
+        'EMPTY=',
+        'BLANK=   ',
+        'URL=https://host/path?a=b&c=d',
+        'REPEATED=first',
+        'REPEATED=second',
+        'KEPT=real',
+        'KEPT='
+    )
+    Set-Content -Path $envFile -Value $lines -Encoding ascii
+
+    Assert-That 'a plain value is read, spaces around = ignored' ((Get-EnvValue -Name 'APP_PORT' -EnvFile $envFile) -eq '8001')
+    Assert-That 'commented-out lines and longer names do not match' ((Get-EnvValue -Name 'XAPP_PORT' -EnvFile $envFile) -eq '3333')
+    Assert-That 'double quotes are removed' ((Get-EnvValue -Name 'QUOTED' -EnvFile $envFile) -eq '8002')
+    Assert-That 'single quotes are removed' ((Get-EnvValue -Name 'SINGLE' -EnvFile $envFile) -eq '8003')
+    Assert-That 'a trailing comment is not part of the value' ((Get-EnvValue -Name 'COMMENTED' -EnvFile $envFile) -eq '8004')
+    Assert-That 'a # with no space before it is part of the value' (
+        (Get-EnvValue -Name 'HASH_IN_VALUE' -EnvFile $envFile) -eq 'https://host/path#fragment'
+    )
+    Assert-That 'an empty value is not set' ((Get-EnvValue -Name 'EMPTY' -Default 'fallback' -EnvFile $envFile) -eq 'fallback')
+    Assert-That 'a blank value is not set' ((Get-EnvValue -Name 'BLANK' -Default 'fallback' -EnvFile $envFile) -eq 'fallback')
+    Assert-That 'later = signs belong to the value' ((Get-EnvValue -Name 'URL' -EnvFile $envFile) -eq 'https://host/path?a=b&c=d')
+    Assert-That 'a repeated key takes the last line' ((Get-EnvValue -Name 'REPEATED' -EnvFile $envFile) -eq 'second')
+    Assert-That 'a later empty line does not erase an earlier value' ((Get-EnvValue -Name 'KEPT' -EnvFile $envFile) -eq 'real')
+    Assert-That 'an absent key gives the default' ((Get-EnvValue -Name 'NOT_THERE' -Default 'd' -EnvFile $envFile) -eq 'd')
+} finally {
+    Remove-Item $envFile -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host ''
 if ($script:Failures -gt 0) {
     Write-Host "  $($script:Failures) of $($script:Ran) checks FAILED" -ForegroundColor Red

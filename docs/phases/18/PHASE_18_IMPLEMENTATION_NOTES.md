@@ -20,9 +20,9 @@ were deliberately left untouched.
 | Business timezone | `APP_TIMEZONE` via `GET /api/ui-config`; window boundaries are that zone's local midnights |
 | Cancellation | `ACTIVITY_COORDINATION_EXCLUDED_STATES` (default `4`) on `u_state`; NULL `u_state` is never excluded |
 | Team identity | `change_request.assignment_group`, which the Change mirror stores as the display name (ChangeForge contract). That name is the only team identity this page has; colour is a pure function of it (`frontend/src/features/coordination/teamPalette.ts`) |
-| Parent form | `GET /api/activity-coordination/activities/{sys_id}` — summary from the mirror, form read live from ServiceNow using the instance's own Default-view form layout (`detail.py`, `metadata.py`) |
-| Read-only adapter | Existing `ServiceNowClient` behind `ReadOnlyTransport` (GET only). One new read method, `get_records_page`, returns the `X-Total-Count` total |
-| Six related sections | `GET /api/activity-coordination/activities/{sys_id}/related/{section}`; fixed catalogue in `related.py` |
+| Parent form | `GET /api/activity-coordination/activities/{sys_id}` — summary from the mirror, form read live from ServiceNow using the instance's own Default-view form layout (`detail.py`, `metadata.py`). **Superseded by §9**: the record now carries only the eleven fields the owner named, and the files and first related rows with them |
+| Read-only adapter | Existing `ServiceNowClient` behind `ReadOnlyTransport` (GET only). Two new read methods: `get_records_page`, which returns the `X-Total-Count` total, and `get_attachment_file`, which reads one attachment's bytes (§9) |
+| Six related sections | `GET /api/activity-coordination/activities/{sys_id}/related/{section}`; fixed catalogue in `related.py`. Since §9 the record carries each section's first rows and this route serves the rest ("load more") |
 | Authorization | CloudVision has no user authentication layer today; every endpoint is as open as the rest of the API. Nothing here widens that. Record identities are shape-checked and unknown/malformed ids return the same 404 |
 | Source link | Existing `buildServiceNowRecordUrl` (`change_request.do?sys_id=`) over the sanitised `servicenow_base_url` from `/api/ui-config` |
 | Commands | backend `pytest` (see §6), frontend `npx tsc -b --noEmit`, `npx eslint src tests`, `npx vitest run`, `npm run build`, `npm run check:offline`, `npm run check:visual`, and `node scripts/capture-coordination.mjs` |
@@ -117,7 +117,8 @@ modal with the live form and six `unavailable` sections.
 | --- | --- | --- |
 | Backend, PostgreSQL | `backend/tests/schema/test_activity_coordination_schedule.py` | half-open overlap, midnight edges, NULL-safe cancellation, broken schedules, ordering, partial coverage, as-of, 25-hour DST day, window validation |
 | Backend, fake instance | `backend/tests/services/activity_coordination/test_source_reads.py` | which relationship is believed, never guessing, row query/order/total, forbidden vs error vs empty, metadata cache, value conversion (instants, durations, markup, references), live form layout and exclusions, schedule drift, GET only |
-| Backend, API contract | `backend/tests/api/test_activity_coordination_api.py` | window contract, 422s, uniform 404, catalogue-only section keys, not-configured states, paging bound |
+| Backend, API contract | `backend/tests/api/test_activity_coordination_api.py` | window contract, 422s, uniform 404, catalogue-only section keys, not-configured states, paging bound; since §9 the record, the batch and the file route |
+| Backend, fake instance (§9) | `backend/tests/services/activity_coordination/test_source_reads.py`, `test_record_metadata_and_files.py` | the narrow field list and dictionary reads, files by column value / by `ZZ_YY` name / loose, per-piece states, twenty records for the requests of one, rows divided by parent, the row limit and the page cap, the metadata cache, malformed identities, the file read and its refusals |
 | Frontend, pure | `frontend/tests/coordinationModel.test.ts` | every preset transition, URL round-trip and normalisation, Sunday weeks, 7/14/21/28 dates, month grids, DST, titles, weights and RTL edges, segments, lanes, day columns, ten-way concurrency, palette |
 | Frontend, rendered | `frontend/tests/ActivityCoordinationPage.test.tsx` | defaults and requests, family exclusivity, arrows, Database overlap in one colour, multi-day spans, ten simultaneous, dense month, empty vs failed, late responses, schedule notice, modal focus/Escape/inert, six section states, source link |
 
@@ -132,3 +133,155 @@ destination" now use `/dci` (Phase 20).
 - Team colour rule and the display-name team identity limitation.
 - The three endpoints, the configurable `u_state` exclusion, and the metadata-driven related-section adapter.
 - Source verification is pending for the six tables on the company instance.
+
+## 8. Addendum, 2026-10-01: approving an activity
+
+The coordination meeting walks the board and agrees activities one by one. The
+page now records that: an **"מאושר"** button in the activity's record stamps it as
+approved, and a small round stamp shows on its card.
+
+**Where it lives.** Migration `0031_activity_approval_events` adds one table. It is
+**append-only** - one row per approval or withdrawal, never updated or deleted; the
+latest row for a Change is its state - so withdrawing is not erasing, and an
+activity that was approved, withdrawn and approved again keeps all three rows.
+It is keyed by the Change's `sys_id` with **no foreign key to the mirror**: a full
+re-import rebuilds the mirror, and an approval is something a person did here, so
+it must neither block that rebuild nor be cascaded away by it. **ServiceNow is not
+involved and stays read-only.** The two new routes write to this table only.
+
+**Approved for which plan.** An approval stores the mirror's planned window at the
+moment it was given. When the window later differs, the approval is still reported
+but with `plan_changed`, and the page shows "אושרה לתזמון קודם" (orange, with what
+was agreed), offers "אישור מחדש" and counts it apart from the approved ones: the
+meeting did not agree to the plan the activity now has. Whether it differs is the
+server's judgement; the page never compares two windows.
+
+**API.**
+
+| Route | Does |
+| --- | --- |
+| `POST /activity-coordination/activities/{sys_id}/approval` | Approves for the plan the mirror holds now. Idempotent for that plan (the first stamp is kept); a changed plan approves again as a new event. 404 for an unknown or malformed id. |
+| `DELETE /activity-coordination/activities/{sys_id}/approval` | Writes a withdrawal. Safe to repeat - nothing is written when nothing is approved. Needs no mirror row. |
+| `GET .../activities`, `GET .../activities/{sys_id}` | Now carry `approval` (or `null`). The board's is one query for the whole window. |
+
+Neither write takes a body: the browser names the activity and the server reads the
+plan. Both verbs were already in the CORS allow-list; its comment in `main.py` now
+names these routes.
+
+**Page.** A stamp beside the card's title (a mark, never a colour - a card's colour
+is its team's); the card's accessible name ends with "מאושר" or "אושרה לתזמון קודם";
+a chip in the record's header; a bar at the top of the record with the stamp (it
+lands with a short animation), the time it was given in the application zone, and
+the buttons; and a line above the board, "אושרו N מתוך M פעילויות". A failed save
+says so and changes nothing. (The bar was afterwards reduced to a small control at
+the record's top right - the chip carries the status and lands with the animation;
+see §9.)
+
+**Tests.** `backend/tests/schema/test_activity_approvals.py` (PostgreSQL: latest
+event decides, plan snapshot, append-only, one statement per window, no foreign
+key), `tests/api/test_activity_coordination_api.py` (contract: only the identity is
+read from the request, only two verbs, the reads still refuse writes),
+`frontend/tests/ActivityCoordinationPage.test.tsx` and
+`coordinationApprovalParsing.test.ts`.
+
+**Not done, on purpose.** No approver identity: the application has no sign-in, so
+an approval records when, not by whom. If the company adds one, `approved_by`
+belongs on the event row.
+
+**Carry-forward for the specification pass.** `PROJECT_SPEC.md` §27.4 describes the
+coordination page as three read endpoints. The approval is the one write on it, to
+CloudVision's own table (migration `0031`), and the two routes above are the only
+new ones; the specification was not edited, at the owner's instruction.
+
+## 9. Addendum, 2026-10-01: the record shows what the owner named
+
+After using the page the owner specified the record exactly: the eleven fields in
+the Change form, the form's two file fields ("תחקירים קודמים"), anything attached to
+the Change, and the six related tables as they were. Everything else the first
+version read - the form's layout, its narrative, risk and impact, the assignee, the
+"more details" disclosure and the list of fields it left out - is gone. It was a
+request for hundreds of fields in order to display eleven.
+
+**One record is one answer.** `GET /activity-coordination/activities/{sys_id}` now
+returns an `ActivityRecordResponse`: the mirror's summary, the approval, the form
+fields, the files, and the six sections with their first rows. Every piece has its own
+state (`loaded`, `forbidden`, `not_found`, `unavailable`, `error`, ...), so a piece that
+could not be read is a state the page draws and the others are whole.
+
+| Piece | How it is read |
+| --- | --- |
+| Form fields | One `change_request` read with `sysparm_fields` of exactly `number`, `assignment_group`, `business_service`, `cmdb_ci`, `short_description`, `description`, `u_state`, `u_type`, `start_date`, `u_duration`, `end_date` (plus the file columns). Only those the instance's dictionary has are shown, with the instance's own label, in form order; the technical name travels with every value. Dictionary: two narrow `sys_dictionary` queries (the named elements; the `file_attachment` / `user_image` columns) instead of the table's several hundred rows, cached per instance (`metadata.py`) |
+| Files | One `sys_attachment` read for the Change's attachments (`table_name` is `change_request`, or `ZZ_YYchange_request` - the name ServiceNow files a file column's attachment under). A file belongs to the column that holds its identity, or whose name it carries; anything left is "קבצים מצורפים". A column with no file is still listed ("לא הועלה קובץ"): nothing uploaded is a statement, not an absence. The bytes are not read here |
+| Six sections | The existing resolution (§2), unchanged, with the first 50 rows each; `total` is the activity's count when the read reached the end of the table and unknown when it stopped at its page cap, and `has_more` says whether to offer "טען עוד", which asks the section's own route for the rows after the first ones |
+
+**Several records cost about one.** `GET /activity-coordination/records?ids=a,b,...`
+takes up to twenty identities (an unknown one is reported in `unknown`, a malformed one
+is a 422) and returns their records. Every ServiceNow request inside it asks for all
+of them at once - `sys_idIN` for the form fields and the files, `<parent>IN` for each
+related table, answers divided up by parent afterwards - and the eight requests run
+side by side. Against the connected instance, 17 records took 0.70 s and the same 17
+one at a time 11.37 s; the two answers were identical.
+
+**Files are served by this server**, because the browser has no ServiceNow
+credentials: `GET /activity-coordination/attachments/{id}/file[?inline=true]`
+(`attachments.py`). In order: the attachment must be a Change's (an incident's, an
+article's or a user's is the same 404 as a missing one); that Change must be one the
+mirror knows; its size - from the attachment record, before a byte is downloaded - may
+not exceed 25 MB, and the bytes are checked again; the content type is the stored one
+only if it is a plain `type/subtype`, and only a short list of picture types
+(never SVG) is ever shown in place - everything else is sent as opaque bytes, as a
+download, with `nosniff` and a sandboxing policy. GET only, through the client whose
+transport refuses every other verb.
+
+**The page.** As soon as a filter puts activities on the board, `useRecordPrefetch`
+loads their records in the background - earliest first, twenty to a request, one
+request at a time, skipping any that is already fresh or on its way, and starting over
+(stopping the job in flight) when the set of activities changes. A failed request is
+silent; the record then loads on the click with its own error and retry. A record
+written while its batch was in flight - opened and approved - is not overwritten by the
+older answer. The records go into the cache entry the modal reads (fresh for two
+minutes, kept for thirty), so opening one is instant, and an older one is shown at
+once and refreshed behind. A short line above the board says how far the load has got.
+
+The modal: the **approval controls** are a small control at the top right of the
+record (the status is the header's chip), not a row of their own; **"הצג field_name"**
+sits at the top left and puts the real technical name beside every field, file column
+and table column (remembered in the browser); the fields are a grid of facts followed
+by the two long texts; the files panel lists each column's files and the record's own,
+with a preview for a picture and a download for the rest; the six tables are as they
+were. If the form cannot be read the page says why and shows the mirror's copy of the
+nine fields it keeps - it does not invent the configuration item or the description.
+
+**Verified live (read-only).** On the connected instance the eleven fields come back
+with exactly the labels on the owner's form ("Number", "Assignment group", "Service",
+"Configuration item", "Short description", "Description", "סטטוס פעילות", "סוג פעילות",
+"Planned start date", "משך מתוכנן", "Planned end date"), the batch equals the single
+reads, and the six tables are `unavailable` as in §3. **Not verifiable there:** the
+instance has no file-attachment column on the Change form and no attachment of a Change,
+so how the file columns store their file is covered by test doubles only (the fake
+instance answers both ways ServiceNow is known to link one). Check one real Change on
+the company instance first.
+
+**Found only in a real browser.** At the height of an ordinary laptop screen the
+files panel collapsed to a line: the body of the modal is a column, a column's items
+shrink to fit it, and a part with `overflow: hidden` has no minimum height to stop it.
+Every part of the body now keeps its height (`.coord-dialog__body > *`) and the body
+scrolls; `coordinationDialogLayout.test.ts` pins the rule on the stylesheet, because
+jsdom lays nothing out and no component test could see the collapse.
+
+**Tests.** Backend: `tests/services/activity_coordination/test_source_reads.py` and
+`test_record_metadata_and_files.py` (above), `tests/api/test_activity_coordination_api.py`.
+Frontend: `ActivityCoordinationPage.test.tsx` (the record, the field names, the files,
+load more, the background load), `useRecordPrefetch.test.tsx`,
+`coordinationRecordParsing.test.ts`, `coordinationRecordHelpers.test.ts`,
+`coordinationApprovalParsing.test.ts`, `coordinationDialogLayout.test.ts`.
+
+**Captures.** The images under `docs/phases/18/captures/` were not regenerated; they
+show the record as it was reviewed in §4. `frontend/scripts/coordination-fixtures.mjs`
+and `capture-coordination.mjs` follow the new record contract, so the next capture
+run shows the new record.
+
+**Carry-forward for the specification pass.** `PROJECT_SPEC.md` §27.4 lists the
+coordination endpoints; the record route now also serves files and the first rows of
+the six tables, and two routes were added: `/records` and `/attachments/{id}/file`.
+The specification was not edited, at the owner's instruction.

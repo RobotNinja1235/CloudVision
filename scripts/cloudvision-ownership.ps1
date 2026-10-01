@@ -793,3 +793,118 @@ function Assert-StillOwned {
 
     return Get-TrackedProcess -Name $Name -RepoRoot $RepoRoot -RuntimeDir $RuntimeDir
 }
+
+function Get-EnvValue {
+    <#
+      One key out of the repository .env, without importing the whole file into
+      the session's environment and without ever returning it to the console.
+
+      Read the way the application's own loader reads it: a quoted value is the
+      text between its quotes, an unquoted one ends at ` #`, and when a key is
+      repeated the last line wins. An empty value counts as not set, so the
+      default applies. Both scripts share this one reader, because the port the
+      stop script treats as "the backend" has to be the port the start script
+      launched it on.
+    #>
+    param(
+        [string]$Name,
+        [string]$Default = $null,
+        [string]$EnvFile = (Join-Path $RepoRoot '.env')
+    )
+
+    if (-not (Test-Path $EnvFile)) { return $Default }
+
+    $found = $null
+    foreach ($line in Get-Content $EnvFile) {
+        if ($line -notmatch "^\s*$([regex]::Escape($Name))\s*=\s*(.*?)\s*$") { continue }
+        $value = $Matches[1]
+        if ($value -match '^"(.*)"$' -or $value -match "^'(.*)'$") {
+            $value = $Matches[1]
+        } else {
+            $value = ($value -replace '\s+#.*$', '')
+        }
+        if ($value) { $found = $value }
+    }
+    if ($found) { return $found }
+    return $Default
+}
+
+function Test-ProcessListensOn {
+    <#
+      Whether this exact process holds a listening socket on the port.
+
+      A function of its own so that a test can say "this process listens" or
+      "nothing does" without binding a real port.
+    #>
+    param([int]$ProcessId, [int]$Port)
+
+    $listening = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { [int]$_.OwningProcess -eq $ProcessId })
+    return $listening.Count -gt 0
+}
+
+function Test-ExpectedEndpoint {
+    <#
+      Repository ownership alone does not identify the *main* service. A
+      temporary uvicorn on 8001 and Vite on 5174 are from this same checkout.
+      Never adopt or stop those as the services on APP_PORT and 5173.
+
+      The ownership rules above prove image, interpreter, application and
+      checkout first. This second gate checks only the service endpoint. A Vite
+      command without an explicit port is accepted only if its *own process*
+      currently listens on 5173; Vite may otherwise choose the next free port.
+
+      Shared by the start and the stop script. It used to be pasted into both,
+      which is how a safety rule ends up different in the two places that must
+      agree on it.
+    #>
+    param($Process, [string]$Role, [string]$BackendPort)
+
+    if ($Role -eq 'scheduler') { return $true }
+    if ($Role -ne 'backend' -and $Role -ne 'frontend') { return $false }
+
+    $arguments = @(ConvertTo-CommandArgv -CommandLine ([string]$Process.CommandLine))
+    $declaredPort = $null
+    for ($index = 1; $index -lt $arguments.Count; $index++) {
+        if ($arguments[$index] -eq '--port') {
+            if ($index + 1 -ge $arguments.Count) { return $false }
+            $declaredPort = $arguments[$index + 1]
+            $index++
+        } elseif ($arguments[$index] -match '^--port=(.+)$') {
+            $declaredPort = $Matches[1]
+        }
+    }
+
+    if ($Role -eq 'backend') {
+        # Our launcher always supplies --port. An unrelated uvicorn invocation
+        # with the same app but no explicit endpoint is not adoptable.
+        return $null -ne $declaredPort -and "$declaredPort" -eq "$BackendPort"
+    }
+
+    if ($null -ne $declaredPort) {
+        if ("$declaredPort" -ne '5173') { return $false }
+        # Strict port prevents Vite from silently shifting to 5174.
+        if ($arguments -contains '--strictPort') { return $true }
+    }
+    # Older/manual Vite commands often omit --port. Check the actual listener,
+    # not the port Vite would have preferred before falling back to 5174.
+    return (Test-ProcessListensOn -ProcessId ([int]$Process.ProcessId) -Port 5173)
+}
+
+function Test-ServedByOwnedProcess {
+    <#
+      Whether the answer on a port comes from a process this repository owns.
+
+      A health check proves that *something* answers. When a stranger already
+      holds the port our own server exits at once, and the stranger's answer
+      would be reported as ours: "Backend READY" for a process that is not the
+      backend. The listening socket has to belong to a process the ownership
+      rules accept.
+    #>
+    param([string]$Role, [int]$Port, [string]$RepoRoot)
+
+    foreach ($candidate in @(Find-OwnedProcess -Role $Role -RepoRoot $RepoRoot)) {
+        if (Test-ProcessListensOn -ProcessId ([int]$candidate.ProcessId) -Port $Port) { return $true }
+    }
+    return $false
+}

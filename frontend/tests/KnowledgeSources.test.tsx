@@ -292,6 +292,104 @@ describe("knowledge sources", () => {
     });
   });
 
+  describe("the links to the sources themselves", () => {
+    /**
+     * A mark beside the name that opens the source in a new tab: the ServiceNow
+     * instance, and the DCI dashboard in Grafana. They are links the person
+     * clicks - the application never requests either address - and they appear
+     * only where there is somewhere to go. A link to nowhere looks like it should
+     * work, which is worse than no link.
+     */
+    function stubWithConfig(config: Record<string, unknown>) {
+      vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+        return String(input).includes("/ui-config") ? jsonResponse(config) : jsonResponse(status());
+      });
+    }
+
+    const CONFIG = {
+      timezone: "Asia/Jerusalem",
+      servicenow_base_url: "https://example.service-now.com",
+      grafana_dashboard_url: "https://org.grafana.net/d/han62lx",
+    };
+
+    it("opens ServiceNow from its card, in a new tab, without a handle back", async () => {
+      stubWithConfig(CONFIG);
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = await cardFor(await open(), "ServiceNow");
+      const link = await within(card).findByRole("link", {
+        name: "פתיחת ServiceNow בלשונית חדשה",
+      });
+
+      expect(link).toHaveAttribute("href", "https://example.service-now.com");
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link.getAttribute("rel")).toContain("noopener");
+      expect(link.getAttribute("rel")).toContain("noreferrer");
+    });
+
+    it("opens the DCI dashboard in Grafana from its card", async () => {
+      stubWithConfig(CONFIG);
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = await cardFor(await open(), "Grafana DCI Dashboard");
+      const link = await within(card).findByRole("link", {
+        name: "פתיחת לוח ה-DCI ב-Grafana בלשונית חדשה",
+      });
+
+      expect(link).toHaveAttribute("href", "https://org.grafana.net/d/han62lx");
+      expect(link).toHaveAttribute("target", "_blank");
+    });
+
+    it("gives WhatsApp no link: an export has no web address", async () => {
+      stubWithConfig(CONFIG);
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = await cardFor(await open(), "WhatsApp");
+
+      expect(within(card).queryByRole("link")).toBeNull();
+    });
+
+    it("draws no mark where the instance is not configured", async () => {
+      stubWithConfig({ timezone: "Asia/Jerusalem", servicenow_base_url: null });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      const servicenow = await cardFor(dialog, "ServiceNow");
+      const grafana = await cardFor(dialog, "Grafana DCI Dashboard");
+
+      expect(within(servicenow).queryByRole("link")).toBeNull();
+      expect(within(grafana).queryByRole("link")).toBeNull();
+    });
+
+    it("refuses an address that is not http or https", async () => {
+      // The value ends up in an href the person clicks, and `javascript:` there
+      // would be navigation this application did not intend.
+      stubWithConfig({
+        timezone: "Asia/Jerusalem",
+        servicenow_base_url: "javascript:alert(1)",
+        grafana_dashboard_url: "ftp://org.grafana.net/d/x",
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+      const dialog = await open();
+
+      await cardFor(dialog, "ServiceNow");
+
+      expect(within(dialog).queryByRole("link")).toBeNull();
+    });
+
+    it("names no link in the accessible text of the source itself", async () => {
+      stubWithConfig(CONFIG);
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = await cardFor(await open(), "ServiceNow");
+      await within(card).findByRole("link");
+
+      // The mark is an icon with a label of its own; the card's text is unchanged.
+      expect(within(card).getByText("ServiceNow")).toBeInTheDocument();
+      expect(within(card).getByText("פעיל")).toBeInTheDocument();
+    });
+  });
+
   describe("the source logos", () => {
     /**
      * Each source's own brand mark, from a bundled local file.

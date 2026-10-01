@@ -10,6 +10,12 @@ when a source looks stale.
 .\stop-cloudvision.ps1       # stops CloudVision's own processes and containers
 ```
 
+`start-cloudvision.cmd` and `stop-cloudvision.cmd` run the same scripts from any
+prompt without typing PowerShell host options. Each starts a PowerShell process
+whose execution policy is bypassed **for that process only** (so it works where
+local scripts are blocked), forwards the switches listed below, refuses any other
+argument, and returns the script's exit code.
+
 Both resolve the repository from the **script's own location**, so they behave
 identically from the repository, from another drive, or from a shortcut.
 
@@ -41,15 +47,19 @@ knowing:
   backend on the same port produces a confusing half-running system, so the
   script aborts and names the process that would not exit.
 
-Useful switches: `-Restart`, `-SkipFrontend`, `-SkipScheduler`,
-`-ReadyTimeoutSeconds`, and `-KeepContainers` on shutdown.
+Switches. On start: `-Restart`, `-SkipFrontend`, `-SkipScheduler`,
+`-NoAutoStartDocker`, and `-ReadyTimeoutSeconds` (the `.cmd` wrapper forwards all
+but the last, which takes a value). On stop: `-KeepContainers` and `-KeepWsl`.
 
 A successful startup prints, and only claims `READY` for something it actually
 reached:
 
 ```
-CloudVision startup
+CloudVision status
+  Docker/WSL       READY
   PostgreSQL       READY
+  Embedding owner  COMPOSE:cloudvision
+  Embedding drift  NONE
   Embedding        READY
   Migrations       APPLIED
   Backend          READY
@@ -57,10 +67,62 @@ CloudVision startup
   Scheduler        RUNNING
   ServiceNow job   ENABLED
   WhatsApp job     ENABLED
-  Grafana job      DISABLED_NOT_CONFIGURED
+  Grafana job      ENABLED
 ```
 
-Any failure exits non-zero and names the component.
+Any failure exits non-zero and names the component. The exit code is the
+process's exit code however the script was started - from a terminal, with
+`-File`, from the `.cmd` wrapper or from VS Code's Run button - so a task runner
+or a CI step can rely on it. (A first version ended with `return` and a global
+`$LASTEXITCODE`, which `powershell -File` does not turn into an exit code: a failed
+start reported success.)
+
+### When a component does not come up
+
+Every process the script starts writes to `.runtime\logs\` (git-ignored and
+per machine): `<component>-<yyyyMMdd-HHmmss>.out.log` and `.err.log`, one pair per
+start, never overwritten and never removed by the scripts. The application logs to
+standard output, so its own errors are in the `.out.log`; a crash before logging
+is configured, and Vite's errors, are in the `.err.log`. Windows lists a file that
+is still being written as 0 bytes, so read the content rather than the size.
+
+A component that exits before it is ready is reported within a couple of seconds,
+with its exit code and the two log paths, instead of after the 180-second
+readiness timeout:
+
+```
+  backend exited with code 3 before it was ready - see …\backend-20261001-165758.out.log and …\backend-20261001-165758.err.log
+  startup stopped at the backend; nothing after it was started
+```
+
+The log is named and never printed: a start that fails before logging is
+configured prints a raw traceback, and a settings error there can quote the value
+it rejected.
+
+Readiness of the backend is two facts, not one: `/api/health` answers **and** the
+process listening on `APP_PORT` is a backend this repository owns. A stranger
+already holding the port answers a health probe just as well - our own server
+exits at once - and used to be reported as `Backend READY`. The frontend likewise
+needs an owned Vite on the expected endpoint, not only an answer on 5173. A
+scheduler that was just launched has to stay up for three seconds before it counts
+as `RUNNING`; it exits within a second or two when another scheduler holds the lock
+(exit code 5) or when no domain job is enabled.
+
+The components are launched through `cmd.exe /d /c "… 1>out 2>err"`, and the
+redirection is the shell's on purpose. `Start-Process -RedirectStandardOutput`
+starts the child with handle inheritance on, so a daemon inherits the pipe a
+caller reads the script's output through and holds it open for as long as it
+lives: a task runner or a CI step waiting for the end of the output would wait
+for the end of the backend.
+
+### Running from VS Code's Run button
+
+The button dot-sources the open file. A dot-sourced script runs in the terminal's
+own scope, and these scripts used to leave strict mode, `$ErrorActionPreference =
+'Stop'` and a dozen helper functions behind - the next unrelated command typed in
+that terminal then ran under rules nobody had chosen. Both scripts now notice that
+they were dot-sourced and re-run themselves in a child scope; nothing is left in
+the terminal except `$LASTEXITCODE`. That is also why they can end with `exit`.
 
 ### What shutdown will not do
 
@@ -77,6 +139,19 @@ Nothing prunes, and no volume, model cache, export or database is deleted.
 A launcher and its child - a Windows venv `python.exe` and its Uvicorn worker,
 npm and its Vite child - are one component, not two applications. Shutdown stops
 the tree; process *count* is never treated as evidence of duplication.
+
+**A stop is a forced stop, and takes seconds.** A service started by
+`start-cloudvision` has a hidden console and no window, so the polite `taskkill /T`
+Windows offers has nothing to deliver to: it exits 128 ("can only be terminated
+forcefully"). The script asks once, and when the request is refused goes straight
+to the forced stop of the verified process tree, ownership checked again
+immediately before. It used to wait the full `-GracefulSeconds` for each of the
+three components and then force every one of them - a stop took about a minute
+(67 seconds with Docker Desktop and WSL) that always ended the same way; it now
+takes about three (about eighteen with them). The wait still applies when the
+request *is* delivered. Because the stop is a hard kill, the scheduler's own
+orderly shutdown (finish the current page, release its lock) does not run on a
+Windows host; its advisory lock is released when its database session ends.
 
 ### What "ours" means, exactly
 
@@ -104,10 +179,21 @@ points outside it is outside it.
 > Vite, and "ownership by substring" is not ownership.
 
 **Every signal revalidates.** `Assert-StillOwned` runs immediately before the
-graceful `taskkill` *and again* before the forced one. The wait between them is
-up to fifteen seconds of a process exiting - exactly the window in which Windows
-is free to hand its number to something else - so a `/F` sent on the strength of
-a check made before the wait is a `/F` aimed at whatever now holds the number.
+polite `taskkill` *and again* before the forced one. When the polite request is
+delivered, the wait between them is up to fifteen seconds of a process exiting -
+exactly the window in which Windows is free to hand its number to something else -
+so a `/F` sent on the strength of a check made before the wait is a `/F` aimed at
+whatever now holds the number. (When the request is refused there is no wait, and
+the second check still runs.)
+
+**One endpoint rule, one `.env` reader.** `Test-ExpectedEndpoint` - a temporary
+uvicorn on 8001 or Vite on 5174 from this same checkout is neither adopted nor
+stopped as the service on `APP_PORT` or 5173 - and `Get-EnvValue`, which reads
+`APP_PORT`, live in `scripts\cloudvision-ownership.ps1` and are used by both
+scripts. They used to be pasted into each, which is how a safety rule ends up
+different in the two places that must agree on it. `Get-EnvValue` reads the way the
+application's loader does: quoted values are unquoted, ` #` starts a comment, the
+last repeated key wins, an empty value is "not set".
 The record binds the role, the process id, the creation time, the image and the
 executable path; any disagreement means "leave it alone".
 
@@ -115,7 +201,10 @@ executable path; any disagreement means "leave it alone".
 fabricated processes and starts nothing, kills nothing and inspects no real
 process. It covers the Notepad reproduction, unrelated Claude and Codex Node
 processes, another checkout's Vite, the system Python running this backend's
-command line, and reused process ids.
+command line, reused process ids, the endpoint rule, who is answering on a port,
+and the `.env` reader (122 checks). `scripts/Test-CloudVisionLifecycleSafety.ps1`
+does the same for the rule that lets a stop shut Docker Desktop and WSL down (27
+checks).
 
 ## The scheduler
 

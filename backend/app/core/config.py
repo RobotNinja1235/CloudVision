@@ -9,7 +9,7 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -166,6 +166,38 @@ class Settings(BaseSettings):
         if not parsed.hostname:
             return None
         return f"{parsed.scheme}://{parsed.hostname}"
+
+    @property
+    def grafana_dashboard_url(self) -> str | None:
+        """The DCI dashboard address a person can open, or None.
+
+        The one place a Grafana address is allowed to reach a browser, and it is
+        a *link*: the page offers it to the person to click, and the browser
+        never requests it on its own. Built from the configured instance URL and
+        dashboard uid, so it cannot drift from what CloudVision actually reads.
+
+        Only the scheme, host, port and path survive. Anything else in the
+        configured value - an embedded credential, a query string, a fragment -
+        is discarded, because a URL that reaches a browser must carry nothing but
+        the address. The path is kept because Grafana is commonly served under
+        one (`https://host/grafana`). Without a dashboard uid there is nothing
+        to link to, and a link to the instance's front page under the name of a
+        dashboard would be a link to the wrong place.
+        """
+        uid = (self.grafana_dci_dashboard_uid or "").strip()
+        raw = (self.grafana_url or "").strip()
+        if not uid or not raw:
+            return None
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        try:
+            port = f":{parsed.port}" if parsed.port else ""
+        except ValueError:
+            return None
+        base = f"{parsed.scheme}://{host}{port}{parsed.path.rstrip('/')}"
+        return f"{base}/d/{quote(uid, safe='')}"
 
     #: Run one catch-up sync when the scheduler starts, so downtime is not
     #: carried for a whole interval.
@@ -692,16 +724,70 @@ class Settings(BaseSettings):
                 raise ValueError(str(exc)) from None
         return self
 
-    #: Read by nothing that ingests, today. There is no Grafana client, dataset
-    #: specification, importer or observation persistence contract in this
-    #: repository - see `app.jobs.domains.grafana_job`, which reports the domain
-    #: as disabled rather than pretending credentials are a pipeline.
+    # --- Grafana DCI ingestion (Phase 19) ---------------------------------
+    # Grafana is read through two calls only: the dashboard definition (GET)
+    # and Grafana's datasource query API (POST /api/ds/query), which executes a
+    # query without changing any Grafana resource. See `app.services.dci`.
     grafana_url: str | None = None
     grafana_service_account_token: SecretStr | None = None
-    #: Cadence the Grafana domain job *would* use. Inert while the job is
-    #: disabled; present so enabling it later is a configuration change rather
-    #: than a code change.
-    grafana_sync_interval_minutes: int = 60
+    #: How often the DCI inventory and line status are read. Five minutes, not
+    #: the hour this setting carried while the job was a placeholder: a line's
+    #: status is only as current as the last poll, and an hour-old UP is not a
+    #: statement about now.
+    grafana_sync_interval_minutes: int = 5
+    #: Per-request timeout for Grafana calls, in seconds.
+    grafana_request_timeout_seconds: float = 20.0
+    #: The dashboard whose panel queries define the DCI source contract. The
+    #: dashboard is where operators maintain the queries; CloudVision executes
+    #: them server-side rather than keeping a second copy.
+    grafana_dci_dashboard_uid: str | None = None
+    #: Comma-separated panel ids whose queries return the DCI line inventory.
+    #: Each must be parsed by Grafana's backend - a panel whose data is shaped
+    #: only in the browser returns no fields to an API client.
+    grafana_dci_panel_ids: str = ""
+    #: Optional dashboard variable that lists the sites. Without it a site with
+    #: no DCI line at all would be invisible, because lines are what name sites.
+    grafana_dci_site_variable: str | None = None
+    #: Which returned field carries which DCI fact, as `role=field` pairs.
+    #: Required roles: site, peer, line, type, status. Optional: time.
+    grafana_dci_fields: str = "site=dc,peer=peer,line=line,type=type,status=status"
+    #: Source line-type values and the DCI family each one means, matched
+    #: without regard to case. A value not listed rejects the run: an unknown
+    #: family must never be guessed into DATA.
+    grafana_dci_family_values: str = "data=DATA,oob=OOB"
+    #: Source status values and the line state each one means, matched without
+    #: regard to case. A value not listed is recorded as UNKNOWN.
+    grafana_dci_status_values: str = "up=UP,down=DOWN"
+    #: The deployment has exactly this many DCI sites. A run that resolves a
+    #: different number is rejected rather than published.
+    dci_expected_site_count: int = 4
+    #: How old a line's latest observation may be and still describe the line
+    #: now. Older, and the line's effective state is UNKNOWN.
+    dci_freshness_seconds: int = 900
+    #: Accepted runs a line may be missing from before it is deactivated. One
+    #: absence from a complete inventory is not yet proof of decommissioning.
+    dci_link_absence_grace_runs: int = 3
+
+    @field_validator("grafana_dci_panel_ids")
+    @classmethod
+    def _panel_id_list(cls, value: str) -> str:
+        for part in value.split(","):
+            cleaned = part.strip()
+            if cleaned and not cleaned.isdigit():
+                raise ValueError("GRAFANA_DCI_PANEL_IDS must be comma-separated panel ids")
+        return value
+
+    @field_validator(
+        "grafana_sync_interval_minutes",
+        "dci_expected_site_count",
+        "dci_freshness_seconds",
+        "dci_link_absence_grace_runs",
+    )
+    @classmethod
+    def _positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be a positive integer")
+        return value
 
     #: Below this the model's answer is recorded but not accepted. A wrongly
     #: categorised change silently corrupts every dashboard that groups by

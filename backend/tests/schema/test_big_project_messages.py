@@ -42,6 +42,7 @@ from app.models.whatsapp import (
     WhatsAppMessage,
     WhatsAppMessageOccurrence,
 )
+from app.schemas.time_range import OpenWindow
 from app.services.big_project import membership
 from app.services.big_project import messages as message_rules
 from app.services.big_project.terms import CANONICAL_PHRASE, resolve_terms
@@ -854,6 +855,264 @@ class TestPaging:
         whole = [m.message_id for m in listing(db)]
         assert paged == whole
         assert len(set(paged)) == 55
+
+
+def _minutes_into(moment: datetime) -> int:
+    """How many minutes after the fixtures' `START` an instant is."""
+    return int((moment - START) / timedelta(minutes=1))
+
+
+#: Three local-midnight boundaries, and a message at each - so a window can be
+#: aimed exactly at, just before and just after a message.
+DAY_ONE = datetime(2026, 6, 10, tzinfo=UTC)
+DAY_TWO = datetime(2026, 6, 11, tzinfo=UTC)
+DAY_THREE = datetime(2026, 6, 12, tzinfo=UTC)
+
+
+class TestSearchAndWindow:
+    """Free text and a date window narrow *inside* the qualified population.
+
+    Like the sender filter, neither can widen it: a message that does not name
+    the project is not on this page however well it matches a search, and a
+    window is a bound on the time already encoded in `source_key`.
+    """
+
+    @staticmethod
+    def _three_days(db: Session) -> dict[str, WhatsAppMessage]:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        made = {
+            "one": make_message(
+                db, seed="1", body="Big Project day one", minute=_minutes_into(DAY_ONE)
+            ),
+            "two": make_message(
+                db, seed="2", body="Big Project day two", minute=_minutes_into(DAY_TWO)
+            ),
+            "three": make_message(
+                db, seed="3", body="Big Project day three", minute=_minutes_into(DAY_THREE)
+            ),
+        }
+        make_group(db, import_, list(made.values()))
+        return made
+
+    @staticmethod
+    def _ids(db: Session, terms: tuple[str, ...] = TERMS, **filters: object) -> list[int]:
+        items, _ = message_rules.list_project_messages(
+            db,
+            terms,
+            set(),
+            newest_first=False,
+            **filters,  # type: ignore[arg-type]
+        )
+        return [item.message_id for item in items]
+
+    # -- the window --------------------------------------------------------
+
+    def test_the_start_is_inclusive_and_the_end_is_exclusive(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        window = OpenWindow(start=DAY_TWO, end=DAY_THREE)
+
+        # A message exactly on `start` is in; one exactly on `end` is not.
+        assert self._ids(db, window=window) == [made["two"].id]
+
+    def test_adjacent_windows_tile_so_a_message_is_in_exactly_one(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        first = self._ids(db, window=OpenWindow(start=DAY_ONE, end=DAY_TWO))
+        second = self._ids(db, window=OpenWindow(start=DAY_TWO, end=DAY_THREE))
+
+        assert first == [made["one"].id]
+        assert second == [made["two"].id]
+
+    def test_since_has_no_upper_bound(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        assert self._ids(db, window=OpenWindow(start=DAY_TWO)) == [
+            made["two"].id,
+            made["three"].id,
+        ]
+
+    def test_until_has_no_lower_bound(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        assert self._ids(db, window=OpenWindow(end=DAY_THREE)) == [
+            made["one"].id,
+            made["two"].id,
+        ]
+
+    def test_an_empty_window_filters_nothing(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        assert self._ids(db, window=OpenWindow()) == [m.id for m in made.values()]
+
+    def test_a_window_with_no_message_in_it_is_an_empty_page_with_a_zero_total(
+        self, db: Session
+    ) -> None:
+        self._three_days(db)
+
+        items, total = message_rules.list_project_messages(
+            db,
+            TERMS,
+            set(),
+            window=OpenWindow(start=DAY_THREE + timedelta(days=30)),
+        )
+
+        assert (items, total) == ([], 0)
+
+    def test_an_instant_between_two_seconds_admits_only_the_seconds_after_it(
+        self, db: Session
+    ) -> None:
+        made = self._three_days(db)
+
+        # Half a second past day two's message: that message is before the window.
+        window = OpenWindow(start=DAY_TWO + timedelta(milliseconds=500))
+
+        assert self._ids(db, window=window) == [made["three"].id]
+
+    def test_the_window_is_read_in_utc_whatever_zone_it_was_written_in(self, db: Session) -> None:
+        from zoneinfo import ZoneInfo
+
+        made = self._three_days(db)
+        jerusalem = ZoneInfo("Asia/Jerusalem")
+
+        # 11 June 00:00 in Jerusalem is 10 June 21:00 UTC: day one's message
+        # (00:00 UTC on the tenth) is *before* it, day two's (00:00 UTC on the
+        # eleventh) is inside the local day.
+        window = OpenWindow(
+            start=datetime(2026, 6, 11, tzinfo=jerusalem),
+            end=datetime(2026, 6, 12, tzinfo=jerusalem),
+        )
+
+        assert self._ids(db, window=window) == [made["two"].id]
+
+    def test_the_senders_offered_do_not_depend_on_the_window(self, db: Session) -> None:
+        self._three_days(db)
+
+        # `list_senders` takes no window at all: choosing a range must not strand
+        # the reader without the way back to the other senders.
+        assert message_rules.list_senders(db, TERMS) == ["דנה"]
+
+    # -- free text ---------------------------------------------------------
+
+    def test_a_search_matches_the_body_case_insensitively(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        assert self._ids(db, search="DAY TWO") == [made["two"].id]
+
+    def test_a_search_cannot_reach_outside_the_project(self, db: Session) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        inside = make_message(db, seed="1", body="Big Project storage migration", minute=1)
+        outside = make_message(db, seed="2", body="Storage migration, nothing else", minute=2)
+        make_group(db, import_, [inside, outside])
+
+        # Both contain "storage"; only one names the project.
+        assert self._ids(db, search="storage") == [inside.id]
+
+    def test_a_percent_or_underscore_in_a_search_is_literal(self, db: Session) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        literal = make_message(db, seed="1", body="Big Project reached 100% uptime", minute=1)
+        other = make_message(db, seed="2", body="Big Project reached 1000 users", minute=2)
+        underscore = make_message(db, seed="3", body="Big Project host_a is back", minute=3)
+        spaced = make_message(db, seed="4", body="Big Project host b is back", minute=4)
+        make_group(db, import_, [literal, other, underscore, spaced])
+
+        assert self._ids(db, search="100%") == [literal.id]
+        assert self._ids(db, search="host_a") == [underscore.id]
+
+    def test_the_whitespace_the_phrase_contract_ignores_is_ignored_in_a_search(
+        self, db: Session
+    ) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        nbsp = make_message(db, seed="1", body="Big Project rollback\u00a0completed", minute=1)
+        make_group(db, import_, [nbsp])
+
+        # A reader types an ordinary space; a phone wrote a no-break one.
+        assert self._ids(db, search="rollback completed") == [nbsp.id]
+
+    def test_a_blank_search_is_no_search(self, db: Session) -> None:
+        made = self._three_days(db)
+
+        assert self._ids(db, search="   ") == [m.id for m in made.values()]
+
+    # -- composition -------------------------------------------------------
+
+    def test_a_window_and_a_search_and_a_sender_compose_and_the_total_follows(
+        self, db: Session
+    ) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        keep = make_message(
+            db, seed="1", body="Big Project backup finished", minute=_minutes_into(DAY_TWO)
+        )
+        wrong_sender = make_message(
+            db,
+            seed="2",
+            body="Big Project backup finished",
+            minute=_minutes_into(DAY_TWO) + 1,
+            sender="רועי",
+        )
+        wrong_day = make_message(
+            db, seed="3", body="Big Project backup finished", minute=_minutes_into(DAY_ONE)
+        )
+        wrong_text = make_message(
+            db, seed="4", body="Big Project network drained", minute=_minutes_into(DAY_TWO) + 2
+        )
+        make_group(db, import_, [wrong_day, keep, wrong_sender, wrong_text])
+
+        items, total = message_rules.list_project_messages(
+            db,
+            TERMS,
+            set(),
+            sender="דנה",
+            search="backup",
+            window=OpenWindow(start=DAY_TWO, end=DAY_THREE),
+        )
+
+        assert [m.message_id for m in items] == [keep.id]
+        assert total == 1
+
+    def test_the_count_honours_both(self, db: Session) -> None:
+        self._three_days(db)
+
+        assert message_rules.count_project_messages(db, TERMS) == 3
+        assert (
+            message_rules.count_project_messages(
+                db, TERMS, search="day", window=OpenWindow(start=DAY_TWO)
+            )
+            == 2
+        )
+
+    def test_paging_a_filtered_population_neither_repeats_nor_drops(self, db: Session) -> None:
+        _clean(db)
+        import_ = make_import(db, finished_minutes=60, identifier="a")
+        made = [
+            make_message(
+                db,
+                seed=f"m{index}",
+                body=f"Big Project step {index}",
+                minute=_minutes_into(DAY_TWO) + index,
+            )
+            for index in range(7)
+        ]
+        before = make_message(
+            db, seed="early", body="Big Project early", minute=_minutes_into(DAY_ONE)
+        )
+        make_group(db, import_, [before, *made])
+        window = OpenWindow(start=DAY_TWO)
+
+        paged: list[int] = []
+        for offset in range(0, 7, 3):
+            page, total = message_rules.list_project_messages(
+                db, TERMS, set(), newest_first=False, window=window, limit=3, offset=offset
+            )
+            assert total == 7
+            paged.extend(m.message_id for m in page)
+
+        assert paged == [m.id for m in made]
 
 
 class TestBoundedWork:

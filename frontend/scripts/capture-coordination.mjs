@@ -33,7 +33,7 @@ import {
   RELATED,
   SEPTEMBER,
   TEN_AT_ONCE,
-  detailResponse,
+  recordResponse,
   windowResponse,
 } from "./coordination-fixtures.mjs";
 
@@ -277,12 +277,26 @@ function responder(items) {
         url.searchParams.get("end_date_exclusive"),
       );
     }
+    const known = [...SEPTEMBER, ...TEN_AT_ONCE];
+    if (path === "/activity-coordination/records") {
+      // The background load: every activity's record, twenty to a request.
+      const ids = (url.searchParams.get("ids") ?? "").split(",");
+      return {
+        records: ids.flatMap((id) => {
+          const found = known.find((a) => a.sys_id === id);
+          return found ? [recordResponse(found)] : [];
+        }),
+        unknown: ids.filter((id) => !known.some((a) => a.sys_id === id)),
+      };
+    }
+    // The rows after a section's first ones ("load more"): the fixtures' sections
+    // fit in their first rows, so there is nothing after them.
     const related = /^\/activity-coordination\/activities\/([^/]+)\/related\/([^/]+)$/.exec(path);
     if (related) return RELATED[related[2]] ?? null;
     const detail = /^\/activity-coordination\/activities\/([^/]+)$/.exec(path);
     if (detail) {
-      const found = [...SEPTEMBER, ...TEN_AT_ONCE].find((a) => a.sys_id === detail[1]);
-      return found ? detailResponse(found) : null;
+      const found = known.find((a) => a.sys_id === detail[1]);
+      return found ? recordResponse(found) : null;
     }
     return null;
   };
@@ -319,7 +333,7 @@ async function capture(base, state) {
   for (let i = 0; i < 40; i += 1) {
     await sleep(250);
     const ready = await evaluate(
-      `Boolean(document.querySelector('.coord-board:not([aria-busy="true"])')) && !document.querySelector('.coord-dialog [role="status"]')`,
+      `Boolean(document.querySelector('.coord-board:not([aria-busy="true"])')) && !document.querySelector('.coord-dialog .coord-note[role="status"]')`,
     );
     if (ready) break;
   }

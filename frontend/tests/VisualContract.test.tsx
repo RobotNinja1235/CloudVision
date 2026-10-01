@@ -12,7 +12,7 @@ import { jsonResponse, renderWithProviders } from "./testUtils";
  * The wording and structure the redesign is not allowed to change.
  *
  * A visual phase is exactly when these break. Someone tidying a header removes
- * a word that carried a distinction; someone unifying labels renames `בעיות`
+ * a word that carried a distinction; someone unifying labels renames `תקלות`
  * to match `טיקטים` and silently merges two different things. The pages that
  * own these strings test their own behaviour; this file exists so the *product
  * vocabulary* has one place that fails when it moves.
@@ -80,7 +80,7 @@ describe("navigation vocabulary", () => {
 
   it("keeps the three statistics destinations distinct", async () => {
     /**
-     * `בעיות` is `problem` and `טיקטים` is `incident`. They are different
+     * `תקלות` is `problem` and `טיקטים` is `incident`. They are different
      * records with different owners, and a redesign that unified the words
      * would merge two dashboards in the reader's head.
      */
@@ -88,7 +88,7 @@ describe("navigation vocabulary", () => {
     const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
     await userEvent.click(within(nav).getByRole("button", { name: /סטטיסטיקות הענן/ }));
 
-    for (const label of ["פעילויות", "בעיות", "טיקטים"]) {
+    for (const label of ["פעילויות", "תקלות", "טיקטים"]) {
       expect(within(nav).getByText(label)).toBeInTheDocument();
     }
   });

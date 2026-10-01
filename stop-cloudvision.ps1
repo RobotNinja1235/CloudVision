@@ -21,19 +21,34 @@
     Nothing here prunes, removes volumes, clears caches or touches exports.
     Running it twice is safe: the second run finds nothing to do and says so.
 
+    A service started hidden has no window, so the polite `taskkill` that Windows
+    offers cannot reach it, and forcing the verified process tree *is* the stop.
+    The script asks once; when the request is refused it goes straight to the
+    forced stop - after checking ownership again - instead of waiting
+    `-GracefulSeconds` for an answer that cannot come.
+
     After CloudVision's own containers are stopped, the script can also reclaim
     the WSL VM used by Docker Desktop - but only when doing so is provably safe:
     there must be no other running Docker containers and no non-Docker WSL
     distribution running. If either exists, WSL is deliberately left alone.
     `-KeepContainers` or `-KeepWsl` also suppresses that final host-wide step.
 
-    VS Code's PowerShell Run button dot-sources the active script. This script
-    therefore returns to the terminal instead of calling `exit`; it publishes
-    success/failure through `$LASTEXITCODE` so callers such as
-    `start-cloudvision.ps1 -Restart` can still make a reliable decision.
+    VS Code's PowerShell Run button dot-sources the active script, which would
+    leave strict mode, `$ErrorActionPreference = 'Stop'` and this script's
+    functions behind in the operator's terminal. The script re-runs itself in a
+    child scope when it sees that, so `exit` is safe: the exit code (also left in
+    `$LASTEXITCODE`) is 0 or 1 however it was started, which is what callers such
+    as `start-cloudvision.ps1 -Restart` rely on.
 
 .EXAMPLE
     .\stop-cloudvision.ps1
+
+.EXAMPLE
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\stop-cloudvision.ps1"
+
+    The Bypass applies only to this new PowerShell process, for a trusted
+    locally inspected script. A MachinePolicy or UserPolicy may override it.
+    Use stop-cloudvision.cmd to avoid typing these host options.
 
 .EXAMPLE
     .\stop-cloudvision.ps1 -KeepContainers
@@ -52,6 +67,14 @@ param(
     [switch]$KeepWsl,
     [int]$GracefulSeconds = 15
 )
+
+# Run in a child scope when dot-sourced - see start-cloudvision.ps1 for the full
+# reason. In short: a dot-sourced script leaves its strict mode, its
+# `$ErrorActionPreference = 'Stop'` and its functions in the operator's terminal.
+if ($MyInvocation.InvocationName -eq '.') {
+    & $PSCommandPath @PSBoundParameters
+    return
+}
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -162,6 +185,10 @@ function Stop-WslIfSafe {
 # adopts and the script that terminates cannot disagree about what "ours" means.
 . (Join-Path $PSScriptRoot 'scripts\cloudvision-ownership.ps1')
 
+# The port the backend was launched on. The same reader start-cloudvision.ps1
+# uses, so the two scripts cannot disagree about which backend is "the" backend.
+$script:ApiPort = Get-EnvValue -Name 'APP_PORT' -Default '8000'
+
 function Stop-Tracked {
     <#
       Stop one recorded component, and **verify that it stopped**.
@@ -203,18 +230,32 @@ function Stop-Tracked {
         return $true
     }
 
+    if (-not (Test-ExpectedEndpoint -Process $proc -Role $Name -BackendPort $script:ApiPort)) {
+        Write-Note "$Name tracked pid $($proc.ProcessId) uses another endpoint; leaving it alone"
+        Remove-Item $path -Force -ErrorAction SilentlyContinue
+        return $true
+    }
+
     $processId = [int]$proc.ProcessId
 
     # The launcher/child pair matters here: a Windows venv `python.exe` launcher
     # and its worker, or npm and its Vite child, are one component. Stopping the
     # tree stops the component; stopping only the parent orphans the child.
     Write-Step "stopping $Name (pid $processId)"
-    Invoke-Native -FilePath 'taskkill.exe' -Arguments @('/PID', "$processId", '/T') | Out-Null
+    $asked = Invoke-Native -FilePath 'taskkill.exe' -Arguments @('/PID', "$processId", '/T')
 
-    $deadline = (Get-Date).AddSeconds($GracefulSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) { break }
-        Start-Sleep -Milliseconds 400
+    # **Wait only when the request was delivered.** Without `/F`, `taskkill` asks
+    # a process to close by posting to its windows. A service started hidden has
+    # none, so Windows answers "can only be terminated forcefully" and exits 128 -
+    # and this script used to wait the whole grace period anyway, for each of
+    # three components, before forcing every one of them: a 50-second stop that
+    # always ended the same way. Waiting cannot answer a refused request.
+    if ($asked -eq 0) {
+        $deadline = (Get-Date).AddSeconds($GracefulSeconds)
+        while ((Get-Date) -lt $deadline) {
+            if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 400
+        }
     }
 
     if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
@@ -227,6 +268,10 @@ function Stop-Tracked {
             Remove-Item $path -Force -ErrorAction SilentlyContinue
             return $true
         }
+        if (-not (Test-ExpectedEndpoint -Process $stillOurs -Role $Name -BackendPort $script:ApiPort)) {
+            Write-Bad "$Name endpoint cannot be verified before force; refusing to force"
+            return $false
+        }
         if ([int]$stillOurs.ProcessId -ne $processId) {
             # Cannot happen through the record path, and if it ever did it
             # would mean signalling a number nothing has vouched for.
@@ -236,9 +281,18 @@ function Stop-Tracked {
 
         # Only now, and still only this process tree. A child that refused the
         # polite request is why this escalation exists.
-        Write-Step "$Name did not exit; forcing"
+        if ($asked -eq 0) {
+            Write-Step "$Name did not exit; forcing"
+        } else {
+            Write-Step "$Name has no window to close; stopping its process tree"
+        }
         Invoke-Native -FilePath 'taskkill.exe' -Arguments @('/PID', "$processId", '/T', '/F') | Out-Null
-        Start-Sleep -Milliseconds 700
+        # Forced termination is immediate. This only gives the tree a moment to
+        # leave the process table before it is verified below.
+        $settled = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $settled -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+            Start-Sleep -Milliseconds 100
+        }
     }
 
     # Verification, not assumption - and verification of *identity*, not of a
@@ -336,12 +390,11 @@ Write-Host ''
 
 if (-not $allStopped -or -not $containersStopped) {
     Write-Bad 'shutdown incomplete - see the components marked above'
-    $global:LASTEXITCODE = 1
-    return
+    exit 1
 }
 
-# Do not use `exit` here. VS Code's PowerShell Run command dot-sources the file,
-# and `exit` would close the integrated terminal. A normal invocation and a
-# dot-sourced invocation both return cleanly, while callers can inspect this.
-$global:LASTEXITCODE = 0
-return
+# `exit`, not `return`: the process exit code is the machine-readable result for
+# `-File`, for stop-cloudvision.cmd and for `start-cloudvision.ps1 -Restart`. A
+# dot-sourced run never gets here - the guard at the top ran this script in a
+# child scope - so `exit` cannot close the operator's terminal.
+exit 0

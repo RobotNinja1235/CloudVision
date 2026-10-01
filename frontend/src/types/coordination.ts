@@ -14,6 +14,22 @@ export interface CoordinationWindow {
   end: string;
 }
 
+/**
+ * An activity the coordination meeting has approved, and for which plan.
+ *
+ * The meeting's own record, kept in CloudVision - ServiceNow has no such field
+ * and is never written. `plan_changed` is the server's judgement that the
+ * activity's planned window is no longer the one that was approved: the page
+ * shows it, and never works it out from the two windows.
+ */
+export interface Approval {
+  approved_at: string;
+  /** The planned window the approval was given for. */
+  planned_start: string | null;
+  planned_end: string | null;
+  plan_changed: boolean;
+}
+
 export interface CoordinationActivity {
   sys_id: string;
   number: string | null;
@@ -28,6 +44,8 @@ export interface CoordinationActivity {
   type_label: string | null;
   change_type: string | null;
   updated_at: string | null;
+  /** Set when the coordination meeting has approved it. */
+  approval: Approval | null;
 }
 
 export interface ScheduleIssue {
@@ -52,7 +70,9 @@ export interface ActivitiesResponse {
 }
 
 export interface FieldValue {
+  /** The ServiceNow technical name: `assignment_group`, `u_state`. */
   name: string;
+  /** The instance's own label for it. */
   label: string;
   kind: string;
   value: string | null;
@@ -61,16 +81,14 @@ export interface FieldValue {
 
 export type FormState = "loaded" | "not_configured" | "forbidden" | "not_found" | "error";
 
-export interface LiveForm {
+/**
+ * The Change fields the record shows - the eleven the owner named, in the order the
+ * Change form lays them out - read live from ServiceNow. A field the instance does
+ * not have is absent from `fields`, not present and empty.
+ */
+export interface RecordForm {
   state: FormState;
-  sections: { caption: string; fields: FieldValue[] }[];
-  narrative: FieldValue[];
-  risk: FieldValue | null;
-  impact: FieldValue | null;
-  assigned_to: FieldValue | null;
-  actual_start: FieldValue | null;
-  actual_end: FieldValue | null;
-  excluded: { name: string; reason: string }[];
+  fields: FieldValue[];
   schedule_changed: boolean;
   fetched_at: string | null;
 }
@@ -93,23 +111,87 @@ export interface ActivitySummary {
   change_type: string | null;
 }
 
-export interface SectionDescriptor {
-  key: string;
-  table: string;
-  label: string;
-  technical_label: string;
-  layout: "full" | "narrow" | "wide";
+export interface AttachmentFile {
+  sys_id: string;
+  file_name: string;
+  content_type: string | null;
+  size_bytes: number | null;
+  created_at: string | null;
+  created_by: string | null;
+  /** A picture the page may show in place; anything else is only downloaded. */
+  is_image: boolean;
 }
 
-export interface ActivityDetail {
-  summary: ActivitySummary;
-  form: LiveForm;
-  related_sections: SectionDescriptor[];
+/**
+ * The files of one file column ("previous investigations"), or - with a null
+ * `field` - the files added to the record itself. An empty group is a statement:
+ * nothing was uploaded.
+ */
+export interface AttachmentGroup {
+  field: string | null;
+  label: string;
+  files: AttachmentFile[];
+}
+
+export type AttachmentState = "loaded" | "not_configured" | "forbidden" | "error";
+
+export interface RecordAttachments {
+  state: AttachmentState;
+  groups: AttachmentGroup[];
 }
 
 export type SectionState =
   "loaded" | "unavailable" | "unmapped" | "forbidden" | "not_configured" | "error";
 
+export interface RelatedColumn {
+  /** The ServiceNow technical name of the column. */
+  name: string;
+  label: string;
+  kind: string;
+}
+
+export interface RelatedRow {
+  sys_id: string;
+  cells: FieldValue[];
+}
+
+export type SectionLayout = "full" | "narrow" | "wide";
+
+/**
+ * One related table of a record, with its first rows. `total` is how many rows the
+ * activity has when the read saw them all; `has_more` says more exist than `rows`
+ * holds (or may), and the rest are asked from the section's own endpoint.
+ */
+export interface RecordSection {
+  key: string;
+  table: string;
+  label: string;
+  technical_label: string;
+  layout: SectionLayout;
+  state: SectionState;
+  reason: string | null;
+  columns: RelatedColumn[];
+  rows: RelatedRow[];
+  total: number | null;
+  has_more: boolean;
+}
+
+/** Everything the modal shows for an activity, in one answer. */
+export interface ActivityRecord {
+  summary: ActivitySummary;
+  approval: Approval | null;
+  form: RecordForm;
+  attachments: RecordAttachments;
+  sections: RecordSection[];
+}
+
+export interface RecordsResponse {
+  records: ActivityRecord[];
+  /** Requested identities the mirror does not know. */
+  unknown: string[];
+}
+
+/** A page of one related section, from the section's own endpoint. */
 export interface RelatedSection {
   key: string;
   table: string;
@@ -117,8 +199,8 @@ export interface RelatedSection {
   reason: string | null;
   parent_field: string | null;
   relationship_source: string | null;
-  columns: { name: string; label: string; kind: string }[];
-  rows: { sys_id: string; cells: FieldValue[] }[];
+  columns: RelatedColumn[];
+  rows: RelatedRow[];
   total: number | null;
   offset: number;
   limit: number;

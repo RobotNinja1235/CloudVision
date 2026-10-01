@@ -18,15 +18,15 @@ intent:
     be allowed to stand in as the latest success.
 
 ``Grafana DCI``
-    Nothing yet. No job writes ``dci_observations`` and none records a
-    ``grafana_sync`` run, so the truthful answer is that it is not connected.
+    A scheduled pull since Phase 19 (`app.services.dci`). Freshness is the last
+    ``grafana_sync`` run that succeeded; before one has, and with no
+    ``dci_observations`` either, it is not connected.
 
 That last one is the reason this module reads data instead of returning a
 constant. "Not connected" is a *finding* here, not a hardcoded string: it is
-derived from the same tables the other two use, so the day an ingestion path
-starts writing DCI observations this reports connected without anyone
-remembering to come back and edit it. A literal would have been less code and
-would have gone stale silently.
+derived from the same tables the other two use, which is why the first Phase 19
+run turned it to ready without this module being edited. A literal would have
+been less code and would have gone stale silently.
 
 **Nothing here reads a credential, a URL or a host.** ServiceNow's status comes
 from ``sync_runs``; whether it is configured at all comes from a boolean the
@@ -69,8 +69,7 @@ STATUS_NOT_CONNECTED = "not_connected"
 #: successful synchronisation.
 RUN_SUCCEEDED = "succeeded"
 
-#: How a Grafana/DCI ingestion would announce itself in the audit trail. The
-#: value already exists in ``RUN_TYPES``; nothing writes it yet.
+#: How the Grafana/DCI ingestion announces itself in the audit trail.
 RUN_TYPE_GRAFANA = "grafana_sync"
 
 
@@ -179,14 +178,14 @@ def servicenow_status(session: Session, *, configured: bool) -> ServiceNowSource
 def grafana_dci_status(session: Session) -> GrafanaDciSourceStatus:
     """Whether CloudVision holds any DCI data of its own.
 
-    Read rather than asserted. Today both halves are empty and the answer is
-    "not connected"; the day something ingests DCI, this becomes ready on its
-    own. Reporting a dashboard as live because a URL is configured somewhere
-    would be describing Grafana's health, not CloudVision's knowledge.
+    Read rather than asserted: ready once a DCI run has succeeded or any
+    observation exists. Reporting a dashboard as live because a URL is
+    configured somewhere would be describing Grafana's health, not
+    CloudVision's knowledge.
     """
-    observed = session.execute(
-        select(func.count()).select_from(DciObservation).limit(1)
-    ).scalar_one()
+    # Whether any exists, not how many: the table gains a row per circuit per
+    # poll, and an exact COUNT would read all of them to answer a yes/no.
+    observed = session.execute(select(DciObservation.id).limit(1)).first() is not None
     last_success = _last_successful_run(session, run_type=RUN_TYPE_GRAFANA)
 
     if not observed and last_success is None:

@@ -2,7 +2,7 @@
 
 Executed rather than inspected. The rules that matter here - one row per
 Change however many fields and aliases match, a wildcard character staying
-literal, a cancelled activity surviving - are properties of the SQL the query
+literal, a cancelled activity left out - are properties of the SQL the query
 builder emits, and a test that read the statement as a string would pass for a
 query PostgreSQL rejects.
 """
@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import ChangeRequest
+from app.schemas.time_range import OpenWindow
 from app.services.big_project import membership
 from app.services.big_project.terms import (
     CANONICAL_PHRASE,
@@ -50,6 +51,8 @@ def change(
     service: str | None = "PostgreSQL",
     u_state: int = U_STATE_CLOSED,
     start: datetime | None = None,
+    end: datetime | None = None,
+    dated: bool = True,
 ) -> ChangeRequest:
     return ChangeRequest(
         sys_id=seed * 32,
@@ -62,8 +65,14 @@ def change(
         u_type=0,
         assignment_group=team,
         business_service=service,
-        start_date=start if start is not None else datetime(2026, 6, 10, 9, tzinfo=UTC),
-        end_date=datetime(2026, 6, 10, 17, tzinfo=UTC),
+        start_date=(
+            None
+            if not dated
+            else start
+            if start is not None
+            else datetime(2026, 6, 10, 9, tzinfo=UTC)
+        ),
+        end_date=None if not dated else end or datetime(2026, 6, 10, 17, tzinfo=UTC),
         u_duration=timedelta(hours=8),
         db_duration=timedelta(hours=8),
     )
@@ -164,22 +173,23 @@ class TestOneChangeIsOneActivity:
         assert len({activity.sys_id for activity in activities}) == 5
 
 
-class TestCancellationIsHistory:
-    def test_a_cancelled_qualifying_change_remains_listed(self, db: Session) -> None:
-        """The Change dashboard's completed-only rule is deliberately not copied.
+class TestCancelledActivitiesAreLeftOut:
+    """The page shows what is planned or done, not what was called off.
 
-        That rule exists because a cancelled activity has no execution quality
-        to measure. This page is a history, and an activity that was planned
-        under the project and then called off is part of what happened.
-        """
+    This reverses the rule the page used to have - a cancelled Change stayed, as
+    part of a history - at the owner's request on 2026-10-01. It is a rule of
+    *membership*, so every reader of the population has to agree: the list, the
+    count, the filter options and the message-to-activity link.
+    """
+
+    def test_a_cancelled_qualifying_change_is_not_listed(self, db: Session) -> None:
         populate(db, [change("7", short="Big Project rollout", u_state=U_STATE_CANCELED)])
 
         activities, total = membership.list_activities(db, TERMS)
 
-        assert total == 1
-        assert activities[0].u_state == U_STATE_CANCELED
+        assert (activities, total) == ([], 0)
 
-    def test_every_lifecycle_state_is_represented(self, db: Session) -> None:
+    def test_every_other_lifecycle_state_is_still_listed(self, db: Session) -> None:
         populate(
             db,
             [
@@ -191,12 +201,42 @@ class TestCancellationIsHistory:
 
         activities, total = membership.list_activities(db, TERMS)
 
-        assert total == 3
-        assert {activity.u_state for activity in activities} == {
-            U_STATE_OPEN,
-            U_STATE_CLOSED,
-            U_STATE_CANCELED,
-        }
+        assert total == 2
+        assert {activity.u_state for activity in activities} == {U_STATE_OPEN, U_STATE_CLOSED}
+
+    def test_a_change_with_no_state_is_not_cancelled(self, db: Session) -> None:
+        # `u_state` is nullable, and NULL != 4 is NULL - not true - in SQL. The
+        # rule has to say "no state" explicitly or this row would vanish.
+        row = change("b", short="Big Project stateless")
+        row.u_state = None
+        populate(db, [row])
+
+        _, total = membership.list_activities(db, TERMS)
+
+        assert total == 1
+
+    def test_the_count_the_identities_and_the_options_agree_with_the_list(
+        self, db: Session
+    ) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project live", team="Data", service="PostgreSQL"),
+                change(
+                    "2",
+                    short="Big Project called off",
+                    team="Network",
+                    service="DNS",
+                    u_state=U_STATE_CANCELED,
+                ),
+            ],
+        )
+
+        assert membership.count_activities(db, TERMS) == 1
+        assert membership.activity_sys_ids(db, TERMS) == {"1" * 32}
+        # A team or a service only a cancelled Change has is not offered: an
+        # option that selects nothing is a worse answer than one that is absent.
+        assert membership.list_dimensions(db, TERMS) == (["Data"], ["PostgreSQL"])
 
 
 class TestWildcardsInAConfiguredTerm:
@@ -535,7 +575,7 @@ class TestTheCanonicalPhraseInSql:
         assert total == 1
         assert len(activities) == 1
 
-    def test_a_cancelled_matching_change_stays_in_the_history(self, db: Session) -> None:
+    def test_a_cancelled_matching_change_is_left_out(self, db: Session) -> None:
         populate(
             db,
             [
@@ -549,8 +589,7 @@ class TestTheCanonicalPhraseInSql:
 
         activities, total = membership.list_activities(db, CANONICAL)
 
-        assert total == 1
-        assert activities[0].u_state == U_STATE_CANCELED
+        assert (activities, total) == ([], 0)
 
     def test_the_sql_half_agrees_with_the_python_half(self, db: Session) -> None:
         """One rule, two implementations, asserted against each other.
@@ -664,3 +703,438 @@ class TestUnicodeWhitespaceParity:
             in_sql = total == 1
             in_python = contains_term(text_value, CANONICAL_PHRASE)
             assert in_sql == in_python, f"halves disagree about {text_value!r}"
+
+
+def _window(start: datetime | None = None, end: datetime | None = None) -> OpenWindow:
+    return OpenWindow(start=start, end=end)
+
+
+JUNE_10 = datetime(2026, 6, 10, tzinfo=UTC)
+JUNE_11 = datetime(2026, 6, 11, tzinfo=UTC)
+JUNE_12 = datetime(2026, 6, 12, tzinfo=UTC)
+
+
+class TestSortingTheActivityTable:
+    """Any column sorts the *whole* filtered list, in either direction.
+
+    The table is paged, so a sort that only reordered the page the browser holds
+    would be 25 rows of thousands. The order is PostgreSQL's, blanks go last in
+    both directions, and the identity tie-break keeps two pages of one sorted
+    list from repeating a row.
+    """
+
+    def _rows(self) -> list[ChangeRequest]:
+        bravo = change(
+            "1",
+            short="Big Project bravo",
+            team="Network",
+            service="DNS",
+            u_state=U_STATE_CLOSED,
+            start=JUNE_10,
+            end=JUNE_10 + timedelta(hours=3),
+        )
+        bravo.db_change_type = "שדרוג"
+        alpha = change(
+            "2",
+            short="Big Project alpha",
+            team="Data",
+            service="PostgreSQL",
+            u_state=U_STATE_OPEN,
+            start=JUNE_12,
+            end=JUNE_12 + timedelta(hours=1),
+        )
+        alpha.db_change_type = "מיגרציה"
+        # Implementation: the stored number (-1) is *after* "awaiting execution"
+        # (-3) but the lifecycle runs the other way round, which is why the state
+        # column sorts by the strip's order and not by the number.
+        charlie = change(
+            "3",
+            short="Big Project charlie",
+            team="Software",
+            service="API",
+            u_state=-1,
+            start=JUNE_11,
+            end=JUNE_11 + timedelta(hours=2),
+        )
+        # No stored category: shown (and sorted) as the default one.
+        return [bravo, alpha, charlie]
+
+    def _order(self, db: Session, sort: str, *, descending: bool, **filters: object) -> list[str]:
+        activities, _ = membership.list_activities(
+            db,
+            TERMS,
+            sort=sort,
+            descending=descending,
+            **filters,  # type: ignore[arg-type]
+        )
+        return [
+            (activity.short_description or "").removeprefix("Big Project ")
+            for activity in activities
+        ]
+
+    @pytest.mark.parametrize(
+        ("sort", "ascending"),
+        [
+            ("number", ["bravo", "alpha", "charlie"]),
+            ("name", ["alpha", "bravo", "charlie"]),
+            ("team", ["alpha", "bravo", "charlie"]),
+            ("service", ["charlie", "bravo", "alpha"]),
+            ("planned_start", ["bravo", "charlie", "alpha"]),
+            ("planned_end", ["bravo", "charlie", "alpha"]),
+            # New, implementation, closed: the order the lifecycle runs in.
+            ("state", ["alpha", "charlie", "bravo"]),
+            # מיגרציה, שדרוג, then the default category (תחזוקה).
+            ("type", ["alpha", "bravo", "charlie"]),
+        ],
+    )
+    def test_each_column_sorts_both_ways(
+        self, db: Session, sort: str, ascending: list[str]
+    ) -> None:
+        populate(db, self._rows())
+
+        assert self._order(db, sort, descending=False) == ascending
+        assert self._order(db, sort, descending=True) == list(reversed(ascending))
+
+    def test_every_key_the_route_documents_is_covered_here(self) -> None:
+        # The parametrisation above has to grow with the keys.
+        assert set(membership.SORT_KEYS) == {
+            "number",
+            "name",
+            "team",
+            "service",
+            "planned_start",
+            "planned_end",
+            "state",
+            "type",
+        }
+
+    def test_a_blank_sorts_last_in_both_directions(self, db: Session) -> None:
+        rows = self._rows()
+        rows.append(change("4", short="Big Project blank", team=None, dated=False))
+        populate(db, rows)
+
+        for descending in (False, True):
+            assert self._order(db, "team", descending=descending)[-1] == "blank"
+            assert self._order(db, "planned_start", descending=descending)[-1] == "blank"
+
+    def test_text_is_compared_without_regard_to_case(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project one", team="data"),
+                change("2", short="Big Project two", team="Cloud"),
+                change("3", short="Big Project three", team="Data"),
+            ],
+        )
+
+        order = self._order(db, "team", descending=False)
+
+        # Cloud first; "data" and "Data" are one team, so only the tie-break
+        # (identity) separates them - not the accident of how a name was typed.
+        assert order == ["two", "one", "three"]
+
+    def test_the_tie_break_is_the_identity_in_either_direction(self, db: Session) -> None:
+        # Identical teams: only the identity can order these, and it does not
+        # flip with the direction - it is a tie-break, not part of the key.
+        populate(
+            db,
+            [change(str(index), short=f"Big Project {index}") for index in range(1, 5)],
+        )
+
+        assert self._order(db, "team", descending=False) == ["1", "2", "3", "4"]
+        assert self._order(db, "team", descending=True) == ["1", "2", "3", "4"]
+
+    def test_a_sorted_list_still_pages_exactly_once(self, db: Session) -> None:
+        populate(db, self._rows())
+
+        seen: list[str] = []
+        for offset in range(0, 3):
+            page, total = membership.list_activities(
+                db, TERMS, sort="team", descending=True, limit=1, offset=offset
+            )
+            seen.extend(activity.sys_id for activity in page)
+
+        assert total == 3
+        assert len(seen) == len(set(seen)) == 3
+
+    def test_a_sort_composes_with_the_filters_and_the_window(self, db: Session) -> None:
+        populate(db, self._rows())
+
+        order = self._order(db, "planned_start", descending=False, window=_window(JUNE_10, JUNE_12))
+
+        assert order == ["bravo", "charlie"]
+
+    def test_no_sort_keeps_newest_planned_start_first(self, db: Session) -> None:
+        populate(db, self._rows())
+
+        activities, _ = membership.list_activities(db, TERMS)
+
+        assert [a.short_description for a in activities] == [
+            "Big Project alpha",
+            "Big Project charlie",
+            "Big Project bravo",
+        ]
+
+    def test_an_unknown_key_is_refused_rather_than_ignored(self, db: Session) -> None:
+        populate(db, self._rows())
+
+        with pytest.raises(ValueError, match="unknown sort key"):
+            membership.list_activities(db, TERMS, sort="u_state; DROP TABLE change_request")
+
+
+class TestThePlannedStartPlacesAnActivityInARange:
+    """A date window selects the Changes that are planned to *start* inside it.
+
+    The rule the Activities dashboard's lifecycle strip uses
+    (`change_dashboard.lifecycle_counts`), on the shared half-open bracket - so
+    the same range selects the same activities on both pages. The planned end
+    plays no part. (An earlier version of this page used overlap, which put a
+    maintenance spanning midnight in both days; the Activities page does not.)
+    """
+
+    def _numbers(self, db: Session, window: OpenWindow, **filters: object) -> set[str]:
+        activities, _ = membership.list_activities(db, TERMS, window=window, **filters)  # type: ignore[arg-type]
+        return {activity.short_description or "" for activity in activities}
+
+    def test_a_change_starting_inside_the_window_is_in(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change(
+                    "1",
+                    short="Big Project inside",
+                    start=JUNE_10 + timedelta(hours=9),
+                    end=JUNE_10 + timedelta(hours=17),
+                )
+            ],
+        )
+
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == {"Big Project inside"}
+
+    def test_a_change_is_placed_by_its_start_not_by_overlap(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change(
+                    "1",
+                    short="Big Project overnight",
+                    start=JUNE_10 - timedelta(hours=3),
+                    end=JUNE_10 + timedelta(hours=3),
+                )
+            ],
+        )
+
+        # It started on the ninth, so it belongs to the ninth only.
+        assert self._numbers(db, _window(JUNE_10 - timedelta(days=1), JUNE_10)) == {
+            "Big Project overnight"
+        }
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == set()
+
+    def test_the_lower_bound_is_inclusive(self, db: Session) -> None:
+        populate(db, [change("1", short="Big Project at the start", start=JUNE_10)])
+
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == {"Big Project at the start"}
+
+    def test_the_upper_bound_is_exclusive(self, db: Session) -> None:
+        # Half-open: the upper bound belongs to the next window.
+        populate(db, [change("1", short="Big Project at the end", start=JUNE_11)])
+
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == set()
+        assert self._numbers(db, _window(JUNE_11, JUNE_12)) == {"Big Project at the end"}
+
+    def test_adjacent_windows_tile_so_a_change_is_in_exactly_one(self, db: Session) -> None:
+        populate(db, [change("1", short="Big Project on the boundary", start=JUNE_11)])
+
+        first = self._numbers(db, _window(JUNE_10, JUNE_11))
+        second = self._numbers(db, _window(JUNE_11, JUNE_12))
+
+        assert first == set()
+        assert second == {"Big Project on the boundary"}
+
+    def test_the_planned_end_plays_no_part(self, db: Session) -> None:
+        open_ended = change("1", short="Big Project open-ended", start=JUNE_10 + timedelta(hours=1))
+        open_ended.end_date = None
+        runs_on = change(
+            "2",
+            short="Big Project runs on",
+            start=JUNE_10 + timedelta(hours=2),
+            end=JUNE_12 + timedelta(hours=2),
+        )
+        populate(db, [open_ended, runs_on])
+
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == {
+            "Big Project open-ended",
+            "Big Project runs on",
+        }
+        assert self._numbers(db, _window(JUNE_11, JUNE_12)) == set()
+
+    def test_since_has_no_upper_bound(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project early", start=JUNE_10),
+                change("2", short="Big Project late", start=JUNE_12),
+            ],
+        )
+
+        assert self._numbers(db, _window(start=JUNE_11)) == {"Big Project late"}
+
+    def test_until_has_no_lower_bound(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project early", start=JUNE_10),
+                change("2", short="Big Project late", start=JUNE_12),
+            ],
+        )
+
+        assert self._numbers(db, _window(end=JUNE_11)) == {"Big Project early"}
+
+    def test_no_window_is_no_date_filter_at_all(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project dated"),
+                change("2", short="Big Project undated", dated=False),
+            ],
+        )
+
+        _, total = membership.list_activities(db, TERMS)
+        _, with_open = membership.list_activities(db, TERMS, window=OpenWindow())
+
+        # An empty window narrows nothing - and so keeps the Change with no date.
+        assert total == with_open == 2
+
+    def test_the_window_composes_with_the_other_filters_and_with_paging(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project data one", team="Data", start=JUNE_10),
+                change("2", short="Big Project data two", team="Data", start=JUNE_10),
+                change("3", short="Big Project network", team="Network", start=JUNE_10),
+                change("4", short="Big Project data later", team="Data", start=JUNE_12),
+            ],
+        )
+        window = _window(JUNE_10, JUNE_11)
+
+        first, total = membership.list_activities(
+            db, TERMS, team="Data", window=window, limit=1, offset=0
+        )
+        second, _ = membership.list_activities(
+            db, TERMS, team="Data", window=window, limit=1, offset=1
+        )
+
+        assert total == 2
+        assert {first[0].short_description, second[0].short_description} == {
+            "Big Project data one",
+            "Big Project data two",
+        }
+
+    def test_a_window_cannot_reach_outside_the_project(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project inside", start=JUNE_10),
+                change("2", short="Unrelated but dated", start=JUNE_10),
+            ],
+        )
+
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == {"Big Project inside"}
+
+    def test_a_window_cannot_bring_a_cancelled_change_back(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project live", start=JUNE_10),
+                change(
+                    "2", short="Big Project called off", start=JUNE_10, u_state=U_STATE_CANCELED
+                ),
+            ],
+        )
+
+        assert self._numbers(db, _window(JUNE_10, JUNE_11)) == {"Big Project live"}
+
+    def test_the_window_is_read_in_utc_whatever_zone_it_was_written_in(self, db: Session) -> None:
+        from zoneinfo import ZoneInfo
+
+        jerusalem = ZoneInfo("Asia/Jerusalem")
+        # 10 June 00:30 in Jerusalem is 9 June 21:30 UTC - the previous UTC day.
+        populate(
+            db,
+            [
+                change(
+                    "1",
+                    short="Big Project just after local midnight",
+                    start=datetime(2026, 6, 9, 21, 30, tzinfo=UTC),
+                    end=datetime(2026, 6, 9, 22, 30, tzinfo=UTC),
+                )
+            ],
+        )
+
+        window = _window(
+            datetime(2026, 6, 10, tzinfo=jerusalem), datetime(2026, 6, 11, tzinfo=jerusalem)
+        )
+
+        assert self._numbers(db, window) == {"Big Project just after local midnight"}
+
+
+class TestWhatADateFilterLeavesOut:
+    """A Change with no planned start has no place on a calendar.
+
+    It is neither inside a window nor outside it, so it is left out whenever a
+    window is given - and counted, because "nothing in September" and "nothing
+    dated in September, and four with no date" are different answers.
+    """
+
+    def test_an_undated_change_is_left_out_of_a_window(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project dated", start=JUNE_10),
+                change("2", short="Big Project undated", dated=False),
+            ],
+        )
+
+        activities, total = membership.list_activities(db, TERMS, window=_window(JUNE_10, JUNE_11))
+
+        assert total == 1
+        assert activities[0].short_description == "Big Project dated"
+
+    def test_the_undated_are_counted(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project dated", start=JUNE_10),
+                change("2", short="Big Project undated one", dated=False),
+                change("3", short="Big Project undated two", dated=False),
+            ],
+        )
+
+        assert membership.count_undated_activities(db, TERMS) == 2
+
+    def test_the_count_follows_the_other_filters_but_never_the_window(self, db: Session) -> None:
+        populate(
+            db,
+            [
+                change("1", short="Big Project undated data", team="Data", dated=False),
+                change("2", short="Big Project undated network", team="Network", dated=False),
+                # Called off, so not part of the page and not counted.
+                change(
+                    "3",
+                    short="Big Project undated cancelled",
+                    team="Data",
+                    u_state=U_STATE_CANCELED,
+                    dated=False,
+                ),
+                change("4", short="Unrelated and undated", team="Data", dated=False),
+            ],
+        )
+
+        assert membership.count_undated_activities(db, TERMS) == 2
+        assert membership.count_undated_activities(db, TERMS, team="Data") == 1
+        assert membership.count_undated_activities(db, TERMS, search="network") == 1
+
+    def test_a_population_with_every_change_dated_has_none(self, db: Session) -> None:
+        populate(db, [change("1", short="Big Project dated")])
+
+        assert membership.count_undated_activities(db, TERMS) == 0

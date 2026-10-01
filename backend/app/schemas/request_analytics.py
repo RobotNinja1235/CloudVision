@@ -247,6 +247,25 @@ class OldestOpenRequestsResponse(BaseModel):
     )
 
 
+# ------------------------------------------------------------- /lifecycle
+
+
+class RequestLifecycleResponse(BaseModel):
+    """The requests opened in the range, by the state each carries now.
+
+    Single-axis, on the arrival timestamp, so the envelope axis is honest. Every
+    state is present - closed ones too - because the question is where the
+    period's arrivals ended up, not what is open. Each state is its raw number
+    for the reason `StateBucket` gives.
+    """
+
+    applied_range: AppliedRange
+    time_axis: RequestTimeAxis = "opened"
+    axis_field: RequestAxisField = "opened_at"
+    states: list[StateBucket]
+    total: int = Field(description="Equal to the opened count for the same range and team")
+
+
 __all__ = [
     "OPENED_AXIS_METADATA",
     "AxisMetadata",
@@ -255,6 +274,7 @@ __all__ = [
     "OpenRequestsResponse",
     "PriorityBucket",
     "RequestAxisField",
+    "RequestLifecycleResponse",
     "RequestPriorityResponse",
     "RequestSummaryResponse",
     "RequestTeamBucket",

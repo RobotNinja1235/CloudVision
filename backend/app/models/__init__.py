@@ -4,7 +4,7 @@ Importing this package registers every model on ``Base.metadata``. Alembic's
 ``env.py`` imports it, so a model that exists in code but is missing from a
 migration becomes an autogenerate diff rather than a silent gap.
 
-The five conceptual layers of the schema:
+The conceptual layers of the schema:
 
 ============================  =====================================================
 Layer                         Tables
@@ -21,9 +21,12 @@ Correlation                   ``message_record_links``, ``conversation_groups``,
 Derived CloudVision facts     the ``*_db`` columns on ``change_request``,
                               ``change_state_history``,
                               ``change_classifications``
+Decisions made here           ``activity_approval_events`` - what the coordination
+                              meeting approved; append-only, never a mirror column
 ============================  =====================================================
 """
 
+from app.models.activity_coordination import ActivityApprovalEvent
 from app.models.assistant import (
     AiConversation,
     AiMessage,
@@ -92,6 +95,7 @@ CHANGE_DERIVED_COLUMNS = (
 )
 
 __all__ = [
+    "ActivityApprovalEvent",
     "AiConversation",
     "AiMessage",
     "AiMessageSource",

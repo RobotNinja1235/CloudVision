@@ -11,13 +11,19 @@ events, each carrying its whole group as evidence - and leaving it in place
 would have left a second, heavier way to ask for this data that nothing renders
 and nobody would maintain.
 
-Deliberately no time-range parameter. The Big Project route is not opted into
-the Phase 12 shared toolbar (`usesTimeFilter: false` in the frontend's route
-metadata), and injecting a dashboard date filter here because every other
-statistics page has one would invent a second time contract for a page whose
-two halves run on different clocks: a WhatsApp discussion happens when it is
-written, and a Change is planned for a window that may be months away. The two
-sections state their own axis in the UI instead.
+**One range, read against each section's own clock.** The page carries the same
+range control as the Cloud Statistics dashboards (`usesTimeFilter: true` in the
+frontend's route metadata) and sends the same `from`/`to` to both endpoints. Each
+endpoint places its own records in it the way that record is naturally dated: a
+WhatsApp message by when it was sent, and a Change by its planned start - exactly
+how the Activities dashboard's lifecycle strip places one, so one range selects
+the same activities on both pages. Either end may be left off (the contract is
+the shared, half-open, timezone-aware `app.schemas.time_range.OpenWindow`), and
+the page turns the selection into instants in the application timezone.
+
+Cancelled Changes are not part of the page (see `membership`), and the activity
+table sorts server-side by any of its columns, because it is paged: a browser
+sorting the page it holds would reorder 25 rows of thousands.
 
 The endpoints are separate requests so one can fail without the other. A
 WhatsApp projection that has never been imported must not blank the ServiceNow
@@ -27,7 +33,7 @@ activity list, and a slow activity query must not hold up the timeline.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, status
 
@@ -41,6 +47,7 @@ from app.schemas.big_project import (
     ProjectMessagesResponse,
     RelatedChangeRef,
 )
+from app.schemas.time_range import OpenWindowDep
 from app.services.big_project import membership
 from app.services.big_project import messages as message_rules
 from app.services.big_project import terms as term_rules
@@ -68,6 +75,20 @@ LimitParam = Annotated[
 ]
 
 OffsetParam = Annotated[int, Query(ge=0, description="How many items to skip")]
+
+#: The activity table's sortable columns. The same words as `membership.SORT_KEYS`,
+#: spelled out as a `Literal` so the documented schema lists them and a wild value
+#: is a 422 rather than a query.
+SortParam = Annotated[
+    Literal["number", "name", "team", "service", "planned_start", "planned_end", "state", "type"]
+    | None,
+    Query(description="Sort the activity table by this column; newest planned start by default"),
+]
+
+DirectionParam = Annotated[
+    Literal["asc", "desc"],
+    Query(description="Direction of `sort`; descending, as a header click starts"),
+]
 
 
 def _moment(value: datetime | None) -> str | None:
@@ -98,6 +119,7 @@ def _configuration(terms: tuple[str, ...]) -> ProjectConfiguration:
 def read_messages(
     session: SessionDep,
     settings: SettingsDep,
+    window: OpenWindowDep,
     newest_first: Annotated[
         bool, Query(description="Chronological direction; newest first by default")
     ] = True,
@@ -108,6 +130,7 @@ def read_messages(
             description="Narrow to one participant, as the export wrote their name",
         ),
     ] = None,
+    search: SearchParam = None,
     limit: LimitParam = message_rules.DEFAULT_PAGE_SIZE,
     offset: OffsetParam = 0,
 ) -> ProjectMessagesResponse:
@@ -125,6 +148,10 @@ def read_messages(
     canonical default, so "CloudVision does not know what the project is called"
     is not a state this endpoint can be in.
 
+    `from`/`to` bound the message's own time and `search` matches its text; both
+    narrow inside the qualifying population, like `sender`, and none of the three
+    changes the sender options.
+
     Paging, ordering and the total are PostgreSQL's, and bodies are fetched only
     for the page being returned - so `total` always describes the whole
     population regardless of `limit`/`offset`, and the work this endpoint does
@@ -140,6 +167,8 @@ def read_messages(
         project_sys_ids,
         newest_first=newest_first,
         sender=sender,
+        search=search,
+        window=window,
         limit=limit,
         offset=offset,
     )
@@ -187,18 +216,28 @@ def read_messages(
 def read_activities(
     session: SessionDep,
     settings: SettingsDep,
+    window: OpenWindowDep,
     search: SearchParam = None,
     team: Annotated[str | None, Query(max_length=200)] = None,
     service: Annotated[str | None, Query(max_length=200)] = None,
+    sort: SortParam = None,
+    direction: DirectionParam = "desc",
     limit: LimitParam = membership.DEFAULT_PAGE_SIZE,
     offset: OffsetParam = 0,
 ) -> ActivitiesResponse:
-    """The complete qualifying activity list, paged and filtered server-side.
+    """The complete qualifying activity list, paged, filtered and sorted server-side.
 
-    Cancelled activities are included. This is a history: an activity planned
-    under the project and then called off is part of what happened, and the
-    completed-only rule the Change dashboard applies to execution-quality
-    metrics has no bearing on it.
+    Cancelled activities are not part of it: an activity that was planned and
+    then called off is neither under way nor done, and the page does not show one.
+
+    `from`/`to` select the activities whose *planned start* falls inside the
+    range, which is how the Activities dashboard places one. A Change with no
+    planned start cannot be placed, so it is left out whenever a window is given
+    and counted in `undated_count`, which is zero without one.
+
+    `sort` orders the whole filtered list - not only the page returned - by one of
+    the table's columns, and `direction` says which way. Without `sort` the order
+    is newest planned start first. Blanks sort last in both directions.
     """
     terms = term_rules.resolve_terms(settings.big_project_terms)
     activities, total = membership.list_activities(
@@ -207,10 +246,20 @@ def read_activities(
         search=search,
         team=team,
         service=service,
+        window=window,
+        sort=sort,
+        descending=direction == "desc",
         limit=limit,
         offset=offset,
     )
     teams, services = membership.list_dimensions(session, terms)
+    undated = (
+        membership.count_undated_activities(
+            session, terms, search=search, team=team, service=service
+        )
+        if window.active
+        else 0
+    )
     return ActivitiesResponse(
         configuration=_configuration(terms),
         items=[
@@ -234,6 +283,7 @@ def read_activities(
         offset=offset,
         teams=teams,
         services=services,
+        undated_count=undated,
     )
 
 

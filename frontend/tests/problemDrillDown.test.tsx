@@ -129,9 +129,9 @@ describe("the request a NULL bar makes", () => {
 
   it("asks for the null bucket rather than omitting the filter", async () => {
     renderWithProviders(<App />, { route: ROUTE });
-    await screen.findByRole("region", { name: "בעיות לפי צוות" });
+    await screen.findByRole("region", { name: "תקלות לפי צוות" });
 
-    await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: ללא צוות" }));
+    await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: ללא צוות" }));
 
     await waitFor(() => expect(recordCalls().length).toBeGreaterThan(0));
     const asked = recordCalls().at(-1) as string;
@@ -142,10 +142,10 @@ describe("the request a NULL bar makes", () => {
 
   it("asks for a named group by its identity", async () => {
     renderWithProviders(<App />, { route: ROUTE });
-    await screen.findByRole("region", { name: "בעיות לפי צוות" });
+    await screen.findByRole("region", { name: "תקלות לפי צוות" });
 
     await userEvent.click(
-      await screen.findByRole("button", { name: `הצג בעיות: צוות לא ממופה · aaaaaaaa` }),
+      await screen.findByRole("button", { name: `הצג תקלות: צוות לא ממופה · aaaaaaaa` }),
     );
 
     await waitFor(() => expect(recordCalls().length).toBeGreaterThan(0));
@@ -156,9 +156,9 @@ describe("the request a NULL bar makes", () => {
 
   it("asks for the null service bucket", async () => {
     renderWithProviders(<App />, { route: ROUTE });
-    await screen.findByRole("region", { name: "בעיות לפי שירות" });
+    await screen.findByRole("region", { name: "תקלות לפי שירות" });
 
-    await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: ללא שירות" }));
+    await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: ללא שירות" }));
 
     await waitFor(() => expect(recordCalls().length).toBeGreaterThan(0));
     expect(recordCalls().at(-1)).toContain("service_null=true");
@@ -166,9 +166,9 @@ describe("the request a NULL bar makes", () => {
 
   it("asks for the null state bucket", async () => {
     renderWithProviders(<App />, { route: ROUTE });
-    await screen.findByRole("region", { name: "בעיות לפי מצב" });
+    await screen.findByRole("region", { name: "תקלות לפי מצב" });
 
-    await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: מצב לא ידוע" }));
+    await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: מצב לא ידוע" }));
 
     await waitFor(() => expect(recordCalls().length).toBeGreaterThan(0));
     expect(recordCalls().at(-1)).toContain("state_null=true");
@@ -178,14 +178,14 @@ describe("the request a NULL bar makes", () => {
     // The cache-key half. Serving the previous answer would put the wrong
     // list under the new heading with no request to show for it.
     renderWithProviders(<App />, { route: ROUTE });
-    await screen.findByRole("region", { name: "בעיות לפי צוות" });
+    await screen.findByRole("region", { name: "תקלות לפי צוות" });
 
     await userEvent.click(
-      await screen.findByRole("button", { name: `הצג בעיות: צוות לא ממופה · aaaaaaaa` }),
+      await screen.findByRole("button", { name: `הצג תקלות: צוות לא ממופה · aaaaaaaa` }),
     );
     await waitFor(() => expect(recordCalls().length).toBe(1));
 
-    await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: ללא צוות" }));
+    await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: ללא צוות" }));
 
     await waitFor(() => expect(recordCalls().length).toBe(2));
     expect(recordCalls()[0]).toContain(`team_id=${TEAM_ID}`);
@@ -194,12 +194,12 @@ describe("the request a NULL bar makes", () => {
 
   it("says which bucket the list belongs to", async () => {
     renderWithProviders(<App />, { route: ROUTE });
-    await screen.findByRole("region", { name: "בעיות לפי צוות" });
+    await screen.findByRole("region", { name: "תקלות לפי צוות" });
 
-    await userEvent.click(await screen.findByRole("button", { name: "הצג בעיות: ללא צוות" }));
+    await userEvent.click(await screen.findByRole("button", { name: "הצג תקלות: ללא צוות" }));
 
-    const panel = await screen.findByRole("region", { name: "בעיות: ללא צוות" });
-    expect(within(panel).getByText("אין בעיות בקטגוריה זו בטווח שנבחר.")).toBeInTheDocument();
+    const panel = await screen.findByRole("region", { name: "תקלות: ללא צוות" });
+    expect(within(panel).getByText("אין תקלות בקטגוריה זו בטווח שנבחר.")).toBeInTheDocument();
   });
 });
 

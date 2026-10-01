@@ -4,6 +4,7 @@ import type {
   OldestOpenRequestsResponse,
   OpenRequestsResponse,
   PriorityBucket,
+  RequestLifecycleResponse,
   RequestPriorityResponse,
   RequestSummaryResponse,
   RequestTeamBucket,
@@ -384,4 +385,25 @@ export function validateOldestOpenRequests(value: unknown): OldestOpenRequestsRe
     }
   }
   return value as OldestOpenRequestsResponse;
+}
+
+export function validateRequestLifecycle(value: unknown): RequestLifecycleResponse {
+  const body = withRange(value, "מצב הבקשות שנפתחו");
+  requireOpenedEnvelope(body, "מצב הבקשות שנפתחו");
+  const states = checkedArray(body.states, "states", isStateBucket);
+  // The strip is a partition of the period's arrivals: its parts are its whole,
+  // and no state may appear twice.
+  requireExactTotal(
+    states.map((bucket) => bucket.count),
+    body.total,
+    "מצב הבקשות שנפתחו",
+  );
+  const seen = new Set<number | null>();
+  for (const bucket of states) {
+    if (seen.has(bucket.state)) {
+      fail("מצב מופיע פעמיים במצב הבקשות שנפתחו");
+    }
+    seen.add(bucket.state);
+  }
+  return value as RequestLifecycleResponse;
 }

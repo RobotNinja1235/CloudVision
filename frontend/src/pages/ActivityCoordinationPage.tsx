@@ -9,6 +9,7 @@ import { CoordinationToolbar } from "@/features/coordination/CoordinationToolbar
 import { DayGrid } from "@/features/coordination/DayGrid";
 import { MonthCalendar } from "@/features/coordination/MonthCalendar";
 import { TeamTimeline } from "@/features/coordination/TeamTimeline";
+import { useRecordPrefetch } from "@/features/coordination/useRecordPrefetch";
 import {
   boardTitle,
   dayBoundaries,
@@ -48,6 +49,11 @@ import { formatZonedDate, zonedDateAt, type ZonedDate } from "@/features/time-ra
  * query; while a new window loads the board keeps the new dates' grid and draws
  * a skeleton, and a slow answer for the previous window lands in its own cache
  * entry instead of on screen.
+ *
+ * **Every record is loaded behind the board.** Once a filter has put activities on
+ * the board, their records - form fields, files, related tables - are fetched in the
+ * background, twenty to a request, earliest first. Clicking a card then opens a
+ * record that is already here.
  */
 
 function useToday(timeZone: string, ready: boolean) {
@@ -125,6 +131,9 @@ export function ActivityCoordinationPage() {
   const items = activities.data?.items ?? [];
   const loading = activities.isPending;
   const openSummary = items.find((item) => item.sys_id === openSysId) ?? null;
+  // As soon as the board has its activities, every record is loaded behind it, so
+  // that opening one finds it already here.
+  const preload = useRecordPrefetch(items);
 
   let board: React.ReactNode = null;
   if (range) {
@@ -171,6 +180,11 @@ export function ActivityCoordinationPage() {
 
   const issues = activities.data?.schedule_issues ?? [];
   const issueCount = activities.data?.schedule_issue_count ?? 0;
+  // How far the meeting has got, counted from the activities the board is
+  // showing. An approval whose activity was rescheduled since is counted on its
+  // own: the meeting did not agree to the plan the activity now has.
+  const approved = items.filter((item) => item.approval && !item.approval.plan_changed).length;
+  const outdated = items.filter((item) => item.approval?.plan_changed).length;
 
   return (
     <main className="coord-page" aria-labelledby="coordination-title">
@@ -237,6 +251,30 @@ export function ActivityCoordinationPage() {
           </details>
         ) : null}
       </div>
+
+      {items.length > 0 && !loading ? (
+        <p className="coord-progress">
+          <span className="coord-progress__bar" aria-hidden="true">
+            <span
+              className="coord-progress__fill"
+              style={{ width: `${Math.round((approved / items.length) * 100)}%` }}
+            />
+          </span>
+          <span>{`אושרו ${approved} מתוך ${items.length} פעילויות`}</span>
+          {outdated > 0 ? (
+            <span className="coord-progress__outdated">
+              {outdated === 1
+                ? "· פעילות אחת אושרה לתזמון קודם"
+                : `· ${outdated} פעילויות אושרו לתזמון קודם`}
+            </span>
+          ) : null}
+          {preload.state === "loading" ? (
+            <span className="coord-progress__loading">
+              {`· פרטי הפעילויות נטענים ברקע (${preload.loaded}/${preload.total})`}
+            </span>
+          ) : null}
+        </p>
+      ) : null}
 
       {(activities.isError && !activities.data) || !board ? null : (
         <BoardSpotlight>{board}</BoardSpotlight>

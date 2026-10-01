@@ -63,6 +63,7 @@ from app.services.analytics.common import (
     mapping_from_claimants,
     resolve_team,
     source_group_name,
+    team_filter,
     team_resolution,
 )
 from app.services.whatsapp.source_key import occurred_at
@@ -198,8 +199,11 @@ def _disagrees() -> Any:
     )
 
 
-def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
+def summary(session: Session, range_: TimeRange, *, team: str | None = None) -> dict[str, Any]:
     """The headline figures, all cut from the one selected population.
+
+    `team` narrows that population to one assignment group; every figure below
+    is then about that group's problems and nothing else.
 
     "Opened" is the population. "Open now" and "closed now" are that same
     population split by its current ``active`` flag, which is why they add up
@@ -224,7 +228,7 @@ def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
             func.count(_resolution_seconds()).label("duration_n"),
         )
         .select_from(Problem.__table__)
-        .where(*_in_range(range_))
+        .where(*_in_range(range_), *team_filter(Problem.assignment_group, team))
     ).one()
 
     return {
@@ -241,7 +245,7 @@ def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
     }
 
 
-def opened_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
+def opened_trend(session: Session, range_: TimeRange, *, team: str | None = None) -> dict[str, Any]:
     """Problems opened over time, one series on one axis.
 
     Granularity is decided from the span by the shared rule, so a bar and the
@@ -253,7 +257,7 @@ def opened_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
     bucket = bucket_expression(size, range_.timezone, OPENED_AXIS)
     statement: Select[Any] = (
         select(bucket.label("bucket"), func.count().label("count"))
-        .where(*_in_range(range_))
+        .where(*_in_range(range_), *team_filter(Problem.assignment_group, team))
         .group_by(bucket)
     )
     counted = {row.bucket: int(row.count) for row in session.execute(statement).all()}
@@ -268,7 +272,9 @@ def opened_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
     return {"bucket": size, "points": points, "opened_total": total}
 
 
-def opened_by_state(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_state(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """The selected population, by the lifecycle state each row carries now.
 
     Ordered by the raw value with NULL last, so `101, 102, 107` cannot come
@@ -278,7 +284,7 @@ def opened_by_state(session: Session, range_: TimeRange) -> tuple[list[dict[str,
     """
     rows = session.execute(
         select(Problem.state, func.count().label("count"))
-        .where(*_in_range(range_))
+        .where(*_in_range(range_), *team_filter(Problem.assignment_group, team))
         .group_by(Problem.state)
         .order_by(nullslast(Problem.state.asc()))
     ).all()
@@ -301,7 +307,9 @@ def opened_by_state(session: Session, range_: TimeRange) -> tuple[list[dict[str,
     return buckets, total
 
 
-def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_team(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """The selected population, by the owning assignment group.
 
     Grouped by the stable ServiceNow identity and named afterwards.
@@ -316,7 +324,7 @@ def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     """
     rows = session.execute(
         select(Problem.assignment_group, func.count().label("count"))
-        .where(*_in_range(range_))
+        .where(*_in_range(range_), *team_filter(Problem.assignment_group, team))
         .group_by(Problem.assignment_group)
         .order_by(func.count().desc(), nullslast(Problem.assignment_group.asc()))
     ).all()
@@ -338,7 +346,9 @@ def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     return buckets, total
 
 
-def opened_by_service(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_service(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """The selected population, by the affected cloud service.
 
     ``problem.business_service`` is a reference to ``cmdb_ci_service``, which is
@@ -355,7 +365,7 @@ def opened_by_service(session: Session, range_: TimeRange) -> tuple[list[dict[st
     """
     counted = (
         select(Problem.business_service.label("service_id"), func.count().label("count"))
-        .where(*_in_range(range_))
+        .where(*_in_range(range_), *team_filter(Problem.assignment_group, team))
         .group_by(Problem.business_service)
         .subquery()
     )
@@ -405,7 +415,9 @@ def _claimants_lateral() -> Any:
     )
 
 
-def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict[str, Any]:
+def longest_open(
+    session: Session, *, limit: int = DEFAULT_RECORD_LIMIT, team: str | None = None
+) -> dict[str, Any]:
     """The longest-standing currently open problems, in one statement.
 
     A snapshot, so it takes no range: "still open now" cannot be answered for a
@@ -424,6 +436,7 @@ def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict
     invisible.
     """
     bounded = max(1, min(limit, MAX_RECORD_LIMIT))
+    owned = team_filter(Problem.assignment_group, team)
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
 
     counts = (
@@ -433,7 +446,7 @@ def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict
         )
         .select_from(Problem.__table__)
         .join(capture, true())
-        .where(Problem.active.is_(True))
+        .where(Problem.active.is_(True), *owned)
         .cte("counts")
     )
 
@@ -460,6 +473,7 @@ def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict
             Problem.active.is_(True),
             Problem.opened_at.isnot(None),
             Problem.opened_at <= capture.c.captured_at,
+            *owned,
         )
         .order_by(Problem.opened_at.asc(), Problem.sys_id.asc())
         .limit(bounded)
@@ -504,7 +518,11 @@ def longest_open(session: Session, *, limit: int = DEFAULT_RECORD_LIMIT) -> dict
 
 
 def longest_resolution(
-    session: Session, range_: TimeRange, *, limit: int = DEFAULT_RECORD_LIMIT
+    session: Session,
+    range_: TimeRange,
+    *,
+    limit: int = DEFAULT_RECORD_LIMIT,
+    team: str | None = None,
 ) -> dict[str, Any]:
     """The selected population's slowest resolutions.
 
@@ -518,13 +536,14 @@ def longest_resolution(
     long the problems of this period took, not what happened to land in it.
     """
     bounded = max(1, min(limit, MAX_RECORD_LIMIT))
+    owned = team_filter(Problem.assignment_group, team)
     duration = _seconds(Problem.resolved_at - Problem.opened_at)
 
     excluded = int(
         session.execute(
             select(func.count())
             .select_from(Problem.__table__)
-            .where(*_in_range(range_), _resolution_seconds().is_(None))
+            .where(*_in_range(range_), *owned, _resolution_seconds().is_(None))
         ).scalar_one()
     )
 
@@ -547,7 +566,7 @@ def longest_resolution(
         .select_from(Problem.__table__)
         .outerjoin(claimants, true())
         .outerjoin(CmdbCiService, CmdbCiService.sys_id == Problem.business_service)
-        .where(*_in_range(range_), _resolution_seconds().isnot(None))
+        .where(*_in_range(range_), *owned, _resolution_seconds().isnot(None))
         .order_by(duration.desc(), Problem.sys_id.asc())
         .limit(bounded)
     ).all()

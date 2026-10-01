@@ -57,6 +57,7 @@ export function StatisticsHeader({
   sourceLabel,
   rangeState,
   team,
+  filters,
   children,
 }: {
   /** The id the page's landmark is labelled by. */
@@ -74,6 +75,12 @@ export function StatisticsHeader({
   rangeState?: TimeRangeState;
   /** The team filter, for the one dashboard whose API supports one. */
   team?: ReactNode;
+  /**
+   * Further fields inside the same filter card, for a page whose API takes a
+   * filter of its own - the DCI history scope. Same rule as `team`: a field is
+   * here only when the endpoints behind the page actually accept it.
+   */
+  filters?: ReactNode;
   /** Anything else the page wants in the sticky region. */
   children?: ReactNode;
 }) {
@@ -106,6 +113,7 @@ export function StatisticsHeader({
                 start to differ. */}
             <TimeRangeSelector state={rangeState} showAppliedWindow={false} />
             {team}
+            {filters}
           </div>
           {children}
         </div>

@@ -1,8 +1,12 @@
 """Incident / Ticket dashboard endpoints.
 
-Six read-only endpoints: four range-scoped and two current-state snapshots.
-Thin by design - parse, delegate, serialise. Every number is computed by
-PostgreSQL in the service layer.
+Nine read-only endpoints: six range-scoped, two current-state snapshots and the
+list of teams the page's selector offers. Thin by design - parse, delegate,
+serialise. Every number is computed by PostgreSQL in the service layer.
+
+Every one of the first eight takes an optional `team` - one assignment group, by
+its ServiceNow `sys_id` - which narrows the whole response to that group and
+changes neither axis. The selector's own list takes no parameter at all.
 
 The split between the two kinds is enforced here rather than described. Range
 endpoints take `TimeRangeDep`; snapshot endpoints take no time parameter at
@@ -20,22 +24,26 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 
-from app.api.deps import SessionDep
-from app.schemas.analytics import AppliedRange
+from app.api.deps import SessionDep, TeamQuery
+from app.models.servicenow import Incident
+from app.schemas.analytics import AppliedRange, TeamOption, TeamOptionsResponse
 from app.schemas.incident_analytics import (
     OPENED_AXIS_METADATA,
     RESOLVED_AXIS_METADATA,
+    IncidentLifecycleResponse,
     IncidentPriorityResponse,
     IncidentSummaryResponse,
     IncidentTeamBucket,
     IncidentTeamResponse,
     IncidentTrendResponse,
+    LongestResolvedResponse,
     OldestOpenIncident,
     OldestOpenResponse,
     OpenedMetric,
     OpenIncidentsResponse,
     PriorityBucket,
     ResolutionDurationMetric,
+    ResolvedIncident,
     ResolvedMetric,
     StateBucket,
     TrendPoint,
@@ -43,6 +51,7 @@ from app.schemas.incident_analytics import (
 )
 from app.schemas.time_range import TimeRange, TimeRangeDep
 from app.services.analytics import incident_activity
+from app.services.analytics.common import team_options
 
 router = APIRouter(prefix="/analytics/incidents")
 
@@ -104,13 +113,15 @@ def _applied(window: TimeRange) -> AppliedRange:
     status_code=status.HTTP_200_OK,
     summary="Headline incident metrics for the selected range",
 )
-def read_summary(session: SessionDep, window: TimeRangeDep) -> IncidentSummaryResponse:
+def read_summary(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> IncidentSummaryResponse:
     """Three figures on two axes, each labelled with its own.
 
     Opened and resolved are different populations. There is no envelope axis on
     this response, because any single value would be wrong for part of it.
     """
-    data = incident_activity.summary(session, window)
+    data = incident_activity.summary(session, window, team=team)
     duration = data["resolution_duration"]
     return IncidentSummaryResponse(
         applied_range=_applied(window),
@@ -130,9 +141,11 @@ def read_summary(session: SessionDep, window: TimeRangeDep) -> IncidentSummaryRe
     status_code=status.HTTP_200_OK,
     summary="Incidents opened in the range, grouped by team",
 )
-def read_by_team(session: SessionDep, window: TimeRangeDep) -> IncidentTeamResponse:
+def read_by_team(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> IncidentTeamResponse:
     """Single-axis: filtered on ``opened_at`` alone."""
-    teams, total = incident_activity.opened_by_team(session, window)
+    teams, total = incident_activity.opened_by_team(session, window, team=team)
     return IncidentTeamResponse(
         applied_range=_applied(window),
         teams=[IncidentTeamBucket(**bucket) for bucket in teams],
@@ -146,9 +159,11 @@ def read_by_team(session: SessionDep, window: TimeRangeDep) -> IncidentTeamRespo
     status_code=status.HTTP_200_OK,
     summary="Incidents opened in the range, grouped by raw priority value",
 )
-def read_by_priority(session: SessionDep, window: TimeRangeDep) -> IncidentPriorityResponse:
+def read_by_priority(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> IncidentPriorityResponse:
     """Single-axis: filtered on ``opened_at`` alone."""
-    priorities, total = incident_activity.opened_by_priority(session, window)
+    priorities, total = incident_activity.opened_by_priority(session, window, team=team)
     return IncidentPriorityResponse(
         applied_range=_applied(window),
         priorities=[PriorityBucket(**bucket) for bucket in priorities],
@@ -162,13 +177,15 @@ def read_by_priority(session: SessionDep, window: TimeRangeDep) -> IncidentPrior
     status_code=status.HTTP_200_OK,
     summary="Incidents opened versus resolved over time",
 )
-def read_trend(session: SessionDep, window: TimeRangeDep) -> IncidentTrendResponse:
+def read_trend(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> IncidentTrendResponse:
     """Two series, each counted on its own timestamp.
 
     The bucket boundaries, timezone and granularity are shared, so they sit on
     the envelope. The business axis is not shared and stays per series.
     """
-    data = incident_activity.opened_resolved_trend(session, window)
+    data = incident_activity.opened_resolved_trend(session, window, team=team)
     return IncidentTrendResponse(
         applied_range=_applied(window),
         timezone=window.timezone,
@@ -193,19 +210,19 @@ def read_trend(session: SessionDep, window: TimeRangeDep) -> IncidentTrendRespon
 
 @router.get(
     "/open",
-    dependencies=[only_query_params()],
+    dependencies=[only_query_params("team")],
     response_model=OpenIncidentsResponse,
     status_code=status.HTTP_200_OK,
     summary="Currently open incidents by state (not filtered by the time range)",
 )
-def read_open(session: SessionDep) -> OpenIncidentsResponse:
+def read_open(session: SessionDep, team: TeamQuery = None) -> OpenIncidentsResponse:
     """A current-state snapshot.
 
     Takes no time parameter, deliberately. "What is open now" cannot be
     answered for a past instant - CloudVision stores no incident state history
     - so accepting a range here would offer an answer that does not exist.
     """
-    data = incident_activity.open_by_state(session)
+    data = incident_activity.open_by_state(session, team=team)
     return OpenIncidentsResponse(
         captured_at=data["captured_at"].isoformat(),
         states=[StateBucket(**bucket) for bucket in data["states"]],
@@ -216,13 +233,14 @@ def read_open(session: SessionDep) -> OpenIncidentsResponse:
 
 @router.get(
     "/open/oldest",
-    dependencies=[only_query_params("limit")],
+    dependencies=[only_query_params("limit", "team")],
     response_model=OldestOpenResponse,
     status_code=status.HTTP_200_OK,
     summary="The longest-standing currently open incidents",
 )
 def read_oldest_open(
     session: SessionDep,
+    team: TeamQuery = None,
     limit: Annotated[
         int,
         Query(
@@ -241,12 +259,77 @@ def read_oldest_open(
     Its ``captured_at`` is its own. This is a separate request from ``/open``
     and the two are not one atomic snapshot; nothing may assume they match.
     """
-    data = incident_activity.oldest_open(session, limit=limit)
+    data = incident_activity.oldest_open(session, limit=limit, team=team)
     return OldestOpenResponse(
         captured_at=data["captured_at"].isoformat(),
         incidents=[OldestOpenIncident(**record) for record in data["incidents"]],
         missing_opened_at_count=data["missing_opened_at_count"],
         invalid_future_opened_at_count=data["invalid_future_opened_at_count"],
+    )
+
+
+@router.get(
+    "/teams",
+    dependencies=[only_query_params()],
+    response_model=TeamOptionsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Every assignment group the incident mirror holds, for the team selector",
+)
+def read_teams(session: SessionDep) -> TeamOptionsResponse:
+    """Not range-scoped: the selector narrows the whole page, so a team with no
+    work in the current window must still be selectable."""
+    return TeamOptionsResponse(
+        teams=[TeamOption(**option) for option in team_options(session, Incident.assignment_group)]
+    )
+
+
+@router.get(
+    "/lifecycle",
+    response_model=IncidentLifecycleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Incidents opened in the range, by the state each carries now",
+)
+def read_lifecycle(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> IncidentLifecycleResponse:
+    """Single-axis: filtered on ``opened_at`` alone, every state included."""
+    states, total = incident_activity.lifecycle(session, window, team=team)
+    return IncidentLifecycleResponse(
+        applied_range=_applied(window),
+        states=[StateBucket(**bucket) for bucket in states],
+        total=total,
+    )
+
+
+@router.get(
+    "/resolved/longest",
+    response_model=LongestResolvedResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The incidents resolved in the range whose handling took longest",
+)
+def read_longest_resolved(
+    session: SessionDep,
+    window: TimeRangeDep,
+    team: TeamQuery = None,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=incident_activity.MAX_OLDEST_LIMIT,
+            description="How many records to return; bounded so this stays a list, not an export",
+        ),
+    ] = incident_activity.DEFAULT_OLDEST_LIMIT,
+) -> LongestResolvedResponse:
+    """The resolution axis: the population the resolved count and the average use.
+
+    A list, not an export: it exists so the average has a path back to the
+    tickets behind it.
+    """
+    data = incident_activity.longest_resolution(session, window, limit=limit, team=team)
+    return LongestResolvedResponse(
+        applied_range=_applied(window),
+        incidents=[ResolvedIncident(**record) for record in data["incidents"]],
+        excluded_count=data["excluded_count"],
     )
 
 

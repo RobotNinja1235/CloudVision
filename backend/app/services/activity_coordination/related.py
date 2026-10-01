@@ -108,7 +108,7 @@ class SectionResult:
     limit: int = DEFAULT_PAGE_SIZE
 
 
-def _order(columns: dict[str, metadata.FieldMeta]) -> str:
+def order_clause(columns: dict[str, metadata.FieldMeta]) -> str:
     """Operational step order where the table has one, else creation order.
 
     Execution and rollback steps are a sequence; showing them in any other
@@ -117,6 +117,17 @@ def _order(columns: dict[str, metadata.FieldMeta]) -> str:
     if "u_order" in columns:
         return "^ORDERBYu_order^ORDERBYsys_id"
     return "^ORDERBYsys_created_on^ORDERBYsys_id"
+
+
+def load_meta(
+    client: ServiceNowClient, spec: SectionSpec, ttl_seconds: float
+) -> metadata.RelatedTableMeta:
+    """What the instance says about one related table, cached for its lifetime."""
+    return metadata.cached(
+        (client.host, "related", spec.table),
+        ttl_seconds,
+        lambda: metadata.read_related_table(client, spec.table),
+    )
 
 
 def read_section(
@@ -131,11 +142,7 @@ def read_section(
     if not _SYS_ID.match(change_sys_id):
         raise ValueError("change sys_id must be 32 lowercase hex characters")
     try:
-        meta = metadata.cached(
-            (client.host, "related", spec.table),
-            ttl_seconds,
-            lambda: metadata.read_related_table(client, spec.table),
-        )
+        meta = load_meta(client, spec, ttl_seconds)
     except ServiceNowAuthorizationError:
         return SectionResult(spec, "forbidden", "metadata_forbidden", offset=offset, limit=limit)
     except ServiceNowError:
@@ -159,7 +166,7 @@ def read_section(
     try:
         records, total = client.get_records_page(
             spec.table,
-            query=f"{meta.parent_field}={change_sys_id}{_order(columns)}",
+            query=f"{meta.parent_field}={change_sys_id}{order_clause(columns)}",
             fields=["sys_id", *columns],
             limit=limit,
             offset=offset,
@@ -172,7 +179,7 @@ def read_section(
 
     rows = [
         RelatedRow(
-            sys_id=_identity(record.get("sys_id")),
+            sys_id=identity(record.get("sys_id")),
             cells=[convert(record.get(name), column) for name, column in columns.items()],
         )
         for record in records
@@ -190,7 +197,8 @@ def read_section(
     )
 
 
-def _identity(raw: object) -> str:
+def identity(raw: object) -> str:
+    """The raw half of a field as the Table API returns it (``display_value=all``)."""
     if isinstance(raw, dict):
         raw = raw.get("value")
     return "" if raw is None else str(raw)
@@ -245,6 +253,9 @@ __all__ = [
     "RelatedRow",
     "SectionResult",
     "SectionSpec",
+    "identity",
+    "load_meta",
+    "order_clause",
     "read_related",
     "read_section",
 ]

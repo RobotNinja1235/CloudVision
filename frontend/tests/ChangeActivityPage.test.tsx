@@ -20,6 +20,8 @@ import { App } from "@/App";
 import {
   TOP_DELAY_TITLE as TOP_DELAY_HEADING,
   TOP_OVERRUN_TITLE as TOP_OVERRUN_HEADING,
+  emptyTimingMessage,
+  teamsWithBar,
 } from "@/features/changes/formatting";
 import { LIFECYCLE_TITLE } from "@/features/changes/ChangeLifecycleFlow";
 import { presetForSlug, slugForPreset } from "@/navigation/changeRanges";
@@ -459,6 +461,165 @@ describe("Change dashboard charts", () => {
     expect(await within(panel).findByText("אין נתונים בטווח שנבחר.")).toBeVisible();
     // The distinction is the point: a 200 with no rows is not an outage.
     expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+});
+
+/**
+ * A team with no bar is not drawn.
+ *
+ * Two teams had completed work, and the two charts drew them as a name beside
+ * empty space: the overrun average was `null` and the delay average exactly
+ * zero, which is a bar of no length with no label. The owner marked both rows,
+ * in both charts, for removal - a row that says nothing should not take a row's
+ * height. The Top tables are untouched: they rank activities, and a row of
+ * `0.00%` there is a measurement.
+ *
+ * Recharts measures its container, which jsdom reports as zero, so the SVG is
+ * never asserted. The helper that decides is tested directly, and the page-level
+ * consequence - a chart whose every team is empty becomes an empty card that says
+ * *why* - is tested through the page.
+ */
+describe("teams without a bar in the timing charts", () => {
+  const MISSING = { value: null, contributing_count: 0 };
+  const ZERO = { value: 0, contributing_count: 2 };
+
+  it("leaves out a team whose average is missing", () => {
+    const teams = [
+      { team: "Data", value: 5, contributing_count: 3 },
+      { team: "Identity", ...MISSING },
+      { team: "Network", ...MISSING },
+      { team: "Software", value: 2, contributing_count: 1 },
+    ];
+
+    expect(teamsWithBar(teams).map((team) => team.team)).toEqual(["Data", "Software"]);
+  });
+
+  it("leaves out a team whose average is exactly zero: it has no bar to draw", () => {
+    const teams = [
+      { team: "Help Desk", value: 1918, contributing_count: 3 },
+      { team: "Identity", ...ZERO },
+      { team: "Network", ...ZERO },
+    ];
+
+    expect(teamsWithBar(teams).map((team) => team.team)).toEqual(["Help Desk"]);
+  });
+
+  it("keeps the order it was given and does not change its input", () => {
+    const teams = [
+      { team: "B", value: 1, contributing_count: 1 },
+      { team: "A", ...MISSING },
+      { team: "C", value: 3, contributing_count: 1 },
+    ];
+    const before = JSON.stringify(teams);
+
+    expect(teamsWithBar(teams).map((team) => team.team)).toEqual(["B", "C"]);
+    expect(JSON.stringify(teams)).toBe(before);
+  });
+
+  it("says nothing was missing when every average is a zero", () => {
+    // Everything on time is a result, and "no data" would deny it.
+    expect(emptyTimingMessage([ZERO, ZERO], "איחור")).toBe("אין איחור בטווח שנבחר.");
+    expect(emptyTimingMessage([ZERO, MISSING], "חריגה")).toBe("אין חריגה בטווח שנבחר.");
+  });
+
+  it("says there is no data when no team has a measurement", () => {
+    expect(emptyTimingMessage([MISSING, MISSING], "איחור")).toBe("אין נתונים בטווח שנבחר.");
+    expect(emptyTimingMessage([], "איחור")).toBe("אין נתונים בטווח שנבחר.");
+  });
+
+  it("turns a chart whose every team has no value into an empty card", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/delay-by-team")) {
+          return jsonResponse({
+            ...DELAY,
+            teams: [
+              { team: "Identity", ...MISSING },
+              { team: "Network", ...MISSING },
+            ],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    expect(await within(panel).findByText("אין נתונים בטווח שנבחר.")).toBeVisible();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+    // The table beneath is a different request and a different population.
+    expect(await within(panel).findByText("CHG0030162")).toBeVisible();
+  });
+
+  it("says there is no delay, not no data, when every team was on time", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/delay-by-team")) {
+          return jsonResponse({
+            ...DELAY,
+            teams: [
+              { team: "Identity", ...ZERO },
+              { team: "Network", ...ZERO },
+            ],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
+    expect(await within(panel).findByText("אין איחור בטווח שנבחר.")).toBeVisible();
+    expect(within(panel).queryByText("אין נתונים בטווח שנבחר.")).toBeNull();
+  });
+
+  it("does not turn a chart with some values into an empty card", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/overrun-by-team")) {
+          return jsonResponse({
+            ...OVERRUN,
+            teams: [
+              { team: "Software", value: 23.72, contributing_count: 4 },
+              { team: "Identity", ...MISSING },
+            ],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    await within(panel).findByText("CHG0030162");
+    expect(within(panel).queryByText("אין נתונים בטווח שנבחר.")).toBeNull();
+  });
+
+  it("leaves a 0.00% row in the Top table alone", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("completed/top-overrun")) {
+          return jsonResponse({
+            ...TOP_OVERRUN,
+            activities: [{ ...TOP_DELAY_ROW, percents_exceeded: "0", number: "CHG0030145" }],
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
+    const row = (await within(panel).findByText("CHG0030145")).closest("tr");
+    expect(row).toHaveTextContent("0.00%");
   });
 });
 

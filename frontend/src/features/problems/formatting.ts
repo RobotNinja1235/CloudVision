@@ -67,7 +67,7 @@ export function formatCoverage(metric: ResolutionDurationMetric | undefined): st
     return "";
   }
   if (metric.qualifying_count === 0) {
-    return "אף בעיה בטווח לא נסגרה עם מועד טיפול";
+    return "אף תקלה בטווח לא נסגרה עם מועד טיפול";
   }
   return `${metric.contributing_count} מתוך ${metric.qualifying_count} רשומות`;
 }

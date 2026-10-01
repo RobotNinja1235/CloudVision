@@ -269,6 +269,30 @@ class ChangeTeamsResponse(BaseModel):
     teams: list[str] = Field(default_factory=list)
 
 
+class TeamOption(BaseModel):
+    """One assignment group a dashboard's team selector can narrow to.
+
+    `team_id` is the ServiceNow sys_id and is what the page sends back as the
+    `team` parameter. The name is how a person recognises it, and
+    `mapping_status` says how far to trust that name - the same four states the
+    charts use, so a team is labelled identically in the selector and on its bar.
+    """
+
+    team_id: str
+    team_name: str | None = None
+    mapping_status: MappingStatus
+
+
+class TeamOptionsResponse(BaseModel):
+    """Every assignment group the dataset holds, for the selector.
+
+    Not range-scoped: the selector narrows the whole page, so a team with no work
+    in the current window must still be selectable.
+    """
+
+    teams: list[TeamOption] = Field(default_factory=list)
+
+
 class LifecycleStatus(BaseModel):
     """One shape in the lifecycle strip."""
 

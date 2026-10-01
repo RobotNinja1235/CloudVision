@@ -3,18 +3,35 @@
 Development emits human-readable lines, production emits one JSON object per
 line. Both carry the same fields so that log processing stays consistent.
 
-Secrets are never logged: request bodies and headers are not recorded, and any
-extra field whose name looks sensitive is redacted before formatting.
+Secrets are never logged, in three layers:
+
+* request bodies and headers are not recorded;
+* any extra field whose *name* looks sensitive is redacted before formatting;
+* every formatted line - message, extra values **and the rendered traceback** -
+  is scrubbed of known secret *values* and of credential-shaped text before it
+  is emitted.
+
+The third layer exists because a name-based rule cannot see inside an
+exception. `logger.exception` renders the exception's message and its whole
+chain, and an unanticipated exception can quote anything it was handed - a URL
+with credentials, an Authorization header, a token. Every secret the settings
+hold is registered when logging is configured, and components that obtain a
+credential some other way register it themselves (`register_secret`).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
+from collections.abc import Iterable
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
+
+from pydantic import SecretStr
 
 from app.core.config import Settings
 
@@ -54,6 +71,78 @@ def is_sensitive_field(name: str) -> bool:
     """Return ``True`` when a structured field name must not be logged."""
     lowered = name.lower()
     return any(hint in lowered for hint in SENSITIVE_FIELD_HINTS)
+
+
+# --- secret values ------------------------------------------------------------
+
+#: Shorter values are not treated as secrets: redacting a four-letter string
+#: would scrub ordinary words out of every line, and a credential that short
+#: protects nothing anyway.
+MIN_SECRET_LENGTH = 6
+
+#: Every secret value known to this process, in the forms it can appear in a
+#: formatted line (as is, and JSON-escaped); longest first, so a value that
+#: contains another is replaced whole.
+_secret_values: set[str] = set()
+_secrets_longest_first: tuple[str, ...] = ()
+
+#: `scheme://user:password@host` - credentials inside a URL.
+_URL_USERINFO_RE = re.compile(r"(?<=://)[^/@\s]+@")
+#: An Authorization value. Twenty characters or more, so the words "basic" and
+#: "bearer" in ordinary prose are left alone.
+_AUTH_VALUE_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/=._\-]{20,}")
+#: Grafana service-account tokens have a recognisable prefix.
+_GRAFANA_TOKEN_RE = re.compile(r"\bglsa_[A-Za-z0-9_]+")
+
+
+def register_secret(value: str | None) -> None:
+    """Make a secret value unprintable by every CloudVision log formatter.
+
+    Idempotent, and cheap to call for a value that is already known. Values
+    shorter than `MIN_SECRET_LENGTH` are ignored.
+    """
+    global _secrets_longest_first
+    if not value or len(value) < MIN_SECRET_LENGTH or value in _secret_values:
+        return
+    _secret_values.add(value)
+    escaped = json.dumps(value, ensure_ascii=False)[1:-1]
+    if escaped != value:
+        _secret_values.add(escaped)
+    _secrets_longest_first = tuple(sorted(_secret_values, key=len, reverse=True))
+    # A URL's password is a secret on its own: a driver error quotes the
+    # connection parameters, not the URL they came from.
+    if "://" in value:
+        try:
+            password = urlsplit(value).password
+        except ValueError:
+            password = None
+        if password:
+            register_secret(password)
+
+
+def settings_secrets(settings: Settings) -> list[str]:
+    """Every secret value the settings hold - each `SecretStr` field."""
+    values: list[str] = []
+    for name in type(settings).model_fields:
+        value = getattr(settings, name, None)
+        if isinstance(value, SecretStr):
+            values.append(value.get_secret_value())
+    return values
+
+
+def redact_text(text: str) -> str:
+    """Remove every registered secret value and credential-shaped text."""
+    for secret in _secrets_longest_first:
+        if secret in text:
+            text = text.replace(secret, REDACTED)
+    text = _URL_USERINFO_RE.sub(f"{REDACTED}@", text)
+    text = _AUTH_VALUE_RE.sub(lambda match: f"{match.group(1)} {REDACTED}", text)
+    return _GRAFANA_TOKEN_RE.sub(REDACTED, text)
+
+
+def register_secrets(values: Iterable[str | None]) -> None:
+    for value in values:
+        register_secret(value)
 
 
 def _record_extras(record: logging.LogRecord) -> dict[str, Any]:
@@ -99,7 +188,10 @@ class JsonFormatter(logging.Formatter):
         payload.update(_record_extras(record))
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload, default=str, ensure_ascii=False)
+        # Scrubbed as one string, after serialisation: that covers the message,
+        # every extra value however deeply nested, and the traceback, in the
+        # exact form they are about to be written in.
+        return redact_text(json.dumps(payload, default=str, ensure_ascii=False))
 
 
 #: Fields dropped from the human-readable line.
@@ -205,7 +297,7 @@ class HumanFormatter(logging.Formatter):
             line = f"{line} | {suffix}"
         if record.exc_info:
             line = f"{line}\n{self.formatException(record.exc_info)}"
-        return line
+        return redact_text(line)
 
 
 def build_formatter(settings: Settings) -> logging.Formatter:
@@ -215,6 +307,7 @@ def build_formatter(settings: Settings) -> logging.Formatter:
 
 def configure_logging(settings: Settings) -> None:
     """Install CloudVision's logging configuration on the root logger."""
+    register_secrets(settings_secrets(settings))
     handler = logging.StreamHandler(stream=sys.stdout)
     handler.setFormatter(build_formatter(settings))
     handler.addFilter(ContextFilter(environment=settings.app_env, service=settings.service_name))
@@ -253,6 +346,7 @@ def get_logger(name: str) -> logging.Logger:
 
 
 __all__ = [
+    "MIN_SECRET_LENGTH",
     "REDACTED",
     "SENSITIVE_FIELD_HINTS",
     "ContextFilter",
@@ -262,5 +356,9 @@ __all__ = [
     "configure_logging",
     "get_logger",
     "is_sensitive_field",
+    "redact_text",
+    "register_secret",
+    "register_secrets",
     "request_id_ctx",
+    "settings_secrets",
 ]

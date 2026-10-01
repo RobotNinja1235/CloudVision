@@ -8,24 +8,42 @@ import { NAV_ROUTES } from "@/navigation/routes";
 /**
  * One product, one vocabulary.
  *
- * The owner-approved terminology is settled: `תקלה`/`טיקט` names an **Incident**
- * and `בעיה` names a **Problem**. The assistant was corrected to match; the
- * Problems dashboard was not, so a user clicking "תקלות" in the navigation got
- * Problem data under the word the assistant uses for the hundred-row Incident
- * dataset. Two halves of one product disagreeing about what the reader is
- * looking at is worse than either choice on its own.
+ * The owner's terminology is settled, and it was reversed once on purpose: the
+ * **Problem** dashboard - an internal cloud fault or outage - is `תקלות`, and
+ * every word on its surfaces says `תקלה`. Through Phase 16.1 it was `בעיות` and
+ * `תקלה` meant an Incident; the owner then named the dashboard `תקלות`, which is
+ * free to mean the fault because a customer's ticket already has its own word,
+ * `טיקטים`.
  *
  * This is a drift test rather than a style rule. It reads the real files,
  * because the failure it guards against is somebody adding a sentence months
- * from now - not the strings that happen to exist today.
+ * from now - not the strings that happen to exist today. It still guards the
+ * two things the reversal could quietly undo: the old word creeping back onto
+ * the fault page, and the fault word creeping onto the ticket page, which would
+ * merge two dashboards in the reader's head.
+ *
+ * The assistant's own vocabulary (`features/ai`, and the backend's domain
+ * description) is outside this contract and still calls an Incident a `תקלה`.
  */
 
 const SRC = join(__dirname, "..", "src");
 
-/** Files whose user-facing strings belong to the Problem domain. */
+/**
+ * Files whose user-facing strings belong to the Problem domain.
+ *
+ * Every file the page's words come from, not only the two that are obviously
+ * the page: the axis label printed on every card lives in `types/problems.ts`,
+ * and it kept the retired word for a release because this list stopped at the
+ * page and its charts.
+ */
 const PROBLEM_SURFACES = [
   join(SRC, "pages", "ProblemsPage.tsx"),
   join(SRC, "features", "problems", "charts.tsx"),
+  join(SRC, "features", "problems", "formatting.ts"),
+  join(SRC, "features", "problems", "serviceNowLinks.ts"),
+  join(SRC, "types", "problems.ts"),
+  join(SRC, "api", "problems.ts"),
+  join(SRC, "api", "problemValidate.ts"),
 ];
 
 /** Files whose user-facing strings belong to the Incident domain. */
@@ -45,32 +63,38 @@ function readIfPresent(path: string): string | null {
   return readFileSync(path, "utf8");
 }
 
-describe("the Problem surfaces call a Problem a בעיה", () => {
-  it.each(PROBLEM_SURFACES)("%s never calls Problem data תקלה", (path) => {
+describe("the Problem surfaces call a Problem a תקלה", () => {
+  it.each(PROBLEM_SURFACES)("%s never uses the retired word", (path) => {
     const source = readIfPresent(path);
     expect(source, `${path} should exist`).not.toBeNull();
-    expect(source).not.toMatch(/תקלות/);
-    expect(source).not.toMatch(/תקלה/);
+    expect(source).not.toMatch(/בעיות/);
+    expect(source).not.toMatch(/בעיה/);
   });
 
-  it("labels the Problem dashboard בעיות in the navigation", () => {
+  it("labels the Problem dashboard תקלות in the navigation", () => {
     const flattened = NAV_ROUTES.flatMap((entry) => [entry, ...(entry.children ?? [])]);
     const problems = flattened.find((entry) => entry.path === "/statistics/problems");
 
-    expect(problems?.label).toBe("בעיות");
+    expect(problems?.label).toBe("תקלות");
   });
 
-  it("does not label anything else בעיות", () => {
+  it("does not label anything else תקלות", () => {
     /** The word belongs to one dataset. */
     const flattened = NAV_ROUTES.flatMap((entry) => [entry, ...(entry.children ?? [])]);
-    const named = flattened.filter((entry) => entry.label === "בעיות");
+    const named = flattened.filter((entry) => entry.label === "תקלות");
 
     expect(named.map((entry) => entry.path)).toEqual(["/statistics/problems"]);
   });
+
+  it("leaves no navigation label using the retired word", () => {
+    const flattened = NAV_ROUTES.flatMap((entry) => [entry, ...(entry.children ?? [])]);
+
+    expect(flattened.filter((entry) => /בעי/.test(entry.label))).toEqual([]);
+  });
 });
 
-describe("the Incident surfaces keep תקלה", () => {
-  it.each(INCIDENT_SURFACES)("%s does not call Incident data בעיה", (path) => {
+describe("the Incident surfaces stay on their own word", () => {
+  it.each(INCIDENT_SURFACES)("%s does not take the fault page's word", (path) => {
     const source = readIfPresent(path);
     if (source === null) {
       // The Incident dashboard may not exist in every build. Absence is not a
@@ -78,11 +102,14 @@ describe("the Incident surfaces keep תקלה", () => {
       // fail for the wrong reason.
       return;
     }
+    // A customer's ticket is a `טיקט` or a `פנייה`. `תקלה` is the Problem
+    // dashboard's word now, and a ticket page using it would merge the two.
+    expect(source).not.toMatch(/תקלות/);
     expect(source).not.toMatch(/בעיות/);
   });
 });
 
-describe("no user-facing surface mixes the two", () => {
+describe("no user-facing surface mixes the retired word with its replacement", () => {
   /**
    * The general guard: any component naming both words in the same file is
    * either translating between them deliberately or has drifted. The assistant

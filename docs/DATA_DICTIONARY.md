@@ -25,6 +25,31 @@ Columns ending in `_db` are **always** CloudVision-derived, never source facts.
 
 ## Tables
 
+### `activity_approval_events`
+
+**Ownership:** CloudVision local
+
+What the coordination meeting approved: one row per approval or withdrawal of an approval of a Change, never updated or deleted - the latest row for a Change is its current state. Keyed by the Change's `sys_id` with no foreign key, so a re-import of the mirror neither blocks nor erases it; each approval stores the planned window it was given for, so a later reschedule is visible.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision local |
+| `change_sys_id` | VARCHAR(32) | no | CloudVision local |
+| `action` | VARCHAR(16) | no | CloudVision local |
+| `occurred_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `planned_start` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `planned_end` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Check constraints:**
+
+- `ck_activity_approval_events_activity_approval_action_allowed`: `action IN ('approved', 'revoked')`
+
+**Indexes:**
+
+- `ix_activity_approval_events_change` on `change_sys_id`, `id`
+
 ### `ai_conversations`
 
 **Ownership:** CloudVision local

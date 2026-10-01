@@ -1,5 +1,7 @@
 # CloudVision — PROJECT_SPEC.md
 
+> **Planning update — 2026-09-29:** [§27 — Phases 18–20 Consolidated Product Contract](#27-phases-18-20-consolidated-product-contract) is the current additive contract for activity coordination and DCI. It explicitly supersedes the identified old design rules while preserving earlier text and accepted unrelated behavior. Phases 18–20 remain planned.
+
 ## 1. Purpose
 
 CloudVision is an internal, local-first cloud operations intelligence platform that consolidates operational knowledge from ServiceNow, WhatsApp exports, and Grafana into one searchable database and one web application.
@@ -401,6 +403,8 @@ Correlation must produce a link/evidence record instead of duplicating the event
 ---
 
 ## 5.3 Grafana
+
+> **Current DCI interpretation:** [§27.5](#27-phases-18-20-consolidated-product-contract) expands this source contract to explicit UNKNOWN/freshness and sparse topology. Four sites do not imply connections between every pair; only complete accepted source inventory establishes pair existence or absence.
 
 Grafana is the operational source for DCI line status.
 
@@ -1594,6 +1598,8 @@ rather than a gap a chart interpolates through.
 
 ## 10b. ChangeForge — accepted Change amendment
 
+> **Later source-field correction:** The supplied roadmap subsequently established Change `u_state` / `u_type` in place of built-in `state` / `type`. [§27.3](#27-phases-18-20-consolidated-product-contract) carries that correction forward for Phase 18 and preserves the duration and display-value contracts. The historical implementation/cutover narrative below is not rewritten by this planning update.
+
 **Status: ACCEPTED and IMPLEMENTED. The controlled cutover has not been
 run against any environment.**
 
@@ -2211,6 +2217,8 @@ choice.
 
 ## 15. Activity Coordination Page
 
+> **Historical design retained:** The final five-reference Phase 18 contract is [§27.4](#27-phases-18-20-consolidated-product-contract) plus the detailed activity-coordination package. It supersedes the old toolbar, inclusive overlap, and hour-proportional horizontal weekly placement below. Cancellation filtering and compatible source-safety requirements remain binding.
+
 This page is a weekly timeline/calendar inspired by the supplied reference image.
 
 ### 15.1 Main layout
@@ -2304,6 +2312,8 @@ Implement this as configurable state filtering instead of hard-coding a URL-only
 ---
 
 ## 16. DCI Page
+
+> **Historical DCI concept retained:** [§27.5–27.6](#27-phases-18-20-consolidated-product-contract) and the detailed Phase 19/20 packages supersede the full-mesh assumption, old node/link presentation, and fixed per-site failure-chart design below. Current design uses source-backed sparse pairs, backend health/freshness, aggregate tiles, a physical-right drawer, and validated historical metrics.
 
 The DCI page visualizes live/current link architecture and historical status.
 
@@ -2560,6 +2570,8 @@ At minimum test:
 
 ### Calendar
 
+> **Updated control coverage:** [§27.4 and §27.7](#27-phases-18-20-consolidated-product-contract) replace obsolete Today/manual-picker assertions with the final preset/calendar state-machine checks. Retain the compatible overlap, cancellation, density, and boundary tests below.
+
 - One-day activity.
 - Multi-day activity.
 - Activity beginning before the week.
@@ -2574,6 +2586,8 @@ At minimum test:
 - Manual date selection.
 
 ### DCI
+
+> **Expanded acceptance coverage:** Apply [§27.5–27.7](#27-phases-18-20-consolidated-product-contract) in addition to compatible tests below, including sparse pairs, the full family-health matrix, safe publication, current/history separation, and selected-pair drawer behavior.
 
 - Up/down lines.
 - Multiple links between same sites.
@@ -2688,3 +2702,764 @@ It validates rather than guesses:
 - closed-network E2E behavior
 
 The development external LiteLLM compatibility endpoint is not a production dependency and must never receive real company operational data.
+
+---
+
+## 27. Phases 18-20 Consolidated Product Contract
+
+**Planning revision: 2026-09-29. Status: PLANNED; not an implementation or
+acceptance claim.**
+
+This additive contract records the final activity-coordination design and the
+professional Phase 19/20 DCI plans. It preserves the earlier text of this
+specification as history and states exactly which older instructions no longer
+control future implementation.
+
+### 27.1 Authority, scope, and status
+
+Use this section with the named detailed phase packages and the
+`PHASES.md` amendment **Phases 18-20 Planning Amendment (2026-09-29)**.
+
+For these phases:
+
+1. The owner's latest explicit requirements govern product choices.
+2. This consolidation resolves the identified old-root-document conflicts and
+   carries forward the actual source contracts recorded in the supplied roadmap.
+3. The detailed implementation specifications define behavior, architecture,
+   fixtures, acceptance, and execution decisions not repeated here.
+4. The images govern visual design within their assigned responsibilities;
+   generated date/time/control mistakes are corrected as explicitly documented.
+5. Existing repository conventions and accepted contracts remain binding where
+   compatible; illustrative names in phase plans are not evidence of existing
+   routes, columns, or code.
+
+This update changes planning documentation only. It does not mark Phases 18,
+19, or 20 FINAL, run migrations, verify production access, infer the latest Git
+base, or amend the acceptance of earlier completed phases.
+
+The older full-mesh statement, inclusive calendar-overlap predicate, old Phase
+18 toolbar, and hour-proportional horizontal weekly layout are historical and
+superseded. The conflict ledger in §27.8 is explicit so a reader need not infer
+which of two contradictory paragraphs is current.
+
+### 27.2 Canonical packages and reference assets
+
+#### 27.2.1 Phase-start documents
+
+| Phase | Canonical files, relative to repository root |
+| --- | --- |
+| 18 | `docs/phases/18/PHASE_18_ACTIVITY_COORDINATION.implementation.md`; `docs/phases/18/PHASE_18_ACTIVITY_COORDINATION.prompt.md` |
+| 19 | `docs/phases/19/PHASE_19_DCI_GRAFANA.implementation.md`; `docs/phases/19/PHASE_19_DCI_GRAFANA.prompt.md` |
+| 20 | `docs/phases/20/PHASE_20_DCI_TOPOLOGY.implementation.md`; `docs/phases/20/PHASE_20_DCI_TOPOLOGY.prompt.md` |
+
+These descriptive names are explicit exceptions for these three packages to the
+generic Phase-15-onward naming pattern. Do not create duplicate competing
+`PHASE_<N>_PROMPT.*.md` files. Preserve older phase filenames and references.
+The intended placement is recorded here; confirm actual file availability at
+phase entry rather than treating a path in this document as proof of presence.
+
+#### 27.2.2 Final Phase 18 references
+
+| ID | Path | What it establishes |
+| --- | --- | --- |
+| REF-01 | `docs/phases/18/only_next_week.png` | Next-week-only team timeline, shared shell, compact card treatment |
+| REF-02 | `docs/phases/18/nextWeek_next2Weeks_next3Weeks.png` | Continuous three-week board, grouped headers, active next/+2/+3 controls |
+| REF-03 | `docs/phases/18/all_day.png` | Day-view visual language and physical-left time gutter |
+| REF-04 | `docs/phases/18/all_month.png` | Month matrix, weekday/date hierarchy, compact activities |
+| REF-05 | `docs/phases/18/open_record.png` | Centered parent-record modal, narrative layout, six related sections, source link |
+
+All five have been visually inspected for the Phase 18 package. The package
+records their inspected dimensions/hashes and an explicit correction ledger.
+At implementation time, inspect the current files rather than relying only on
+this table. User-updated references may need a corresponding planning revision.
+
+Two-week combinations and calendar-week mode use the same shared timeline
+renderer, not separate invented design systems.
+
+#### 27.2.3 Phase 20 references
+
+The detailed DCI packages name these execution inputs:
+
+- `docs/phases/20/PHASE_20_REFERENCE_OVERVIEW.png`
+- `docs/phases/20/PHASE_20_REFERENCE_PAIR_DETAIL.png`
+
+The first establishes the large topology and charts; the second establishes the
+physical-right pair drawer. Their current image bytes were not supplied in this
+root-document update. Verify availability and inspect both when Phase 20 begins;
+this amendment does not claim a fresh visual review of them.
+
+Reference site names, circuit names, counts, statuses, and measurements are
+demonstration content. They must never become production topology constants.
+
+### 27.3 Compatibility with the already-recorded application
+
+#### 27.3.1 Existing Change facts are retained
+
+The supplied `PHASES.md` contains the later accepted source correction from
+built-in `state` / `type` to the company's `u_state` / `u_type`. This correction
+controls Change behavior even where the older §10b thirteen-field list above
+still records the pre-correction names.
+
+The documented current thirteen-field source contract is:
+
+```text
+sys_id, number, sys_created_on, sys_updated_on, u_state,
+short_description, description, u_type, start_date, end_date,
+assignment_group, business_service, u_duration
+```
+
+The source-choice mapping recorded in that roadmap is:
+
+| Field | Source value | Meaning |
+| --- | --- | --- |
+| `u_state` | -5 | נפתח |
+| `u_state` | -3 | ממתין לביצוע |
+| `u_state` | -2 | ממתין לאישור |
+| `u_state` | -1 | בביצוע |
+| `u_state` | 3 | הסתיים |
+| `u_state` | 4 | בוטל |
+| `u_type` | 0 | תיאום פעילות יחידתי |
+| `u_type` | 1 | פעילות מתפרצת |
+| `u_type` | 2 | נוהל תקלה |
+
+These are the supplied project's documented facts, not a new live source audit.
+Inspect the effective repository/configuration during implementation. Do not
+introduce a fallback to the built-in enumeration merely because that column
+exists, and do not change Incident, Problem, or Request Item source contracts.
+
+`u_type` remains a source fact, distinct from AI-derived `db_change_type`.
+`u_duration` and the accepted `db_duration` normalization remain the planned
+duration authority. A calendar's geometric use of `start_date` / `end_date`
+does not replace duration metrics with endpoint subtraction or restore retired
+derived-column names.
+
+The current Change adapter is documented as storing display values for
+`assignment_group` and `business_service`, raw values for the other retained
+fields, with `sysparm_display_value=all` normalized at the boundary. Reuse the
+actual Change-specific resolution seam. Do not mistake display text for a
+reference sys_id or import raw-reference assumptions from the other mirrors.
+
+Prefer a verified stable team identity for colors and cache keys. If the current
+read model exposes only display text, state that limitation and reuse the
+existing deterministic identity policy; do not invent an allegedly source-native
+identity or claim rename continuity that the source does not prove. Any necessary
+raw-reference enrichment must be narrowly source-verified.
+
+#### 27.3.2 Full-form detail is an explicit additional read requirement
+
+The reduced Change mirror does not prove availability of every form field or
+the six related tables. Earlier ChangeForge removal of fields such as
+`assigned_to` and `implementation_plan` must not be silently undone just because
+the new modal needs their verified form equivalents.
+
+Phase 18 must inventory actual authorized form data and choose an existing or
+narrowly extended backend read-detail mechanism. It can expose verified data
+through an on-demand read model or the established mirror/registry/sync framework,
+depending on the repository and source contract. Persist only what is justified;
+use additive migrations when genuinely required. Do not restore all retired
+fields or build a second canonical Change store.
+
+New form/related-list data does not automatically become an indexed RAG source,
+AI prompt input, public export, or new organization model. Those boundaries
+remain as previously accepted unless a separate requirement changes them.
+
+#### 27.3.3 Shared runtime seams
+
+- Reuse the existing top application shell and route metadata. Reference
+  screenshots do not authorize duplicate menus or unrelated global redesign.
+- Reuse `GET /api/ui-config` and `APP_TIMEZONE` validation for the application
+  timezone. Do not add a second settings dump or expose secret configuration.
+- Reuse the existing half-open time validation infrastructure where appropriate.
+  Interval-overlap queries still need two endpoints; a scalar timestamp helper
+  must not accidentally reduce schedule overlap to start-date-only filtering.
+- Follow the repository's existing `/api/...` route convention. Proposed
+  `/api/v1/...` examples in the Phase 18 package are illustrative and do not
+  require a second namespace or breaking API migration.
+- Reuse the canonical scheduler `app.jobs.cloudvision_scheduler`. Phase 17.1
+  records independent ServiceNow, WhatsApp, and Grafana jobs; its Grafana job was
+  disabled because the source contract/importer was not yet implemented.
+- Grafana failures remain isolated from ServiceNow/WhatsApp work. Do not move
+  source publication into an unrelated daemon or browser polling loop.
+- Preserve source-publication/search-generation guarantees; these phases do not
+  justify an unrelated RAG rebuild, model retraining, or AI dependency for
+  deterministic scheduling/health.
+
+### 27.4 Phase 18 product contract
+
+#### 27.4.1 Purpose and visual hierarchy
+
+Activity Coordination supports recurring operational planning with the CEO and
+teams, normally reviewing next week and optionally the following weeks. It is a
+read-only view of planned Change work and its source details.
+
+The final hierarchy is:
+
+1. Existing dark CloudVision top navigation.
+2. One compact time-selection toolbar.
+3. A nearly full-width calendar/team timeline.
+4. A centered record modal only while an activity is selected.
+
+There is no page navigation sidebar, persistent detail column, approval workflow,
+KPI strip, or extra team/service/status/environment filter row. Existing global
+header controls remain application controls, not additions to this page toolbar.
+
+| Physical toolbar zone | Contents |
+| --- | --- |
+| Left | Four relative-week presets |
+| Center | Current date or selected date range; compact subtitle where specified |
+| Right | Day/week/month single-selection group |
+
+Center the title in the available page content, not only in the gap between
+unequal controls. Maintain the same styling and physical group positions across
+all desktop views.
+
+The left group's physical left-to-right order is `שבוע +3`, `שבוע +2`,
+`שבוע הבא`, `השבוע הנוכחי`. The right group's physical left-to-right order is
+`חודש`, `שבוע`, `יום`. Hebrew reading order within each group is right to left.
+
+#### 27.4.2 Selection state machine
+
+Use mutually exclusive state families:
+
+- **Presets:** one contiguous inclusive offset interval within `[0,3]`.
+- **Calendar:** exactly one of day/week/month and one valid local anchor date.
+
+Default to next week only unless valid route state restores another selection.
+Selecting either family clears the other family's highlights atomically.
+
+| Before | Click | After |
+| --- | --- | --- |
+| Next | +2 | Next and +2 |
+| Next and +2 | +3 | Next, +2, +3 |
+| +2 and +3 | Next | Next, +2, +3 |
+| +2 and +3 | Current | Current only |
+| Current and next | +3 | +3 only |
+| Any selected interval | Adjacent unselected boundary | Extend the interval |
+| Any selected interval | Nonadjacent unselected week | Replace with clicked singleton |
+| Selected singleton | Same selected week | Keep singleton |
+| Larger interval | Selected boundary | Remove that boundary |
+| Larger interval | Selected interior | Replace with clicked singleton |
+| Any preset selection | Day/week/month | Calendar mode only |
+| Calendar mode | Any preset | Clicked preset only |
+
+The exact deselection behaviors are deliberate defaults supplied by the Phase
+18 specification, not retrospective claims about prior user wording. They keep
+the state contiguous and nonempty. Support all four adjacent weeks; do not
+arbitrarily cap the selection at the three-week reference image.
+
+Entering calendar mode from presets uses the first visible local date as the
+anchor. Switching calendar modes retains that anchor. Previous/next calendar
+controls use calendar arithmetic; preset ranges remain anchored to the captured
+business-zone today. A week rollover during a meeting offers a refresh rather
+than silently replacing the board.
+
+#### 27.4.3 Time semantics and cancellation
+
+Planned schedule comes from verified `start_date` and `end_date`. Keep actual
+timing fields separately labeled in detail. Weeks begin Sunday local 00:00 and
+end at the next Sunday local 00:00, exclusive.
+
+```text
+visible iff start < range_end AND end > range_start
+display_start = max(start, range_start)
+display_end = min(end, range_end)
+```
+
+This replaces the inclusive old §15.3 predicate. Earlier-started overlapping
+activities remain visible. A midnight-exclusive end occupies no part of the
+following day. Invalid/missing endpoints do not become guessed bars.
+
+Date arithmetic uses the application timezone obtained through the existing
+runtime contract. Production presets never use hardcoded September 2026 dates.
+Do not assume that local days always contain 24 elapsed hours or use the
+browser's zone as a silent fallback. Test 23-hour and 25-hour days.
+
+The earlier cancellation requirement is retained. Apply the existing
+configurable cancelled-state rule on `u_state`; the documented mapping is
+`4 = בוטל`. Do not filter on built-in `state`, classify unknown as cancelled,
+or treat every completed activity as cancelled. Enforce normal record access
+for direct detail links even if a cancelled record is omitted from the board.
+
+#### 27.4.4 Weekly and multiweek geometry
+
+- One shared renderer covers one, two, three, and four weeks, plus calendar-week
+  mode. A matching date range does not select both control families.
+- Earliest date/week is physically rightmost; dates progress leftward.
+- The physical-left team gutter is intentional and remains separate from RTL
+  chronological ordering.
+- Sunday–Thursday column weight is 1; Friday and Saturday are each 0.5.
+- One column-boundary model aligns headers, week groups, grids, bars, and hit
+  testing. Do not reverse data and geometry twice.
+- Week/multiweek bars use date-scale occupancy. Same-day work occupies its date
+  column; exact times are printed. This explicitly supersedes §15.4's older
+  hour-proportional horizontal requirement.
+- Multi-day bars span every touched date, including weekends and week breaks.
+  Visual clipping/continuation does not alter canonical identity or source times.
+- Allocate team lanes using painted footprints, including readable labels and
+  hit targets. Do not solve collision by z-index or covered cards.
+- Team-band heights follow their own lane counts; remove manufactured blank
+  bands and permanently reserved drawer space.
+
+Ten or more activities on one day must remain individually present. The
+reference desktop ten-activity case cannot be reduced to an arbitrary `+N more`
+link. Larger datasets can grow vertically or use contained scrolling while
+preserving readable text and complete data.
+
+#### 27.4.5 Day and month
+
+The daily grid uses a physical-left time axis increasing downward. Top/height
+reflect actual clipped start/end instants. Concurrent activities occupy distinct
+horizontal lanes; short-event label footprints must also avoid collision.
+The full day remains reachable, including overnight work. Repeated DST hours
+are distinguishable rather than painted as one instant.
+
+The daily reference's misplaced cards are an explicit correction case. Preserve
+its visual treatment while placing MongoDB 07:00–19:00 and PostgreSQL
+10:00–16:00 at their real positions in separate columns.
+
+The monthly grid is a valid Sunday-first RTL calendar with complete week rows,
+real leading/trailing dates, and narrower weekend columns. Multi-day spans split
+at week-row boundaries while retaining identity and continuity. A date with ten
+activities expands its week row; keeping every month inside one viewport is not
+a reason to discard data.
+
+#### 27.4.6 Team colors and record identity
+
+Team identity determines palette across week, multiweek, day, and month. Status
+and risk do not recolor calendar activities. Two or three Database activities
+running together use the same Database green. Overlap alone is not evidence of
+an operational conflict or high risk.
+
+Use canonical Change identity and stable segment keys. Display number, title,
+array index, and date are not unique source identities. A multi-day event's
+segments all open one record. Do not create duplicate cards when API pages
+overlap or a record is renamed.
+
+#### 27.4.7 Centered full-record modal
+
+The modal preserves the active board range, selected family, and useful scroll
+position. It follows `open_record.png` for the overlay and information hierarchy,
+while retaining the final dark-shell page underneath.
+
+Its content includes:
+
+- Title, source status, close control.
+- Verified parent summary: number, planned schedule, service, environment,
+  owner/team, state/risk/impact, and other relevant authorized form fields.
+- Complete mapped description, implementation, validation, rollback, dependency,
+  and operational-note sections, with long text reachable.
+- All six related-table sections below.
+- A trusted source-record link with external-link icon.
+
+Use a verified field inventory; do not dump every database column or claim form
+parity from the reference alone. If source fields are unavailable, retain an
+honest distinction between empty, restricted, failed, and unmapped data.
+
+| Order | Source table | Requirement |
+| --- | --- | --- |
+| 1 | `u_list_activity_promotions` | Participants; verify current `u_user` reference versus legacy image `u_name` |
+| 2 | `u_preliminary_actions_preparations` | Preparation actions, responsible factor, state, notes as actually mapped |
+| 3 | `u_perform_change` | Ordered execution steps and verified fields |
+| 4 | `u_roll_back` | Ordered rollback steps and verified fields |
+| 5 | `u_total_roll_back` | Verified total rollback duration representation/cardinality |
+| 6 | `u_risk_management` | Verified risk rows, fields, and labels |
+
+Verify each relationship as direct reference, M2M, or defined related-list read
+path. Never guess a parent column name. The mockup does not prove custom field
+names. The first four sections are full width; the last two share a wide-dialog
+row and stack responsively.
+
+Use independent loading/error states, pagination where required, complete
+authorized row access, correct references/choices/durations, and safe rich-text
+handling. Do not turn a failed request into an empty successful table. No source
+edit, approve, reject, reschedule, or delete action is part of this modal.
+
+#### 27.4.8 Data delivery and state resilience
+
+The list response is a compact authorized range summary, not all mirror rows or
+all six related lists for every card. Detail is fetched on demand. Keep complete,
+partial, empty, stale, and failed data distinguishable.
+
+Cache and query keys include relevant record/range/source/workspace permission
+scope. Rapid range changes or opening record A then B must not allow A's late
+response to repaint B. A failed refresh cannot silently relabel stale data as
+fresh. Do not fall back to fabricated production activities.
+
+Use the existing safe ServiceNow source-link builder. No credentials or internal
+configuration are sent to the browser. Preserve normal keyboard/modal focus
+behavior and mixed Hebrew/English identifier isolation.
+
+### 27.5 Phase 19 DCI source and backend contract
+
+#### 27.5.1 Source authority and schema reuse
+
+Grafana or the configured supported Grafana-backed datasource route is the DCI
+operational authority. WhatsApp, ServiceNow, images, LLM output, and the number
+of sites cannot establish circuit status or connectivity.
+
+Use the accepted `dci_sites`, `dci_links`, and `dci_observations` model. Do not
+introduce duplicate `dci_lines`, `grafana_links`, or a speculative telemetry
+platform. Verify actual schema constraints before choosing any extension.
+
+The adapter owns authenticated source access, bounded requests, parsing, and
+source errors. Domain services own normalized identities, pairs, family/status,
+freshness, health, persistence, and publication. The API hides panel IDs,
+datasource syntax, source label quirks, and credentials from Phase 20.
+
+Document each source query's purpose, stable identifiers, display labels,
+timestamp meaning, status/type mapping, units, direction, metric scope,
+aggregation, sampling cadence, missing-data behavior, and history support.
+The demo dashboard is discovery evidence, not a permanent production schema.
+
+#### 27.5.2 Four sites, sparse pairs, and distinct circuits
+
+Exactly four active sites is the intended deployment's cardinality expectation.
+Names and identities remain dynamic. A mismatched source count is an explicit
+source/configuration issue; do not manufacture missing sites or drop extras.
+
+Only real accepted circuits establish pairs. Four sites allow six possible
+unordered pairs but do not imply that all six exist. A pair with no real lines
+has no path, no aggregate tile, and no DOWN/UNKNOWN relationship placeholder.
+
+Canonicalize unordered pair identity independently of display order. Several
+real circuits between the same sites remain distinct `dci_links` records; do
+not impose uniqueness only on endpoint pair. A display-name change must not
+create a new circuit when a stable source key proves continuity. Directional
+traffic is not made directionless merely because topology pairs are unordered.
+
+#### 27.5.3 Missing inventory is not confirmed absence
+
+Pair absence means absence from a sufficiently complete accepted source
+inventory. A failed query, dashboard filter, omitted series, partial poll, or
+temporary missing observation does not prove decommissioning.
+
+Preserve the prior accepted topology when required source validation fails.
+Expose the failure and the age of retained evidence. Publish removal only under
+the documented source-completeness/deactivation policy. A valid four-site
+inventory with zero actual pairs is possible and must be distinguishable from
+source failure.
+
+#### 27.5.4 Family, line, and freshness representation
+
+| Layer | Family representation | Line-status representation |
+| --- | --- | --- |
+| Existing persistence | `data`, `OOB` | `up`, `down`, `unknown` |
+| Typed API / domain-facing contract | `DATA`, `OOB` | `UP`, `DOWN`, `UNKNOWN` |
+
+Use one explicit normalization boundary. Unknown family text is a mapping
+diagnostic; it is not silently DATA and does not justify an unplanned third
+stored enum. Reject the affected publication or use the package's documented
+unsupported-data treatment without producing a false healthy aggregate.
+
+Separate sample time from ingestion/query time. Freshness depends on backend
+time and a configured source-appropriate threshold, not browser clock or
+frontend cache TTL. Preserve enough fields to explain observed time, age,
+threshold, stale flag, effective current state, and provenance.
+
+Old UP does not stay current forever. Missing/ambiguous/stale status is UNKNOWN,
+not automatically DOWN. Optional metric absence is a separate fact and does not
+alone invalidate otherwise complete fresh status evidence.
+
+#### 27.5.5 Family states and exhaustive pair-health matrix
+
+A family's membership comes from accepted inventory:
+
+- `ABSENT`: zero lines in that family; not a failure.
+- `UP`: every existing member has trustworthy fresh UP evidence.
+- `DOWN`: every existing member has trustworthy fresh DOWN evidence.
+- `PARTIAL`: complete fresh membership/status evidence includes both UP and DOWN.
+- `UNKNOWN`: a present family cannot be classified truthfully from current
+  evidence, including an unresolved member or status gap.
+
+Pair health is calculated once in the backend. The explicit Phase 19 precedence
+is CRITICAL from proven complete-family failure, otherwise UNKNOWN from
+unresolved present-family evidence, otherwise PARTIAL, otherwise HEALTHY.
+
+| DATA family / OOB family | UP | PARTIAL | DOWN | UNKNOWN | ABSENT |
+| --- | --- | --- | --- | --- | --- |
+| UP | HEALTHY | PARTIAL | CRITICAL | UNKNOWN | HEALTHY |
+| PARTIAL | PARTIAL | PARTIAL | CRITICAL | UNKNOWN | PARTIAL |
+| DOWN | CRITICAL | CRITICAL | CRITICAL | CRITICAL* | CRITICAL |
+| UNKNOWN | UNKNOWN | UNKNOWN | CRITICAL* | UNKNOWN | UNKNOWN |
+| ABSENT | HEALTHY | PARTIAL | CRITICAL | UNKNOWN | No pair |
+
+`CRITICAL*` applies only when the DOWN family is known complete and every member
+is freshly confirmed DOWN. An unknown other family does not erase a proven
+complete-family outage. If completeness of the allegedly DOWN family itself is
+uncertain, that family is UNKNOWN and cannot establish CRITICAL. Missing optional
+measurements never substitute for missing line-status evidence.
+
+Color mapping: HEALTHY green, PARTIAL yellow, CRITICAL red, UNKNOWN gray. The
+backend returns state plus explainable reason/family context. Phase 20 formats
+the returned state and does not implement a second aggregation algorithm.
+
+#### 27.5.6 Idempotent ingestion and safe publication
+
+The pipeline is source read → validated mapping → normalized identities and
+observations → required consistency checks → accepted current publication.
+
+Required guarantees:
+
+- Repeated runs/observations and duplicate source frames do not duplicate rows.
+- Reversed endpoint order does not duplicate a pair.
+- Out-of-order observations do not regress the effective current projection.
+- Renames with stable source identity preserve identity.
+- Required-query or persistence failure does not advance successful sync state.
+- Partial runs do not overwrite a good projection with a falsely complete one.
+- Retained old data carries truthful source/freshness information and ages out
+  of current certainty according to policy.
+- Grafana failure does not roll back or block unrelated committed source jobs.
+- Concurrency uses the existing job/advisory-lock conventions with one logical
+  DCI publication at a time.
+
+Extend the existing Grafana scheduler domain job. Keep configured disabled,
+not-configured, rejected, partial, and successful outcomes distinct. A token
+being present is not proof that ingestion is implemented or healthy.
+
+#### 27.5.7 Metrics, history, and outages
+
+Metrics must preserve source-backed value, unit, timestamp, scope, direction,
+aggregation, availability, and provenance. Validate bits versus bytes, seconds
+versus milliseconds, capacity semantics, and whether latency is mean/max/p95.
+Do not invent pair sums or utilization formulas because a screenshot contains a
+number. Actual zero is distinct from null/unavailable.
+
+Keep current operational topology separate from historical ranges. History
+uses the shared configured-timezone `{from,to,timezone}` contract with
+`from <= timestamp < to`. Bound ranges and point counts server-side, and settle
+retention/downsampling/local persistence versus server-side source queries with
+actual evidence. Do not fetch all observations into React to aggregate them.
+
+Confirmed UP→DOWN and DOWN→UP transitions can establish outage/recovery facts
+when the source evidence supports them. Repeated DOWN does not create a second
+outage. UNKNOWN gaps are not confirmed downtime. A first-observed DOWN can
+establish observed down state without proving the exact outage start; expose
+unknown/censored boundaries rather than inventing exact duration or recovery.
+
+Additional production Grafana metrics are supported through validated normalized
+descriptors, not by blindly mirroring panels or hardcoding demo panel IDs.
+
+#### 27.5.8 Typed API handoff and same-snapshot consistency
+
+Phase 19 supplies repository-convention read endpoints for:
+
+| API responsibility | Required contract |
+| --- | --- |
+| Current topology | Source health/freshness, four validated sites, real pairs, stable identities, family counts, pair state/reason, supported aggregate metrics |
+| Pair detail | Selected pair identity, every real line, DATA/OOB classification, effective status, freshness, supported measurements and transition context |
+| Bounded history | Validated range/scope, chart-ready timestamps and units, bounded resolution, supported/empty/unavailable/error distinctions |
+| Optional filter metadata | Source-backed values; no hidden frontend identity lists |
+
+Within one accepted snapshot:
+
+```text
+DATA_count + OOB_count = pair_line_count
+pair_detail_line_count = topology_pair_line_count
+sum(pair_line_count) = count(active represented links)
+every pair has at least one real link
+every returned endpoint refers to a returned site
+one unordered endpoint pair has at most one aggregate pair identity
+```
+
+Expose or otherwise preserve enough snapshot/version/as-of context to avoid
+mistaking a genuine refresh between summary and detail for an invariant failure.
+Reconcile/refetch changed snapshots; do not silently merge counts from unrelated
+versions or conceal a same-snapshot contradiction.
+
+### 27.6 Phase 20 DCI presentation contract
+
+#### 27.6.1 Page hierarchy and removed blocks
+
+Use the existing CloudVision dark navigation with bright/light RTL content.
+Topology is the dominant surface; historical charts remain below it. Preserve
+the two expected reference states: overview and selected-pair detail.
+
+Do not restore the removed total-capacity, average-utilization, active-sites,
+active-links, average-DCI-latency, DCI-health, link-summary, or active-alert
+blocks. Their space belongs to topology. A conditional source-error/staleness
+notice is allowed and is distinct from a permanent health KPI card.
+
+#### 27.6.2 Four stable slots and six possible geometry templates
+
+Assign four source-returned sites to stable visual slots using a guaranteed
+backend order or stable identity. Do not infer geography from names or let
+refetch order/random force layout rearrange the page.
+
+It is valid to define geometry for six possible slot pairs. Only actual
+API-returned pairs instantiate those paths and tiles. Test both diagonals
+together, all six real pairs, long labels, resize, and drawer-open width.
+Resolve collisions deterministically without hiding pairs or overlapping
+interactive tiles/site cards.
+
+Use existing components and a lightweight layout appropriate to four sites.
+SVG paths plus semantic HTML buttons are an appropriate option; a new graph
+library requires a demonstrated need. Decorative maps do not establish site
+coordinates or source facts.
+
+#### 27.6.3 Aggregate tiles and operational meaning
+
+One aggregate tile/path represents one real pair and all of its child circuits.
+Display dynamic line count, backend state, and supported compact throughput/
+latency/freshness information. The whole tile uses the backend health treatment,
+with state text and keyboard-accessible interaction.
+
+Selection adds an outline/focus/path emphasis; it does not replace operational
+health with a generic selected color. Do not calculate pair health in React,
+infer family from names, or invent a missing circuit to make counts match.
+
+#### 27.6.4 Physical-right selected-pair drawer
+
+Clicking a tile opens the detail drawer on the physical right while retaining
+topology context. RTL logical CSS properties must not move it to the left by
+accident. The chosen overlay/content-shift strategy must match the reference and
+existing primitives while remaining usable on narrower screens.
+
+Show dynamic endpoint names, pair/family counts and state, and all selected-pair
+lines grouped as DATA and OOB. UP is green, DOWN red, UNKNOWN/stale neutral, with
+text in addition to color. An absent family can be omitted or honestly empty;
+it is never treated as an outage. Null measurements do not display as zero.
+
+Keep local loading/error/retry states. Preserve filters/history state. Close
+and focus behavior follows an accessible tested drawer primitive. This drawer
+is specific to DCI; it does not replace Phase 18's centered record modal.
+
+#### 27.6.5 History, filters, and freshness
+
+| Control or state | Meaning |
+| --- | --- |
+| Shared historical time range | Selects chart/report interval; does not change the current topology into a past state |
+| Selected pair | Controls drawer and any explicitly supported pair-focused history |
+| Site/peer filters | Source-backed visibility/history scope as documented by the actual API |
+| Family/status filters | Affect only the defined supported line/detail/history surfaces; do not recompute aggregate health from a filtered subset |
+| Manual refresh | Refetches appropriate current/detail data while preserving valid selection/range |
+| Frontend cache freshness | Network/cache policy only; does not override backend monitoring freshness |
+
+Render validated throughput, utilization, and latency history. Failure/outage
+views require Phase 19 evidence; additional metrics require validated units and
+meaning. Reuse existing chart/query libraries. Charts expose clear titles,
+units, timezones, legends, and loading/empty/unavailable/error states.
+
+Do not derive outage duration from chart gaps, label p95 latency as average, sum
+traffic directions without a contract, or query Grafana from the browser.
+
+#### 27.6.6 Resilience and consistency
+
+- Opening pair A then B cannot allow A's late response to replace B's drawer.
+- A selected pair removed from a new accepted topology closes/transitions
+  predictably; disappearance is not DOWN. Retain historical range and safe focus.
+- Invalidated filter selections are reconciled; do not leave a hidden impossible
+  selection that looks like empty source data.
+- A complete four-site, zero-pair snapshot shows four sites and no fake paths.
+- Source failure is different from a valid empty topology.
+- Site count other than four is explicit; do not silently drop/fabricate sites.
+- Same-snapshot count/identity contradictions are errors, not frontend repair
+  opportunities. Cross-snapshot differences trigger coherent refresh handling.
+- History failure can remain local while valid current topology stays usable.
+- Keep names/IDs/units bidi-safe, status non-color-only, controls keyboard
+  usable, and responsive content reachable.
+
+### 27.7 Cross-phase security, verification, and handoff
+
+#### 27.7.1 Read boundaries and secrets
+
+ServiceNow remains GET-only. Grafana remains read-only through supported query
+APIs; a documented datasource query may use POST without mutating a Grafana
+resource. Do not impose a false GET-only rule on Grafana query mechanisms or
+allow actual dashboard/datasource/resource writes.
+
+Keep source credentials on the backend, out of browser bundles, URLs, API
+responses, logs, screenshots, fixtures, and exceptions. Preserve TLS verification,
+trusted host/source-link construction, authentication, and scope-aware cache
+keys. Browser parameters cannot become arbitrary source table names, field
+lists, encoded queries, or datasource expressions.
+
+#### 27.7.2 Mandatory verification additions
+
+| Phase | Behavioral / source checks | Visual / interaction checks |
+| --- | --- | --- |
+| 18 | Contiguous selection; exclusive families; overlap/midnight/DST; configured cancellation; complete pagination; six source relationships; data states; authorization/races | All five reference states; two-week/week derivatives; ten activities and ten-way concurrency; RTL/weekends; centered modal; keyboard/focus |
+| 19 | Dynamic four-site identity; 0–6 valid pairs; parallel links; full family-health matrix; freshness; unknown types; idempotency/out-of-order data; partial polls; removal semantics; bounded history; source-job isolation | Source-to-API reconciliation and explainable counts/state; no final Phase 20 UI required |
+| 20 | Actual Phase 19 contract; snapshot consistency; current/history separation; wrong-pair races; disappearance; absent families; null versus zero; source failures | Both DCI references; all six geometry templates/both diagonals; whole-tile health; physical-right drawer; arbitrary/bidi names; responsive and keyboard use |
+
+Use actual repository build/type/lint/format/test commands. Apply migration
+gates only when schema changes are justified. Record command results rather than
+asserting that tests passed. A screenshot is evidence of appearance, not proof
+of source correctness; a green unit suite is not proof of visual match.
+
+Phase 18 comparisons explicitly allow corrected dates and proper daily time
+geometry. Preserve the original images; reviewed corrected application captures
+can become regression baselines without replacing the product references.
+
+Separate implementation, fixture verification, live source verification, and
+owner/independent acceptance. Missing source access is a disclosed limitation;
+fixtures must not be presented as live reconciliation. This root update has
+performed document consistency/preservation checks only, not application tests.
+
+#### 27.7.3 Sequence and later phases
+
+Phase 18 begins from the verified accepted predecessor baseline. Phase 19 begins
+only after Phase 18 acceptance. Phase 20 begins only after Phase 19 acceptance
+and inspection of its actual typed API. Do not create a circular dependency
+where Phase 18 waits for DCI.
+
+The existing independent review workflow remains in force where required. The
+Phase 19/20 packages' no-commit/no-push rule remains unless the owner explicitly
+authorizes otherwise. This amendment does not grant deployment or source-write
+permission.
+
+Extend Phase 24 end-to-end verification with the final coordination flows and
+the Grafana→Phase 19→Phase 20 sparse-topology/freshness/history flow once those
+implementations exist. At Phase 25 company cutover, revalidate company field
+relationships, Grafana queries/units/identity, and source freshness rather than
+assuming the demo contract transfers unchanged.
+
+### 27.8 Explicit conflict ledger
+
+The original paragraphs remain in place. This ledger identifies their current
+interpretation without erasing history.
+
+| Earlier wording / location | Binding current interpretation |
+| --- | --- |
+| §15 intro: weekly view merely inspired by one image | Phase 18 is a multi-view page with five named visual targets and required actual screenshot review |
+| §15.1: centered logo/date picker, Today, old weekly arrows, dark day-header cells | Use the existing top shell and final left-presets / centered-range / right-mode toolbar; light grid headers per current references |
+| §15.3: inclusive `start <= end` / `end >= start` overlap | Half-open overlap: `start < range_end AND end > range_start` |
+| §15.4: time of day determines horizontal weekly position | Weekly/multiweek views are date-scale boards with exact printed times; day view provides precise time-axis geometry |
+| §15.5: every card must repeat team name | Weekly team gutter and accessible card name establish team context; compact visible card shows title/time; other views retain accessible team identity |
+| §15.6: collision based only on original interval | Include painted card/label footprints; day/week/month use the appropriate deterministic geometry |
+| §15.7: cancellation filter | Retained and tied to verified configured `u_state`, documented cancelled value 4; not built-in state |
+| Earlier equal-width weekend proposal or nearly equal month reference | Final requirement is Friday/Saturday each half a weekday width, retaining all dates/data |
+| Earlier activity side drawer / meeting-approval proposal | Centered read-only record modal with six related sections; no approval workflow |
+| §10b retained fields still name built-in `state` / `type` | Later supplied roadmap correction controls Change: `u_state` / `u_type`; other mirrors remain unchanged |
+| Reduced Change mirror versus full-form modal | Verify and add the necessary read-detail path; do not assume missing fields/tables exist or restore the entire retired schema |
+| §5.3 and §16.1 suggest every site connects to every other | Four dynamic sites, only source-established real pairs; no full mesh assumption |
+| §16.1 four fixed circular nodes and parallel visible paths | Stable four-slot site cards plus one aggregate path/tile per real pair; every child circuit appears in detail |
+| §16.1 binary green/red alone | Line UP/DOWN/UNKNOWN plus freshness; pair HEALTHY/PARTIAL/CRITICAL/UNKNOWN from backend |
+| §16.3 requires one failure-count graph per site | Validated throughput/utilization/latency charts; supported failure/outage views optional by source capability, with bounded APIs |
+| §16.4 demo selector/panel arrangement | Demo concepts guide discovery; final DCI UI follows its two references and source-backed filter semantics |
+| Generic Phase-15-onward filename pattern | Explicit descriptive filename exceptions for the six Phase 18–20 documents listed in §27.2 |
+| Old Today/manual-date calendar test bullets in §23 | Replace those obsolete control assertions with final preset/mode/navigation tests; retain boundary, density, cancellation, and source correctness coverage |
+| Stale status or missing metric mapped to DOWN/zero | Unknown status and unavailable measurement remain distinct; absence does not create a relationship |
+| Historical time selection implicitly redefines current DCI state | Current topology and selected-range history remain separate contracts |
+
+Only the specified conflicts are superseded. Earlier source safety, accepted
+phase history, unrelated feature behavior, and compatible testing requirements
+remain in force.
+
+### 27.9 Definition of completion for this planning revision
+
+This revision is complete when:
+
+- Both root documents contain the same final package/reference names and phase
+  ownership boundaries.
+- Final Phase 18 controls, RTL/weekend behavior, overlap/density, full-record
+  modal, cancellation, and source-detail gaps are explicitly covered.
+- DCI sparse topology, existing schema, freshness, pair-health precedence,
+  safe publication, typed APIs, drawer, and history semantics are consistent.
+- Old conflicting text is preserved and explicitly marked historical by
+  adjacent notices and this ledger.
+- No phase is falsely marked implemented or accepted.
+- Original file content is retained, and only explanatory notices/addenda are
+  inserted.
+
+These are documentation acceptance conditions. Application implementation and
+source verification remain the work of the respective future phase runs.

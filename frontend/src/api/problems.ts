@@ -48,12 +48,27 @@ import {
  * record has been chosen — the endpoint answers about one problem and there is
  * no such thing as asking it about none.
  *
+ * **Every measurement carries the selected team**, and it is part of the key for
+ * the same reason the range is: "all teams" and one team are different
+ * questions, so an answer to one can never be committed as the answer to the
+ * other. A team narrows who is counted. It is not a time parameter, which is why
+ * the snapshot may take one and still must not take a range. The drill-down
+ * already filters by `team_id`, and a page narrowed to a team passes that same
+ * parameter, so there is one way to say "this team".
+ *
  * Freshness inherits the application defaults in `queryClient.ts`. This page
  * adds no polling: a dashboard that silently re-queries forever is a load
  * source nobody asked for.
  */
 
 export const PROBLEM_QUERY_ROOT = "problem-analytics";
+
+/** `null` and the empty string are the one spelling of "every team". */
+type Team = string | null | undefined;
+
+function teamExtra(team: Team): Record<string, string> {
+  return team ? { team } : {};
+}
 
 function rangeKey(panel: string, range: ResolvedTimeRange) {
   return [PROBLEM_QUERY_ROOT, "range", panel, toQuery(range)] as const;
@@ -100,30 +115,50 @@ function rangeQuery<TResponse>(
   };
 }
 
-export function useProblemSummary(range: ResolvedTimeRange | null) {
-  return useQuery(rangeQuery<ProblemSummaryResponse>("summary", range, validateProblemSummary));
+export function useProblemSummary(range: ResolvedTimeRange | null, team: Team = null) {
+  return useQuery(
+    rangeQuery<ProblemSummaryResponse>("summary", range, validateProblemSummary, teamExtra(team)),
+  );
 }
 
-export function useProblemTrend(range: ResolvedTimeRange | null) {
-  return useQuery(rangeQuery<ProblemTrendResponse>("trend", range, validateProblemTrend));
+export function useProblemTrend(range: ResolvedTimeRange | null, team: Team = null) {
+  return useQuery(
+    rangeQuery<ProblemTrendResponse>("trend", range, validateProblemTrend, teamExtra(team)),
+  );
 }
 
-export function useProblemsByState(range: ResolvedTimeRange | null) {
-  return useQuery(rangeQuery<ProblemStateResponse>("by-state", range, validateProblemStates));
+export function useProblemsByState(range: ResolvedTimeRange | null, team: Team = null) {
+  return useQuery(
+    rangeQuery<ProblemStateResponse>("by-state", range, validateProblemStates, teamExtra(team)),
+  );
 }
 
-export function useProblemsByTeam(range: ResolvedTimeRange | null) {
-  return useQuery(rangeQuery<ProblemTeamResponse>("by-team", range, validateProblemTeams));
+export function useProblemsByTeam(range: ResolvedTimeRange | null, team: Team = null) {
+  return useQuery(
+    rangeQuery<ProblemTeamResponse>("by-team", range, validateProblemTeams, teamExtra(team)),
+  );
 }
 
-export function useProblemsByService(range: ResolvedTimeRange | null) {
-  return useQuery(rangeQuery<ProblemServiceResponse>("by-service", range, validateProblemServices));
+export function useProblemsByService(range: ResolvedTimeRange | null, team: Team = null) {
+  return useQuery(
+    rangeQuery<ProblemServiceResponse>(
+      "by-service",
+      range,
+      validateProblemServices,
+      teamExtra(team),
+    ),
+  );
 }
 
-export function useLongestResolutions(range: ResolvedTimeRange | null, limit = 5) {
+export function useLongestResolutions(
+  range: ResolvedTimeRange | null,
+  team: Team = null,
+  limit = 5,
+) {
   return useQuery(
     rangeQuery<LongestResolutionResponse>("resolution/longest", range, validateLongestResolution, {
       limit: String(limit),
+      ...teamExtra(team),
     }),
   );
 }
@@ -135,13 +170,14 @@ export function useLongestResolutions(range: ResolvedTimeRange | null, limit = 5
  * endpoint accepts no time parameters, and this must not refetch when the
  * filter moves.
  */
-export function useLongestOpenProblems(limit = 10) {
+export function useLongestOpenProblems(limit = 10, team: Team = null) {
+  const parameters = new URLSearchParams({ limit: String(limit), ...teamExtra(team) }).toString();
   return useQuery({
-    // The limit is part of the key because it changes the answer; the selected
-    // range is not, because it does not.
-    queryKey: [PROBLEM_QUERY_ROOT, "snapshot", "open/longest", limit] as const,
+    // The limit and the team are part of the key because they change the answer;
+    // the selected range is not, because it does not.
+    queryKey: [PROBLEM_QUERY_ROOT, "snapshot", "open/longest", limit, team ?? ""] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }): Promise<LongestOpenResponse> => {
-      const body = await apiFetch<unknown>(`/analytics/problems/open/longest?limit=${limit}`, {
+      const body = await apiFetch<unknown>(`/analytics/problems/open/longest?${parameters}`, {
         signal,
       });
       return validateLongestOpen(body);

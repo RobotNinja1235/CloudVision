@@ -21,6 +21,40 @@ export const ACTIVITY_NAME_HEADER = "שם הפעילות";
 export const TYPES_TITLE = "סוגי הפעילויות לפי צוות";
 export const TYPES_SUBTITLE = "סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow.";
 
+/**
+ * The teams a timing chart can draw: those with a bar.
+ *
+ * A team whose average is `null` has no measurement, and one whose average is
+ * exactly zero has nothing to draw - no bar, and Recharts omits the label of a
+ * zero-length bar - so either way the row is a team's name beside empty space,
+ * taking a row's height and saying nothing. The owner marked those rows for
+ * removal from both charts, and they are the same two teams in both: `null`
+ * overrun and zero delay.
+ *
+ * Only the charts. The Top tables beneath them rank activities, not teams, and a
+ * row of `0.00%` there is a real measurement that stays.
+ */
+export function teamsWithBar<T extends { value: number | null }>(teams: readonly T[]): T[] {
+  return teams.filter((team) => team.value !== null && team.value > 0);
+}
+
+/**
+ * What a chart with no bars at all should say.
+ *
+ * Two situations arrive at an empty chart and they are different facts. Every
+ * team finished with nothing to show because every average was exactly zero is
+ * good news, not missing data - saying "no data" would be wrong. No team
+ * having a measurement at all is the ordinary empty range.
+ */
+export function emptyTimingMessage(
+  teams: readonly { value: number | null }[],
+  noneWord: string,
+): string {
+  return teams.some((team) => team.value === 0)
+    ? `אין ${noneWord} בטווח שנבחר.`
+    : "אין נתונים בטווח שנבחר.";
+}
+
 /** Seconds as a readable duration. The unit adapts; the value never rounds to nothing. */
 export function formatDuration(seconds: number | null): string {
   if (seconds === null) return "—";

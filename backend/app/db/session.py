@@ -6,7 +6,7 @@ unit tests) never requires a reachable database.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import lru_cache
 
 from sqlalchemy import Engine, create_engine
@@ -80,6 +80,42 @@ def get_db() -> Iterator[Session]:
         session.close()
 
 
+#: One snapshot for the whole transaction, and no writes.
+SNAPSHOT_OPTIONS: dict[str, object] = {
+    "isolation_level": "REPEATABLE READ",
+    "postgresql_readonly": True,
+}
+
+
+def open_snapshot_session(factory: Callable[[], Session]) -> Session:
+    """A read-only session that sees **one** database snapshot.
+
+    For responses assembled from several SELECTs that must describe the same
+    moment. Under PostgreSQL's default READ COMMITTED every statement takes a
+    fresh snapshot, so a writer committing between two of them - even a writer
+    whose own transaction is perfectly atomic - leaves the response half before
+    and half after. REPEATABLE READ takes the snapshot at the first statement
+    and keeps it for the whole transaction.
+
+    READ ONLY as well: the session cannot write by accident, and a read-only
+    REPEATABLE READ transaction never fails with a serialization error, so no
+    retry loop is needed. Both settings are reset when the connection returns
+    to the pool. The caller closes the session.
+    """
+    session = factory()
+    session.connection(execution_options=SNAPSHOT_OPTIONS)
+    return session
+
+
+def get_snapshot_db() -> Iterator[Session]:
+    """FastAPI dependency yielding `open_snapshot_session` for one request."""
+    session = open_snapshot_session(get_session_factory())
+    try:
+        yield session
+    finally:
+        session.close()
+
+
 def dispose_engine() -> None:
     """Dispose the cached engine and factory. Intended for tests and shutdown."""
     if get_engine.cache_info().currsize:
@@ -89,10 +125,13 @@ def dispose_engine() -> None:
 
 
 __all__ = [
+    "SNAPSHOT_OPTIONS",
     "create_database_engine",
+    "open_snapshot_session",
     "engine_options",
     "dispose_engine",
     "get_db",
     "get_engine",
     "get_session_factory",
+    "get_snapshot_db",
 ]

@@ -66,6 +66,57 @@ describe("time range selector", () => {
     }
   });
 
+  it("offers no hour preset to a dashboard that does not ask for one", () => {
+    // The hour presets belong to the DCI page, which hands them to this control.
+    // Every other dashboard mounts it bare, and its question is about days.
+    renderSelector();
+
+    const labels = screen.getAllByRole("option").map((option) => option.textContent);
+
+    expect(labels).toHaveLength(9);
+    for (const hours of ["שעה אחרונה", "3 שעות אחרונות", "12 שעות אחרונות"]) {
+      expect(labels).not.toContain(hours);
+    }
+  });
+
+  it("offers the options it is given, in the order it is given them", () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TimeRangeProvider now={NOW} timezone={TZ}>
+          <TimeRangeSelector presets={["last_hour", "today", "custom"]} />
+        </TimeRangeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "שעה אחרונה",
+      "היום",
+      "טווח מותאם",
+    ]);
+  });
+
+  it("holds a day in each custom field unless it is told to hold a time too", async () => {
+    renderSelector();
+    await userEvent.selectOptions(screen.getByLabelText("טווח זמן"), "custom");
+
+    expect(screen.getByLabelText("מתאריך")).toHaveAttribute("type", "date");
+    expect(screen.getByLabelText("עד תאריך")).toHaveAttribute("type", "date");
+  });
+
+  it("holds a date and a time in the one field when it is told to", async () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TimeRangeProvider now={NOW} timezone={TZ}>
+          <TimeRangeSelector customInput="datetime-local" />
+        </TimeRangeProvider>
+      </QueryClientProvider>,
+    );
+    await userEvent.selectOptions(screen.getByLabelText("טווח זמן"), "custom");
+
+    expect(screen.getByLabelText("מתאריך")).toHaveAttribute("type", "datetime-local");
+    expect(screen.getByLabelText("עד תאריך")).toHaveAttribute("type", "datetime-local");
+  });
+
   it("starts on the documented default preset", () => {
     renderSelector();
     expect(screen.getByLabelText("טווח זמן")).toHaveValue("last_week");

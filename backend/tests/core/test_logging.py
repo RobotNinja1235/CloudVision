@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+
+import pytest
 
 from app.core.config import Settings
 from app.core.logging import (
@@ -12,8 +15,12 @@ from app.core.logging import (
     HumanFormatter,
     JsonFormatter,
     build_formatter,
+    configure_logging,
     is_sensitive_field,
+    redact_text,
+    register_secret,
     request_id_ctx,
+    settings_secrets,
 )
 
 VALID_DSN = "postgresql+psycopg://fake-user:not-a-real-password@db.invalid:5432/cloudvision"
@@ -98,6 +105,96 @@ def test_formatter_choice_follows_environment() -> None:
 
     assert isinstance(build_formatter(development), HumanFormatter)
     assert isinstance(build_formatter(production), JsonFormatter)
+
+
+def raised(message: str) -> logging.LogRecord:
+    """A record carrying a real traceback, as `logger.exception` would produce."""
+    try:
+        try:
+            raise ValueError(f"inner cause: {message}")
+        except ValueError as inner:
+            raise RuntimeError(f"outer failure: {message}") from inner
+    except RuntimeError:
+        return logging.LogRecord(
+            name="app.test",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="job crashed while handling %s",
+            args=(message,),
+            exc_info=sys.exc_info(),
+        )
+
+
+class TestSecretValuesNeverReachALine:
+    """CV-19-009: redaction must cover the message, every value and the traceback.
+
+    A name-based rule cannot see inside an exception, and an unanticipated
+    exception can quote anything it was handed.
+    """
+
+    SECRET = "cv-fake-secret-value-7c1e9a"
+
+    def lines(self, record: logging.LogRecord) -> list[str]:
+        return [JsonFormatter().format(record), HumanFormatter().format(record)]
+
+    def test_a_registered_secret_is_scrubbed_everywhere_in_both_formatters(self) -> None:
+        register_secret(self.SECRET)
+        record = raised(self.SECRET)
+        record.detail = {"nested": [f"x {self.SECRET} y"]}
+        record.error = f"quoted {self.SECRET}"
+
+        for line in self.lines(record):
+            assert self.SECRET not in line
+            assert "Traceback" in line  # the diagnosis survives, the secret does not
+            assert REDACTED in line
+        json.loads(self.lines(record)[0])  # still one valid JSON object
+
+    def test_configured_settings_secrets_are_registered(self) -> None:
+        token = "cv-fake-grafana-token-from-settings"
+        password = "cv-fake-db-password-from-settings"
+        settings = Settings(  # type: ignore[call-arg]
+            database_url=f"postgresql+psycopg://user:{password}@db.invalid:5432/x",
+            grafana_service_account_token=token,
+        )
+        assert token in settings_secrets(settings)
+
+        configure_logging(settings)
+        record = raised(f"token {token}; connecting with password {password}")
+
+        for line in self.lines(record):
+            assert token not in line
+            assert password not in line
+
+    @pytest.mark.parametrize(
+        ("leak", "secret"),
+        [
+            ("https://someone:hunter2hunter2@grafana.example.test/api", "hunter2hunter2"),
+            (
+                "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789",
+                "abcdefghijklmnopqrstuvwxyz0123456789",
+            ),
+            (
+                "Authorization: Basic dXNlcm5hbWU6cGFzc3dvcmQxMjM0NTY=",
+                "dXNlcm5hbWU6cGFzc3dvcmQxMjM0NTY=",
+            ),
+            # Assembled at runtime so no token-shaped literal sits in the repository.
+            ("token " + "glsa" + "_AbCdEf0123456789_xyz", "glsa" + "_AbCdEf0123456789_xyz"),
+        ],
+    )
+    def test_credential_shaped_text_is_scrubbed_even_when_unregistered(
+        self, leak: str, secret: str
+    ) -> None:
+        for line in self.lines(raised(leak)):
+            assert secret not in line
+
+    def test_ordinary_prose_is_left_alone(self) -> None:
+        text = "basic information about bearer bonds"
+        assert redact_text(text) == text
+
+    def test_a_short_value_is_not_treated_as_a_secret(self) -> None:
+        register_secret("abc")
+        assert redact_text("abc is a word") == "abc is a word"
 
 
 def test_explicit_request_id_is_not_overwritten_by_the_context() -> None:

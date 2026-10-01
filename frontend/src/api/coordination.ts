@@ -1,24 +1,43 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type {
   ActivitiesResponse,
-  ActivityDetail,
+  ActivityRecord,
+  ActivitySummary,
+  Approval,
+  AttachmentFile,
+  AttachmentState,
   CoordinationActivity,
   FieldValue,
+  FormState,
+  RecordAttachments,
+  RecordForm,
+  RecordSection,
+  RecordsResponse,
+  RelatedColumn,
+  RelatedRow,
   RelatedSection,
+  SectionLayout,
+  SectionState,
 } from "@/types/coordination";
 
-import { apiFetch } from "./client";
+import { apiFetch, buildUrl } from "./client";
 
 /**
  * Activity coordination queries.
  *
  * **Keyed by exactly what they answer.** The board by its window of dates and
- * zone, a record by its identity, a section by record and key. A response that
- * arrives after the reader has moved on lands in the cache entry it belongs to
- * and never repaints the view that replaced it - which is how a slow "next
- * week" cannot overwrite a month the reader has since opened, and record A's
+ * zone, a record by its identity, more rows of a section by record and key. A
+ * response that arrives after the reader has moved on lands in the cache entry it
+ * belongs to and never repaints the view that replaced it - which is how a slow
+ * "next week" cannot overwrite a month the reader has since opened, and record A's
  * rollback steps cannot appear under record B's title.
+ *
+ * **A record is one answer.** The form fields, the files and the first rows of the
+ * six related tables arrive together, for one activity or for twenty at a time
+ * (the page loads a whole board's records in the background, so that a click finds
+ * them already here). Both routes fill the same cache entry, so a record the
+ * background load fetched is the record the modal opens with.
  *
  * Responses are shape-checked before they are cached, as the other pages do:
  * a malformed body fails its own panel instead of throwing during render.
@@ -63,6 +82,26 @@ function instant(value: unknown, what: string): string {
   return text;
 }
 
+/**
+ * An approval, or none. Absent is tolerated and means none: a server that does
+ * not send the field has approved nothing, and the page must not refuse to draw
+ * the board over it. A present one has to be whole - a half-described approval
+ * would be drawn as a stamp the meeting never gave.
+ */
+function approval(value: unknown, what: string): Approval | null {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) fail(what);
+  if (typeof value.plan_changed !== "boolean") fail(`${what}.plan_changed`);
+  const start = value.planned_start === null ? null : instant(value.planned_start, `${what}.start`);
+  const end = value.planned_end === null ? null : instant(value.planned_end, `${what}.end`);
+  return {
+    approved_at: instant(value.approved_at, `${what}.approved_at`),
+    planned_start: start,
+    planned_end: end,
+    plan_changed: value.plan_changed,
+  };
+}
+
 function activity(value: unknown): CoordinationActivity {
   if (!isRecord(value)) fail("activity");
   const start = instant(value.planned_start, "activity.planned_start");
@@ -84,6 +123,7 @@ function activity(value: unknown): CoordinationActivity {
     type_label: nullableStr(value.type_label, "activity.type_label"),
     change_type: nullableStr(value.change_type, "activity.change_type"),
     updated_at: nullableStr(value.updated_at, "activity.updated_at"),
+    approval: approval(value.approval, "activity.approval"),
   };
 }
 
@@ -145,11 +185,29 @@ function field(value: unknown, what: string): FieldValue {
   };
 }
 
-function nullableField(value: unknown, what: string): FieldValue | null {
-  return value === null || value === undefined ? null : field(value, what);
+function nullableInstant(value: unknown, what: string): string | null {
+  if (value === null || value === undefined) return null;
+  return instant(value, what);
 }
 
-const FORM_STATES = ["loaded", "not_configured", "forbidden", "not_found", "error"] as const;
+function oneOf<T extends string>(allowed: readonly T[], value: unknown, what: string): T {
+  if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) fail(what);
+  return value as T;
+}
+
+const FORM_STATES = [
+  "loaded",
+  "not_configured",
+  "forbidden",
+  "not_found",
+  "error",
+] as const satisfies readonly FormState[];
+const ATTACHMENT_STATES = [
+  "loaded",
+  "not_configured",
+  "forbidden",
+  "error",
+] as const satisfies readonly AttachmentState[];
 const SECTION_STATES = [
   "loaded",
   "unavailable",
@@ -157,102 +215,157 @@ const SECTION_STATES = [
   "forbidden",
   "not_configured",
   "error",
-] as const;
+] as const satisfies readonly SectionState[];
+const LAYOUTS = ["full", "narrow", "wide"] as const satisfies readonly SectionLayout[];
 
-export function parseDetail(raw: unknown): ActivityDetail {
-  if (!isRecord(raw) || !isRecord(raw.summary) || !isRecord(raw.form)) fail("detail");
-  const summary = raw.summary;
-  const form = raw.form;
-  if (!(FORM_STATES as readonly unknown[]).includes(form.state)) fail("form.state");
-  if (!Array.isArray(form.sections) || !Array.isArray(form.narrative)) fail("form lists");
-  if (!Array.isArray(raw.related_sections)) fail("related_sections");
+function summary(value: Record<string, unknown>): ActivitySummary {
   return {
-    summary: {
-      sys_id: str(summary.sys_id, "summary.sys_id"),
-      number: nullableStr(summary.number, "summary.number"),
-      title: nullableStr(summary.title, "summary.title"),
-      team: nullableStr(summary.team, "summary.team"),
-      service: nullableStr(summary.service, "summary.service"),
-      planned_start: nullableStr(summary.planned_start, "summary.planned_start"),
-      planned_end: nullableStr(summary.planned_end, "summary.planned_end"),
-      u_state: nullableNum(summary.u_state, "summary.u_state"),
-      state_label: nullableStr(summary.state_label, "summary.state_label"),
-      u_type: nullableNum(summary.u_type, "summary.u_type"),
-      type_label: nullableStr(summary.type_label, "summary.type_label"),
-      planned_duration_seconds: nullableNum(summary.planned_duration_seconds, "summary.duration"),
-      actual_start: nullableStr(summary.actual_start, "summary.actual_start"),
-      actual_end: nullableStr(summary.actual_end, "summary.actual_end"),
-      change_type: nullableStr(summary.change_type, "summary.change_type"),
-    },
-    form: {
-      state: form.state as ActivityDetail["form"]["state"],
-      sections: form.sections.map((section, i) => {
-        if (!isRecord(section) || !Array.isArray(section.fields)) fail(`form.sections[${i}]`);
-        return {
-          caption: str(section.caption, `form.sections[${i}].caption`),
-          fields: section.fields.map((f, j) => field(f, `form.sections[${i}].fields[${j}]`)),
-        };
-      }),
-      narrative: form.narrative.map((f, i) => field(f, `form.narrative[${i}]`)),
-      risk: nullableField(form.risk, "form.risk"),
-      impact: nullableField(form.impact, "form.impact"),
-      assigned_to: nullableField(form.assigned_to, "form.assigned_to"),
-      actual_start: nullableField(form.actual_start, "form.actual_start"),
-      actual_end: nullableField(form.actual_end, "form.actual_end"),
-      excluded: Array.isArray(form.excluded)
-        ? form.excluded.map((entry) => {
-            if (!isRecord(entry)) fail("form.excluded");
-            return {
-              name: str(entry.name, "excluded.name"),
-              reason: str(entry.reason, "excluded.reason"),
-            };
-          })
-        : [],
-      schedule_changed: form.schedule_changed === true,
-      fetched_at: nullableStr(form.fetched_at, "form.fetched_at"),
-    },
-    related_sections: raw.related_sections.map((section) => {
-      if (!isRecord(section)) fail("related_section");
-      const layout = section.layout;
-      if (layout !== "full" && layout !== "narrow" && layout !== "wide")
-        fail("related_section.layout");
+    sys_id: str(value.sys_id, "summary.sys_id"),
+    number: nullableStr(value.number, "summary.number"),
+    title: nullableStr(value.title, "summary.title"),
+    team: nullableStr(value.team, "summary.team"),
+    service: nullableStr(value.service, "summary.service"),
+    planned_start: nullableStr(value.planned_start, "summary.planned_start"),
+    planned_end: nullableStr(value.planned_end, "summary.planned_end"),
+    u_state: nullableNum(value.u_state, "summary.u_state"),
+    state_label: nullableStr(value.state_label, "summary.state_label"),
+    u_type: nullableNum(value.u_type, "summary.u_type"),
+    type_label: nullableStr(value.type_label, "summary.type_label"),
+    planned_duration_seconds: nullableNum(value.planned_duration_seconds, "summary.duration"),
+    actual_start: nullableStr(value.actual_start, "summary.actual_start"),
+    actual_end: nullableStr(value.actual_end, "summary.actual_end"),
+    change_type: nullableStr(value.change_type, "summary.change_type"),
+  };
+}
+
+function column(value: unknown): RelatedColumn {
+  if (!isRecord(value)) fail("related.column");
+  return {
+    name: str(value.name, "column.name"),
+    label: str(value.label, "column.label"),
+    kind: str(value.kind, "column.kind"),
+  };
+}
+
+function row(value: unknown): RelatedRow {
+  if (!isRecord(value) || !Array.isArray(value.cells)) fail("related.row");
+  return {
+    sys_id: str(value.sys_id, "row.sys_id"),
+    cells: value.cells.map((cell, i) => field(cell, `row.cells[${i}]`)),
+  };
+}
+
+function recordForm(value: Record<string, unknown>): RecordForm {
+  if (!Array.isArray(value.fields)) fail("form.fields");
+  return {
+    state: oneOf(FORM_STATES, value.state, "form.state"),
+    fields: value.fields.map((entry, i) => field(entry, `form.fields[${i}]`)),
+    schedule_changed: value.schedule_changed === true,
+    fetched_at: nullableInstant(value.fetched_at, "form.fetched_at"),
+  };
+}
+
+function attachmentFile(value: unknown, what: string): AttachmentFile {
+  if (!isRecord(value)) fail(what);
+  if (typeof value.is_image !== "boolean") fail(`${what}.is_image`);
+  return {
+    sys_id: str(value.sys_id, `${what}.sys_id`),
+    file_name: str(value.file_name, `${what}.file_name`),
+    content_type: nullableStr(value.content_type, `${what}.content_type`),
+    size_bytes: nullableNum(value.size_bytes, `${what}.size_bytes`),
+    created_at: nullableInstant(value.created_at, `${what}.created_at`),
+    created_by: nullableStr(value.created_by, `${what}.created_by`),
+    is_image: value.is_image,
+  };
+}
+
+function recordAttachments(value: Record<string, unknown>): RecordAttachments {
+  if (!Array.isArray(value.groups)) fail("attachments.groups");
+  return {
+    state: oneOf(ATTACHMENT_STATES, value.state, "attachments.state"),
+    groups: value.groups.map((group, i) => {
+      if (!isRecord(group) || !Array.isArray(group.files)) fail(`attachments.groups[${i}]`);
       return {
-        key: str(section.key, "section.key"),
-        table: str(section.table, "section.table"),
-        label: str(section.label, "section.label"),
-        technical_label: str(section.technical_label, "section.technical_label"),
-        layout,
+        field: nullableStr(group.field, `attachments.groups[${i}].field`),
+        label: str(group.label, `attachments.groups[${i}].label`),
+        files: group.files.map((file, j) =>
+          attachmentFile(file, `attachments.groups[${i}].files[${j}]`),
+        ),
       };
     }),
   };
 }
 
+function recordSection(value: unknown, what: string): RecordSection {
+  if (!isRecord(value)) fail(what);
+  if (!Array.isArray(value.columns) || !Array.isArray(value.rows)) fail(`${what} lists`);
+  if (typeof value.has_more !== "boolean") fail(`${what}.has_more`);
+  return {
+    key: str(value.key, `${what}.key`),
+    table: str(value.table, `${what}.table`),
+    label: str(value.label, `${what}.label`),
+    technical_label: str(value.technical_label, `${what}.technical_label`),
+    layout: oneOf(LAYOUTS, value.layout, `${what}.layout`),
+    state: oneOf(SECTION_STATES, value.state, `${what}.state`),
+    reason: nullableStr(value.reason, `${what}.reason`),
+    columns: value.columns.map(column),
+    rows: value.rows.map(row),
+    total: nullableNum(value.total, `${what}.total`),
+    has_more: value.has_more,
+  };
+}
+
+/**
+ * One activity's record. Every piece has its own state, so one that could not be
+ * read is a state the page draws - and the others are still whole.
+ */
+export function parseRecord(raw: unknown): ActivityRecord {
+  if (
+    !isRecord(raw) ||
+    !isRecord(raw.summary) ||
+    !isRecord(raw.form) ||
+    !isRecord(raw.attachments) ||
+    !Array.isArray(raw.sections)
+  ) {
+    fail("record");
+  }
+  return {
+    summary: summary(raw.summary),
+    approval: approval(raw.approval, "approval"),
+    form: recordForm(raw.form),
+    attachments: recordAttachments(raw.attachments),
+    sections: raw.sections.map((section, i) => recordSection(section, `sections[${i}]`)),
+  };
+}
+
+export function parseRecords(raw: unknown): RecordsResponse {
+  if (!isRecord(raw) || !Array.isArray(raw.records)) fail("records");
+  return {
+    records: raw.records.map(parseRecord),
+    unknown: Array.isArray(raw.unknown)
+      ? raw.unknown.filter((v): v is string => typeof v === "string")
+      : [],
+  };
+}
+
+/** The answer to approving or withdrawing: the approval now in force, or none. */
+export function parseApproval(raw: unknown): Approval | null {
+  if (!isRecord(raw) || !("approval" in raw)) fail("approval response");
+  return approval(raw.approval, "approval");
+}
+
 export function parseRelated(raw: unknown): RelatedSection {
   if (!isRecord(raw)) fail("related");
-  if (!(SECTION_STATES as readonly unknown[]).includes(raw.state)) fail("related.state");
   if (!Array.isArray(raw.columns) || !Array.isArray(raw.rows)) fail("related lists");
   return {
     key: str(raw.key, "related.key"),
     table: str(raw.table, "related.table"),
-    state: raw.state as RelatedSection["state"],
+    state: oneOf(SECTION_STATES, raw.state, "related.state"),
     reason: nullableStr(raw.reason, "related.reason"),
     parent_field: nullableStr(raw.parent_field, "related.parent_field"),
     relationship_source: nullableStr(raw.relationship_source, "related.relationship_source"),
-    columns: raw.columns.map((column) => {
-      if (!isRecord(column)) fail("related.column");
-      return {
-        name: str(column.name, "column.name"),
-        label: str(column.label, "column.label"),
-        kind: str(column.kind, "column.kind"),
-      };
-    }),
-    rows: raw.rows.map((row) => {
-      if (!isRecord(row) || !Array.isArray(row.cells)) fail("related.row");
-      return {
-        sys_id: str(row.sys_id, "row.sys_id"),
-        cells: row.cells.map((cell, i) => field(cell, `row.cells[${i}]`)),
-      };
-    }),
+    columns: raw.columns.map(column),
+    rows: raw.rows.map(row),
     total: nullableNum(raw.total, "related.total"),
     offset: nullableNum(raw.offset, "related.offset") ?? 0,
     limit: nullableNum(raw.limit, "related.limit") ?? 0,
@@ -288,25 +401,66 @@ export function useCoordinationActivities(request: WindowRequest | null) {
   });
 }
 
-export function useActivityDetail(sysId: string | null) {
+/**
+ * How long a record counts as fresh. A record the background load fetched a minute
+ * ago is the record the modal opens with, instantly; an older one is shown at once
+ * all the same and refreshed behind it, so the click is never a wait and the meeting
+ * is never a long way behind ServiceNow.
+ */
+export const RECORD_FRESH_MS = 2 * 60_000;
+
+/** How long a record nobody is looking at stays cached - long enough for a meeting. */
+export const RECORD_KEPT_MS = 30 * 60_000;
+
+/** How many records one request may carry. The server refuses more. */
+export const RECORDS_PER_REQUEST = 20;
+
+export function recordKey(sysId: string) {
+  return [COORDINATION_QUERY_ROOT, "record", sysId] as const;
+}
+
+async function fetchRecord(sysId: string, signal?: AbortSignal): Promise<ActivityRecord> {
+  return parseRecord(
+    await apiFetch(`/activity-coordination/activities/${encodeURIComponent(sysId)}`, { signal }),
+  );
+}
+
+/**
+ * Up to {@link RECORDS_PER_REQUEST} records for the price of about one: every
+ * ServiceNow request behind the call asks for all of them at once.
+ */
+export async function fetchRecords(
+  sysIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<RecordsResponse> {
+  const params = new URLSearchParams({ ids: sysIds.join(",") });
+  return parseRecords(await apiFetch(`/activity-coordination/records?${params}`, { signal }));
+}
+
+export function useActivityRecord(sysId: string | null) {
   return useQuery({
-    queryKey: [COORDINATION_QUERY_ROOT, "detail", sysId],
+    queryKey: recordKey(sysId ?? ""),
     enabled: sysId !== null,
-    queryFn: async ({ signal }) =>
-      parseDetail(
-        await apiFetch(`/activity-coordination/activities/${encodeURIComponent(sysId!)}`, {
-          signal,
-        }),
-      ),
+    staleTime: RECORD_FRESH_MS,
+    gcTime: RECORD_KEPT_MS,
+    queryFn: ({ signal }) => fetchRecord(sysId!, signal),
   });
 }
 
 export const RELATED_PAGE_SIZE = 50;
 
-export function useRelatedSection(sysId: string, key: string) {
+/**
+ * The rows of a section that come after the ones its record already carried.
+ *
+ * Nothing is asked until somebody presses "load more" (`enabled: false`): the first
+ * rows are in the record, so a section that fits in them costs no request at all.
+ * The first page asked for starts where the record's rows end.
+ */
+export function useRelatedMore(sysId: string, key: string, firstOffset: number) {
   return useInfiniteQuery({
     queryKey: [COORDINATION_QUERY_ROOT, "related", sysId, key],
-    initialPageParam: 0,
+    initialPageParam: firstOffset,
+    enabled: false,
     queryFn: async ({ pageParam, signal }) => {
       const params = new URLSearchParams({
         offset: String(pageParam),
@@ -325,4 +479,50 @@ export function useRelatedSection(sysId: string, key: string) {
       return next < last.total && last.rows.length > 0 ? next : undefined;
     },
   });
+}
+
+/**
+ * Where a Change's file is read from: this server, which holds the ServiceNow
+ * credentials the browser has not. `inline` asks for a picture to be shown in
+ * place; the server shows nothing but a picture that way, whatever is asked.
+ */
+export function attachmentUrl(attachmentId: string, options: { inline?: boolean } = {}): string {
+  const path = `/activity-coordination/attachments/${encodeURIComponent(attachmentId)}/file`;
+  return buildUrl(options.inline ? `${path}?inline=true` : path);
+}
+
+/**
+ * Approve an activity, or take its approval back.
+ *
+ * The request names the activity and nothing else: the plan an approval is given
+ * for is read from the mirror by the server, never sent. Both go to
+ * CloudVision's own record - nothing is written to ServiceNow, and nothing is
+ * *read* from it either on the way back.
+ *
+ * What the open record shows is set from the server's own answer: the response
+ * says which approval is now in force (or none), already judged against the
+ * plan, so it is the truth and not a guess at it. Refetching the record instead
+ * would re-read its live ServiceNow form for a change that has nothing to do
+ * with it. The board is refetched - one query against CloudVision's own tables -
+ * so its stamps, its count and every other card agree with the server too.
+ */
+export function useApprovalMutations(sysId: string) {
+  const queryClient = useQueryClient();
+  const path = `/activity-coordination/activities/${encodeURIComponent(sysId)}/approval`;
+  const settle = (approval: Approval | null) => {
+    queryClient.setQueryData<ActivityRecord>(recordKey(sysId), (old) =>
+      old ? { ...old, approval } : old,
+    );
+    return queryClient.invalidateQueries({ queryKey: [COORDINATION_QUERY_ROOT, "activities"] });
+  };
+
+  const approve = useMutation({
+    mutationFn: async () => parseApproval(await apiFetch(path, { method: "POST" })),
+    onSuccess: settle,
+  });
+  const revoke = useMutation({
+    mutationFn: async () => parseApproval(await apiFetch(path, { method: "DELETE" })),
+    onSuccess: settle,
+  });
+  return { approve, revoke };
 }

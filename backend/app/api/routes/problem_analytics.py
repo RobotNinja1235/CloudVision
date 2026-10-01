@@ -1,8 +1,15 @@
 """Problem dashboard endpoints.
 
-Eight read-only endpoints: six range-scoped, one current-state snapshot, one
-record detail. Thin by design - parse, delegate, serialise. Every number is
-computed by PostgreSQL in the service layer.
+Nine read-only endpoints: six range-scoped, one current-state snapshot, the list
+of teams the page's selector offers, and one record detail. Thin by design -
+parse, delegate, serialise. Every number is computed by PostgreSQL in the
+service layer.
+
+The measurements take an optional `team` - one assignment group, by its
+ServiceNow `sys_id` - which narrows the whole response to that group and changes
+no axis. The drill-down list is the exception in spelling only: it already
+filters by `team_id`, and a page narrowed to a team passes that same parameter,
+so there is one way to say "this team" and not two that could disagree.
 
 The split between range and snapshot is enforced here rather than described.
 Range endpoints take `TimeRangeDep`; the snapshot takes no time parameter at
@@ -21,9 +28,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 
-from app.api.deps import SessionDep
+from app.api.deps import SessionDep, TeamQuery
 from app.db.source_types import SYS_ID_LENGTH
-from app.schemas.analytics import AppliedRange
+from app.models.servicenow import Problem
+from app.schemas.analytics import AppliedRange, TeamOption, TeamOptionsResponse
 from app.schemas.problem_analytics import (
     CorrelatedMessage,
     LongestOpenResponse,
@@ -44,6 +52,7 @@ from app.schemas.problem_analytics import (
 )
 from app.schemas.time_range import TimeRange, TimeRangeDep
 from app.services.analytics import problem_activity
+from app.services.analytics.common import team_options
 
 router = APIRouter(prefix="/analytics/problems")
 
@@ -120,14 +129,16 @@ SysIdParam = Annotated[
     status_code=status.HTTP_200_OK,
     summary="Headline problem metrics for the selected range",
 )
-def read_summary(session: SessionDep, window: TimeRangeDep) -> ProblemSummaryResponse:
+def read_summary(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> ProblemSummaryResponse:
     """One population, split by the state each row carries now.
 
     The split figures are about the problems *of this period*, not about every
     open problem in the instance. The longest-open snapshot answers that other
     question, and it is deliberately a different endpoint.
     """
-    data = problem_activity.summary(session, window)
+    data = problem_activity.summary(session, window, team=team)
     duration = data["resolution_duration"]
     return ProblemSummaryResponse(
         applied_range=_applied(window),
@@ -150,9 +161,11 @@ def read_summary(session: SessionDep, window: TimeRangeDep) -> ProblemSummaryRes
     status_code=status.HTTP_200_OK,
     summary="Problems opened over time",
 )
-def read_trend(session: SessionDep, window: TimeRangeDep) -> ProblemTrendResponse:
+def read_trend(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> ProblemTrendResponse:
     """Granularity is the server's decision, from the span it was given."""
-    data = problem_activity.opened_trend(session, window)
+    data = problem_activity.opened_trend(session, window, team=team)
     return ProblemTrendResponse(
         applied_range=_applied(window),
         timezone=window.timezone,
@@ -168,8 +181,10 @@ def read_trend(session: SessionDep, window: TimeRangeDep) -> ProblemTrendRespons
     status_code=status.HTTP_200_OK,
     summary="Problems opened in the range, by lifecycle state",
 )
-def read_by_state(session: SessionDep, window: TimeRangeDep) -> ProblemStateResponse:
-    states, total = problem_activity.opened_by_state(session, window)
+def read_by_state(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> ProblemStateResponse:
+    states, total = problem_activity.opened_by_state(session, window, team=team)
     return ProblemStateResponse(
         applied_range=_applied(window),
         states=[StateBucket(**bucket) for bucket in states],
@@ -183,8 +198,10 @@ def read_by_state(session: SessionDep, window: TimeRangeDep) -> ProblemStateResp
     status_code=status.HTTP_200_OK,
     summary="Problems opened in the range, by owning team",
 )
-def read_by_team(session: SessionDep, window: TimeRangeDep) -> ProblemTeamResponse:
-    teams, total = problem_activity.opened_by_team(session, window)
+def read_by_team(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> ProblemTeamResponse:
+    teams, total = problem_activity.opened_by_team(session, window, team=team)
     return ProblemTeamResponse(
         applied_range=_applied(window),
         teams=[ProblemTeamBucket(**bucket) for bucket in teams],
@@ -198,9 +215,11 @@ def read_by_team(session: SessionDep, window: TimeRangeDep) -> ProblemTeamRespon
     status_code=status.HTTP_200_OK,
     summary="Problems opened in the range, by affected cloud service",
 )
-def read_by_service(session: SessionDep, window: TimeRangeDep) -> ProblemServiceResponse:
+def read_by_service(
+    session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
+) -> ProblemServiceResponse:
     """Names come from ``cmdb_ci_service``, which CloudVision reads and never writes."""
-    services, total = problem_activity.opened_by_service(session, window)
+    services, total = problem_activity.opened_by_service(session, window, team=team)
     return ProblemServiceResponse(
         applied_range=_applied(window),
         services=[ProblemServiceBucket(**bucket) for bucket in services],
@@ -217,10 +236,11 @@ def read_by_service(session: SessionDep, window: TimeRangeDep) -> ProblemService
 def read_longest_resolution(
     session: SessionDep,
     window: TimeRangeDep,
+    team: TeamQuery = None,
     limit: LimitParam = problem_activity.DEFAULT_RECORD_LIMIT,
 ) -> LongestResolutionResponse:
     """Ranked on the two real endpoints, or excluded and counted."""
-    data = problem_activity.longest_resolution(session, window, limit=limit)
+    data = problem_activity.longest_resolution(session, window, limit=limit, team=team)
     return LongestResolutionResponse(
         applied_range=_applied(window),
         problems=[ProblemRecord(**record) for record in data["problems"]],
@@ -299,6 +319,10 @@ def read_records(
     it by omitting the team parameter asks for everything instead. The `_null`
     flag says "the rows whose value is unset" in a way that omission cannot be
     mistaken for.
+
+    A page narrowed to one team passes that team as `team_id` here too. It is
+    the same filter on the same identity, so the list stays equal to what the
+    page's bars counted without a second spelling that could disagree.
     """
     data = problem_activity.records(
         session,
@@ -317,27 +341,48 @@ def read_records(
 
 @router.get(
     "/open/longest",
-    dependencies=[only_query_params("limit")],
+    dependencies=[only_query_params("limit", "team")],
     response_model=LongestOpenResponse,
     status_code=status.HTTP_200_OK,
     summary="The longest-standing currently open problems (not filtered by the time range)",
 )
 def read_longest_open(
     session: SessionDep,
+    team: TeamQuery = None,
     limit: LimitParam = problem_activity.DEFAULT_RECORD_LIMIT,
 ) -> LongestOpenResponse:
     """A current-state snapshot.
 
     Takes no time parameter, deliberately. "What is still open now" cannot be
     answered for a past instant - CloudVision stores no problem state history -
-    so accepting a range here would offer an answer that does not exist.
+    so accepting a range here would offer an answer that does not exist. A `team`
+    narrows who is counted and ranked, never when.
     """
-    data = problem_activity.longest_open(session, limit=limit)
+    data = problem_activity.longest_open(session, limit=limit, team=team)
     return LongestOpenResponse(
         captured_at=data["captured_at"].isoformat(),
         problems=[ProblemRecord(**record) for record in data["problems"]],
         missing_opened_at_count=data["missing_opened_at_count"],
         invalid_future_opened_at_count=data["invalid_future_opened_at_count"],
+    )
+
+
+@router.get(
+    "/teams",
+    dependencies=[only_query_params()],
+    response_model=TeamOptionsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Every assignment group the problem mirror holds, for the team selector",
+)
+def read_teams(session: SessionDep) -> TeamOptionsResponse:
+    """Not range-scoped: the selector narrows the whole page, so a team with no
+    work in the current window must still be selectable.
+
+    Declared before the catch-all ``/{sys_id}``, or "teams" would be read as a
+    problem's identity.
+    """
+    return TeamOptionsResponse(
+        teams=[TeamOption(**option) for option in team_options(session, Problem.assignment_group)]
     )
 
 

@@ -1,19 +1,18 @@
-"""ServiceNow form and table metadata, read from the instance itself.
+"""ServiceNow field and table metadata, read from the instance itself.
 
-The coordination modal promises "everything the Change form shows" and six
-related tables. Neither can be written down in advance: the development
-instance and the company instance do not have the same form, and the six
-tables exist on one and not the other. So the layout is *read* - from the
-metadata tables ServiceNow uses to draw its own form - and never assumed.
+The coordination record shows a fixed list of Change fields and six related
+tables. Neither can be fully written down in advance: the development instance
+and the company instance do not have the same dictionary, and the six tables exist
+on one and not the other. So what a field is called and what kind of value it
+holds is *read* - from the metadata tables ServiceNow uses to describe itself -
+and never assumed.
 
 What each question is answered from:
 
-* **Which fields, in which sections, in which order** - ``sys_ui_form`` /
-  ``sys_ui_form_section`` / ``sys_ui_section`` / ``sys_ui_element`` for the
-  Default view. A section defined on the table but not placed on the form is
-  not on the form, and is not shown.
 * **What a field is called and what kind of value it holds** - ``sys_dictionary``
-  including inherited ``task`` columns.
+  including inherited ``task`` columns. Asked only for the fields the record
+  shows (and for the file-attachment columns), in one narrow query: the whole
+  dictionary of a Change is several hundred rows, and nothing here needs them.
 * **Whether a related table exists** - ``sys_db_object``. The Table API answers
   an unknown table with a generic 400, which cannot be told apart from a
   malformed request; the table catalogue can.
@@ -24,6 +23,11 @@ What each question is answered from:
   screenshot.
 * **Which columns a related table shows** - its Default list layout
   (``sys_ui_list_element``), falling back to its own dictionary.
+
+(The form's own layout - which sections, which fields in which order - used to be
+read here too, so that the modal could show everything the form shows. It no
+longer does: the owner named the fields the record shows, and reading the rest
+only to hide it was a request for hundreds of fields to display eleven.)
 
 Metadata is cached per instance for a configured time. It changes when an
 administrator edits a form, and re-reading it on every modal would multiply the
@@ -42,6 +46,16 @@ from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import validate_table_name
 
 CHANGE_TABLE = "change_request"
+
+#: Dictionary types that hold a file. A file-attachment column stores the file as
+#: a ``sys_attachment`` record, which is how the record can show it and offer it.
+ATTACHMENT_FIELD_TYPES = ("file_attachment", "user_image")
+
+#: ServiceNow files the attachments behind a file-attachment *column* under a table
+#: name of this prefix plus the table's own (``ZZ_YYchange_request``), and the
+#: attachments added with the paperclip under the table's plain name. Both belong
+#: to the record; they are told apart by which table name they carry.
+FIELD_ATTACHMENT_PREFIX = "ZZ_YY"
 
 #: ServiceNow's encoded-query spelling of the Default view, whose
 #: ``sys_ui_view.name`` is the empty string.
@@ -84,9 +98,14 @@ class FieldMeta:
 
 
 @dataclass(frozen=True)
-class FormSection:
-    caption: str
-    elements: tuple[str, ...]
+class RecordMeta:
+    """What the instance says about the fields a record shows."""
+
+    #: The wanted fields the dictionary knows, by name. A wanted field it does not
+    #: know is absent here, and so absent from the record: shown only if it exists.
+    fields: dict[str, FieldMeta]
+    #: Every file-attachment column of the table, in name order.
+    attachment_fields: tuple[FieldMeta, ...]
 
 
 @dataclass(frozen=True)
@@ -119,12 +138,10 @@ def _display(field: object) -> str:
 # --- readers -------------------------------------------------------------------
 
 
-def read_dictionary(
-    client: ServiceNowClient, table: str, *, inherited: bool
+def _fields_from_entries(
+    entries: list[dict[str, Any]], hierarchy: list[str]
 ) -> dict[str, FieldMeta]:
     """Column name -> metadata. The nearest declaration wins for inherited columns."""
-    entries = client.get_dictionary_entries(table, include_inherited=inherited)
-    hierarchy = client.get_table_hierarchy(table) if inherited else [table]
     rank = {name: index for index, name in enumerate(hierarchy)}
 
     fields: dict[str, tuple[int, FieldMeta]] = {}
@@ -146,58 +163,53 @@ def read_dictionary(
     return {name: meta for name, (_, meta) in fields.items()}
 
 
-def read_form_layout(client: ServiceNowClient, table: str) -> list[FormSection]:
-    """The Default-view form: sections in form order, fields in section order.
+_DICTIONARY_FIELDS = ["name", "element", "column_label", "internal_type", "reference"]
 
-    Formatters, splits, annotations and embedded lists are layout, not data,
-    and are dropped here.
+
+def read_dictionary(
+    client: ServiceNowClient, table: str, *, inherited: bool
+) -> dict[str, FieldMeta]:
+    """Column name -> metadata for the whole table. The nearest declaration wins."""
+    entries = client.get_dictionary_entries(table, include_inherited=inherited)
+    hierarchy = client.get_table_hierarchy(table) if inherited else [table]
+    return _fields_from_entries(entries, hierarchy)
+
+
+def read_record_meta(client: ServiceNowClient, table: str, wanted: tuple[str, ...]) -> RecordMeta:
+    """Only the dictionary rows the record needs: the wanted fields, and file columns.
+
+    Two narrow queries rather than the table's whole dictionary - a Change inherits
+    from ``task`` and has several hundred columns, of which the record shows a
+    handful. ``wanted`` is the product's own list of element names, never anything
+    from a request, and each is validated as an identifier before it is placed in a
+    query.
     """
     validate_table_name(table)
-    forms = client.get_records(
-        "sys_ui_form",
-        query=f"name={table}^{DEFAULT_VIEW}",
-        fields=["sys_id"],
-        limit=1,
-    )
-    section_ids: list[str] = []
-    if forms:
-        placements = client.get_records(
-            "sys_ui_form_section",
-            query=f"sys_ui_form={_value(forms[0].get('sys_id'))}^ORDERBYposition",
-            fields=["sys_ui_section", "position"],
-            limit=100,
-        )
-        section_ids = [_value(p.get("sys_ui_section")) for p in placements]
+    for element in wanted:
+        validate_table_name(element)
+    hierarchy = client.get_table_hierarchy(table)
+    tables = ",".join(hierarchy)
 
-    sections = client.get_records(
-        "sys_ui_section",
-        query=f"name={table}^{DEFAULT_VIEW}",
-        fields=["sys_id", "caption"],
-        limit=100,
+    wanted_rows = client.get_records(
+        "sys_dictionary",
+        query=f"nameIN{tables}^elementIN{','.join(wanted)}",
+        fields=_DICTIONARY_FIELDS,
+        limit=max(200, len(wanted) * 4),
+        display_value="all",
     )
-    captions = {_value(s.get("sys_id")): _value(s.get("caption")) for s in sections}
-    if not section_ids:
-        # No form record: the sections as defined, the untitled main one first.
-        section_ids = sorted(captions, key=lambda sid: (captions[sid] != "", captions[sid]))
-
-    layout: list[FormSection] = []
-    for section_id in section_ids:
-        if section_id not in captions:
-            continue
-        elements = client.get_records(
-            "sys_ui_element",
-            query=f"sys_ui_section={section_id}^ORDERBYposition",
-            fields=["element", "type"],
-            limit=500,
-        )
-        names = tuple(
-            _value(element.get("element"))
-            for element in elements
-            if not _value(element.get("type"))
-            and not _value(element.get("element")).startswith(".")
-        )
-        layout.append(FormSection(caption=captions[section_id], elements=names))
-    return layout
+    file_rows = client.get_records(
+        "sys_dictionary",
+        query=f"nameIN{tables}^internal_typeIN{','.join(ATTACHMENT_FIELD_TYPES)}",
+        fields=_DICTIONARY_FIELDS,
+        limit=200,
+        display_value="all",
+    )
+    known = _fields_from_entries(wanted_rows, hierarchy)
+    files = _fields_from_entries(file_rows, hierarchy)
+    return RecordMeta(
+        fields={name: known[name] for name in wanted if name in known},
+        attachment_fields=tuple(files[name] for name in sorted(files)),
+    )
 
 
 def read_form_related_lists(client: ServiceNowClient, table: str) -> list[str]:
@@ -307,18 +319,20 @@ def read_related_table(
 
 
 __all__ = [
+    "ATTACHMENT_FIELD_TYPES",
     "CHANGE_TABLE",
     "DEFAULT_VIEW",
+    "FIELD_ATTACHMENT_PREFIX",
     "HIDDEN_TYPES",
     "FieldMeta",
-    "FormSection",
+    "RecordMeta",
     "RelatedTableMeta",
     "cached",
     "clear_cache",
     "read_dictionary",
-    "read_form_layout",
     "read_form_related_lists",
     "read_list_layout",
+    "read_record_meta",
     "read_related_table",
     "table_exists",
 ]

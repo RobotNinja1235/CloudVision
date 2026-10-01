@@ -128,7 +128,26 @@ export function zonedDateAt(instant: number, timeZone: string): ZonedDate {
  * and fall-back days come out right.
  */
 export function startOfZonedDay(date: ZonedDate, timeZone: string): number {
-  const naive = Date.UTC(date.year, date.month - 1, date.day, 0, 0, 0);
+  return instantOfWallTime(date, 0, 0, timeZone);
+}
+
+/**
+ * The instant at which a wall-clock reading occurs in `timeZone`.
+ *
+ * The same two-pass resolution as `startOfZonedDay`, for a reading that is not
+ * midnight. A time that does not exist (the hour skipped when the clocks go
+ * forward) lands on the instant after the gap; one that occurs twice (the hour
+ * repeated when they go back) is the first of the two. Both are what the
+ * platform's own date handling does, and neither is a case worth an error: the
+ * reader picked a time on a clock, and the clock has one answer for it.
+ */
+export function instantOfWallTime(
+  date: ZonedDate,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): number {
+  const naive = Date.UTC(date.year, date.month - 1, date.day, hour, minute, 0);
   const firstOffset = zoneOffsetMs(naive, timeZone);
   const candidate = naive - firstOffset;
   const settledOffset = zoneOffsetMs(candidate, timeZone);
@@ -183,6 +202,37 @@ export function startOfMonth(date: ZonedDate): ZonedDate {
 export function formatZonedDate(date: ZonedDate): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${date.year}-${pad(date.month)}-${pad(date.day)}`;
+}
+
+/** A wall-clock reading to the minute: what a `datetime-local` field holds. */
+export interface ZonedDateTime extends ZonedDate {
+  hour: number;
+  minute: number;
+}
+
+/** `YYYY-MM-DDTHH:mm`, the form a `datetime-local` input and tests use. */
+export function formatZonedDateTime(instant: number, timeZone: string): string {
+  const clock = zonedClockAt(instant, timeZone);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${formatZonedDate(clock)}T${pad(clock.hour)}:${pad(clock.minute)}`;
+}
+
+/**
+ * Parse `YYYY-MM-DDTHH:mm` (seconds are accepted and ignored), returning null for
+ * anything that is not a real date and a real time.
+ */
+export function parseZonedDateTime(value: string): ZonedDateTime | null {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  const date = parseZonedDate(match[1] ?? "");
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  if (!date || hour > 23 || minute > 59) {
+    return null;
+  }
+  return { ...date, hour, minute };
 }
 
 /** Parse `YYYY-MM-DD`, returning null for anything that is not one. */

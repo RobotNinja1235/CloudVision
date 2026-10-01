@@ -1,10 +1,7 @@
 import {
   Area,
   AreaChart,
-  Bar,
-  BarChart,
   CartesianGrid,
-  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -12,72 +9,39 @@ import {
 } from "recharts";
 
 import { DataTable } from "@/features/analytics/DataTable";
-import type {
-  ProblemServiceBucket,
-  ProblemTeamBucket,
-  StateBucket,
-  TrendPoint,
-} from "@/types/problems";
+import { chartMotion } from "@/features/analytics/motion";
+import { BarsChart, UNRESOLVED_COLOUR } from "@/features/statistics/BarsChart";
+import { isNamedTeam } from "@/features/teams/identity";
+import type { ProblemServiceBucket, ProblemTeamBucket, TrendPoint } from "@/types/problems";
 import { problemServiceLabel, problemTeamLabel } from "@/types/problems";
 
 import { formatBucket } from "./formatting";
-import { chartMotion } from "@/features/analytics/motion";
 
 /**
  * The Problem dashboard's charts.
  *
  * Four rules shared by all of them.
  *
- * **Charts are laid out for RTL.** The category axis sits on the right and the
- * numeric axis reads left to right, matching the rest of the product.
+ * **Charts are laid out as the Change dashboard's are.** One bar per category,
+ * the exact value written beside it, drawn by the shared `BarsChart` - so a team
+ * and a service read as the same picture on every dashboard. The lifecycle
+ * states are not a chart here: the strip above them is how this page draws
+ * them, and it is the control that opens a state's records.
  *
  * **Every chart carries its exact numbers.** An SVG is a picture of the data,
  * not the data — unreadable to a screen reader and approximate to everyone
  * else. Each chart is followed by the same values as a real table.
  *
- * **No bucket is invented and none is dropped.** A team CloudVision cannot
- * name still appears with its identity; a state the instance added still
- * appears as its number; a quiet trend bucket is a visible zero.
+ * **No bucket is invented and none is dropped.** A team CloudVision cannot name
+ * still appears with its identity; a quiet trend bucket is a visible zero.
  *
  * **Colour carries meaning or it carries nothing.** Amber marks a label that
- * cannot be trusted, and red marks a state that is still unresolved. Neither
- * is ever the only signal: the label beside it says the same thing in words.
+ * cannot be trusted. It is never the only signal: the label beside it says the
+ * same thing in words.
  */
 
-/** Structural navy, the product's chart default. */
-const BAR_COLOUR = "#12356b";
-/** A label CloudVision cannot vouch for. Warning, not severity. */
-const UNRESOLVED_COLOUR = "#8a6100";
-/** Still open. Red means unresolved here and nowhere else on this page. */
-const OPEN_COLOUR = "#a32020";
-/** Finished. */
-const CLOSED_COLOUR = "#1a7f47";
-
-/** The lifecycle states whose meaning is "the work is finished". */
-const FINISHED_STATES = new Set([106, 107]);
-
-/**
- * The numeric axis maximum: the largest bar, plus room to breathe.
- *
- * Recharts picks a "nice" upper bound that often already clears the labels -
- * fifteen becomes sixteen - but a maximum that is already round, like four or
- * twenty, becomes itself, and that bar then reaches the category text sitting
- * at the end of the plot area.
- */
-function headroom(dataMax: number): number {
-  return Math.max(1, Math.ceil(dataMax * 1.2));
-}
-
-/**
- * Whether a bucket's team label can be taken at face value.
- *
- * Only a `mapped` group has a name CloudVision stands behind. Unmapped,
- * ambiguous and unassigned buckets are all real work with no trustworthy name,
- * and they are coloured apart rather than hidden.
- */
-function isNamed(bucket: { mapping_status?: string }): boolean {
-  return bucket.mapping_status === "mapped";
-}
+/** Structural navy, the product's chart default for the trend. */
+const TREND_COLOUR = "#12356b";
 
 export function ProblemTrendChart({
   points,
@@ -102,8 +66,8 @@ export function ProblemTrendChart({
         <AreaChart data={data} margin={{ top: 8, right: 16, bottom: 8, left: 16 }}>
           <defs>
             <linearGradient id="problem-volume" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={BAR_COLOUR} stopOpacity={0.35} />
-              <stop offset="100%" stopColor={BAR_COLOUR} stopOpacity={0.02} />
+              <stop offset="0%" stopColor={TREND_COLOUR} stopOpacity={0.35} />
+              <stop offset="100%" stopColor={TREND_COLOUR} stopOpacity={0.02} />
             </linearGradient>
           </defs>
           <CartesianGrid strokeDasharray="3 3" />
@@ -120,72 +84,19 @@ export function ProblemTrendChart({
             {...chartMotion()}
             type="linear"
             dataKey="opened"
-            name="בעיות שנפתחו"
-            stroke={BAR_COLOUR}
+            name="תקלות שנפתחו"
+            stroke={TREND_COLOUR}
             strokeWidth={2}
             fill="url(#problem-volume)"
-            dot={{ r: 2, fill: BAR_COLOUR }}
+            dot={{ r: 2, fill: TREND_COLOUR }}
           />
         </AreaChart>
       </ResponsiveContainer>
       <DataTable
         caption={caption}
-        columns={["תקופה", "בעיות שנפתחו"]}
+        columns={["תקופה", "תקלות שנפתחו"]}
         rows={data.map((point) => [point.label, point.opened])}
       />
-    </>
-  );
-}
-
-export function ProblemStateChart({
-  states,
-  caption,
-  onSelect,
-}: {
-  states: StateBucket[];
-  caption: string;
-  onSelect?: (bucket: StateBucket) => void;
-}) {
-  const data = states.map((bucket) => ({
-    label: bucket.label,
-    value: bucket.count,
-    // Unresolved is a real operational fact and the one thing colour is doing
-    // here. A state CloudVision cannot name is neither, and stays neutral.
-    finished: bucket.state !== null && FINISHED_STATES.has(bucket.state),
-    known: bucket.state !== null && bucket.display_value !== null,
-    bucket,
-  }));
-
-  return (
-    <>
-      <ResponsiveContainer width="100%" height={40 + data.length * 44}>
-        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 16 }}>
-          <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-          {/* Headroom above the largest value, because the category labels
-              render inside the plot area on the right. Without it a bar at
-              the domain maximum runs the full width and slides underneath
-              its own label - which is what the longest team bar did. */}
-          <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
-          <YAxis type="category" dataKey="label" width={140} orientation="right" />
-          <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="בעיות" radius={[0, 4, 4, 0]}>
-            {data.map((point) => (
-              <Cell
-                key={point.label}
-                fill={
-                  !point.known ? UNRESOLVED_COLOUR : point.finished ? CLOSED_COLOUR : OPEN_COLOUR
-                }
-              />
-            ))}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
-      <DataTable
-        caption={caption}
-        columns={["מצב", "ערך מקור", "מספר בעיות"]}
-        rows={states.map((bucket) => [bucket.label, bucket.display_value ?? "—", bucket.count])}
-      />
-      {onSelect ? <SelectList items={states} onSelect={onSelect} label={(b) => b.label} /> : null}
     </>
   );
 }
@@ -199,37 +110,23 @@ export function ProblemTeamChart({
   caption: string;
   onSelect?: (bucket: ProblemTeamBucket) => void;
 }) {
-  const data = teams.map((team) => ({
-    label: problemTeamLabel(team),
-    value: team.count,
-    named: isNamed(team),
-  }));
-
   return (
     <>
-      <ResponsiveContainer width="100%" height={40 + data.length * 44}>
-        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 16 }}>
-          <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-          {/* Headroom above the largest value, because the category labels
-              render inside the plot area on the right. Without it a bar at
-              the domain maximum runs the full width and slides underneath
-              its own label - which is what the longest team bar did. */}
-          <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
-          <YAxis type="category" dataKey="label" width={210} orientation="right" />
-          <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="בעיות" radius={[0, 4, 4, 0]}>
-            {data.map((point, index) => (
-              <Cell
-                key={`${point.label}-${index}`}
-                fill={point.named ? BAR_COLOUR : UNRESOLVED_COLOUR}
-              />
-            ))}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
+      <BarsChart
+        name="תקלות"
+        caption="תקלות שנפתחו בטווח"
+        // Wide enough for "צוות לא ממופה · 1a2b3c4d": the chart grows rather
+        // than truncating the label that identifies the bar.
+        labelWidth={190}
+        bars={teams.map((team) => ({
+          label: problemTeamLabel(team),
+          value: team.count,
+          colour: isNamedTeam(team) ? undefined : UNRESOLVED_COLOUR,
+        }))}
+      />
       <DataTable
         caption={caption}
-        columns={["צוות", "מספר בעיות"]}
+        columns={["צוות", "מספר תקלות"]}
         rows={teams.map((team) => [problemTeamLabel(team), team.count])}
       />
       {onSelect ? <SelectList items={teams} onSelect={onSelect} label={problemTeamLabel} /> : null}
@@ -246,37 +143,21 @@ export function ProblemServiceChart({
   caption: string;
   onSelect?: (bucket: ProblemServiceBucket) => void;
 }) {
-  const data = services.map((service) => ({
-    label: problemServiceLabel(service),
-    value: service.count,
-    named: isNamed(service),
-  }));
-
   return (
     <>
-      <ResponsiveContainer width="100%" height={40 + data.length * 44}>
-        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 16 }}>
-          <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-          {/* Headroom above the largest value, because the category labels
-              render inside the plot area on the right. Without it a bar at
-              the domain maximum runs the full width and slides underneath
-              its own label - which is what the longest team bar did. */}
-          <XAxis type="number" allowDecimals={false} domain={[0, headroom]} />
-          <YAxis type="category" dataKey="label" width={210} orientation="right" />
-          <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="בעיות" radius={[0, 4, 4, 0]}>
-            {data.map((point, index) => (
-              <Cell
-                key={`${point.label}-${index}`}
-                fill={point.named ? BAR_COLOUR : UNRESOLVED_COLOUR}
-              />
-            ))}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
+      <BarsChart
+        name="תקלות"
+        caption="תקלות שנפתחו בטווח"
+        labelWidth={190}
+        bars={services.map((service) => ({
+          label: problemServiceLabel(service),
+          value: service.count,
+          colour: isNamedTeam(service) ? undefined : UNRESOLVED_COLOUR,
+        }))}
+      />
       <DataTable
         caption={caption}
-        columns={["שירות", "מספר בעיות"]}
+        columns={["שירות", "מספר תקלות"]}
         rows={services.map((service) => [problemServiceLabel(service), service.count])}
       />
       {onSelect ? (
@@ -309,7 +190,7 @@ function SelectList<T>({
       {items.map((item, index) => (
         <li key={index}>
           <button type="button" className="drill-list__button" onClick={() => onSelect(item)}>
-            {`הצג בעיות: ${label(item)}`}
+            {`הצג תקלות: ${label(item)}`}
           </button>
         </li>
       ))}

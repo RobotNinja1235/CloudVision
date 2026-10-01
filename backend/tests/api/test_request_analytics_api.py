@@ -1,9 +1,10 @@
 """The Request dashboard API surface.
 
-Contract-level, no database: these pin that the seven endpoints exist, are
+Contract-level, no database: these pin that the nine endpoints exist, are
 read-only, that the range endpoints take the one shared time contract while the
-snapshot endpoints take no time input at all, and that every range response
-carries the single axis this source actually offers.
+snapshot endpoints take no time input at all, that a team narrows every
+measurement by identity and by binding, and that every range response carries
+the single axis this source actually offers.
 
 Two rules here are worth stating. The snapshot parameter guard is asserted on
 the **wire**, because FastAPI ignores undeclared query parameters and a
@@ -19,6 +20,7 @@ import pathlib
 import re
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -30,9 +32,12 @@ from sqlalchemy.sql import operators
 
 from app.models.assistant import AiConversation, AiMessage, AiMessageSource
 from app.models.search import SearchChunk, SearchDocument, SearchIndexGeneration
+from app.models.servicenow import RequestItem
+from app.schemas.analytics import TeamOptionsResponse
 from app.schemas.request_analytics import (
     OldestOpenRequestsResponse,
     OpenRequestsResponse,
+    RequestLifecycleResponse,
     RequestPriorityResponse,
     RequestSummaryResponse,
     RequestTeamResponse,
@@ -41,6 +46,7 @@ from app.schemas.request_analytics import (
 )
 from app.schemas.time_range import TimeRange
 from app.services.analytics import request_activity
+from app.services.analytics.common import team_options
 
 PREFIX = "/api/analytics/requests"
 
@@ -50,12 +56,22 @@ RANGE_ENDPOINTS = [
     f"{PREFIX}/by-urgency",
     f"{PREFIX}/by-priority",
     f"{PREFIX}/trend",
+    f"{PREFIX}/lifecycle",
 ]
 SNAPSHOT_ENDPOINTS = [
     f"{PREFIX}/open",
     f"{PREFIX}/open/oldest",
 ]
-ENDPOINTS = RANGE_ENDPOINTS + SNAPSHOT_ENDPOINTS
+#: The selector's own list. Not a measurement: no range, and nothing to narrow.
+OPTION_ENDPOINTS = [f"{PREFIX}/teams"]
+#: Every endpoint a team can narrow.
+NARROWABLE_ENDPOINTS = RANGE_ENDPOINTS + SNAPSHOT_ENDPOINTS
+ENDPOINTS = NARROWABLE_ENDPOINTS + OPTION_ENDPOINTS
+
+#: An identity no fixture uses, and one that would be an injection if it were
+#: ever pasted into SQL instead of bound.
+TEAM = "f" * 32
+HOSTILE_TEAM = "x' OR 1=1 --"
 
 VALID = {
     "from": "2026-08-01T00:00:00+03:00",
@@ -169,20 +185,51 @@ SERVICE_CALLS = {
     "by-urgency": lambda s: request_activity.opened_by_urgency(s, _window()),
     "by-priority": lambda s: request_activity.opened_by_priority(s, _window()),
     "trend": lambda s: request_activity.opened_trend(s, _window()),
+    "lifecycle": lambda s: request_activity.lifecycle(s, _window()),
     "open": lambda s: request_activity.open_by_state(s),
     "open/oldest": lambda s: request_activity.oldest_open(s, limit=10),
 }
+NARROWABLE_CALLS = SERVICE_CALLS
 
 
-def built_statements_for(endpoint: str) -> list[Select]:
+def narrowed_calls(team: str) -> dict[str, Any]:
+    """The same calls with a team, so a guard can compare the two."""
+    return {
+        "summary": lambda s: request_activity.summary(s, _window(), team=team),
+        "by-team": lambda s: request_activity.opened_by_team(s, _window(), team=team),
+        "by-urgency": lambda s: request_activity.opened_by_urgency(s, _window(), team=team),
+        "by-priority": lambda s: request_activity.opened_by_priority(s, _window(), team=team),
+        "trend": lambda s: request_activity.opened_trend(s, _window(), team=team),
+        "lifecycle": lambda s: request_activity.lifecycle(s, _window(), team=team),
+        "open": lambda s: request_activity.open_by_state(s, team=team),
+        "open/oldest": lambda s: request_activity.oldest_open(s, limit=10, team=team),
+    }
+
+
+def built_statements_for(endpoint: str, *, team: str | None = None) -> list[Select]:
     """The statement *objects* one endpoint builds, before compilation.
 
     Compiled SQL is a string, and a string cannot say which of several
     `ORDER BY` clauses belongs to the outermost SELECT.
     """
     session = CapturingSession()
-    SERVICE_CALLS[endpoint](session)
+    calls = SERVICE_CALLS if team is None else narrowed_calls(team)
+    calls[endpoint](session)
     return list(session.statements)
+
+
+def bound_statements_for(endpoint: str, *, team: str | None = None) -> list[tuple[str, dict]]:
+    """Each statement as PostgreSQL receives it: text and parameters, separately.
+
+    The literal-binds rendering below is right for reading what a query says and
+    wrong for asking whether a value was *bound*, because it pastes every value
+    into the text.
+    """
+    out: list[tuple[str, dict]] = []
+    for statement in built_statements_for(endpoint, team=team):
+        compiled = statement.compile(dialect=postgresql.dialect())
+        out.append((str(compiled), dict(compiled.params)))
+    return out
 
 
 def statements_for(endpoint: str) -> list[str]:
@@ -239,13 +286,14 @@ class TestSurface:
         """A dashboard reads. There is no Phase 15 write endpoint."""
         assert set(app.openapi()["paths"][endpoint]) == {"get"}
 
-    def test_the_request_surface_is_exactly_these_seven_routes(self, app: FastAPI) -> None:
-        """Five range metrics, two snapshots. No endpoint for a deferred one."""
+    def test_the_request_surface_is_exactly_these_nine_routes(self, app: FastAPI) -> None:
+        """Six range metrics, two snapshots and the selector's list. No endpoint
+        for a deferred metric; a tenth route has to be added here on purpose."""
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/requests")
         }
         assert found == set(ENDPOINTS)
-        assert len(ENDPOINTS) == 7
+        assert len(ENDPOINTS) == 9
 
     def test_no_endpoint_exists_for_a_deferred_metric(self, app: FastAPI) -> None:
         """Completion, duration and catalogue metrics were deferred with
@@ -259,8 +307,9 @@ class TestSurface:
         paths = app.openapi()["paths"]
         # Named rather than counted: the Change count changed when that
         # dashboard was redesigned, which says nothing about whether Phase 15
-        # disturbed it. Incident is still exactly six, and is still counted -
-        # nothing has been added there.
+        # disturbed it. Incident is counted, and its own suite owns the number:
+        # nine since the team narrowing, the lifecycle and the longest-resolved
+        # list were added there on purpose.
         assert {
             "/api/analytics/changes/summary",
             "/api/analytics/changes/by-team",
@@ -269,7 +318,7 @@ class TestSurface:
             "/api/analytics/changes/trend",
             "/api/analytics/changes/longest-delayed",
         } <= set(paths)
-        assert len({p for p in paths if p.startswith("/api/analytics/incidents")}) == 6
+        assert len({p for p in paths if p.startswith("/api/analytics/incidents")}) == 9
 
 
 class TestTimeContract:
@@ -289,7 +338,7 @@ class TestTimeContract:
         )
         assert response.status_code == 422
 
-    @pytest.mark.parametrize("endpoint", SNAPSHOT_ENDPOINTS)
+    @pytest.mark.parametrize("endpoint", SNAPSHOT_ENDPOINTS + OPTION_ENDPOINTS)
     def test_no_snapshot_endpoint_declares_a_time_parameter(
         self, app: FastAPI, endpoint: str
     ) -> None:
@@ -308,6 +357,7 @@ class TestAxisMetadata:
             RequestUrgencyResponse,
             RequestPriorityResponse,
             RequestTrendResponse,
+            RequestLifecycleResponse,
         ],
     )
     def test_every_range_response_carries_the_opened_envelope(self, model: type) -> None:
@@ -317,6 +367,11 @@ class TestAxisMetadata:
         fields = model.model_fields
         assert fields["time_axis"].default == "opened"
         assert fields["axis_field"].default == "opened_at"
+
+    def test_the_team_list_carries_no_axis_at_all(self) -> None:
+        """It is not a measurement, so there is no timestamp to state."""
+        assert "time_axis" not in TeamOptionsResponse.model_fields
+        assert "applied_range" not in TeamOptionsResponse.model_fields
 
     @pytest.mark.parametrize("model", [OpenRequestsResponse, OldestOpenRequestsResponse])
     def test_snapshot_responses_carry_no_applied_range(self, model: type) -> None:
@@ -417,7 +472,8 @@ class TestRangeMetricsAreNotFilteredByCurrentState:
     """The compiled range SQL must not mention the snapshot's membership."""
 
     @pytest.mark.parametrize(
-        "endpoint", ["summary", "by-team", "by-urgency", "by-priority", "trend"]
+        "endpoint",
+        ["summary", "by-team", "by-urgency", "by-priority", "trend", "lifecycle"],
     )
     def test_no_range_statement_filters_on_active(self, endpoint: str) -> None:
         """A behavioural fixture proves the counts; this proves the clause is
@@ -571,10 +627,10 @@ class TestSnapshotQueryParametersAreRejected:
             "limit=10",
         ],
     )
-    def test_open_rejects_every_query_parameter(
+    def test_open_rejects_every_query_parameter_but_team(
         self, healthy_client: TestClient, query: str
     ) -> None:
-        """`/open` declares none, including `limit`."""
+        """`/open` declares only `team`; `limit` is not its parameter."""
         response = healthy_client.get(f"{PREFIX}/open?{query}")
         assert response.status_code == 422, f"{query} was accepted"
 
@@ -587,19 +643,46 @@ class TestSnapshotQueryParametersAreRejected:
             "foo=bar",
         ],
     )
-    def test_oldest_rejects_everything_except_limit(
+    def test_oldest_rejects_everything_except_limit_and_team(
         self, healthy_client: TestClient, query: str
     ) -> None:
         response = healthy_client.get(f"{PREFIX}/open/oldest?{query}")
         assert response.status_code == 422, f"{query} was accepted"
 
-    def test_oldest_still_accepts_limit(self, healthy_client: TestClient) -> None:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"{PREFIX}/open/oldest?limit=10",
+            f"{PREFIX}/open/oldest?team={TEAM}",
+            f"{PREFIX}/open/oldest?limit=10&team={TEAM}",
+            f"{PREFIX}/open?team={TEAM}",
+        ],
+    )
+    def test_the_declared_parameters_still_pass_the_guard(
+        self, healthy_client: TestClient, url: str
+    ) -> None:
         """The guard must reject the undeclared, not everything.
 
         `healthy_client` has no real database, so this asserts the request got
         *past* the guard rather than a 200 body.
         """
-        assert healthy_client.get(f"{PREFIX}/open/oldest?limit=10").status_code != 422
+        assert healthy_client.get(url).status_code != 422
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from=2026-08-01T00:00:00%2B03:00",
+            "timezone=Asia/Jerusalem",
+            "team=anything",
+            "foo=bar",
+        ],
+    )
+    def test_the_team_list_takes_no_parameter_at_all(
+        self, healthy_client: TestClient, query: str
+    ) -> None:
+        """The selector offers every team. A range or a team handed to it would be
+        ignored, and a caller would believe the list had been narrowed."""
+        assert healthy_client.get(f"{PREFIX}/teams?{query}").status_code == 422, query
 
     @pytest.mark.parametrize("endpoint", SNAPSHOT_ENDPOINTS)
     def test_a_bare_snapshot_request_passes_the_guard(
@@ -613,6 +696,120 @@ class TestSnapshotQueryParametersAreRejected:
     ) -> None:
         """The guard is scoped to the snapshots and must not leak."""
         assert healthy_client.get(endpoint, params=VALID).status_code != 422
+
+
+class TestTeamNarrowing:
+    """One assignment group narrows the whole page, and only ever by identity."""
+
+    @pytest.mark.parametrize("endpoint", NARROWABLE_ENDPOINTS)
+    def test_every_measurement_declares_an_optional_team(self, app: FastAPI, endpoint: str) -> None:
+        parameters = app.openapi()["paths"][endpoint]["get"]["parameters"]
+        team = next(p for p in parameters if p["name"] == "team")
+        assert team["required"] is False
+        # Bounded, because it is user input compared against a column.
+        assert any(branch.get("maxLength") == 64 for branch in team["schema"]["anyOf"])
+
+    @pytest.mark.parametrize("endpoint", NARROWABLE_ENDPOINTS)
+    def test_a_team_does_not_change_the_time_contract(self, app: FastAPI, endpoint: str) -> None:
+        """The two are independent: narrowing by team must not make a snapshot
+        range-scoped, nor a range endpoint stop requiring its range."""
+        names = {
+            parameter["name"] for parameter in app.openapi()["paths"][endpoint]["get"]["parameters"]
+        }
+        has_range = endpoint in RANGE_ENDPOINTS
+        assert ({"from", "to", "timezone"} <= names) is has_range
+
+    @pytest.mark.parametrize("endpoint", sorted(NARROWABLE_CALLS))
+    @pytest.mark.parametrize("team", [TEAM, HOSTILE_TEAM])
+    def test_the_team_is_bound_never_interpolated(self, endpoint: str, team: str) -> None:
+        """The value goes to PostgreSQL as a parameter. A value that reached the SQL
+        text would be an injection, and the hostile one proves the difference."""
+        statements = bound_statements_for(endpoint, team=team)
+        assert any(team in params.values() for _, params in statements), (
+            f"{endpoint} never bound the team"
+        )
+        for sql, _ in statements:
+            assert team not in sql, f"{endpoint} pasted the team into the SQL text"
+
+    @pytest.mark.parametrize("endpoint", sorted(NARROWABLE_CALLS))
+    def test_every_statement_that_reads_the_table_is_narrowed(self, endpoint: str) -> None:
+        """Not "some statement": each one that reads the table.
+
+        A page narrowed in its headline and not in its list would show one team's
+        count above another team's records, and nothing in either response would
+        say so. Counted per statement, because a snapshot is several CTEs of one.
+
+        A read is `FROM sc_req_item` followed by whitespace or the end: `EXTRACT(epoch
+        FROM sc_req_item.opened_at ...)` also says `FROM sc_req_item`, and is a column
+        reference inside a read, not a second one.
+        """
+        reads = 0
+        predicates = 0
+        for sql, _ in bound_statements_for(endpoint, team=TEAM):
+            reads += len(re.findall(r"\bFROM sc_req_item(?![\w.])", sql))
+            predicates += len(re.findall(r"sc_req_item\.assignment_group = ", sql))
+        assert reads, f"{endpoint} reads no sc_req_item statement"
+        assert predicates >= reads, (
+            f"{endpoint} reads sc_req_item {reads} time(s) but narrows {predicates}"
+        )
+
+    @pytest.mark.parametrize("endpoint", sorted(NARROWABLE_CALLS))
+    def test_no_team_means_no_predicate(self, endpoint: str) -> None:
+        """Absent is the one spelling of "every team"; nothing is added for it."""
+        for sql, params in bound_statements_for(endpoint):
+            assert not re.search(r"sc_req_item\.assignment_group = ", sql)
+            assert TEAM not in params.values()
+
+    def test_an_empty_team_is_every_team(self) -> None:
+        """`?team=` is how a cleared selector may arrive. It must not become a
+        filter for the group whose id is the empty string."""
+        from app.services.analytics.common import team_filter
+
+        assert team_filter(RequestItem.assignment_group, "") == []
+        assert team_filter(RequestItem.assignment_group, None) == []
+
+    @pytest.mark.parametrize("endpoint", sorted(NARROWABLE_CALLS))
+    def test_narrowing_never_changes_the_axis(self, endpoint: str) -> None:
+        """The same columns decide membership with or without a team."""
+        for column in ("opened_at", "resolved_at", "active"):
+            before = " ".join(statements_for(endpoint)).lower().count(column)
+            narrowed = " ".join(
+                str(
+                    statement.compile(
+                        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+                    )
+                )
+                for statement in built_statements_for(endpoint, team=TEAM)
+            )
+            assert narrowed.lower().count(column) == before, (
+                f"{endpoint}: {column} usage changed with a team"
+            )
+
+
+class TestTeamOptionsAreReadOnly:
+    """The selector's list is the one endpoint with no measurement behind it."""
+
+    def test_it_only_reads(self) -> None:
+        session = CapturingSession()
+        team_options(session, RequestItem.assignment_group)
+        assert session.statements
+        for statement in session.statements:
+            sql = str(statement.compile(dialect=postgresql.dialect()))
+            assert sql.strip().split(None, 1)[0].upper() in {"SELECT", "WITH"}
+            words = set(re.findall(r"[A-Z]+", sql.upper()))
+            assert not words & {"INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER"}
+
+    def test_it_reads_the_mirror_and_the_group_names_and_nothing_else(self) -> None:
+        session = CapturingSession()
+        team_options(session, RequestItem.assignment_group)
+        joined = " ".join(
+            str(statement.compile(dialect=postgresql.dialect())).lower()
+            for statement in session.statements
+        )
+        for table in sorted(AI_OWNED_TABLES):
+            assert not re.search(rf"\b{re.escape(table)}\b", joined), f"offers teams from {table}"
+        for table in HISTORY_TABLES:
+            assert table not in joined
 
 
 class TestPhase17Boundary:

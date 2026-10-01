@@ -153,3 +153,17 @@ export interface OldestOpenRequestsResponse {
   missing_opened_at_count: number;
   invalid_future_opened_at_count: number;
 }
+
+/**
+ * R6 — the period's arrivals, by the raw state each carries now.
+ *
+ * Single-axis, on the arrival timestamp, so the envelope axis is honest. Every
+ * state is present - closed ones too - because the question is where the
+ * period's arrivals ended up, not what is open. Each state is its raw number,
+ * for the reason `StateBucket` gives. `total` is the opened count for the same
+ * range and team.
+ */
+export interface RequestLifecycleResponse extends RangeEnvelope {
+  states: StateBucket[];
+  total: number;
+}

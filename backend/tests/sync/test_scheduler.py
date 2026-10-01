@@ -36,6 +36,13 @@ from app.jobs.domains.base import (
 from app.jobs.domains.grafana_job import GrafanaDomainJob
 from app.jobs.domains.servicenow_job import ServiceNowDomainJob
 from app.jobs.domains.whatsapp_job import WhatsAppDomainJob
+from app.services.dci.ingest import (
+    OUTCOME_BUSY,
+    OUTCOME_FAILED,
+    OUTCOME_PUBLISHED,
+    OUTCOME_REJECTED,
+    IngestionOutcome,
+)
 from app.services.sync.results import STATUS_ALREADY_RUNNING, STATUS_SUCCEEDED, SyncResult
 
 
@@ -72,6 +79,30 @@ class FakeMonitor:
         return FakeMonitorOutcome(self._outcome)
 
 
+class FakeDciService:
+    """Stands in for DciIngestionService."""
+
+    def __init__(self, outcome: Any = None) -> None:
+        self.calls = 0
+        self.outcome = outcome or IngestionOutcome(OUTCOME_PUBLISHED, run_id=7, detail={"pairs": 5})
+
+    def run(self, *, trigger: str) -> IngestionOutcome:
+        del trigger
+        self.calls += 1
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+def grafana_settings() -> Settings:
+    return Settings(
+        grafana_url="https://grafana.example.test",
+        grafana_service_account_token="test-token",
+        grafana_dci_dashboard_uid="dci-dash",
+        grafana_dci_panel_ids="1",
+    )
+
+
 @pytest.fixture
 def settings() -> Settings:
     return get_settings()
@@ -104,7 +135,7 @@ class TestJobRegistration:
         assert scheduler_job.JOB_IDS[DOMAIN_WHATSAPP] in ids
 
     def test_a_disabled_domain_registers_no_job(self, settings: Settings) -> None:
-        """Grafana has no source contract, so it gets no schedule entry.
+        """Grafana is not configured in the test settings, so it gets no entry.
 
         A job firing on an interval to report that nothing is configured is
         noise; the status is reported once at startup, where it is useful.
@@ -112,6 +143,16 @@ class TestJobRegistration:
         instance = build(settings, FakeService())
         ids = {job.id for job in instance.get_jobs()}
         assert scheduler_job.JOB_IDS[DOMAIN_GRAFANA] not in ids
+
+    def test_a_configured_grafana_domain_is_scheduled_on_its_own_cadence(self) -> None:
+        configured = grafana_settings()
+        jobs = [GrafanaDomainJob(configured, service_factory=lambda _: FakeDciService())]
+        instance = scheduler_job.build_scheduler(jobs, configured, scheduler=BackgroundScheduler())
+        job = instance.get_job(scheduler_job.JOB_IDS[DOMAIN_GRAFANA])
+
+        assert job is not None
+        assert job.trigger.interval.total_seconds() == 5 * 60
+        assert job.max_instances == 1
 
     def test_a_missing_export_directory_registers_no_whatsapp_job(self, settings: Settings) -> None:
         instance = build(settings, FakeService(), monitor=None)
@@ -231,6 +272,64 @@ class TestDomainsAreIndependent:
 
         assert outcome.status == STATUS_DISABLED
         assert outcome.status != STATUS_OK
+        assert "GRAFANA_DCI_DASHBOARD_UID" in outcome.detail["missing"]
+
+    def test_credentials_alone_do_not_enable_grafana(self) -> None:
+        """A token with nothing to read is not a pipeline."""
+        partial = Settings(
+            grafana_url="https://grafana.example.test", grafana_service_account_token="t"
+        )
+        job = GrafanaDomainJob(partial)
+
+        assert not job.enabled
+        assert job.run_once(trigger="t").detail["missing"] == [
+            "GRAFANA_DCI_DASHBOARD_UID",
+            "GRAFANA_DCI_PANEL_IDS",
+        ]
+
+    @pytest.mark.parametrize(
+        ("outcome", "status", "reason"),
+        [
+            (IngestionOutcome(OUTCOME_PUBLISHED, run_id=1), STATUS_OK, OUTCOME_PUBLISHED),
+            (IngestionOutcome(OUTCOME_BUSY, reason="lock_held"), STATUS_SKIPPED, "lock_held"),
+            (
+                IngestionOutcome(OUTCOME_FAILED, reason="authentication_failed", run_id=2),
+                STATUS_FAILED,
+                "authentication_failed",
+            ),
+            (
+                IngestionOutcome(OUTCOME_REJECTED, reason="site_count_invalid", run_id=3),
+                STATUS_FAILED,
+                "site_count_invalid",
+            ),
+        ],
+    )
+    def test_grafana_outcomes_are_reported_truthfully(
+        self, outcome: IngestionOutcome, status: str, reason: str
+    ) -> None:
+        job = GrafanaDomainJob(
+            grafana_settings(), service_factory=lambda _: FakeDciService(outcome)
+        )
+        result = scheduler_job.run_job(job, trigger=scheduler_job.TRIGGER_INTERVAL)
+
+        assert (result.status, result.reason) == (status, reason)
+
+    def test_a_grafana_crash_does_not_touch_the_servicenow_job(self) -> None:
+        service = FakeService()
+        grafana = scheduler_job.run_job(
+            GrafanaDomainJob(
+                grafana_settings(),
+                service_factory=lambda _: FakeDciService(RuntimeError("grafana exploded")),
+            ),
+            trigger=scheduler_job.TRIGGER_INTERVAL,
+        )
+        servicenow = scheduler_job.run_job(
+            ServiceNowDomainJob(service), trigger=scheduler_job.TRIGGER_INTERVAL
+        )
+
+        assert grafana.status == STATUS_FAILED
+        assert servicenow.status == STATUS_OK
+        assert service.calls == 1
 
     def test_an_unchanged_export_is_success_not_failure(self) -> None:
         """ "Nothing to do" is the outcome the incremental design exists to make

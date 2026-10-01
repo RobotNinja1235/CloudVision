@@ -32,7 +32,23 @@ import { zoneLabel } from "./zoneLabel";
 export function TimeRangeSelector({
   state,
   showAppliedWindow = true,
-}: { state?: TimeRangeState; showAppliedWindow?: boolean } = {}) {
+  presets = TIME_PRESETS,
+  customInput = "date",
+}: {
+  state?: TimeRangeState;
+  showAppliedWindow?: boolean;
+  /**
+   * The options, in the order offered. The shared list by default; the DCI page
+   * passes its own, which starts with the hour presets.
+   */
+  presets?: readonly TimePreset[];
+  /**
+   * What the two custom fields hold. A day by default - every dashboard's
+   * question is about days - and a day *and a time* for the page whose question
+   * is about hours, in the one field rather than a second one beside it.
+   */
+  customInput?: "date" | "datetime-local";
+} = {}) {
   const shared = useTimeRange();
   const { preset, custom, range, error, timezone, setPreset, setCustom } = state ?? shared;
 
@@ -48,7 +64,7 @@ export function TimeRangeSelector({
           value={preset}
           onChange={(event) => setPreset(event.target.value as TimePreset)}
         >
-          {TIME_PRESETS.map((option) => (
+          {presets.map((option) => (
             <option key={option} value={option}>
               {TIME_PRESET_LABELS[option]}
             </option>
@@ -64,7 +80,7 @@ export function TimeRangeSelector({
           <input
             id="time-range-start"
             className="time-range__date"
-            type="date"
+            type={customInput}
             value={custom.start}
             onChange={(event) => setCustom({ ...custom, start: event.target.value })}
           />
@@ -74,7 +90,7 @@ export function TimeRangeSelector({
           <input
             id="time-range-end"
             className="time-range__date"
-            type="date"
+            type={customInput}
             value={custom.end}
             onChange={(event) => setCustom({ ...custom, end: event.target.value })}
           />

@@ -4,6 +4,8 @@ import { formatDateTime } from "@/features/changes/formatting";
 import { buildServiceNowRecordUrl } from "@/features/changes/serviceNowLinks";
 import type { ProjectMessage } from "@/types/bigProject";
 
+import { HighlightedText } from "./highlight";
+
 /**
  * The WhatsApp messages that name the project - `הודעות מ-WhatsApp על הפרויקט
  * הגדול`.
@@ -28,6 +30,12 @@ import type { ProjectMessage } from "@/types/bigProject";
  * more than one positive Change reference for a message, no Change is named -
  * and the card says how many there were, because "we will not guess between
  * two" and "there is no correlation" look identical otherwise.
+ *
+ * **The message is the largest thing on its card.** It is what somebody wrote
+ * and what the reader came for, so it carries the card's weight: set larger than
+ * the sender and the time around it, which are labels for it. The phrase that put
+ * it on this page - the `matched_terms` the API reports - is marked where it
+ * occurs, so the reason for the message being here is visible in the message.
  *
  * Long messages collapse to a few lines with an accessible expander rather than
  * being truncated server-side: the full text is always present in the DOM for
@@ -77,7 +85,7 @@ function MessageCard({
           isLong && !expanded ? "bp-message__text bp-message__text--clamped" : "bp-message__text"
         }
       >
-        {message.text}
+        <HighlightedText text={message.text} terms={message.matched_terms} />
       </p>
 
       {isLong ? (

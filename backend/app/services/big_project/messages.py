@@ -66,6 +66,7 @@ page does.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -78,9 +79,18 @@ from app.models.correlation import MessageRecordLink
 from app.models.servicenow import CHANGE_TABLE, ChangeRequest
 from app.models.sync import SourceRecord
 from app.models.whatsapp import ConversationGroup, ConversationGroupMessage, WhatsAppMessage
-from app.services.big_project.terms import WHITESPACE_CHARS, matching_terms, sql_contains_any
+from app.schemas.time_range import OpenWindow
+from app.services.big_project.terms import (
+    ILIKE_ESCAPE,
+    WHITESPACE_CHARS,
+    collapse_whitespace,
+    collapsed_column,
+    escape_for_ilike,
+    matching_terms,
+    sql_contains_any,
+)
 from app.services.search.sources import current_whatsapp_boundary
-from app.services.whatsapp.source_key import occurred_at
+from app.services.whatsapp.source_key import ORDINAL_BITS, occurred_at
 from app.services.whatsapp_correlation.types import GROUP_TYPE
 
 #: Server-side paging defaults, matching the activity list's convention exactly
@@ -359,11 +369,28 @@ class ProjectMessage:
     correlation_count: int
 
 
+def _first_key_from(moment: datetime) -> int:
+    """The smallest message key whose second is at or after an instant.
+
+    A key is ``(epoch_seconds << ORDINAL_BITS) | ordinal`` and a message has
+    whole-second resolution, so a bound on time is a bound on the key: no message
+    can fall between two keys of one second, and every key of one second shares
+    its high bits. Rounded *up*, so an instant that is not a whole second admits
+    only the seconds that really are at or after it; for the half-open window
+    ``start <= t < end`` the same rounding turns both ends into ``>=`` and ``<``
+    on a key, and a message on a boundary belongs to exactly one window.
+    """
+    return math.ceil(moment.timestamp()) << ORDINAL_BITS
+
+
 def _matching_messages(
     published_source_key: int,
     grouping_version: str,
     terms: tuple[str, ...],
     sender: str | None = None,
+    *,
+    search: str | None = None,
+    window: OpenWindow | None = None,
 ):
     """Every canonical message in the selected projection naming a term.
 
@@ -379,6 +406,12 @@ def _matching_messages(
     colleagues whose names share a prefix, and deciding that two sender strings
     are one person is not something this page is entitled to do - the ingestion
     normaliser refuses it for the same reason.
+
+    `search` and `window` narrow *inside* the qualified set, like the sender:
+    free text matches the message body under the same whitespace contract the
+    project phrase does, and a window is a bound on `source_key`, which carries
+    the message's time in its high bits - so it is a comparison on an indexed
+    integer rather than a decode of every row. Neither can widen the population.
     """
     statement = (
         # `source_key` carries both the identity and the time: it is
@@ -413,6 +446,16 @@ def _matching_messages(
     )
     if sender:
         statement = statement.where(WhatsAppMessage.sender_raw == sender)
+    if search and search.strip():
+        needle = f"%{escape_for_ilike(collapse_whitespace(search.strip()))}%"
+        statement = statement.where(
+            collapsed_column(WhatsAppMessage.message_text).ilike(needle, escape=ILIKE_ESCAPE)
+        )
+    if window is not None:
+        if window.start is not None:
+            statement = statement.where(WhatsAppMessage.source_key >= _first_key_from(window.start))
+        if window.end is not None:
+            statement = statement.where(WhatsAppMessage.source_key < _first_key_from(window.end))
     return statement
 
 
@@ -518,7 +561,12 @@ def _change_details(session: Session, sys_ids: set[str]) -> dict[str, RelatedCha
 
 
 def count_project_messages(
-    session: Session, terms: tuple[str, ...], *, sender: str | None = None
+    session: Session,
+    terms: tuple[str, ...],
+    *,
+    sender: str | None = None,
+    search: str | None = None,
+    window: OpenWindow | None = None,
 ) -> int:
     """How many canonical messages name the project, over the whole projection."""
     if not terms:
@@ -527,7 +575,12 @@ def count_project_messages(
     if boundary is None:
         return 0
     statement = _matching_messages(
-        boundary.published_source_key, boundary.grouping_version, terms, sender
+        boundary.published_source_key,
+        boundary.grouping_version,
+        terms,
+        sender,
+        search=search,
+        window=window,
     )
     return int(
         session.execute(
@@ -543,6 +596,8 @@ def list_project_messages(
     *,
     newest_first: bool = True,
     sender: str | None = None,
+    search: str | None = None,
+    window: OpenWindow | None = None,
     limit: int = DEFAULT_PAGE_SIZE,
     offset: int = 0,
 ) -> tuple[list[ProjectMessage], int]:
@@ -568,7 +623,12 @@ def list_project_messages(
         return [], 0
 
     base = _matching_messages(
-        boundary.published_source_key, boundary.grouping_version, terms, sender
+        boundary.published_source_key,
+        boundary.grouping_version,
+        terms,
+        sender,
+        search=search,
+        window=window,
     )
 
     total = int(

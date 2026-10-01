@@ -5,6 +5,8 @@ import serviceNowLogo from "@/assets/logos/servicenow.svg";
 import whatsappLogo from "@/assets/logos/whatsapp.svg";
 
 import { ApiError } from "@/api/client";
+import { useUiConfig } from "@/api/uiConfig";
+import { LinkIcon } from "@/features/changes/icons";
 import {
   useConfirmWhatsAppExport,
   useKnowledgeSources,
@@ -12,6 +14,7 @@ import {
 } from "@/api/sessions";
 import type {
   GrafanaDciSourceState,
+  KnowledgeSources,
   ServiceNowSourceState,
   SourceStatus,
   WhatsAppSourceState,
@@ -125,11 +128,21 @@ interface CardProps {
   logo: string;
   status: SourceStatus;
   lines: string[];
+  /**
+   * Where a person can open the source itself, when there is somewhere to open.
+   *
+   * Absent - the instance is not configured, or the source has no web address,
+   * as with a WhatsApp export - the card shows no mark at all. A link to nowhere
+   * looks like it should work, which is worse than no link.
+   */
+  href?: string | null;
+  /** What the link says to a screen reader; the icon carries no text. */
+  linkLabel?: string;
   /** Rendered under the card. The WhatsApp card's import control. */
   children?: React.ReactNode;
 }
 
-function SourceCardRow({ name, logo, status, lines, children }: CardProps) {
+function SourceCardRow({ name, logo, status, lines, href, linkLabel, children }: CardProps) {
   return (
     <li className={`knowledge__card knowledge__card--${status}`}>
       {/*
@@ -143,7 +156,22 @@ function SourceCardRow({ name, logo, status, lines, children }: CardProps) {
       */}
       <img className="knowledge__logo" src={logo} alt="" aria-hidden="true" />
       <span className="knowledge__body">
-        <span className="knowledge__name">{name}</span>
+        <span className="knowledge__name">
+          {name}
+          {href ? (
+            <a
+              className="knowledge__link"
+              href={href}
+              target="_blank"
+              // `noopener`: without it the opened tab gets a handle back to this one.
+              rel="noopener noreferrer"
+              aria-label={linkLabel ?? `פתיחת ${name} בלשונית חדשה`}
+              title={linkLabel ?? `פתיחת ${name} בלשונית חדשה`}
+            >
+              <LinkIcon className="knowledge__link-icon" />
+            </a>
+          ) : null}
+        </span>
         {lines.map((line) => (
           <span key={line} className="knowledge__line">
             {line}
@@ -352,6 +380,49 @@ function promotionFailure(error: unknown): string {
 }
 
 /**
+ * The three source cards.
+ *
+ * Its own component so that where a source *lives* is read only while the popup
+ * is open. The button is on every page and asks for nothing until it is used -
+ * a status panel nobody looked at should not be a request on every page load -
+ * and the address is the one thing here that is not part of the status. In the
+ * running application it costs nothing either way: the shell has already asked
+ * for the configuration, and the answer is cached.
+ */
+function SourceCards({ data }: { data: KnowledgeSources }) {
+  const { data: config } = useUiConfig();
+
+  return (
+    <ul className="knowledge__cards">
+      <SourceCardRow
+        name="WhatsApp"
+        logo={whatsappLogo}
+        status={data.whatsapp.status}
+        lines={whatsappDetail(data.whatsapp)}
+      >
+        <WhatsAppImportControl />
+      </SourceCardRow>
+      <SourceCardRow
+        name="ServiceNow"
+        logo={serviceNowLogo}
+        status={data.servicenow.status}
+        lines={serviceNowDetail(data.servicenow)}
+        href={config?.servicenow_base_url}
+        linkLabel="פתיחת ServiceNow בלשונית חדשה"
+      />
+      <SourceCardRow
+        name="Grafana DCI Dashboard"
+        logo={grafanaLogo}
+        status={data.grafana_dci.status}
+        lines={grafanaDetail(data.grafana_dci)}
+        href={config?.grafana_dashboard_url}
+        linkLabel="פתיחת לוח ה-DCI ב-Grafana בלשונית חדשה"
+      />
+    </ul>
+  );
+}
+
+/**
  * The database icon in the header, and the popup it opens.
  *
  * Escape closes it and focus returns to the button, so a keyboard user is not
@@ -432,30 +503,7 @@ export function KnowledgeSourcesButton() {
             </p>
           ) : null}
 
-          {data ? (
-            <ul className="knowledge__cards">
-              <SourceCardRow
-                name="WhatsApp"
-                logo={whatsappLogo}
-                status={data.whatsapp.status}
-                lines={whatsappDetail(data.whatsapp)}
-              >
-                <WhatsAppImportControl />
-              </SourceCardRow>
-              <SourceCardRow
-                name="ServiceNow"
-                logo={serviceNowLogo}
-                status={data.servicenow.status}
-                lines={serviceNowDetail(data.servicenow)}
-              />
-              <SourceCardRow
-                name="Grafana DCI Dashboard"
-                logo={grafanaLogo}
-                status={data.grafana_dci.status}
-                lines={grafanaDetail(data.grafana_dci)}
-              />
-            </ul>
-          ) : null}
+          {data ? <SourceCards data={data} /> : null}
         </div>
       ) : null}
     </div>

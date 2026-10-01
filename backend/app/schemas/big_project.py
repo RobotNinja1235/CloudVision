@@ -133,6 +133,13 @@ class ActivitiesResponse(BaseModel):
     offset: int
     teams: list[str] = Field(description="Team values present in the qualified population")
     services: list[str] = Field(description="Service values present in the qualified population")
+    undated_count: int = Field(
+        default=0,
+        description=(
+            "With a date window, how many of the otherwise-filtered activities have no "
+            "planned start and so cannot be placed in it; zero when no window is given"
+        ),
+    )
 
 
 __all__ = [

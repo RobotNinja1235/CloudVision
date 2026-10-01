@@ -10,11 +10,13 @@ and nothing here claims to answer it.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
-from app.services.activity_coordination import metadata, related
-from app.services.activity_coordination.detail import MirrorSummary, read_live_form
+from app.core.config import Settings
+from app.services.activity_coordination import metadata, record, related
+from app.services.activity_coordination.detail import MirrorSummary
 from app.services.activity_coordination.metadata import FieldMeta
 from app.services.activity_coordination.values import convert, plain_text
 
@@ -231,10 +233,12 @@ class TestValues:
         assert (value.value, value.display) == (None, None)
 
 
-def summary(start: datetime, end: datetime) -> MirrorSummary:
+def summary(
+    start: datetime, end: datetime, sys_id: str = CHANGE, number: str = "CHG0030061"
+) -> MirrorSummary:
     return MirrorSummary(
-        sys_id=CHANGE,
-        number="CHG0030061",
+        sys_id=sys_id,
+        number=number,
         title="Upgrade",
         team="Software",
         service="OpenShift",
@@ -251,134 +255,518 @@ def summary(start: datetime, end: datetime) -> MirrorSummary:
     )
 
 
-def change_form() -> FakeInstance:
+# The Change fields the record shows, with the labels the instance gives them.
+FORM_FIELDS = [
+    ("number", "string", "Number"),
+    ("assignment_group", "reference", "Assignment group"),
+    ("business_service", "reference", "Service"),
+    ("cmdb_ci", "reference", "Configuration item"),
+    ("short_description", "string", "Short description"),
+    ("description", "string", "Description"),
+    ("u_state", "integer", "סטטוס פעילות"),
+    ("u_type", "integer", "סוג פעילות"),
+    ("start_date", "glide_date_time", "Planned start date"),
+    ("u_duration", "glide_duration", "משך מתוכנן"),
+    ("end_date", "glide_date_time", "Planned end date"),
+]
+
+#: Fields the form has and the record deliberately does not show.
+UNSHOWN = [
+    ("implementation_plan", "string", "Implementation plan"),
+    ("risk", "integer", "Risk"),
+    ("work_notes", "journal_input", "Work notes"),
+]
+
+FILE_A = "f" * 31 + "1"
+FILE_B = "f" * 31 + "2"
+FILE_C = "f" * 31 + "3"
+OTHER = "b" * 32
+THIRD = "c" * 32
+
+START = datetime(2026, 9, 18, 5, 31, 13, tzinfo=UTC)
+END = datetime(2026, 9, 18, 8, 31, 13, tzinfo=UTC)
+
+
+def raw(value: str, shown: str | None = None) -> dict[str, str]:
+    return {"value": value, "display_value": value if shown is None else shown}
+
+
+def change_row(sys_id: str, **overrides: dict[str, str]) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "sys_id": raw(sys_id),
+        "number": raw("CHG0030061"),
+        "assignment_group": raw("g" * 32, "Software"),
+        "business_service": raw("s" * 32, "OpenShift"),
+        "cmdb_ci": raw("", ""),
+        "short_description": raw("Upgrade"),
+        "description": raw("Upgrade the workers"),
+        "u_state": raw("3", "הסתיים"),
+        "u_type": raw("0", "תיאום פעילות יחידתי"),
+        "start_date": raw("2026-09-18 05:31:13", "18/09/2026 08:31:13"),
+        "u_duration": raw("1970-01-01 03:00:00", "3 Hours"),
+        "end_date": raw("2026-09-18 08:31:13", "18/09/2026 11:31:13"),
+        "u_previous_a": raw("", ""),
+        "u_previous_b": raw("", ""),
+    }
+    row.update(overrides)
+    return row
+
+
+def attachment_row(
+    sys_id: str, parent: str, name: str, table: str = "change_request", **extra: str
+):
+    row = {
+        "sys_id": sys_id,
+        "file_name": name,
+        "table_name": table,
+        "table_sys_id": parent,
+        "content_type": "text/plain",
+        "size_bytes": "12",
+        "sys_created_on": "2026-09-10 08:00:00",
+        "sys_created_by": "harel",
+    }
+    row.update(extra)
+    return row
+
+
+def record_instance() -> FakeInstance:
+    """A Change table with the eleven fields, two file columns and one related table."""
     entries = [
-        ("number", "string", "Number"),
-        ("short_description", "string", "Short description"),
-        ("description", "string", "Description"),
-        ("implementation_plan", "string", "Implementation plan"),
-        ("backout_plan", "string", "Backout plan"),
-        ("risk", "integer", "Risk"),
-        ("assigned_to", "reference", "Assigned to"),
-        ("start_date", "glide_date_time", "Planned start date"),
-        ("end_date", "glide_date_time", "Planned end date"),
-        ("work_notes", "journal_input", "Work notes"),
+        dictionary_entry("change_request", name, kind, label) for name, kind, label in FORM_FIELDS
     ]
-    return FakeInstance(
+    entries += [
+        dictionary_entry("change_request", name, kind, label) for name, kind, label in UNSHOWN
+    ]
+    entries += [
+        dictionary_entry("change_request", "u_previous_a", "file_attachment", "תחקירים קודמים"),
+        dictionary_entry("change_request", "u_previous_b", "file_attachment", "תחקירים קודמים 2"),
+        dictionary_entry("change_request", "", "collection", ""),
+    ]
+    instance = FakeInstance(
+        tables={"u_perform_change"},
         dictionary={
-            "change_request": [
-                dictionary_entry("change_request", n, t, label) for n, t, label in entries
-            ]
-        },
-        form_sections=[
-            (
-                "",
-                [
-                    ("process_flow.xml", "formatter"),
-                    ("number", ""),
-                    (".split", ".split"),
-                    ("risk", ""),
-                ],
-            ),
-            ("Planning", [("implementation_plan", ""), ("backout_plan", ""), ("cmdb_ci.name", "")]),
-            ("Notes", [("work_notes", "")]),
-        ],
-        records={
-            CHANGE: {
-                "sys_id": {"value": CHANGE, "display_value": CHANGE},
-                "number": {"value": "CHG0030061", "display_value": "CHG0030061"},
-                "risk": {"value": "3", "display_value": "Moderate"},
-                "assigned_to": {"value": "c" * 32, "display_value": "Daniel Cohen"},
-                "description": {
-                    "value": "Upgrade the workers",
-                    "display_value": "Upgrade the workers",
-                },
-                "implementation_plan": {"value": "1. drain", "display_value": "1. drain"},
-                "backout_plan": {"value": "", "display_value": ""},
-                "start_date": {"value": "2026-09-18 05:31:13", "display_value": "x"},
-                "end_date": {"value": "2026-09-18 08:31:13", "display_value": "x"},
-            }
-        },
-    )
-
-
-class TestTheLiveForm:
-    def test_the_form_is_laid_out_as_the_instance_lays_it_out(self) -> None:
-        instance = change_form()
-        with instance.client() as client:
-            form = read_live_form(
-                client,
-                CHANGE,
-                summary(
-                    datetime(2026, 9, 18, 5, 31, 13, tzinfo=UTC),
-                    datetime(2026, 9, 18, 8, 31, 13, tzinfo=UTC),
+            "change_request": entries,
+            "u_perform_change": [
+                dictionary_entry(
+                    "u_perform_change", "u_change", "reference", "Change", "change_request"
                 ),
-                ttl_seconds=60,
-            )
+                dictionary_entry("u_perform_change", "u_order", "integer", "Order"),
+                dictionary_entry("u_perform_change", "u_subject", "string", "Subject"),
+            ],
+        },
+        list_layouts={"u_perform_change": ["u_order", "u_subject"]},
+    )
+    instance.data["change_request"] = lambda query: (
+        [change_row(sys_id) for sys_id in query.removeprefix("sys_idIN").split("^")[0].split(",")],
+        None,
+    )
+    instance.data["sys_attachment"] = lambda query: ([], 0)
+    instance.data["u_perform_change"] = lambda query: ([], 0)
+    return instance
+
+
+@pytest.fixture
+def use(monkeypatch: pytest.MonkeyPatch):
+    """Point the assembly at an in-memory instance instead of the configured one."""
+
+    def _use(instance: FakeInstance) -> FakeInstance:
+        monkeypatch.setattr(record, "open_client", lambda settings: instance.client())
+        return instance
+
+    return _use
+
+
+def read_records(*summaries: MirrorSummary) -> dict[str, record.ActivityRecord]:
+    return record.read_records(Settings(servicenow_url=None), {s.sys_id: s for s in summaries})
+
+
+class TestTheNamedFields:
+    def test_only_the_eleven_fields_are_asked_for_and_none_of_the_rest(self, use) -> None:
+        instance = use(record_instance())
+
+        read_records(summary(START, END))
+
+        [request] = instance.calls_to("change_request")
+        asked = instance.param(request, "sysparm_fields").split(",")
+        assert asked == [
+            "sys_id",
+            *[name for name, _, _ in FORM_FIELDS],
+            "u_previous_a",
+            "u_previous_b",
+        ]
+        for name, _, _ in UNSHOWN:
+            assert name not in asked
+        assert instance.param(request, "sysparm_display_value") == "all"
+
+    def test_the_dictionary_is_asked_for_those_fields_and_for_file_columns_only(self, use) -> None:
+        instance = use(record_instance())
+
+        read_records(summary(START, END))
+
+        queries = instance.queries_for("sys_dictionary")
+        change = [q for q in queries if "u_perform_change" not in q]
+        assert len(change) == 2
+        named, files = change
+        assert all(f"{name}" in named for name, _, _ in FORM_FIELDS)
+        assert "elementIN" in named and "implementation_plan" not in named
+        assert files.endswith("internal_typeINfile_attachment,user_image")
+
+    def test_every_field_is_shown_with_the_instances_label_in_the_forms_order(self, use) -> None:
+        use(record_instance())
+
+        form = read_records(summary(START, END))[CHANGE].form
 
         assert form.state == "loaded"
-        assert [(s.caption, [f.name for f in s.fields]) for s in form.sections] == [
-            ("", ["number", "risk"]),
-            ("Planning", ["implementation_plan", "backout_plan"]),
+        assert [(f.name, f.label) for f in form.fields] == [
+            (name, label) for name, _, label in FORM_FIELDS
         ]
-        # Excluded, and said so - never silently dropped.
-        assert dict(form.excluded) == {
-            "cmdb_ci.name": "dot_walked",
-            "work_notes": "activity_stream",
-        }
-        assert [(f.label, f.display) for f in form.narrative] == [
-            ("תיאור", "Upgrade the workers"),
-            ("תוכנית יישום", "1. drain"),
-            ("ביטול (Rollback)", None),
+        # The technical name travels with every value: the page can show it.
+        assert form.fields[0].name == "number"
+
+    def test_the_values_are_converted_like_every_other_source_value(self, use) -> None:
+        use(record_instance())
+
+        values = {f.name: f for f in read_records(summary(START, END))[CHANGE].form.fields}
+
+        assert values["start_date"].value == "2026-09-18T05:31:13Z"
+        assert values["u_duration"].value == str(3 * 3600)
+        assert values["assignment_group"].display == "Software"
+        # An empty reference is empty, not the string "None".
+        assert values["cmdb_ci"].display is None
+
+    def test_a_field_the_instances_dictionary_lacks_is_absent_not_empty(self, use) -> None:
+        instance = record_instance()
+        instance.dictionary["change_request"] = [
+            e for e in instance.dictionary["change_request"] if e["element"]["value"] != "cmdb_ci"
         ]
-        assert form.extras["risk"].display == "Moderate"
-        assert form.extras["assigned_to"].display == "Daniel Cohen"
-        assert form.schedule_changed is False
+        use(instance)
 
-    def test_a_schedule_moved_since_the_last_sync_is_flagged(self) -> None:
-        instance = change_form()
-        with instance.client() as client:
-            form = read_live_form(
-                client,
-                CHANGE,
-                summary(
-                    datetime(2026, 9, 17, tzinfo=UTC), datetime(2026, 9, 18, 8, 31, 13, tzinfo=UTC)
-                ),
-                ttl_seconds=60,
-            )
-        assert form.schedule_changed is True
+        form = read_records(summary(START, END))[CHANGE].form
 
-    def test_a_record_the_instance_no_longer_has_is_not_found(self) -> None:
-        instance = change_form()
-        instance.records = {}
-        with instance.client() as client:
-            form = read_live_form(
-                client,
-                CHANGE,
-                summary(datetime(2026, 9, 17, tzinfo=UTC), datetime(2026, 9, 18, tzinfo=UTC)),
-                ttl_seconds=60,
-            )
-        assert form.state == "not_found"
+        assert "cmdb_ci" not in [f.name for f in form.fields]
+        [request] = instance.calls_to("change_request")
+        assert "cmdb_ci" not in instance.param(request, "sysparm_fields").split(",")
 
-    def test_a_denied_record_is_forbidden(self) -> None:
-        instance = change_form()
-        instance.records = {CHANGE: 403}
-        with instance.client() as client:
-            form = read_live_form(
-                client,
-                CHANGE,
-                summary(datetime(2026, 9, 17, tzinfo=UTC), datetime(2026, 9, 18, tzinfo=UTC)),
-                ttl_seconds=60,
-            )
-        assert form.state == "forbidden"
+    def test_a_schedule_that_moved_since_the_last_sync_is_flagged(self, use) -> None:
+        use(record_instance())
 
-    def test_every_request_is_a_get(self) -> None:
-        instance = change_form()
-        with instance.client() as client:
-            read_live_form(
-                client,
-                CHANGE,
-                summary(datetime(2026, 9, 17, tzinfo=UTC), datetime(2026, 9, 18, tzinfo=UTC)),
-                ttl_seconds=60,
-            )
+        moved = summary(datetime(2026, 9, 17, tzinfo=UTC), END)
+        same = summary(START, END, sys_id=OTHER)
+        records = read_records(moved, same)
+
+        assert records[CHANGE].form.schedule_changed is True
+        assert records[OTHER].form.schedule_changed is False
+
+    def test_a_record_the_instance_no_longer_has_is_not_found(self, use) -> None:
+        instance = record_instance()
+        instance.data["change_request"] = lambda query: ([], 0)
+        use(instance)
+
+        records = read_records(summary(START, END))
+
+        assert records[CHANGE].form.state == "not_found"
+        # The mirror's summary is still there to open with.
+        assert records[CHANGE].summary.number == "CHG0030061"
+
+    def test_a_denied_read_is_forbidden_and_the_rest_still_loads(self, use) -> None:
+        instance = record_instance()
+        instance.data["change_request"] = lambda query: 403
+        use(instance)
+
+        loaded = read_records(summary(START, END))[CHANGE]
+
+        assert loaded.form.state == "forbidden"
+        assert loaded.attachments.state == "loaded"
+        assert {s.state for s in loaded.sections if s.spec.key == "execution"} == {"loaded"}
+
+
+class TestTheFiles:
+    def test_a_file_column_lists_the_file_it_holds(self, use) -> None:
+        instance = record_instance()
+        instance.data["change_request"] = lambda query: (
+            [change_row(CHANGE, u_previous_a=raw(FILE_A, "perfect.txt"))],
+            None,
+        )
+        instance.data["sys_attachment"] = lambda query: (
+            [attachment_row(FILE_A, CHANGE, "perfect.txt", table="ZZ_YYchange_request")],
+            1,
+        )
+        use(instance)
+
+        groups = read_records(summary(START, END))[CHANGE].attachments.groups
+
+        assert [(g.field, g.label, [f.file_name for f in g.files]) for g in groups] == [
+            ("u_previous_a", "תחקירים קודמים", ["perfect.txt"]),
+            # A column with no file is listed, and says nothing was uploaded.
+            ("u_previous_b", "תחקירים קודמים 2", []),
+        ]
+        only = groups[0].files[0]
+        assert (only.sys_id, only.content_type, only.size_bytes, only.created_by) == (
+            FILE_A,
+            "text/plain",
+            12,
+            "harel",
+        )
+        assert only.created_at == datetime(2026, 9, 10, 8, 0, tzinfo=UTC)
+
+    def test_a_file_is_found_by_its_columns_name_when_the_column_holds_nothing(self, use) -> None:
+        instance = record_instance()
+        instance.data["sys_attachment"] = lambda query: (
+            [attachment_row(FILE_B, CHANGE, "u_previous_b", table="ZZ_YYchange_request")],
+            1,
+        )
+        use(instance)
+
+        groups = read_records(summary(START, END))[CHANGE].attachments.groups
+
+        assert [(g.field, len(g.files)) for g in groups] == [
+            ("u_previous_a", 0),
+            ("u_previous_b", 1),
+        ]
+
+    def test_files_added_to_the_record_are_listed_apart_from_the_columns(self, use) -> None:
+        instance = record_instance()
+        instance.data["sys_attachment"] = lambda query: (
+            [
+                attachment_row(FILE_C, CHANGE, "screenshot.png", content_type="image/png"),
+                attachment_row(FILE_A, CHANGE, "notes.docx"),
+            ],
+            2,
+        )
+        use(instance)
+
+        groups = read_records(summary(START, END))[CHANGE].attachments.groups
+
+        loose = groups[-1]
+        assert (loose.field, loose.label) == (None, record.GENERAL_FILES_LABEL)
+        assert [f.file_name for f in loose.files] == ["screenshot.png", "notes.docx"]
+
+    def test_each_activity_gets_only_its_own_files(self, use) -> None:
+        instance = record_instance()
+        instance.data["sys_attachment"] = lambda query: (
+            [
+                attachment_row(FILE_A, CHANGE, "mine.txt"),
+                attachment_row(FILE_B, OTHER, "theirs.txt"),
+            ],
+            2,
+        )
+        use(instance)
+
+        records = read_records(summary(START, END), summary(START, END, sys_id=OTHER))
+
+        def names(sys_id: str) -> list[str]:
+            return [f.file_name for g in records[sys_id].attachments.groups for f in g.files]
+
+        assert names(CHANGE) == ["mine.txt"]
+        assert names(OTHER) == ["theirs.txt"]
+
+    def test_files_are_asked_for_by_identity_in_the_two_table_names(self, use) -> None:
+        instance = use(record_instance())
+
+        read_records(summary(START, END), summary(START, END, sys_id=OTHER))
+
+        [request] = instance.calls_to("sys_attachment")
+        query = instance.param(request, "sysparm_query")
+        assert query.startswith(f"table_sys_idIN{CHANGE},{OTHER}")
+        assert "table_nameINchange_request,ZZ_YYchange_request" in query
+
+    def test_no_file_is_downloaded_in_the_background(self, use) -> None:
+        instance = record_instance()
+        instance.data["sys_attachment"] = lambda query: (
+            [attachment_row(FILE_A, CHANGE, "big.zip", size_bytes="9999999")],
+            1,
+        )
+        use(instance)
+
+        read_records(summary(START, END))
+
+        assert not [p for p in instance.paths() if p.startswith("/api/now/attachment/")]
+
+    def test_a_failed_file_list_does_not_blank_the_form_or_the_tables(self, use) -> None:
+        instance = record_instance()
+        instance.data["sys_attachment"] = lambda query: 500
+        use(instance)
+
+        loaded = read_records(summary(START, END))[CHANGE]
+
+        assert loaded.attachments.state == "error"
+        assert loaded.attachments.groups == []
+        assert loaded.form.state == "loaded"
+        assert [s.state for s in loaded.sections if s.spec.key == "execution"] == ["loaded"]
+
+
+def step(sys_id: str, change: str, order: int) -> dict[str, Any]:
+    return {
+        "sys_id": raw(sys_id),
+        "u_change": raw(change, "CHG"),
+        "u_order": raw(str(order)),
+        "u_subject": raw(f"step {order}"),
+    }
+
+
+class TestSeveralRecordsCostOneSetOfRequests:
+    def test_twenty_activities_cost_the_requests_one_does(self, use) -> None:
+        one = use(record_instance())
+        read_records(summary(START, END))
+        for_one = len(one.requests)
+
+        # Metadata is cached per instance; the second run must pay for it too.
+        metadata.clear_cache()
+        many_ids = [f"{index:032x}" for index in range(record.MAX_RECORDS_PER_REQUEST)]
+        many = use(record_instance())
+        read_records(*[summary(START, END, sys_id=sys_id) for sys_id in many_ids])
+
+        assert len(many.requests) == for_one
+        # One read of the form fields, one of the files, one per related table.
+        assert len(many.calls_to("change_request")) == 1
+        assert len(many.calls_to("sys_attachment")) == 1
+        assert len(many.calls_to("u_perform_change")) == 1
+
+    def test_the_rows_are_divided_among_the_activities_by_their_parent(self, use) -> None:
+        instance = record_instance()
+        instance.data["u_perform_change"] = lambda query: (
+            [
+                step("s1", CHANGE, 1),
+                step("s2", OTHER, 1),
+                step("s3", CHANGE, 2),
+                step("s4", OTHER, 2),
+                step("s5", OTHER, 3),
+            ],
+            5,
+        )
+        use(instance)
+
+        records = read_records(summary(START, END), summary(START, END, sys_id=OTHER))
+
+        def execution(sys_id: str) -> record.RecordSection:
+            return next(s for s in records[sys_id].sections if s.spec.key == "execution")
+
+        assert [r.sys_id for r in execution(CHANGE).rows] == ["s1", "s3"]
+        assert [r.sys_id for r in execution(OTHER).rows] == ["s2", "s4", "s5"]
+        assert (execution(CHANGE).total, execution(OTHER).total) == (2, 3)
+        # Step order is the plan, and it is the query's: not re-sorted here.
+        [request] = instance.calls_to("u_perform_change")
+        query = instance.param(request, "sysparm_query")
+        assert query == f"u_changeIN{CHANGE},{OTHER}^ORDERBYu_order^ORDERBYsys_id"
+
+    def test_an_activity_with_nothing_in_a_table_has_a_real_empty_answer(self, use) -> None:
+        instance = record_instance()
+        instance.data["u_perform_change"] = lambda query: ([step("s1", OTHER, 1)], 1)
+        use(instance)
+
+        records = read_records(summary(START, END), summary(START, END, sys_id=OTHER))
+
+        empty = next(s for s in records[CHANGE].sections if s.spec.key == "execution")
+        assert (empty.state, empty.rows, empty.total, empty.has_more) == ("loaded", [], 0, False)
+
+    def test_a_section_shows_fifty_rows_and_says_more_exist(self, use) -> None:
+        instance = record_instance()
+        many = [step(f"m{index:03d}", CHANGE, index) for index in range(60)]
+        few = [step("o1", OTHER, 1), step("o2", OTHER, 2)]
+        instance.data["u_perform_change"] = lambda query: (many + few, 62)
+        use(instance)
+
+        records = read_records(summary(START, END), summary(START, END, sys_id=OTHER))
+
+        big = next(s for s in records[CHANGE].sections if s.spec.key == "execution")
+        small = next(s for s in records[OTHER].sections if s.spec.key == "execution")
+        assert len(big.rows) == record.SECTION_ROW_LIMIT
+        # The read reached the end of the table, so what the activity has is known
+        # even though only the first fifty are shown.
+        assert (big.total, big.has_more) == (60, True)
+        assert (len(small.rows), small.total, small.has_more) == (2, 2, False)
+
+    def test_a_read_that_stopped_at_its_page_cap_does_not_look_complete(self, use) -> None:
+        instance = record_instance()
+        served: list[int] = []
+
+        def endless(query: str):
+            served.append(1)
+            page = [step(f"p{len(served)}-{i}", OTHER, i) for i in range(200)]
+            return page, 5000
+
+        instance.data["u_perform_change"] = endless
+        use(instance)
+
+        records = read_records(summary(START, END))
+
+        assert len(served) == 5
+        section = next(s for s in records[CHANGE].sections if s.spec.key == "execution")
+        # Nothing for this activity was seen, but the read did not reach the end, so
+        # "none" is not what is known.
+        assert (section.rows, section.total, section.has_more) == ([], None, True)
+
+    def test_a_table_that_fails_does_not_blank_the_others(self, use) -> None:
+        instance = record_instance()
+        instance.data["u_perform_change"] = lambda query: 403
+        use(instance)
+
+        loaded = read_records(summary(START, END))[CHANGE]
+
+        by_key = {s.spec.key: s for s in loaded.sections}
+        assert (by_key["execution"].state, by_key["execution"].reason) == (
+            "forbidden",
+            "rows_forbidden",
+        )
+        # The five tables this instance does not have are said to be unavailable.
+        assert {by_key[k].state for k in ("participants", "rollback", "risk")} == {"unavailable"}
+        assert loaded.form.state == "loaded"
+
+    def test_every_request_is_a_get(self, use) -> None:
+        instance = use(record_instance())
+
+        read_records(summary(START, END), summary(START, END, sys_id=OTHER))
+
         assert instance.requests and {r.method for r in instance.requests} == {"GET"}
+
+    def test_metadata_is_reused_so_the_second_call_asks_only_for_data(self, use) -> None:
+        instance = use(record_instance())
+        read_records(summary(START, END))
+        first = len(instance.requests)
+
+        read_records(summary(START, END, sys_id=OTHER))
+
+        # The form fields, the files, and the one related table this instance has:
+        # data only. The dictionary, the table catalogue and the layouts are cached,
+        # and so is the answer "this table does not exist".
+        later = [request.url.path for request in instance.requests[first:]]
+        assert sorted(later) == [
+            "/api/now/table/change_request",
+            "/api/now/table/sys_attachment",
+            "/api/now/table/u_perform_change",
+        ]
+
+
+class TestTheCallsLimits:
+    def test_more_than_the_limit_is_a_programming_error_and_asks_nothing(self, use) -> None:
+        instance = use(record_instance())
+        too_many = [
+            summary(START, END, sys_id=f"{index:032x}")
+            for index in range(record.MAX_RECORDS_PER_REQUEST + 1)
+        ]
+
+        with pytest.raises(ValueError, match="at most"):
+            read_records(*too_many)
+        assert instance.requests == []
+
+    def test_a_malformed_identity_is_refused_before_any_request(self, use) -> None:
+        instance = use(record_instance())
+
+        with pytest.raises(ValueError, match="32 lowercase"):
+            read_records(summary(START, END, sys_id="x' OR 1=1"))
+        assert instance.requests == []
+
+    def test_nothing_asked_is_nothing_read(self, use) -> None:
+        instance = use(record_instance())
+
+        assert read_records() == {}
+        assert instance.requests == []
+
+    def test_an_unconfigured_instance_still_returns_every_summary(self) -> None:
+        records = read_records(summary(START, END))
+
+        loaded = records[CHANGE]
+        assert loaded.summary.number == "CHG0030061"
+        assert loaded.form.state == "not_configured"
+        assert loaded.attachments.state == "not_configured"
+        assert {s.state for s in loaded.sections} == {"not_configured"}

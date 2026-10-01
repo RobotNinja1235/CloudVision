@@ -52,6 +52,8 @@ class FakeInstance:
     data: dict[str, Callable[[str], tuple[Rows, int] | int]] = field(default_factory=dict)
     #: change_request sys_id -> record (display_value=all shape), or an int status.
     records: dict[str, dict[str, Any] | int] = field(default_factory=dict)
+    #: attachment sys_id -> (bytes, content type), or an int status.
+    files: dict[str, tuple[bytes, str] | int] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
 
     # -- plumbing ---------------------------------------------------------------
@@ -67,6 +69,14 @@ class FakeInstance:
 
     def paths(self) -> list[str]:
         return [request.url.path for request in self.requests]
+
+    def calls_to(self, table: str) -> list[httpx.Request]:
+        """Every request that read this table through the Table API."""
+        return [r for r in self.requests if r.url.path == f"/api/now/table/{table}"]
+
+    @staticmethod
+    def param(request: httpx.Request, name: str) -> str:
+        return parse_qs(request.url.query.decode()).get(name, [""])[0]
 
     def queries_for(self, table: str) -> list[str]:
         return [
@@ -85,6 +95,15 @@ class FakeInstance:
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET", "the fake instance is read-only too"
         self.requests.append(request)
+        if request.url.path.startswith("/api/now/attachment/"):
+            attachment = request.url.path.split("/")[4]
+            stored = self.files.get(attachment)
+            if stored is None:
+                return httpx.Response(404, json={"error": {"message": "No Record found"}})
+            if isinstance(stored, int):
+                return httpx.Response(stored, json={"error": {"message": "denied"}})
+            body, content_type = stored
+            return httpx.Response(200, content=body, headers={"Content-Type": content_type})
         parts = request.url.path.removeprefix("/api/now/table/").split("/")
         table = parts[0]
         query = parse_qs(request.url.query.decode()).get("sysparm_query", [""])[0]
@@ -105,6 +124,15 @@ class FakeInstance:
         if table == "sys_dictionary":
             names = query.split("nameIN", 1)[1].split("^", 1)[0].split(",")
             rows = [entry for name in names for entry in self.dictionary.get(name, [])]
+            # The narrowing a caller asks for is applied, so a test can tell a
+            # narrow dictionary read from a read of the whole table.
+            for clause in query.split("^"):
+                if clause.startswith("elementIN"):
+                    wanted = set(clause.removeprefix("elementIN").split(","))
+                    rows = [r for r in rows if r["element"]["value"] in wanted]
+                if clause.startswith("internal_typeIN"):
+                    wanted = set(clause.removeprefix("internal_typeIN").split(","))
+                    rows = [r for r in rows if r["internal_type"]["value"] in wanted]
             return self._ok(rows)
         if table == "sys_ui_related_list":
             return self._ok([{"sys_id": "rl1"}] if self.form_related_lists else [])

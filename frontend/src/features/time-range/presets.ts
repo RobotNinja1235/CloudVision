@@ -22,7 +22,9 @@ import {
   addDays,
   addMonths,
   addYears,
+  instantOfWallTime,
   parseZonedDate,
+  parseZonedDateTime,
   startOfZonedDay,
   zonedDateAt,
 } from "./zonedTime";
@@ -32,6 +34,9 @@ export class InvalidRangeError extends Error {}
 
 /** One day as a duration. Rolling windows are measured in these. */
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** One hour, for the presets the DCI page adds. */
+const HOUR_MS = 60 * 60 * 1000;
 
 /**
  * A window between two instants, with no day alignment.
@@ -94,6 +99,17 @@ export function resolvePreset(
   const label = TIME_PRESET_LABELS[preset];
 
   switch (preset) {
+    // Rolling, like the week and the month: the hours ending at `now`. An hour
+    // is an hour whatever the clocks did, so there is no zone arithmetic here.
+    case "last_hour":
+      return instants(now - HOUR_MS, now, timeZone, preset, label);
+
+    case "last_3_hours":
+      return instants(now - 3 * HOUR_MS, now, timeZone, preset, label);
+
+    case "last_12_hours":
+      return instants(now - 12 * HOUR_MS, now, timeZone, preset, label);
+
     case "today":
       return range(today, tomorrow, timeZone, preset, label);
 
@@ -148,14 +164,49 @@ export function resolveCustomRange(custom: CustomDateRange, timeZone: string): R
   return range(start, addDays(end, 1), timeZone, "custom", `${custom.start} עד ${custom.end}`);
 }
 
+/**
+ * Resolve a custom range picked to the minute.
+ *
+ * Unlike the dates above these are not inclusive: "until 15:00" is the instant
+ * 15:00, and the half-open bracket makes the observations at 15:00:00 and after
+ * belong to the next range. The end has to come after the start - a reader who
+ * picked the same minute twice has asked for nothing, which is a mistake to say,
+ * not an empty answer to return.
+ */
+export function resolveCustomDateTimeRange(
+  custom: CustomDateRange,
+  timeZone: string,
+): ResolvedTimeRange {
+  const start = parseZonedDateTime(custom.start);
+  const end = parseZonedDateTime(custom.end);
+  if (!start || !end) {
+    throw new InvalidRangeError("both moments must be a valid date and time");
+  }
+  const from = instantOfWallTime(start, start.hour, start.minute, timeZone);
+  const to = instantOfWallTime(end, end.hour, end.minute, timeZone);
+  if (to <= from) {
+    throw new InvalidRangeError("the end must fall after the start");
+  }
+  return {
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    timezone: timeZone,
+    preset: "custom",
+    label: `${custom.start.replace("T", " ")} עד ${custom.end.replace("T", " ")}`,
+  };
+}
+
 /** Resolve whatever the selector currently holds. */
 export function resolveSelection(
   preset: TimePreset,
   custom: CustomDateRange,
   timeZone: string,
   now: number,
+  /** Whether a custom range holds days or days and times. Only DCI holds times. */
+  customInput: "date" | "datetime-local" = "date",
 ): ResolvedTimeRange {
-  return preset === "custom"
-    ? resolveCustomRange(custom, timeZone)
-    : resolvePreset(preset, timeZone, now);
+  if (preset !== "custom") return resolvePreset(preset, timeZone, now);
+  return customInput === "datetime-local"
+    ? resolveCustomDateTimeRange(custom, timeZone)
+    : resolveCustomRange(custom, timeZone);
 }

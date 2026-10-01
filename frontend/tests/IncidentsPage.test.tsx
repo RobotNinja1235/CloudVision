@@ -119,6 +119,47 @@ const OLDEST = {
   invalid_future_opened_at_count: 1,
 };
 
+/** The period's arrivals by state: four on the path and one cancelled, off it. */
+const LIFECYCLE = {
+  applied_range: APPLIED,
+  time_axis: "opened",
+  axis_field: "opened_at",
+  states: [
+    { state: 1, label: "חדש", display_value: "New", count: 10 },
+    { state: 2, label: "בטיפול", display_value: "In Progress", count: 14 },
+    { state: 7, label: "סגור", display_value: "Closed", count: 14 },
+    { state: 8, label: "בוטל", display_value: "Canceled", count: 4 },
+  ],
+  total: 42,
+};
+
+const LONGEST_RESOLVED = {
+  applied_range: APPLIED,
+  time_axis: "resolved_current_mirror",
+  axis_field: "resolved_at",
+  incidents: [
+    {
+      sys_id: "d".repeat(32),
+      number: "INC0099999",
+      short_description: "slow to fix",
+      team_id: "a".repeat(32),
+      team_name: "פלטפורמה",
+      mapping_status: "mapped",
+      opened_at: "2026-08-01T09:00:00+03:00",
+      resolved_at: "2026-08-04T09:00:00+03:00",
+      resolution_seconds: 259200,
+    },
+  ],
+  excluded_count: 2,
+};
+
+const TEAM_OPTIONS = {
+  teams: [
+    { team_id: "a".repeat(32), team_name: "פלטפורמה", mapping_status: "mapped" },
+    { team_id: "b".repeat(32), team_name: null, mapping_status: "unmapped" },
+  ],
+};
+
 /** Wording the page renders, named so the cases below stay readable. */
 const OPENED_LABEL = "נפתחו";
 const RESOLVED_LABEL = "טופלו";
@@ -138,16 +179,25 @@ function routeFetch(url: unknown) {
   if (path.includes("/incidents/by-team")) return Promise.resolve(jsonResponse(BY_TEAM));
   if (path.includes("/incidents/by-priority")) return Promise.resolve(jsonResponse(BY_PRIORITY));
   if (path.includes("/incidents/trend")) return Promise.resolve(jsonResponse(TREND));
+  if (path.includes("/incidents/lifecycle")) return Promise.resolve(jsonResponse(LIFECYCLE));
+  if (path.includes("/incidents/resolved/longest")) {
+    return Promise.resolve(jsonResponse(LONGEST_RESOLVED));
+  }
+  if (path.includes("/incidents/teams")) return Promise.resolve(jsonResponse(TEAM_OPTIONS));
   if (path.includes("/incidents/open/oldest")) return Promise.resolve(jsonResponse(OLDEST));
   if (path.includes("/incidents/open")) return Promise.resolve(jsonResponse(OPEN));
   return Promise.resolve(jsonResponse({}));
 }
 
+/**
+ * The measurement requests. The selector's own list is not one: it is offered
+ * every team whatever the range, so it carries neither a range nor a team.
+ */
 function incidentCalls(): string[] {
   return vi
     .mocked(fetch)
     .mock.calls.map(([url]) => String(url))
-    .filter((url) => url.includes("/analytics/incidents/"));
+    .filter((url) => url.includes("/analytics/incidents/") && !url.includes("/incidents/teams"));
 }
 
 function snapshotCalls(): string[] {
@@ -526,7 +576,7 @@ describe("Incident dashboard", () => {
       await waitFor(() => expect(within(panel).getByRole("alert")).toBeInTheDocument());
       // The repair this rule refuses: substituting the computed sum, which
       // would draw the points as though the server had summarised them.
-      expect(within(panel).queryByRole("table")).not.toBeInTheDocument();
+      expect(within(panel).queryByRole("table", { name: TREND_TABLE })).not.toBeInTheDocument();
       expect(within(panel).getByRole("button", { name: "נסה שוב" })).toBeInTheDocument();
     });
 
@@ -688,15 +738,17 @@ describe("Incident dashboard", () => {
       expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
     });
 
-    it("leaves the remaining statistics destinations as placeholders", async () => {
-      // Moved from /statistics/requests to /statistics/problems when Phase 15
-      // shipped, on to /big-project when Phase 16 shipped, and on to
-      // /coordination when Phase 17 built the Big Project page, and on to /dci
-      // when Phase 18 built Activity Coordination: the assertion is about
-      // whatever is still unbuilt.
+    it("leaves the DCI page to itself", async () => {
+      // This followed whichever destination was still unbuilt - requests,
+      // problems, Big Project, Activity Coordination, DCI - until Phase 20
+      // built the last one. What it guards is unchanged: this dashboard's
+      // routes do not capture another page's.
       renderWithProviders(<App />, { route: "/dci" });
 
-      expect(await screen.findByText(/שלב 20/)).toBeInTheDocument();
+      expect(
+        await screen.findByRole("heading", { name: "קווי הDCI", level: 1 }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/העמוד ייפתח בשלב/)).not.toBeInTheDocument();
     });
   });
 
@@ -985,6 +1037,243 @@ describe("Incident dashboard", () => {
       const messages = await screen.findAllByText(NO_OPEN_INCIDENTS);
       const panel = screen.getByRole("region", { name: OPEN_STATE_PANEL });
       expect(messages.some((node) => panel.contains(node))).toBe(true);
+    });
+  });
+
+  describe("the lifecycle strip", () => {
+    it("counts the period's arrivals at each stage", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הפניות שנפתחו" });
+      // Not before the counts arrive: a pending stage says so rather than
+      // claiming zero.
+      await waitFor(() => expect(within(strip).queryByText("…")).not.toBeInTheDocument());
+      const stages = within(strip).getAllByRole("listitem");
+      // Five stages, in the order a ticket lives them, and a real zero for the
+      // one nobody is in.
+      expect(stages.map((stage) => stage.textContent)).toEqual([
+        expect.stringContaining("10חדש"),
+        expect.stringContaining("14בטיפול"),
+        expect.stringContaining("0בהמתנה"),
+        expect.stringContaining("0נפתר"),
+        expect.stringContaining("14סגור"),
+      ]);
+    });
+
+    it("names what is off the path, so the strip still adds up to the arrivals", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      // 10 + 14 + 14 on the path, 4 cancelled off it: 42, the figure beside it.
+      expect(await screen.findByText(/מחוץ למסלול: בוטל 4/)).toBeInTheDocument();
+    });
+
+    it("says what it counts, in words", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      expect(
+        await screen.findByText(/הפניות שנפתחו בטווח, לפי המצב שבו הן נמצאות כעת/),
+      ).toBeInTheDocument();
+    });
+
+    it("fails on its own, with a retry, and leaves the rest of the page alone", async () => {
+      vi.mocked(fetch).mockImplementation((url) =>
+        String(url).includes("/incidents/lifecycle")
+          ? Promise.resolve(jsonResponse({ detail: "boom" }, 500))
+          : routeFetch(url),
+      );
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הפניות שנפתחו" });
+      expect(await within(strip).findByRole("alert")).toHaveTextContent(
+        "לא הצלחתי לטעון את מצב הפניות.",
+      );
+      expect(within(strip).getByRole("button", { name: "נסה שוב" })).toBeInTheDocument();
+      // The key figures beside it are a different request and still stand.
+      expect(await screen.findByText("42")).toBeInTheDocument();
+    });
+
+    it("refuses a strip whose parts do not add up to its whole", async () => {
+      vi.mocked(fetch).mockImplementation((url) =>
+        String(url).includes("/incidents/lifecycle")
+          ? Promise.resolve(jsonResponse({ ...LIFECYCLE, total: 41 }))
+          : routeFetch(url),
+      );
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הפניות שנפתחו" });
+      expect(await within(strip).findByRole("alert")).toBeInTheDocument();
+    });
+  });
+
+  describe("the longest-handled tickets", () => {
+    const TITLE = "הפניות שטיפולן ארך הכי הרבה";
+
+    it("lists them with how long each took", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const table = await screen.findByRole("table", { name: "" });
+      expect(table).toBeInTheDocument();
+    });
+
+    it("says which population it ranks, and how many it could not", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      expect(
+        await screen.findByText(/2 פניות שטופלו בטווח ללא משך טיפול תקין אינן מדורגות/),
+      ).toBeInTheDocument();
+      expect(screen.getAllByText(TITLE).length).toBeGreaterThan(0);
+    });
+
+    it("reports its own failure without blanking the trend above it", async () => {
+      vi.mocked(fetch).mockImplementation((url) =>
+        String(url).includes("/incidents/resolved/longest")
+          ? Promise.resolve(jsonResponse({ detail: "boom" }, 500))
+          : routeFetch(url),
+      );
+      renderWithProviders(<App />, { route: ROUTE });
+
+      expect(await screen.findByText("לא הצלחתי לטעון את רשימת הפניות.")).toBeInTheDocument();
+      // The chart above is another request and still has its exact numbers.
+      expect(
+        await screen.findByRole("table", { name: "פניות שנפתחו מול פניות שטופלו" }),
+      ).toBeInTheDocument();
+    });
+
+    it("refuses a ranking whose durations contradict its own timestamps", async () => {
+      const wrong = {
+        ...LONGEST_RESOLVED,
+        incidents: [{ ...LONGEST_RESOLVED.incidents[0], resolution_seconds: 10 }],
+      };
+      vi.mocked(fetch).mockImplementation((url) =>
+        String(url).includes("/incidents/resolved/longest")
+          ? Promise.resolve(jsonResponse(wrong))
+          : routeFetch(url),
+      );
+      renderWithProviders(<App />, { route: ROUTE });
+
+      expect(await screen.findByText("לא הצלחתי לטעון את רשימת הפניות.")).toBeInTheDocument();
+      expect(screen.queryByText("INC0099999")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("narrowing to a team", () => {
+    const TEAM = "a".repeat(32);
+
+    it("offers every team the selector knows, and starts on all of them", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const field = await screen.findByLabelText("שם צוות");
+      expect(field).toHaveValue("");
+      await waitFor(() => expect(within(field).getAllByRole("option")).toHaveLength(3));
+      const labels = within(field)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(labels[0]).toBe("כל הצוותים");
+      expect(labels[1]).toBe("פלטפורמה");
+      // A group nobody can name is still a choice, under its identity.
+      expect(labels[2]).toContain("צוות לא ממופה");
+      expect(labels[2]).toContain("b".repeat(8));
+    });
+
+    it("is the same field the Change dashboard has", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const card = await screen.findByTestId("stats-filters");
+      expect(within(card).getByLabelText("טווח זמן")).toBeInTheDocument();
+      expect(within(card).getByLabelText("שם צוות")).toBeInTheDocument();
+    });
+
+    it("sends the team to every measurement - and still no range to a snapshot", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: ROUTE });
+      await screen.findByText("42");
+
+      vi.mocked(fetch).mockClear();
+      await user.selectOptions(await screen.findByLabelText("שם צוות"), TEAM);
+
+      await waitFor(() => expect(snapshotCalls().length).toBeGreaterThan(1));
+      for (const url of incidentCalls()) {
+        expect(url).toContain(`team=${TEAM}`);
+      }
+      for (const url of snapshotCalls()) {
+        expect(url).not.toContain("from=");
+        expect(url).not.toContain("timezone=");
+      }
+      // Every range measurement - including the two the redesign added.
+      for (const endpoint of ["summary", "by-team", "by-priority", "trend", "lifecycle"]) {
+        expect(rangeCalls().some((url) => url.includes(`/incidents/${endpoint}?`))).toBe(true);
+      }
+    });
+
+    it("keeps the team in the address, so a pasted link lands where it was", async () => {
+      renderWithProviders(<App />, { route: `${ROUTE}?team=${TEAM}` });
+
+      const field = await screen.findByLabelText("שם צוות");
+      await waitFor(() => expect(field).toHaveValue(TEAM));
+      await waitFor(() => expect(incidentCalls().length).toBeGreaterThan(0));
+      for (const url of incidentCalls()) {
+        expect(url).toContain(`team=${TEAM}`);
+      }
+    });
+
+    it("sends no team at all for every team", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: `${ROUTE}?team=${TEAM}` });
+      await screen.findByText("42");
+
+      vi.mocked(fetch).mockClear();
+      await user.selectOptions(await screen.findByLabelText("שם צוות"), "");
+
+      await waitFor(() => expect(rangeCalls().length).toBeGreaterThan(0));
+      for (const url of incidentCalls()) {
+        expect(url).not.toContain("team=");
+      }
+    });
+
+    it("keeps showing a team the list does not hold, rather than claiming every team", async () => {
+      renderWithProviders(<App />, { route: `${ROUTE}?team=${"9".repeat(32)}` });
+
+      const field = await screen.findByLabelText("שם צוות");
+      await waitFor(() => expect(field).toHaveValue("9".repeat(32)));
+    });
+
+    it("ignores an identity too long to be a group", async () => {
+      renderWithProviders(<App />, { route: `${ROUTE}?team=${"x".repeat(65)}` });
+
+      expect(await screen.findByLabelText("שם צוות")).toHaveValue("");
+      await waitFor(() => expect(incidentCalls().length).toBeGreaterThan(0));
+      for (const url of incidentCalls()) {
+        expect(url).not.toContain("team=");
+      }
+    });
+  });
+
+  describe("which population each card describes", () => {
+    it("marks the range cards and the current-state cards apart", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      await screen.findByRole("region", { name: OLDEST_PANEL });
+      expect(screen.getAllByText("בטווח שנבחר").length).toBeGreaterThan(0);
+      const snapshot = screen.getByRole("region", { name: OPEN_STATE_PANEL });
+      expect(within(snapshot).getByText("מצב נוכחי")).toBeInTheDocument();
+      const oldest = screen.getByRole("region", { name: OLDEST_PANEL });
+      expect(within(oldest).getByText("מצב נוכחי")).toBeInTheDocument();
+    });
+  });
+
+  describe("a range that does not resolve", () => {
+    it("keeps the header and its filters, because they are how the range is fixed", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: ROUTE });
+      await screen.findByText("42");
+
+      await user.selectOptions(screen.getByLabelText("טווח זמן"), "custom");
+      await user.clear(screen.getByLabelText("מתאריך"));
+
+      // The control that is wrong is still on the page, and says so.
+      expect(screen.getByLabelText("טווח זמן")).toBeInTheDocument();
+      expect(screen.getByLabelText("שם צוות")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
     });
   });
 });

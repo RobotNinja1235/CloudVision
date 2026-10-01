@@ -1,8 +1,5 @@
 import {
-  Bar,
-  BarChart,
   CartesianGrid,
-  Cell,
   Legend,
   Line,
   LineChart,
@@ -24,14 +21,17 @@ import { incidentTeamLabel } from "@/types/incidents";
 
 import { formatBucket } from "./formatting";
 import { chartMotion } from "@/features/analytics/motion";
+import { BarsChart, UNRESOLVED_COLOUR } from "@/features/statistics/BarsChart";
+import { isNamedTeam } from "@/features/teams/identity";
 
 /**
  * The incident dashboard's charts.
  *
  * Three rules shared by all of them.
  *
- * **Charts are laid out for RTL.** The category axis sits on the right and the
- * numeric axis reads left to right, matching the rest of the product.
+ * **Charts are laid out as the Change dashboard's are.** One bar per category,
+ * the exact value written beside it, drawn by the shared `BarsChart` - so a
+ * team, a priority and a state read as the same picture on every dashboard.
  *
  * **Every chart carries its exact numbers.** An SVG is a picture of the data,
  * not the data — unreadable to a screen reader and approximate to everyone
@@ -39,24 +39,12 @@ import { chartMotion } from "@/features/analytics/motion";
  *
  * **No bucket is invented and none is dropped.** A priority CloudVision cannot
  * name still appears with its number; a state the instance added still
- * appears; a quiet trend bucket is a visible zero.
+ * appears; a quiet trend bucket is a visible zero. A team whose name cannot be
+ * vouched for is coloured apart, and its label says why in words.
  */
 
-const BAR_COLOUR = "#12356b";
-const UNRESOLVED_COLOUR = "#8a6100";
 const OPENED_COLOUR = "#a32020";
 const RESOLVED_COLOUR = "#1a7f47";
-
-/**
- * Whether a bucket's team label can be taken at face value.
- *
- * Only a `mapped` group has a name CloudVision stands behind. Unmapped,
- * ambiguous and unassigned buckets are all real work with no trustworthy name,
- * and they are coloured apart rather than hidden.
- */
-function isResolved(bucket: { mapping_status?: string }): boolean {
-  return bucket.mapping_status === "mapped";
-}
 
 export function IncidentTeamChart({
   teams,
@@ -65,28 +53,20 @@ export function IncidentTeamChart({
   teams: IncidentTeamBucket[];
   caption: string;
 }) {
-  const data = teams.map((team) => ({
-    label: incidentTeamLabel(team),
-    value: team.count,
-    resolved: isResolved(team),
-  }));
-
   return (
     <>
-      <ResponsiveContainer width="100%" height={40 + data.length * 44}>
-        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 16, bottom: 8, left: 16 }}>
-          <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-          <XAxis type="number" allowDecimals={false} />
-          {/* The category axis on the right, matching the page's direction. */}
-          <YAxis type="category" dataKey="label" width={140} orientation="right" />
-          <Tooltip />
-          <Bar {...chartMotion()} dataKey="value" name="פניות" radius={[0, 4, 4, 0]}>
-            {data.map((point) => (
-              <Cell key={point.label} fill={point.resolved ? BAR_COLOUR : UNRESOLVED_COLOUR} />
-            ))}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
+      <BarsChart
+        name="פניות"
+        caption="פניות שנפתחו בטווח"
+        // Wide enough for "צוות לא ממופה · 1a2b3c4d": the chart grows rather
+        // than truncating the label that identifies the bar.
+        labelWidth={190}
+        bars={teams.map((team) => ({
+          label: incidentTeamLabel(team),
+          value: team.count,
+          colour: isNamedTeam(team) ? undefined : UNRESOLVED_COLOUR,
+        }))}
+      />
       <DataTable
         caption={caption}
         columns={["צוות", "מספר פניות"]}
@@ -103,25 +83,13 @@ export function IncidentPriorityChart({
   priorities: PriorityBucket[];
   caption: string;
 }) {
-  const data = priorities.map((bucket) => ({ label: bucket.label, value: bucket.count }));
-
   return (
     <>
-      <ResponsiveContainer width="100%" height={40 + data.length * 44}>
-        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 16, bottom: 8, left: 16 }}>
-          <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-          <XAxis type="number" allowDecimals={false} />
-          <YAxis type="category" dataKey="label" width={140} orientation="right" />
-          <Tooltip />
-          <Bar
-            {...chartMotion()}
-            dataKey="value"
-            name="פניות"
-            fill={BAR_COLOUR}
-            radius={[0, 4, 4, 0]}
-          />
-        </BarChart>
-      </ResponsiveContainer>
+      <BarsChart
+        name="פניות"
+        caption="פניות שנפתחו בטווח"
+        bars={priorities.map((bucket) => ({ label: bucket.label, value: bucket.count }))}
+      />
       <DataTable
         caption={caption}
         columns={["עדיפות", "מספר פניות"]}
@@ -138,25 +106,13 @@ export function IncidentStateChart({
   states: StateBucket[];
   caption: string;
 }) {
-  const data = states.map((bucket) => ({ label: bucket.label, value: bucket.count }));
-
   return (
     <>
-      <ResponsiveContainer width="100%" height={40 + data.length * 44}>
-        <BarChart data={data} layout="vertical" margin={{ top: 8, right: 16, bottom: 8, left: 16 }}>
-          <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-          <XAxis type="number" allowDecimals={false} />
-          <YAxis type="category" dataKey="label" width={140} orientation="right" />
-          <Tooltip />
-          <Bar
-            {...chartMotion()}
-            dataKey="value"
-            name="פניות"
-            fill={BAR_COLOUR}
-            radius={[0, 4, 4, 0]}
-          />
-        </BarChart>
-      </ResponsiveContainer>
+      <BarsChart
+        name="פניות"
+        caption="פניות פתוחות כעת"
+        bars={states.map((bucket) => ({ label: bucket.label, value: bucket.count }))}
+      />
       <DataTable
         caption={caption}
         columns={["מצב", "מספר פניות"]}

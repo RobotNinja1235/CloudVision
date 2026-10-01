@@ -11,6 +11,7 @@ import { RequestsPage } from "@/pages/RequestsPage";
 import { ChangeActivityPage } from "@/pages/ChangeActivityPage";
 import { CloudTeamsPage } from "@/pages/CloudTeamsPage";
 import { ComingSoonPage } from "@/pages/ComingSoonPage";
+import { DciPage } from "@/pages/DciPage";
 import { HomePage } from "@/pages/HomePage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import { ProblemsPage } from "@/pages/ProblemsPage";
@@ -31,6 +32,7 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/statistics/problems": <ProblemsPage />,
   "/big-project": <BigProjectPage />,
   "/coordination": <ActivityCoordinationPage />,
+  "/dci": <DciPage />,
   "/teams": <CloudTeamsPage />,
 };
 

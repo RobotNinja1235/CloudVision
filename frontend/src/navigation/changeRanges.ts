@@ -18,6 +18,12 @@ import { TIME_PRESETS, type TimePreset } from "@/types/timeRange";
 
 /** Preset identifier to URL segment. */
 export const RANGE_SLUGS: Record<TimePreset, string> = {
+  // The hour presets exist for the DCI page only. They have slugs because the
+  // record is total, and no route is built from them: `BY_SLUG` below is made
+  // from the shared list, which does not offer them.
+  last_hour: "last-hour",
+  last_3_hours: "last-3-hours",
+  last_12_hours: "last-12-hours",
   today: "today",
   yesterday: "yesterday",
   last_week: "last-week",

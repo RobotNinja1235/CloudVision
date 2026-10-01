@@ -1,15 +1,18 @@
 import type {
   AxisMetadata,
+  IncidentLifecycleResponse,
   IncidentPriorityResponse,
   IncidentSummaryResponse,
   IncidentTeamBucket,
   IncidentTeamResponse,
   IncidentTrendResponse,
+  LongestResolvedResponse,
   MappingStatus,
   OldestOpenIncident,
   OldestOpenResponse,
   OpenIncidentsResponse,
   PriorityBucket,
+  ResolvedIncident,
   StateBucket,
   TrendPoint,
   TrendSeries,
@@ -389,4 +392,74 @@ export function validateOldestOpen(value: unknown): OldestOpenResponse {
     }
   }
   return value as OldestOpenResponse;
+}
+
+export function validateIncidentLifecycle(value: unknown): IncidentLifecycleResponse {
+  const body = withRange(value, "מצב הפניות שנפתחו");
+  requireOpenedEnvelope(body, "מצב הפניות שנפתחו");
+  const states = checkedArray(body.states, "states", isStateBucket);
+  if (!isCount(body.total)) {
+    fail("סך הפניות חסר");
+  }
+  // The strip is a partition of the period's arrivals: its parts are its whole.
+  // A strip that summed to less would read as "some arrivals are in no state"
+  // and one that summed to more would count a ticket twice, and either renders
+  // as an ordinary row of counts.
+  if (states.reduce((sum, bucket) => sum + bucket.count, 0) !== body.total) {
+    fail("סך הפניות שנפתחו אינו שווה לסכום המצבים");
+  }
+  const seen = new Set<number | null>();
+  for (const bucket of states) {
+    if (seen.has(bucket.state)) {
+      fail("מצב מופיע פעמיים במצב הפניות שנפתחו");
+    }
+    seen.add(bucket.state);
+  }
+  return value as IncidentLifecycleResponse;
+}
+
+function isResolvedIncident(value: unknown): value is ResolvedIncident {
+  return (
+    isRecord(value) &&
+    typeof value.sys_id === "string" &&
+    isStringOrNull(value.number) &&
+    isStringOrNull(value.short_description) &&
+    isStringOrNull(value.team_id) &&
+    isStringOrNull(value.team_name) &&
+    isMappingStatus(value.mapping_status) &&
+    isAwareTimestamp(value.opened_at) &&
+    isAwareTimestamp(value.resolved_at) &&
+    // The ranking only admits a strictly positive interval; anything else is an
+    // excluded row, so a zero or a negative here means the server broke its own
+    // rule and formatting it would present a data fault as a duration.
+    isNumber(value.resolution_seconds) &&
+    value.resolution_seconds > 0
+  );
+}
+
+export function validateLongestResolved(value: unknown): LongestResolvedResponse {
+  const body = withRange(value, "הפניות שטיפולן ארך הכי הרבה");
+  if (body.time_axis !== "resolved_current_mirror" || body.axis_field !== "resolved_at") {
+    fail("הפניות שטיפולן ארך הכי הרבה: ציר הזמן של התגובה אינו מועד הטיפול");
+  }
+  const incidents = checkedArray(body.incidents, "incidents", isResolvedIncident);
+  if (!isCount(body.excluded_count)) {
+    fail("מונה הרשומות שהוחרגו חסר");
+  }
+  incidents.forEach((incident, index) => {
+    // The duration says what the two timestamps say. They are one fact written
+    // twice, so a disagreement is a backend fault - and the one on screen is the
+    // duration, which would simply be wrong.
+    const interval = (Date.parse(incident.resolved_at) - Date.parse(incident.opened_at)) / 1000;
+    if (Math.abs(interval - incident.resolution_seconds) > 1) {
+      fail("משך הטיפול אינו מתיישב עם מועדי הפתיחה והטיפול");
+    }
+    // Ranked longest first. The page labels the list that way, and a list in any
+    // other order would still look like a ranking.
+    const previous = incidents[index - 1];
+    if (previous && previous.resolution_seconds < incident.resolution_seconds) {
+      fail("הרשימה אינה ממוינת לפי משך הטיפול");
+    }
+  });
+  return value as LongestResolvedResponse;
 }

@@ -60,19 +60,24 @@ class TestResponse:
 
         ZoneInfo(healthy_client.get(UI_CONFIG_PATH).json()["timezone"])
 
-    def test_the_body_carries_exactly_the_allow_listed_field(
+    def test_the_body_carries_exactly_the_allow_listed_fields(
         self, healthy_client: TestClient
     ) -> None:
-        """One field, named deliberately.
+        """The fields, named deliberately.
 
         Asserting equality rather than a subset is the point, in both
         directions: a field added without thought fails here, and so does a
         field kept around that nothing consumes. `environment` was removed for
         exactly that reason - the frontend never rendered it.
+
+        `grafana_dashboard_url` is the third, added so the Knowledge Sources
+        card can link a person to the DCI dashboard the way the ServiceNow card
+        links them to the instance. It is a link, not a connection.
         """
         assert set(healthy_client.get(UI_CONFIG_PATH).json()) == {
             "timezone",
             "servicenow_base_url",
+            "grafana_dashboard_url",
         }
 
 
@@ -114,6 +119,81 @@ class TestNoSecretsEscape:
         assert exposed == "https://instance.example.com"
         assert "secret" not in (exposed or "")
         assert "user" not in (exposed or "")
+
+    @pytest.mark.parametrize(
+        ("url", "uid", "expected"),
+        [
+            ("https://org.grafana.net", "han62lx", "https://org.grafana.net/d/han62lx"),
+            # A trailing slash is not part of the address.
+            ("https://org.grafana.net/", "han62lx", "https://org.grafana.net/d/han62lx"),
+            # A sub-path is: Grafana is commonly served under one.
+            ("https://host.example/grafana/", "abc", "https://host.example/grafana/d/abc"),
+            # So is a port, which is not a credential.
+            ("http://10.0.0.5:3000", "abc", "http://10.0.0.5:3000/d/abc"),
+            # No scheme is read as https, as the ServiceNow address is.
+            ("org.grafana.net", "abc", "https://org.grafana.net/d/abc"),
+        ],
+    )
+    def test_the_dashboard_link_is_the_instance_plus_the_dashboard(
+        self, url: str, uid: str, expected: str
+    ) -> None:
+        settings = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+            grafana_url=url,
+            grafana_dci_dashboard_uid=uid,
+        )
+
+        assert settings.grafana_dashboard_url == expected
+
+    def test_the_dashboard_link_carries_no_credential_query_or_fragment(self) -> None:
+        """Whatever the configured value holds, only the address reaches the browser.
+
+        The instance URL may be configured with userinfo, a query string or a
+        fragment, and none of it belongs in a link handed to a page.
+        """
+        exposed = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+            grafana_url="https://svc:glsa_hunter2@org.grafana.net/?orgId=1&auth=tok#frag",
+            grafana_dci_dashboard_uid="han62lx",
+            grafana_service_account_token="the-real-token-value",
+        ).grafana_dashboard_url
+
+        assert exposed == "https://org.grafana.net/d/han62lx"
+        for leaked in ("svc", "hunter2", "glsa_", "orgId", "auth", "tok", "frag", "real-token"):
+            assert leaked not in (exposed or "")
+
+    def test_the_dashboard_uid_cannot_escape_its_path_segment(self) -> None:
+        exposed = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+            grafana_url="https://org.grafana.net",
+            grafana_dci_dashboard_uid="a/b?c=d#e",
+        ).grafana_dashboard_url
+
+        assert exposed == "https://org.grafana.net/d/a%2Fb%3Fc%3Dd%23e"
+
+    @pytest.mark.parametrize(
+        ("url", "uid"),
+        [
+            (None, "han62lx"),
+            ("", "han62lx"),
+            ("https://org.grafana.net", None),
+            ("https://org.grafana.net", "  "),
+            # Not a web address: nothing to link to.
+            ("ftp://org.grafana.net", "han62lx"),
+            ("javascript:alert(1)", "han62lx"),
+        ],
+    )
+    def test_there_is_no_link_to_offer_without_an_instance_and_a_dashboard(
+        self, url: str | None, uid: str | None
+    ) -> None:
+        """A link to nowhere looks like it should work, which is worse than none."""
+        settings = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+            grafana_url=url,
+            grafana_dci_dashboard_uid=uid,
+        )
+
+        assert settings.grafana_dashboard_url is None
 
     def test_the_documented_schema_declares_no_credential_shaped_property(
         self, app: FastAPI

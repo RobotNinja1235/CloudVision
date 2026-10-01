@@ -150,6 +150,52 @@ export interface OldestOpenResponse {
   invalid_future_opened_at_count: number;
 }
 
+/**
+ * The period's arrivals, by the state each carries now.
+ *
+ * Single-axis, on the arrival timestamp, so the envelope axis is honest. Every
+ * state is present - closed ones too - because the question is where the
+ * period's arrivals ended up, not what is open. `total` is the opened count for
+ * the same range and team.
+ */
+export interface IncidentLifecycleResponse {
+  applied_range: AppliedRange;
+  time_axis: IncidentTimeAxis;
+  axis_field: IncidentAxisField;
+  states: StateBucket[];
+  total: number;
+}
+
+/** One resolved incident, with how long its handling took. */
+export interface ResolvedIncident {
+  sys_id: string;
+  number: string | null;
+  short_description: string | null;
+  team_id: string | null;
+  team_name: string | null;
+  mapping_status: MappingStatus;
+  opened_at: string;
+  resolved_at: string;
+  /** `resolved_at - opened_at`, computed in PostgreSQL. Strictly positive. */
+  resolution_seconds: number;
+}
+
+/**
+ * The incidents resolved in the range whose handling took longest.
+ *
+ * On the resolution axis - a different population from the arrival panels - and
+ * the envelope says so. `excluded_count` keeps source data quality visible:
+ * rows in that population with no usable duration are counted, not measured
+ * against a substitute timestamp.
+ */
+export interface LongestResolvedResponse {
+  applied_range: AppliedRange;
+  time_axis: IncidentTimeAxis;
+  axis_field: IncidentAxisField;
+  incidents: ResolvedIncident[];
+  excluded_count: number;
+}
+
 /** Hebrew wording for each axis, so a panel can say what it filtered on. */
 export const INCIDENT_AXIS_LABELS: Record<IncidentTimeAxis, string> = {
   opened: "לפי מועד פתיחת הפנייה",

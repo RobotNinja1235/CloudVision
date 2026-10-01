@@ -27,9 +27,18 @@
     arbitrary user distro directly.
 
     VS Code's PowerShell Run button dot-sources the active script (for example
-    `. 'C:\\...\\start-cloudvision.ps1'`). This script deliberately uses
-    `return` rather than `exit`, so that execution finishes without closing the
-    integrated PowerShell terminal. `$LASTEXITCODE` is set to 0/1 for callers.
+    `. 'C:\\...\\start-cloudvision.ps1'`). A dot-sourced script runs in the
+    terminal's own scope, and would leave strict mode, `$ErrorActionPreference =
+    'Stop'` and every helper function behind in the operator's terminal, so the
+    script re-runs itself in a child scope when it sees that. Past that point it
+    is always an ordinary script run: `exit` is safe, and the exit code (also left
+    in `$LASTEXITCODE`) is 0 or 1 however it was started - from the Run button,
+    from `-File`, or from start-cloudvision.cmd.
+
+    Every process it starts writes its output to `.runtime\logs\`, one pair of
+    files per start named for the component and the time; nothing is overwritten
+    or removed. A component that exits before it is ready is reported at once,
+    with the name of its log, instead of after the full readiness timeout.
 
     What it deliberately does NOT do:
       * recreate the E5 container. It predates the compose declaration and
@@ -49,6 +58,13 @@
 
     Replace the running backend, frontend and scheduler with fresh ones.
     PostgreSQL and E5 keep running.
+
+.EXAMPLE
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\start-cloudvision.ps1" -Restart
+
+    The Bypass applies only to this new PowerShell process, for a trusted
+    locally inspected script. A MachinePolicy or UserPolicy may override it.
+    Use start-cloudvision.cmd to avoid typing these host options.
 
 .EXAMPLE
     .\start-cloudvision.ps1 -SkipFrontend
@@ -73,6 +89,20 @@ param(
     [int]$ReadyTimeoutSeconds = 180
 )
 
+# Run in a child scope when dot-sourced.
+#
+# VS Code's PowerShell Run button dot-sources the file, and a dot-sourced script
+# runs in the *caller's* scope: `Set-StrictMode -Version Latest` and
+# `$ErrorActionPreference = 'Stop'` stayed switched on in the operator's own
+# terminal after it finished, together with every helper function below, and the
+# next unrelated command typed there ran under rules nobody had chosen. The
+# script itself runs in a child scope instead. `$LASTEXITCODE` is global, so the
+# result still reaches the caller; nothing else does.
+if ($MyInvocation.InvocationName -eq '.') {
+    & $PSCommandPath @PSBoundParameters
+    return
+}
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -83,8 +113,11 @@ $BackendDir = Join-Path $RepoRoot 'backend'
 $FrontendDir = Join-Path $RepoRoot 'frontend'
 $RuntimeDir = Join-Path $RepoRoot '.runtime'
 $VenvPython = Join-Path $BackendDir '.venv\Scripts\python.exe'
+$LogDir = Join-Path $RuntimeDir 'logs'
 
 $script:Status = [ordered]@{}
+# What this run launched, by component name: the process, and where its output goes.
+$script:Launched = @{}
 
 function Write-Step { param([string]$Text) Write-Host "  $Text" -ForegroundColor DarkGray }
 function Write-Good { param([string]$Text) Write-Host "  $Text" -ForegroundColor Green }
@@ -240,23 +273,6 @@ function Start-DockerDaemon {
     return $true
 }
 
-function Get-EnvValue {
-    <#
-      One key out of the repository .env, without importing the whole file into
-      this session's environment and without ever returning it to the console.
-    #>
-    param([string]$Name, [string]$Default = $null)
-    $envFile = Join-Path $RepoRoot '.env'
-    if (Test-Path $envFile) {
-        foreach ($line in Get-Content $envFile) {
-            if ($line -match "^\s*$([regex]::Escape($Name))\s*=\s*(.+?)\s*$") {
-                return $Matches[1]
-            }
-        }
-    }
-    return $Default
-}
-
 # --- process ownership -----------------------------------------------------
 #
 # Substring matching is not ownership. The first version of this looked for
@@ -271,11 +287,25 @@ function Get-EnvValue {
 # `$RepoRoot`, so a second checkout at a different path is a different system
 # and is left alone.
 #
-# `dot-sourced-ownership.ps1` holds the rules themselves, because
+# `scripts\cloudvision-ownership.ps1` holds the rules themselves, because
 # `stop-cloudvision.ps1` must apply exactly the same ones - two copies of a
 # safety check is one copy too many.
 
 . (Join-Path $PSScriptRoot 'scripts\cloudvision-ownership.ps1')
+
+function ConvertTo-CmdCommandLine {
+    <#
+      A program and its arguments as one `cmd.exe` command line. The program is
+      always quoted, because the repository path has a space in it on this
+      machine; an argument is quoted only when it needs it.
+    #>
+    param([string]$FilePath, [string[]]$Arguments)
+
+    $arguments = @($Arguments | ForEach-Object {
+        if ($_ -match '[\s&|<>^()%"]') { '"' + $_ + '"' } else { $_ }
+    })
+    return (@('"' + $FilePath + '"') + $arguments) -join ' '
+}
 
 function Start-Tracked {
     <#
@@ -284,6 +314,10 @@ function Start-Tracked {
 
       "Equivalent" means *owned by this repository and playing this role* - not
       "has a similar-looking command line".
+
+      A component this call starts writes to `.runtime\logs\`, and the process
+      object is kept in `$script:Launched`, so that whoever waits for readiness
+      can tell "not ready yet" from "already gone".
     #>
     param(
         [string]$Name,
@@ -294,6 +328,11 @@ function Start-Tracked {
     )
 
     $existing = Get-TrackedProcess -Name $Name -RepoRoot $RepoRoot -RuntimeDir $RuntimeDir
+    if ($existing -and -not (Test-ExpectedEndpoint -Process $existing -Role $Role -BackendPort $script:ApiPort)) {
+        Write-Note "$Name tracked pid $($existing.ProcessId) uses another endpoint; leaving it alone"
+        Remove-Item (Get-RecordPath -Name $Name -RuntimeDir $RuntimeDir) -Force -ErrorAction SilentlyContinue
+        $existing = $null
+    }
     if ($existing) {
         Write-Good "$Name already running (pid $($existing.ProcessId))"
         # Rewrite the record even though nothing started. Records written by an
@@ -307,7 +346,9 @@ function Start-Tracked {
     # Not tracked, but possibly running anyway - an operator's own terminal, or
     # a record we lost. Starting a second one would be the duplicate this script
     # exists to prevent; adopting someone else's would be far worse.
-    $foreign = Find-OwnedProcess -Role $Role -RepoRoot $RepoRoot | Select-Object -First 1
+    $foreign = Find-OwnedProcess -Role $Role -RepoRoot $RepoRoot |
+        Where-Object { Test-ExpectedEndpoint -Process $_ -Role $Role -BackendPort $script:ApiPort } |
+        Select-Object -First 1
     if ($foreign) {
         Write-Good "$Name already running (pid $($foreign.ProcessId), started outside this script)"
         Save-TrackedProcess -Name $Name -Process $foreign -Role $Role -RuntimeDir $RuntimeDir
@@ -315,18 +356,88 @@ function Start-Tracked {
     }
 
     Write-Step "starting $Name"
-    $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments `
-        -WorkingDirectory $WorkingDirectory -PassThru -WindowStyle Hidden
 
-    # Re-read it through CIM so the stored identity is the one ownership checks
-    # will later compare against - including the creation time, which is what
-    # makes a reused process id detectable.
-    Start-Sleep -Milliseconds 300
-    $started = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)" -ErrorAction SilentlyContinue
-    if ($started) {
-        Save-TrackedProcess -Name $Name -Process $started -Role $Role -RuntimeDir $RuntimeDir
+    # A hidden window has nowhere to show a traceback, so the output goes to
+    # files. One pair per start, named for the time, and never reused: a failed
+    # start is exactly when the previous log is worth keeping. The application
+    # logs to stdout; a crash before logging is set up prints to stderr.
+    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stdoutLog = Join-Path $LogDir "$Name-$stamp.out.log"
+    $stderrLog = Join-Path $LogDir "$Name-$stamp.err.log"
+
+    # The redirection is `cmd.exe`'s, not Start-Process's. With
+    # -RedirectStandardOutput, Start-Process starts the child with handle
+    # inheritance on, so a daemon inherits every inheritable handle this script
+    # has - including the pipe a caller reads our output through - and holds it
+    # open for as long as it lives. Anything waiting for the end of our output (a
+    # task runner, a CI step, `$out = & .\start-cloudvision.cmd`) then waits for
+    # the end of the *backend*. Launched through the shell, the daemon inherits
+    # nothing.
+    $commandLine = ConvertTo-CmdCommandLine -FilePath $FilePath -Arguments $Arguments
+    $shellCommand = '/d /c "{0} 1>"{1}" 2>"{2}""' -f $commandLine, $stdoutLog, $stderrLog
+
+    # Python block-buffers a redirected stdout, so a line printed just before a
+    # crash would never reach the file. Set for the child only, and put back.
+    $previousUnbuffered = $env:PYTHONUNBUFFERED
+    $env:PYTHONUNBUFFERED = '1'
+    try {
+        $proc = Start-Process -FilePath $env:ComSpec -ArgumentList $shellCommand `
+            -WorkingDirectory $WorkingDirectory -PassThru -WindowStyle Hidden
+    } finally {
+        $env:PYTHONUNBUFFERED = $previousUnbuffered
+    }
+    # Reading the handle keeps it open, which is what lets ExitCode be read after
+    # the process has gone. `$proc` is the shell: it exits when the component
+    # does, with the component's exit code.
+    $null = $proc.Handle
+    $script:Launched[$Name] = [pscustomobject]@{
+        Process = $proc
+        Stdout  = $stdoutLog
+        Stderr  = $stderrLog
+    }
+
+    # What this launch produced is recorded as soon as it exists: the venv
+    # launcher, or Python itself, is a direct child of the shell. The frontend's
+    # real process sits several shims further down (npm, another cmd.exe, node)
+    # and is recorded once it is serving. Only a process the ownership rules
+    # would accept is recorded; a record naming a shell could never be
+    # revalidated and would only be removed as stale.
+    if ($Role -ne 'frontend') {
+        $until = (Get-Date).AddSeconds(5)
+        $started = $null
+        while (-not $started -and -not $proc.HasExited -and (Get-Date) -lt $until) {
+            Start-Sleep -Milliseconds 200
+            # The identity is re-read through CIM so the stored one is the one
+            # ownership checks will later compare against - including the
+            # creation time, which is what makes a reused process id detectable.
+            $started = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" -ErrorAction SilentlyContinue |
+                Where-Object { Test-ProcessOwnedByRepository -Process $_ -Role $Role -RepoRoot $RepoRoot } |
+                Select-Object -First 1
+        }
+        if ($started) {
+            Save-TrackedProcess -Name $Name -Process $started -Role $Role -RuntimeDir $RuntimeDir
+        }
     }
     return $true
+}
+
+function Get-LaunchFailure {
+    <#
+      Why a component this run launched is already gone, or $null while it lives.
+
+      A component that was found running was never launched here, so it can never
+      have "failed to launch" - the answer for it is always $null. The log is
+      named but never printed: a start that fails before logging is configured
+      prints a raw traceback, and a settings error there can quote the value it
+      rejected.
+    #>
+    param([string]$Name)
+
+    if (-not $script:Launched.ContainsKey($Name)) { return $null }
+    $launch = $script:Launched[$Name]
+    if (-not $launch.Process.HasExited) { return $null }
+    return "$Name exited with code $($launch.Process.ExitCode) before it was ready - see $($launch.Stdout) and $($launch.Stderr)"
 }
 
 # --- readiness -------------------------------------------------------------
@@ -335,10 +446,25 @@ function Wait-For {
     <#
       Poll a condition until it is true. A timeout is a failure, never a
       shrug: the final status must not claim READY for something unproven.
+
+      `-AbortIf` is asked first on every pass. It returns $null while waiting is
+      still sensible, or a sentence saying why it is not. A component that has
+      already exited will never become ready, and waiting out the whole timeout
+      for it is minutes of silence - or, when a stranger's process answers the
+      same probe, a failure reported as success.
     #>
-    param([string]$What, [scriptblock]$Test, [int]$TimeoutSeconds = $ReadyTimeoutSeconds)
+    param(
+        [string]$What,
+        [scriptblock]$Test,
+        [int]$TimeoutSeconds = $ReadyTimeoutSeconds,
+        [scriptblock]$AbortIf = $null
+    )
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
+        if ($AbortIf) {
+            $reason = & $AbortIf
+            if ($reason) { Write-Bad $reason; return $false }
+        }
         try { if (& $Test) { return $true } } catch { }
         Start-Sleep -Milliseconds 700
     }
@@ -415,8 +541,7 @@ if ($Restart) {
     $stopScript = Join-Path $RepoRoot 'stop-cloudvision.ps1'
     if (-not (Test-Path $stopScript)) {
         Write-Bad "cannot restart: $stopScript is missing"
-        $global:LASTEXITCODE = 1
-        return
+        exit 1
     }
 
     & $stopScript -KeepContainers
@@ -427,8 +552,7 @@ if ($Restart) {
         # know which process would not exit.
         Write-Bad 'restart aborted: something this repository owns did not stop'
         Write-Note 'nothing was started. Investigate the process named above and retry.'
-        $global:LASTEXITCODE = 1
-        return
+        exit 1
     }
     Write-Good 'previous processes stopped'
     Write-Host ''
@@ -437,20 +561,17 @@ if ($Restart) {
 # --- 1. prerequisites ------------------------------------------------------
 if (-not (Test-Path $VenvPython)) {
     Write-Bad "backend virtualenv not found at backend\.venv - create it first"
-    $global:LASTEXITCODE = 1
-    return
+    exit 1
 }
 
 if (-not (Start-DockerDaemon)) {
-    $global:LASTEXITCODE = 1
-    return
+    exit 1
 }
 
 # --- 2. containers ---------------------------------------------------------
 if (-not (Start-CloudVisionContainer -ContainerName 'cloudvision-db' -ComposeService 'db')) {
     Write-Bad 'could not start PostgreSQL'
-    $global:LASTEXITCODE = 1
-    return
+    exit 1
 }
 
 $dbPort = Get-EnvValue -Name 'POSTGRES_HOST_PORT' -Default '5433'
@@ -465,15 +586,14 @@ $dbReady = Wait-For -What 'PostgreSQL' -Test {
         -WarningAction SilentlyContinue -InformationLevel Quiet)
 }
 $script:Status['PostgreSQL'] = if ($dbReady) { 'READY' } else { 'FAILED' }
-if (-not $dbReady) { Write-Bad 'PostgreSQL never became healthy'; $global:LASTEXITCODE = 1; return }
+if (-not $dbReady) { Write-Bad 'PostgreSQL never became healthy'; exit 1 }
 Write-Good 'PostgreSQL healthy'
 
 $e5Port = Get-EnvValue -Name 'EMBEDDING_HOST_PORT' -Default '8081'
 
 if (-not (Start-CloudVisionContainer -ContainerName 'cloudvision-e5' -ComposeService 'embeddings')) {
     Write-Bad 'could not start the embedding service'
-    $global:LASTEXITCODE = 1
-    return
+    exit 1
 }
 
 # Who owns the embedding container, and does its runtime match what is
@@ -511,7 +631,10 @@ if ($e5Json) {
     if ($cmd -notlike '*intfloat/multilingual-e5-large-instruct*') {
         $e5Drift += "model: running='$cmd'"
     }
-    $bound = $e5.HostConfig.PortBindings.'80/tcp'
+    # A container that publishes no port has no '80/tcp' member at all, and under
+    # strict mode reading it would end the script instead of reporting drift.
+    $bindings = $e5.HostConfig.PortBindings
+    $bound = if ($bindings -and $bindings.PSObject.Properties['80/tcp']) { $bindings.'80/tcp' } else { $null }
     $boundPort = if ($bound) { $bound[0].HostPort } else { '' }
     if ("$boundPort" -ne "$e5Port") {
         $e5Drift += "port: running='$boundPort' declared='$e5Port'"
@@ -538,7 +661,7 @@ if ($e5Drift.Count -gt 0) {
 }
 $e5Ready = Wait-For -What 'Embedding service' -Test { Test-HttpOk "http://127.0.0.1:$e5Port/info" }
 $script:Status['Embedding'] = if ($e5Ready) { 'READY' } else { 'FAILED' }
-if (-not $e5Ready) { Write-Bad 'embedding service never answered'; $global:LASTEXITCODE = 1; return }
+if (-not $e5Ready) { Write-Bad 'embedding service never answered'; exit 1 }
 Write-Good 'Embedding service ready'
 
 # --- 3. migrations ---------------------------------------------------------
@@ -546,18 +669,25 @@ Write-Step 'applying database migrations'
 $migrated = (Invoke-Native -FilePath $VenvPython -Arguments @('-m', 'alembic', 'upgrade', 'head') `
     -WorkingDirectory $BackendDir) -eq 0
 $script:Status['Migrations'] = if ($migrated) { 'APPLIED' } else { 'FAILED' }
-if (-not $migrated) { Write-Bad 'alembic upgrade head failed'; $global:LASTEXITCODE = 1; return }
+if (-not $migrated) { Write-Bad 'alembic upgrade head failed'; exit 1 }
 Write-Good 'Migrations applied'
 
 # --- 4. backend ------------------------------------------------------------
 $apiPort = Get-EnvValue -Name 'APP_PORT' -Default '8000'
+$script:ApiPort = $apiPort
 Start-Tracked -Name 'backend' -FilePath $VenvPython `
     -Arguments @('-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', $apiPort) `
     -WorkingDirectory $BackendDir -Role 'backend' | Out-Null
 
-$apiReady = Wait-For -What 'Backend' -Test { Test-HttpOk "http://127.0.0.1:$apiPort/api/health" }
+# Healthy *and* answered by this repository's own backend. A health check alone
+# is answered just as happily by a stranger already holding the port - in which
+# case our server has exited, and this would report the stranger as READY.
+$apiReady = Wait-For -What 'Backend' -AbortIf { Get-LaunchFailure -Name 'backend' } -Test {
+    (Test-HttpOk "http://127.0.0.1:$apiPort/api/health") -and
+        (Test-ServedByOwnedProcess -Role 'backend' -Port ([int]$apiPort) -RepoRoot $RepoRoot)
+}
 $script:Status['Backend'] = if ($apiReady) { 'READY' } else { 'FAILED' }
-if (-not $apiReady) { Write-Bad 'backend never answered /api/health'; $global:LASTEXITCODE = 1; return }
+if (-not $apiReady) { Write-Bad 'startup stopped at the backend; nothing after it was started'; exit 1 }
 Write-Good 'Backend ready'
 
 # --- 5. frontend -----------------------------------------------------------
@@ -579,8 +709,15 @@ if ($SkipFrontend) {
         Write-Bad 'npm not found; skipping frontend'
     } else {
         Start-Tracked -Name 'frontend' -FilePath $npm.Source `
-            -Arguments @('run', 'dev') -WorkingDirectory $FrontendDir -Role 'frontend' | Out-Null
-        $feReady = Wait-For -What 'Frontend' -Test { Test-HttpOk 'http://localhost:5173' }
+            -Arguments @('run', 'dev', '--', '--port', '5173', '--strictPort') `
+            -WorkingDirectory $FrontendDir -Role 'frontend' | Out-Null
+        $feReady = Wait-For -What 'Frontend' -AbortIf { Get-LaunchFailure -Name 'frontend' } -Test {
+            if (-not (Test-HttpOk 'http://localhost:5173')) { return $false }
+            $owned = Find-OwnedProcess -Role 'frontend' -RepoRoot $RepoRoot |
+                Where-Object { Test-ExpectedEndpoint -Process $_ -Role 'frontend' -BackendPort $script:ApiPort } |
+                Select-Object -First 1
+            return $null -ne $owned
+        }
         $script:Status['Frontend'] = if ($feReady) { 'READY' } else { 'FAILED' }
         if ($feReady) {
             Write-Good 'Frontend ready'
@@ -588,7 +725,9 @@ if ($SkipFrontend) {
             # launched it. The shim is a `cmd.exe`, which the ownership rules
             # deliberately refuse to claim - so a record naming it would fail
             # revalidation and the frontend could never be stopped again.
-            $owned = Find-OwnedProcess -Role 'frontend' -RepoRoot $RepoRoot | Select-Object -First 1
+            $owned = Find-OwnedProcess -Role 'frontend' -RepoRoot $RepoRoot |
+                Where-Object { Test-ExpectedEndpoint -Process $_ -Role 'frontend' -BackendPort $script:ApiPort } |
+                Select-Object -First 1
             if ($owned) {
                 Save-TrackedProcess -Name 'frontend' -Process $owned -Role 'frontend' -RuntimeDir $RuntimeDir
             }
@@ -605,10 +744,28 @@ if ($SkipScheduler) {
     Start-Tracked -Name 'scheduler' -FilePath $VenvPython `
         -Arguments @('-m', 'app.jobs.cloudvision_scheduler') `
         -WorkingDirectory $BackendDir -Role 'scheduler' | Out-Null
-    Start-Sleep -Milliseconds 1200
-    $sched = Get-TrackedProcess -Name 'scheduler' -RepoRoot $RepoRoot
+
+    # A scheduler this run has just launched has to *stay* up before it counts as
+    # running: it exits within a second or two when another scheduler holds the
+    # lock or when no domain is enabled, and a process that is gone by then is
+    # not running. One that was already running is not waited for.
+    $settleUntil = (Get-Date).AddSeconds(3)
+    while ($script:Launched.ContainsKey('scheduler') -and
+           -not (Get-LaunchFailure -Name 'scheduler') -and
+           (Get-Date) -lt $settleUntil) {
+        Start-Sleep -Milliseconds 300
+    }
+    $schedulerFailure = Get-LaunchFailure -Name 'scheduler'
+    $sched = if ($schedulerFailure) { $null } else { Get-TrackedProcess -Name 'scheduler' -RepoRoot $RepoRoot }
     $script:Status['Scheduler'] = if ($sched) { 'RUNNING' } else { 'FAILED' }
-    if ($sched) { Write-Good "Scheduler running (pid $($sched.ProcessId))" }
+    if ($sched) {
+        Write-Good "Scheduler running (pid $($sched.ProcessId))"
+    } elseif ($schedulerFailure) {
+        Write-Bad $schedulerFailure
+        if ($script:Launched['scheduler'].Process.ExitCode -eq 5) {
+            Write-Note 'exit 5: another scheduler already holds the scheduler lock, and it is not one this script recognises as its own'
+        }
+    }
 }
 
 # --- 7. domain job status --------------------------------------------------
@@ -616,12 +773,32 @@ if ($SkipScheduler) {
 $exportDir = Join-Path $RepoRoot (Get-EnvValue -Name 'WHATSAPP_EXPORT_DIR' -Default 'input-export')
 $script:Status['ServiceNow job'] = if ((Get-EnvValue -Name 'SERVICENOW_URL')) { 'ENABLED' } else { 'DISABLED_NOT_CONFIGURED' }
 $script:Status['WhatsApp job'] = if (Test-Path $exportDir) { 'ENABLED' } else { 'DISABLED_NO_EXPORT_DIR' }
-# Credentials are not a pipeline: there is no Grafana ingestion contract yet.
-$script:Status['Grafana job'] = 'DISABLED_NOT_CONFIGURED'
+# The backend exposes whether Grafana DCI is configured. Check it only after
+# the scheduler and API are ready. A published snapshot alone does not prove
+# that the scheduler is still running; report both conditions together.
+# An unavailable endpoint is informational, not a reason to fail startup.
+if ($script:Status['Scheduler'] -eq 'SKIPPED') {
+    $script:Status['Grafana job'] = 'SKIPPED'
+} elseif ($script:Status['Scheduler'] -ne 'RUNNING') {
+    $script:Status['Grafana job'] = 'FAILED_SCHEDULER'
+} else {
+    try {
+        $dciTopology = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/api/dci/topology" -TimeoutSec 5
+        if ($null -eq $dciTopology.source -or $null -eq $dciTopology.source.configured) {
+            $script:Status['Grafana job'] = 'UNVERIFIED_API'
+        } elseif ($dciTopology.source.configured -eq $true) {
+            $script:Status['Grafana job'] = 'ENABLED'
+        } else {
+            $script:Status['Grafana job'] = 'DISABLED_NOT_CONFIGURED'
+        }
+    } catch {
+        $script:Status['Grafana job'] = 'UNVERIFIED_API'
+    }
+}
 
 # --- final -----------------------------------------------------------------
 Write-Host ''
-Write-Host 'CloudVision startup' -ForegroundColor Cyan
+Write-Host 'CloudVision status' -ForegroundColor Cyan
 $failed = $false
 foreach ($entry in $script:Status.GetEnumerator()) {
     $colour = switch -Wildcard ($entry.Value) {
@@ -638,6 +815,7 @@ foreach ($entry in $script:Status.GetEnumerator()) {
         # Informational states. Drift and unmanaged-but-compatible ownership are
         # facts an operator should see, not reasons to fail a startup that
         # otherwise reached every component.
+        'UNVERIFIED*' { 'Yellow' }
         'UNMANAGED*' { 'Yellow' }
         'DRIFT_*'    { 'Yellow' }
         # Anything this switch does not recognise is a failure by default, which
@@ -651,11 +829,11 @@ foreach ($entry in $script:Status.GetEnumerator()) {
 Write-Host ''
 
 if ($failed) {
-    $global:LASTEXITCODE = 1
-    return
+    exit 1
 }
 
-# VS Code's Run button dot-sources PowerShell files. Returning keeps the
-# integrated terminal alive; `$LASTEXITCODE` preserves a machine-readable result.
-$global:LASTEXITCODE = 0
-return
+# `exit`, not `return`: the process exit code is the machine-readable result for
+# `-File` and for start-cloudvision.cmd. A dot-sourced run never gets here - the
+# guard at the top ran this script in a child scope - so `exit` cannot close the
+# operator's terminal.
+exit 0

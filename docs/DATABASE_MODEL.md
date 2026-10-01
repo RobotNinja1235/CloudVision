@@ -708,6 +708,7 @@ gives and defers the history decision.
 | `0028_monitor_signature` | `whatsapp_monitor_state` loses `signature_mtime_ns` / `signature_size` — a timestamp-preserving replacement of equal length was invisible to them. (The hash-every-cycle rule that briefly replaced them is also gone: since Phase 17.1 the upload is the arrival, and an idle cycle reads no file at all.) |
 | `0029_publication_authority` | **publication is not ingestion**: `whatsapp_sync_state` gains `published_source_key` / `published_at`, and conversation identity becomes `(algorithm_version, gap, start_source_key)` — the import-scoped `uq_conversation_groups_scope` is dropped |
 | `0030_repair_published_projection` | repairs the membership `0029`'s collapse of overlapping-but-not-nested copies dropped, and clears a search acknowledgement that claimed coverage under identities the projection had stopped using |
+| `0031_activity_approval_events` | `activity_approval_events` — what the coordination meeting approved. Append-only (an approval or a withdrawal per row; the latest row for a Change is its state), keyed by the Change's `sys_id` with **no foreign key** so a mirror re-import neither blocks nor erases it, and each approval stores the planned window it was given for. Its downgrade drops the table, which is the one non-lossless step: the approvals exist nowhere else |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.

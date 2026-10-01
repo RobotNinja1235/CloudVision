@@ -19,8 +19,9 @@ needed; the scheduling is one thing and is owned here.
 its own `max_instances=1`, its own failure handling and its own durable state.
 A WhatsApp export that fails to parse cannot roll back a ServiceNow cycle that
 already committed - they do not share a transaction, and they no longer share a
-job. A Grafana domain with no source contract cannot stop either of them,
-because it reports `disabled` instead of raising.
+job. A Grafana DCI run that fails - or a Grafana domain that is not configured
+and reports `disabled` - cannot stop either of them, because every job reports
+its outcome instead of raising.
 
 That last point is a real change from the previous scheduler, where the WhatsApp
 monitor ran *inside* the ServiceNow cycle. It was isolated by a try/except

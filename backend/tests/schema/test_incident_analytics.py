@@ -27,12 +27,14 @@ from app.models.organization import Team
 from app.models.servicenow import Incident, SysUserGroup
 from app.schemas.time_range import TimeRange
 from app.services.analytics import incident_activity
+from app.services.analytics.common import team_options
 
 pytestmark = pytest.mark.integration
 
 TZ = "Asia/Jerusalem"
 TEAM_A = "a" * 32
 TEAM_B = "b" * 32
+TEAM_C = "c" * 32
 
 #: Sunday 9 August 2026, 00:00 Jerusalem = 21:00 UTC on the 8th.
 WEEK_START = datetime(2026, 8, 8, 21, 0, tzinfo=UTC)
@@ -1057,3 +1059,474 @@ class TestSnapshotEndpointsOverHttp:
     def test_the_snapshot_response_carries_no_applied_range(self, client: TestClient) -> None:
         body = client.get("/api/analytics/incidents/open").json()
         assert "applied_range" not in body
+
+
+def day(number: int) -> datetime:
+    """Noon UTC on a day of August 2026, well inside every August range here."""
+    return datetime(2026, 8, number, 12, tzinfo=UTC)
+
+
+A1, A2, B1, B2, B3 = ("1" * 32, "2" * 32, "3" * 32, "4" * 32, "5" * 32)
+
+
+def two_teams(db: Session) -> None:
+    """Two teams with different populations on every axis.
+
+    Team A: two arrivals; one resolved in two days, one still open.
+    Team B: three arrivals; one resolved in ten days, one open, and one whose
+    ``active`` is unknown - so a count that ignored the team would be visibly off
+    in every panel, not just one.
+    """
+    add_incident(
+        db, A1, team=TEAM_A, opened_at=day(3), resolved_at=day(5), state=6, active=False, priority=2
+    )
+    add_incident(db, A2, team=TEAM_A, opened_at=day(10), state=2, active=True, priority=3)
+    add_incident(
+        db,
+        B1,
+        team=TEAM_B,
+        opened_at=day(4),
+        resolved_at=day(14),
+        state=7,
+        active=False,
+        priority=1,
+    )
+    add_incident(db, B2, team=TEAM_B, opened_at=day(6), state=1, active=True, priority=1)
+    add_incident(db, B3, team=TEAM_B, opened_at=day(7), state=2, active=None, priority=3)
+
+
+class TestTeamNarrowing:
+    """A team narrows every figure on the page, and the teams partition the whole."""
+
+    def test_the_summary_counts_only_that_teams_incidents(self, db: Session) -> None:
+        two_teams(db)
+
+        a = incident_activity.summary(db, august(), team=TEAM_A)
+        b = incident_activity.summary(db, august(), team=TEAM_B)
+
+        assert (a["opened_count"], a["resolved_count"]) == (2, 1)
+        assert (b["opened_count"], b["resolved_count"]) == (3, 1)
+        assert a["resolution_duration"].average_seconds == pytest.approx(2 * 86400)
+        assert b["resolution_duration"].average_seconds == pytest.approx(10 * 86400)
+
+    def test_the_teams_add_back_up_to_the_whole(self, db: Session) -> None:
+        """Narrowing is a partition, so no figure may gain or lose a record by it.
+
+        Every panel, against the unnarrowed answer. A filter that dropped a row
+        in one panel only would leave each team's page plausible and the sum
+        wrong, and nothing on either page would reveal it.
+        """
+        two_teams(db)
+        teams = (TEAM_A, TEAM_B)
+
+        whole = incident_activity.summary(db, august())
+        parts = [incident_activity.summary(db, august(), team=t) for t in teams]
+        assert whole["opened_count"] == sum(p["opened_count"] for p in parts) == 5
+        assert whole["resolved_count"] == sum(p["resolved_count"] for p in parts) == 2
+
+        assert incident_activity.opened_by_team(db, august())[1] == sum(
+            incident_activity.opened_by_team(db, august(), team=t)[1] for t in teams
+        )
+        assert incident_activity.opened_by_priority(db, august())[1] == sum(
+            incident_activity.opened_by_priority(db, august(), team=t)[1] for t in teams
+        )
+        assert incident_activity.lifecycle(db, august())[1] == sum(
+            incident_activity.lifecycle(db, august(), team=t)[1] for t in teams
+        )
+        trends = [incident_activity.opened_resolved_trend(db, august(), team=t) for t in teams]
+        whole_trend = incident_activity.opened_resolved_trend(db, august())
+        assert whole_trend["opened_total"] == sum(t["opened_total"] for t in trends)
+        assert whole_trend["resolved_total"] == sum(t["resolved_total"] for t in trends)
+        assert incident_activity.open_by_state(db)["total_open"] == sum(
+            incident_activity.open_by_state(db, team=t)["total_open"] for t in teams
+        )
+
+    def test_the_team_breakdown_with_a_team_shows_only_that_team(self, db: Session) -> None:
+        two_teams(db)
+
+        teams, total = incident_activity.opened_by_team(db, august(), team=TEAM_A)
+
+        assert [bucket["team_id"] for bucket in teams] == [TEAM_A]
+        assert total == 2
+
+    def test_the_priorities_with_a_team_count_only_that_team(self, db: Session) -> None:
+        two_teams(db)
+
+        buckets, total = incident_activity.opened_by_priority(db, august(), team=TEAM_A)
+
+        assert total == 2
+        assert {bucket["priority"]: bucket["count"] for bucket in buckets} == {2: 1, 3: 1}
+
+    def test_the_trend_with_a_team_counts_each_axis_for_that_team(self, db: Session) -> None:
+        two_teams(db)
+
+        trend = incident_activity.opened_resolved_trend(db, august(), team=TEAM_B)
+
+        assert (trend["opened_total"], trend["resolved_total"]) == (3, 1)
+
+    def test_the_open_snapshot_counts_only_that_team_and_only_its_unknowns(
+        self, db: Session
+    ) -> None:
+        """The totals CTE is narrowed too, not just the buckets.
+
+        Team B owns the one incident whose ``active`` is unknown. If the unknown
+        count ignored the team, team A would report a data fault it does not own.
+        """
+        two_teams(db)
+
+        whole = incident_activity.open_by_state(db)
+        a = incident_activity.open_by_state(db, team=TEAM_A)
+        b = incident_activity.open_by_state(db, team=TEAM_B)
+
+        assert (whole["total_open"], whole["unknown_active_count"]) == (2, 1)
+        assert (a["total_open"], a["unknown_active_count"]) == (1, 0)
+        assert (b["total_open"], b["unknown_active_count"]) == (1, 1)
+        assert {s["state"]: s["count"] for s in a["states"]} == {2: 1}
+        assert {s["state"]: s["count"] for s in b["states"]} == {1: 1}
+
+    def test_the_oldest_list_lists_and_counts_only_that_team(self, db: Session) -> None:
+        """Both the list and the data-quality counts above it."""
+        two_teams(db)
+        # A source fault owned by team B alone: an open incident with no opening.
+        add_incident(db, "6" * 32, team=TEAM_B, opened_at=None, active=True)
+
+        a = incident_activity.oldest_open(db, team=TEAM_A)
+        b = incident_activity.oldest_open(db, team=TEAM_B)
+
+        assert [record["sys_id"] for record in a["incidents"]] == [A2]
+        assert a["missing_opened_at_count"] == 0
+        assert [record["sys_id"] for record in b["incidents"]] == [B2]
+        assert b["missing_opened_at_count"] == 1
+
+    def test_the_lifecycle_counts_where_the_periods_arrivals_ended_up(self, db: Session) -> None:
+        two_teams(db)
+        # Opened before the window, so not an arrival of this period.
+        add_incident(
+            db, "7" * 32, team=TEAM_A, opened_at=datetime(2026, 7, 20, tzinfo=UTC), state=2
+        )
+
+        everyone, total = incident_activity.lifecycle(db, august())
+        mine, mine_total = incident_activity.lifecycle(db, august(), team=TEAM_A)
+
+        assert total == 5
+        assert {bucket["state"]: bucket["count"] for bucket in everyone} == {1: 1, 2: 2, 6: 1, 7: 1}
+        assert mine_total == 2
+        assert {bucket["state"]: bucket["count"] for bucket in mine} == {2: 1, 6: 1}
+
+    def test_the_lifecycle_total_is_the_opened_count(self, db: Session) -> None:
+        """Same population as every arrival panel, so the two can be compared."""
+        two_teams(db)
+
+        for team in (None, TEAM_A, TEAM_B):
+            _, total = incident_activity.lifecycle(db, august(), team=team)
+            assert total == incident_activity.summary(db, august(), team=team)["opened_count"]
+
+    def test_the_lifecycle_keeps_closed_incidents(self, db: Session) -> None:
+        """ "Where did the arrivals end up" includes where they finished."""
+        two_teams(db)
+
+        buckets, _ = incident_activity.lifecycle(db, august())
+
+        assert {bucket["state"] for bucket in buckets} >= {6, 7}
+        assert next(b for b in buckets if b["state"] == 7)["display_value"] == "Closed"
+
+    def test_the_longest_resolved_list_ranks_by_how_long_it_took(self, db: Session) -> None:
+        two_teams(db)
+
+        everyone = incident_activity.longest_resolution(db, august())
+        mine = incident_activity.longest_resolution(db, august(), team=TEAM_A)
+
+        assert [record["sys_id"] for record in everyone["incidents"]] == [B1, A1]
+        assert everyone["incidents"][0]["resolution_seconds"] == pytest.approx(10 * 86400)
+        assert [record["sys_id"] for record in mine["incidents"]] == [A1]
+
+    def test_the_longest_resolved_list_follows_the_resolution_axis(self, db: Session) -> None:
+        """Opened last month and resolved this month belongs; the reverse does not."""
+        add_incident(
+            db,
+            "1" * 32,
+            opened_at=datetime(2026, 7, 1, tzinfo=UTC),
+            resolved_at=day(2),
+            state=6,
+            active=False,
+        )
+        add_incident(
+            db,
+            "2" * 32,
+            opened_at=day(2),
+            resolved_at=datetime(2026, 9, 5, tzinfo=UTC),
+            state=6,
+            active=False,
+        )
+
+        records = incident_activity.longest_resolution(db, august())["incidents"]
+
+        assert [record["sys_id"] for record in records] == ["1" * 32]
+
+    def test_what_cannot_be_measured_is_counted_for_its_own_team(self, db: Session) -> None:
+        """Excluded and counted, never measured against a substitute timestamp."""
+        two_teams(db)
+        # Resolved before it was opened: an inverted interval, team A.
+        add_incident(
+            db, "8" * 32, team=TEAM_A, opened_at=day(20), resolved_at=day(19), state=6, active=False
+        )
+        # Resolved with no opening at all, team B.
+        add_incident(
+            db, "9" * 32, team=TEAM_B, opened_at=None, resolved_at=day(21), state=6, active=False
+        )
+
+        everyone = incident_activity.longest_resolution(db, august())
+        a = incident_activity.longest_resolution(db, august(), team=TEAM_A)
+        b = incident_activity.longest_resolution(db, august(), team=TEAM_B)
+
+        assert (everyone["excluded_count"], a["excluded_count"], b["excluded_count"]) == (2, 1, 1)
+        assert [record["sys_id"] for record in a["incidents"]] == [A1]
+        assert [record["sys_id"] for record in b["incidents"]] == [B1]
+
+    def test_identical_durations_order_by_identity(self, db: Session) -> None:
+        for sys_id in ("c" * 32, "a" * 32, "b" * 32):
+            add_incident(db, sys_id, opened_at=day(2), resolved_at=day(3), state=6, active=False)
+
+        records = incident_activity.longest_resolution(db, august())["incidents"]
+
+        assert [record["sys_id"] for record in records] == ["a" * 32, "b" * 32, "c" * 32]
+
+    def test_the_longest_resolved_list_is_bounded(self, db: Session) -> None:
+        for index in range(1, 6):
+            add_incident(
+                db,
+                str(index) * 32,
+                opened_at=day(2),
+                resolved_at=day(2 + index),
+                state=6,
+                active=False,
+            )
+
+        records = incident_activity.longest_resolution(db, august(), limit=2)["incidents"]
+
+        assert [record["sys_id"] for record in records] == ["5" * 32, "4" * 32]
+
+    def test_the_longest_resolved_list_names_the_team_like_the_charts_do(self, db: Session) -> None:
+        add_team(db, "platform", "פלטפורמה", TEAM_A)
+        two_teams(db)
+
+        records = incident_activity.longest_resolution(db, august())["incidents"]
+        named = {record["sys_id"]: record for record in records}
+
+        assert named[A1]["team_name"] == "פלטפורמה"
+        assert named[A1]["mapping_status"] == "mapped"
+        assert named[B1]["team_name"] is None
+        assert named[B1]["mapping_status"] == "unmapped"
+
+    def test_an_identity_nobody_owns_is_an_empty_answer_not_an_error(self, db: Session) -> None:
+        """A team with no work in this population is a real, empty team."""
+        two_teams(db)
+        nobody = "9" * 32
+
+        summary = incident_activity.summary(db, august(), team=nobody)
+        assert (summary["opened_count"], summary["resolved_count"]) == (0, 0)
+        assert summary["resolution_duration"].average_seconds is None
+        assert incident_activity.opened_by_team(db, august(), team=nobody) == ([], 0)
+        assert incident_activity.opened_by_priority(db, august(), team=nobody) == ([], 0)
+        assert incident_activity.lifecycle(db, august(), team=nobody) == ([], 0)
+        trend = incident_activity.opened_resolved_trend(db, august(), team=nobody)
+        assert (trend["opened_total"], trend["resolved_total"]) == (0, 0)
+        snapshot = incident_activity.open_by_state(db, team=nobody)
+        assert (snapshot["total_open"], snapshot["states"]) == (0, [])
+        assert incident_activity.oldest_open(db, team=nobody)["incidents"] == []
+        longest = incident_activity.longest_resolution(db, august(), team=nobody)
+        assert (longest["incidents"], longest["excluded_count"]) == ([], 0)
+
+    def test_an_empty_team_is_every_team(self, db: Session) -> None:
+        """A cleared selector may arrive as `team=`; it must not filter for a group
+        whose identity is the empty string."""
+        two_teams(db)
+
+        assert incident_activity.summary(db, august(), team="")["opened_count"] == 5
+        assert incident_activity.open_by_state(db, team="")["total_open"] == 2
+
+    def test_a_group_nobody_can_name_is_still_a_team_you_can_isolate(self, db: Session) -> None:
+        """Isolating by identity works for a group with no resolvable name."""
+        add_incident(db, A1, team=TEAM_B, opened_at=day(3))
+
+        assert incident_activity.summary(db, august(), team=TEAM_B)["opened_count"] == 1
+        assert incident_activity.summary(db, august(), team=TEAM_A)["opened_count"] == 0
+
+    def test_a_null_group_is_not_a_team_you_can_select(self, db: Session) -> None:
+        """Unassigned is a bucket in the breakdown, not an identity to filter by."""
+        add_incident(db, A1, team=None, opened_at=day(3))
+
+        assert incident_activity.summary(db, august(), team="")["opened_count"] == 1
+        assert incident_activity.summary(db, august(), team=TEAM_A)["opened_count"] == 0
+
+
+class TestTeamOptions:
+    """What the selector offers, and how each option is labelled."""
+
+    def test_every_group_is_offered_with_how_it_is_named(self, db: Session) -> None:
+        add_team(db, "platform", "פלטפורמה", TEAM_A)
+        db.add(SysUserGroup(sys_id=TEAM_C, name="Network", sys_updated_on=NEVER_AN_AXIS))
+        db.flush()
+        add_incident(db, A1, team=TEAM_A, opened_at=day(3))
+        add_incident(db, A2, team=TEAM_B, opened_at=day(3))
+        add_incident(db, B1, team=TEAM_C, opened_at=day(3))
+
+        options = team_options(db, Incident.assignment_group)
+
+        assert options == [
+            {"team_id": TEAM_C, "team_name": "Network", "mapping_status": "mapped"},
+            {"team_id": TEAM_A, "team_name": "פלטפורמה", "mapping_status": "mapped"},
+            {"team_id": TEAM_B, "team_name": None, "mapping_status": "unmapped"},
+        ]
+
+    def test_a_team_with_no_work_in_any_current_window_is_still_offered(self, db: Session) -> None:
+        """Not range-scoped: choosing a team must stay possible when the range is
+        narrow, because widening it to look for that team is the point."""
+        add_incident(db, A1, team=TEAM_A, opened_at=datetime(2023, 1, 1, tzinfo=UTC))
+
+        options = team_options(db, Incident.assignment_group)
+
+        assert [option["team_id"] for option in options] == [TEAM_A]
+
+    def test_a_group_is_offered_once_however_many_incidents_it_owns(self, db: Session) -> None:
+        for sys_id in (A1, A2, B1):
+            add_incident(db, sys_id, team=TEAM_A, opened_at=day(3))
+
+        assert len(team_options(db, Incident.assignment_group)) == 1
+
+    def test_unassigned_is_not_an_option(self, db: Session) -> None:
+        add_incident(db, A1, team=None, opened_at=day(3))
+
+        assert team_options(db, Incident.assignment_group) == []
+
+    def test_an_ambiguous_group_is_offered_without_a_name(self, db: Session) -> None:
+        add_team(db, "first", "ראשון", TEAM_A)
+        add_team(db, "second", "שני", TEAM_A)
+        add_incident(db, A1, team=TEAM_A, opened_at=day(3))
+
+        [option] = team_options(db, Incident.assignment_group)
+
+        assert option == {"team_id": TEAM_A, "team_name": None, "mapping_status": "ambiguous"}
+
+    def test_named_groups_come_first_in_name_order_then_the_rest_by_identity(
+        self, db: Session
+    ) -> None:
+        """A total order, so two requests can never disagree."""
+        add_team(db, "zeta", "Zeta", TEAM_A)
+        add_team(db, "alpha", "alpha", TEAM_C)
+        add_incident(db, A1, team=TEAM_A, opened_at=day(3))
+        add_incident(db, A2, team=TEAM_C, opened_at=day(3))
+        add_incident(db, B1, team="e" * 32, opened_at=day(3))
+        add_incident(db, B2, team="d" * 32, opened_at=day(3))
+
+        options = team_options(db, Incident.assignment_group)
+
+        # Case-insensitive, so "alpha" precedes "Zeta"; unnamed ones trail by identity.
+        assert [option["team_id"] for option in options] == [TEAM_C, TEAM_A, "d" * 32, "e" * 32]
+
+
+class TestTeamEndpointsOverHttp:
+    """The same narrowing, through the routes a browser calls."""
+
+    PREFIX = "/api/analytics/incidents"
+    RANGE = {
+        "from": "2026-08-01T00:00:00+00:00",
+        "to": "2026-09-01T00:00:00+00:00",
+        "timezone": TZ,
+    }
+
+    @pytest.fixture
+    def client(self, db: Session) -> Iterator[TestClient]:
+        app = create_app()
+        app.dependency_overrides[get_db] = lambda: db
+        with TestClient(app) as test_client:
+            yield test_client
+        app.dependency_overrides.clear()
+
+    def test_the_teams_endpoint_lists_the_selectors_options(
+        self, client: TestClient, db: Session
+    ) -> None:
+        add_team(db, "platform", "פלטפורמה", TEAM_A)
+        two_teams(db)
+
+        response = client.get(f"{self.PREFIX}/teams")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "teams": [
+                {"team_id": TEAM_A, "team_name": "פלטפורמה", "mapping_status": "mapped"},
+                {"team_id": TEAM_B, "team_name": None, "mapping_status": "unmapped"},
+            ]
+        }
+
+    def test_every_range_endpoint_narrows_by_team(self, client: TestClient, db: Session) -> None:
+        two_teams(db)
+        params = {**self.RANGE, "team": TEAM_A}
+
+        summary = client.get(f"{self.PREFIX}/summary", params=params).json()
+        assert (summary["opened"]["count"], summary["resolved"]["count"]) == (2, 1)
+
+        by_team = client.get(f"{self.PREFIX}/by-team", params=params).json()
+        assert [bucket["team_id"] for bucket in by_team["teams"]] == [TEAM_A]
+        assert by_team["total"] == 2
+
+        by_priority = client.get(f"{self.PREFIX}/by-priority", params=params).json()
+        assert by_priority["total"] == 2
+
+        trend = client.get(f"{self.PREFIX}/trend", params=params).json()
+        assert [series["total"] for series in trend["series"]] == [2, 1]
+
+        lifecycle = client.get(f"{self.PREFIX}/lifecycle", params=params).json()
+        assert lifecycle["total"] == 2
+        assert (lifecycle["time_axis"], lifecycle["axis_field"]) == ("opened", "opened_at")
+
+        longest = client.get(f"{self.PREFIX}/resolved/longest", params=params).json()
+        assert [record["sys_id"] for record in longest["incidents"]] == [A1]
+        assert longest["time_axis"] == "resolved_current_mirror"
+        assert longest["incidents"][0]["resolution_seconds"] == pytest.approx(2 * 86400)
+
+    def test_the_snapshots_narrow_by_team_and_still_refuse_a_range(
+        self, client: TestClient, db: Session
+    ) -> None:
+        two_teams(db)
+
+        open_ = client.get(f"{self.PREFIX}/open", params={"team": TEAM_B})
+        assert open_.status_code == 200
+        assert open_.json()["total_open"] == 1
+        assert open_.json()["unknown_active_count"] == 1
+
+        oldest = client.get(f"{self.PREFIX}/open/oldest", params={"team": TEAM_A, "limit": 5})
+        assert oldest.status_code == 200
+        assert [record["sys_id"] for record in oldest.json()["incidents"]] == [A2]
+
+        assert client.get(f"{self.PREFIX}/open", params={**self.RANGE}).status_code == 422
+
+    def test_a_hostile_team_is_just_a_team_nobody_owns(
+        self, client: TestClient, db: Session
+    ) -> None:
+        """Bound, never interpolated: the quote does nothing."""
+        two_teams(db)
+        params = {**self.RANGE, "team": "x' OR '1'='1"}
+
+        summary = client.get(f"{self.PREFIX}/summary", params=params)
+
+        assert summary.status_code == 200
+        assert summary.json()["opened"]["count"] == 0
+
+    def test_a_team_longer_than_an_identity_could_be_is_rejected(self, client: TestClient) -> None:
+        response = client.get(f"{self.PREFIX}/summary", params={**self.RANGE, "team": "x" * 65})
+        assert response.status_code == 422
+
+    def test_the_narrowed_response_keeps_its_own_envelope(
+        self, client: TestClient, db: Session
+    ) -> None:
+        """A team changes who is counted, never which axis counts them."""
+        two_teams(db)
+
+        plain = client.get(f"{self.PREFIX}/by-team", params=self.RANGE).json()
+        narrowed = client.get(
+            f"{self.PREFIX}/by-team", params={**self.RANGE, "team": TEAM_A}
+        ).json()
+
+        for key in ("applied_range", "time_axis", "axis_field"):
+            assert plain[key] == narrowed[key]

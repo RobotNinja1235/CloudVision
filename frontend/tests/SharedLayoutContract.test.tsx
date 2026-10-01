@@ -104,12 +104,14 @@ describe("the shared dashboards-and-Big-Project layer", () => {
   });
 
   it("grows no BEM element for furniture only one page has", () => {
-    // Four of the five consumers have no analytics row, so `__analytics` hung
-    // off the shared block promised something they do not have. Page-specific
-    // furniture takes a page-specific class, which is also how the frozen
-    // layer is meant to be extended.
+    // Most of the five consumers have no analytics row, so `__analytics` hung
+    // off the shared block promised something they do not have. Furniture that
+    // only some pages have takes a class of its own, which is also how the
+    // frozen layer is meant to be extended. The row is now the Changes page's
+    // and the other three dashboards' - three of the five - under a name of its
+    // own, `.stats-analytics`, rather than a family element.
     expect(CSS).not.toMatch(/\.all-dashboards-and-big-project__/);
-    expect(CSS).toContain(".changes-analytics {");
+    expect(CSS).toMatch(/\.changes-analytics,\s*\.stats-analytics \{/);
   });
 
   it("is not reused as a name for anything that is not a layout class", () => {
@@ -191,7 +193,13 @@ describe("the Big Project activity table shows every value in full", () => {
 
   it("marks both planned-window cells so the rule reaches them", () => {
     renderWithProviders(
-      <ActivityList activities={[ACTIVITY]} serviceNowBaseUrl={null} timeZone="Asia/Jerusalem" />,
+      <ActivityList
+        activities={[ACTIVITY]}
+        serviceNowBaseUrl={null}
+        timeZone="Asia/Jerusalem"
+        sort={null}
+        onSort={() => undefined}
+      />,
     );
 
     const row = screen.getByRole("table").querySelector("tbody tr") as HTMLElement;
@@ -203,7 +211,13 @@ describe("the Big Project activity table shows every value in full", () => {
     // is that nothing truncated the value on the way to the cell, and that the
     // full text is not hidden behind a `title` the reader has to hover for.
     renderWithProviders(
-      <ActivityList activities={[ACTIVITY]} serviceNowBaseUrl={null} timeZone="Asia/Jerusalem" />,
+      <ActivityList
+        activities={[ACTIVITY]}
+        serviceNowBaseUrl={null}
+        timeZone="Asia/Jerusalem"
+        sort={null}
+        onSort={() => undefined}
+      />,
     );
 
     const table = screen.getByRole("table");
@@ -216,7 +230,13 @@ describe("the Big Project activity table shows every value in full", () => {
 
   it("puts the table in no scrolling box of its own", () => {
     renderWithProviders(
-      <ActivityList activities={[ACTIVITY]} serviceNowBaseUrl={null} timeZone="Asia/Jerusalem" />,
+      <ActivityList
+        activities={[ACTIVITY]}
+        serviceNowBaseUrl={null}
+        timeZone="Asia/Jerusalem"
+        sort={null}
+        onSort={() => undefined}
+      />,
     );
 
     expect(screen.getByRole("table").closest(".bp-table__scroll")).toBeNull();

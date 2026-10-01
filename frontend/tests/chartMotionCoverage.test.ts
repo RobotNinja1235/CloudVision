@@ -5,15 +5,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Every chart series honours the reader's motion preference.
+ * Every chart series carries the shared motion props.
  *
- * `chartMotion.test.ts` proves the *decision* is right: asked for less motion,
- * the module returns a disabled animation. What it cannot prove is that any
- * particular chart consults it. Eighteen series across five modules did, and
- * the nineteenth is the one this file exists for - a new `<Bar>` copied from a
- * neighbour, minus the one line that reads the preference, renders an
- * animation a reader explicitly asked not to see and passes every other test
- * in the suite.
+ * `chartMotion.test.ts` proves the *decision* is right. What it cannot prove is
+ * that any particular chart consults it. Eighteen series across five modules
+ * did, and the nineteenth is the one this file exists for - a new `<Bar>` copied
+ * from a neighbour, minus the one line that spreads the shared props, animates
+ * on its own timing, or not at all, while every other chart enters the same way
+ * and every other test in the suite passes.
  *
  * So this reads the chart sources and checks the series elements directly.
  * Static rather than rendered on purpose: Recharts animates on a timer inside
@@ -97,7 +96,12 @@ describe("every chart series carries the shared motion props", () => {
     // which is the exact failure mode the whole suite is being audited for.
     const files = new Set(ALL.map((s) => s.file));
     expect(files.size).toBeGreaterThanOrEqual(5);
-    expect(ALL.length).toBeGreaterThanOrEqual(18);
+    // Thirteen across seven modules today. It was eighteen before the three
+    // dashboards that draw one bar per category moved onto the shared
+    // `BarsChart`: one component now declares the series that fourteen
+    // hand-written charts used to, which is fewer places to forget the spread and
+    // not fewer charts.
+    expect(ALL.length).toBeGreaterThanOrEqual(12);
   });
 
   it("spreads chartMotion() on every Bar, Line and Area", () => {
@@ -107,13 +111,13 @@ describe("every chart series carries the shared motion props", () => {
 
     expect(
       missing,
-      `these series would ignore prefers-reduced-motion:\n${missing.join("\n")}`,
+      `these series do not carry the shared motion props:\n${missing.join("\n")}`,
     ).toEqual([]);
   });
 
   it("spreads it exactly once per series", () => {
     // Twice is harmless at runtime and was shipped once: it reads as deliberate
-    // to the next person and calls matchMedia twice per bar per render.
+    // to the next person, and the second spread is the one that gets edited.
     const duplicated = ALL.filter((s) => s.attrs.split("{...chartMotion()}").length - 1 > 1).map(
       (s) => `${s.file}:${s.line} <${s.tag}>`,
     );

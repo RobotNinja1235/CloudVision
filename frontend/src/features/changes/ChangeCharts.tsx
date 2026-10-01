@@ -1,4 +1,3 @@
-import { useState, type ReactNode } from "react";
 import {
   Bar,
   BarChart,
@@ -36,12 +35,21 @@ import {
   formatDuration,
   formatHours,
   formatPercent,
+  emptyTimingMessage,
+  teamsWithBar,
 } from "./formatting";
-import { BarsIcon, ChevronIcon, ClockIcon } from "./icons";
+import { BarsIcon, ClockIcon } from "./icons";
 import { colourForType } from "./palette";
 import { buildServiceNowRecordUrl } from "./serviceNowLinks";
 import type { ChangeFilters } from "./useChangeFilters";
 import { chartMotion } from "@/features/analytics/motion";
+import {
+  ChartPanel,
+  Description,
+  RecordNumber,
+  TopPanel,
+  TopSection,
+} from "@/features/statistics/panels";
 
 /**
  * The three completed-activity panels, and the two Top tables inside two of
@@ -62,223 +70,6 @@ const GRID_COLOUR = "#e4ecf7";
 const BAR_COLOUR = "#1877e8";
 
 /**
- * A card with a title, a muted subtitle, and its own loading/error states.
- *
- * `children` are gated on the chart's query. `footer` is not, and that is the
- * whole point of it: the Top table beneath two of these cards reads a
- * *different* endpoint, and gating it on the chart's query made one request's
- * outcome stand in for the other's. A card is a layout, not a claim that
- * everything inside it came from one call.
- */
-function ChartPanel({
-  title,
-  subtitle,
-  icon,
-  isLoading,
-  isError,
-  isEmpty,
-  children,
-  footer,
-}: {
-  title: string;
-  subtitle: string;
-  icon: ReactNode;
-  isLoading: boolean;
-  isError: boolean;
-  isEmpty: boolean;
-  children: ReactNode;
-  footer?: ReactNode;
-}) {
-  return (
-    <section className="panel" aria-label={title}>
-      <header className="panel__header">
-        {/* Before the title, so the mark sits at the leading edge of the
-            heading line as it does in the reference. */}
-        {icon}
-        <h2 className="panel__title">{title}</h2>
-        <p className="panel__subtitle">{subtitle}</p>
-      </header>
-      {isError ? (
-        // A failure and an empty result are different states and stay
-        // different: turning one into the other hides an outage as a quiet
-        // zero.
-        <p className="panel__state panel__state--error" role="alert">
-          לא הצלחתי לטעון את הנתונים.
-        </p>
-      ) : isLoading ? (
-        <p className="panel__state">טוען…</p>
-      ) : isEmpty ? (
-        <p className="panel__state">אין נתונים בטווח שנבחר.</p>
-      ) : (
-        children
-      )}
-      {footer}
-    </section>
-  );
-}
-
-/**
- * The Top table's own titled section, open by default.
- *
- * Open, because the reference shows the rows: they are half of what each
- * analytics card is for, and a reader who has to click to see them will mostly
- * not. Still collapsible, because the table is long and the two cards are meant
- * to be comparable side by side.
- *
- * The heading is a button rather than a heading with a button in it, so the
- * whole bar is the target and its accessible name is the title a reader sees.
- */
-function TopPanel({ title, children }: { title: string; children: ReactNode }) {
-  const [open, setOpen] = useState(true);
-  return (
-    <section className="top-panel">
-      <button
-        type="button"
-        className="top-panel__toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <span className="top-panel__title">{title}</span>
-        <ChevronIcon className={`top-panel__chevron${open ? "" : " top-panel__chevron--closed"}`} />
-      </button>
-      {open ? <div className="top-panel__body">{children}</div> : null}
-    </section>
-  );
-}
-
-/**
- * The Top table, answering for its own request.
- *
- * Three states, because they mean different things to whoever is looking: a
- * failure is an outage to chase, no rows is a quiet range, and pending is
- * neither. Previously only "no rows" existed - a failed Top request left
- * `activities` undefined, the table saw an empty array, and the outage was
- * displayed as the sentence "no activities finished in the selected range".
- * That sentence is a claim about the data, and it was being made with no data
- * at all.
- *
- * Deliberately not worded like the card's own error. An operator seeing a
- * chart drawn above and an error below should be able to tell which of the two
- * requests failed.
- */
-function TopSection({
-  isPending,
-  isError,
-  rows,
-  columns,
-  variant,
-}: {
-  isPending: boolean;
-  isError: boolean;
-  rows: TopActivity[];
-  columns: TopColumn[];
-  /** Which of the two tables this is; they size their columns differently. */
-  variant: "overrun" | "delay";
-}) {
-  if (isError) {
-    return (
-      <p className="panel__state panel__state--error" role="alert">
-        לא הצלחתי לטעון את רשימת הפעילויות.
-      </p>
-    );
-  }
-  if (isPending) {
-    return <p className="panel__state">טוען…</p>;
-  }
-  return <TopTable rows={rows} columns={columns} variant={variant} />;
-}
-
-interface TopColumn {
-  header: string;
-  cell: (row: TopActivity) => ReactNode;
-  /** Marks the column the panel is ranked by; drawn in the alert colour. */
-  flag?: boolean;
-}
-
-function TopTable({
-  rows,
-  columns,
-  variant,
-}: {
-  rows: TopActivity[];
-  columns: TopColumn[];
-  variant: "overrun" | "delay";
-}) {
-  if (rows.length === 0) {
-    return <p className="panel__state">אין פעילויות שהסתיימו בטווח שנבחר.</p>;
-  }
-  return (
-    <div className="table-scroll">
-      <table className={`top-table top-table--${variant}`}>
-        <thead>
-          <tr>
-            {columns.map((column) => (
-              <th key={column.header} scope="col">
-                {column.header}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.sys_id}>
-              {columns.map((column) => (
-                <td key={column.header} className={column.flag ? "top-table__flag" : undefined}>
-                  {column.flag ? (
-                    <span className="top-table__flag-chip">{column.cell(row)}</span>
-                  ) : (
-                    column.cell(row)
-                  )}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/**
- * The record number, as a link into the ServiceNow form.
- *
- * Plain text when no instance is configured, for the same reason the lifecycle
- * strip drops its links: a link to nowhere looks like it should work.
- */
-function RecordNumber({ row, baseUrl }: { row: TopActivity; baseUrl: string | null }) {
-  const href = buildServiceNowRecordUrl(baseUrl, row.sys_id);
-  if (!row.number) return <>—</>;
-  if (!href) return <>{row.number}</>;
-  return (
-    <a className="top-table__record" href={href} target="_blank" rel="noopener noreferrer">
-      {row.number}
-    </a>
-  );
-}
-
-/**
- * The activity's own name, on one line.
- *
- * Real names are a sentence long and the table is meant to be scanned across
- * two cards at once, so the column takes the largest share of the table and
- * overflows what still does not fit to an ellipsis. The full text stays
- * reachable: it is the element's `title`, and the row's number links to the
- * record that carries it.
- *
- * The value is `short_description`, which is what ServiceNow calls the field
- * and what the API returns. Only the column's name changed - a Change's short
- * description *is* the activity's name to everyone reading this dashboard.
- */
-function Description({ row }: { row: TopActivity }) {
-  if (!row.short_description) return <>—</>;
-  return (
-    <span className="top-table__description" title={row.short_description}>
-      {row.short_description}
-    </span>
-  );
-}
-
-/**
  * A date and time, isolated from the direction of the cell around it.
  *
  * `<bdi>` and not a `<span dir="ltr">`: the element exists precisely to stop a
@@ -290,6 +81,15 @@ function Description({ row }: { row: TopActivity }) {
  */
 function Stamp({ iso, timezone }: { iso: string | null; timezone: string }) {
   return <bdi title={formatDateTime(iso, timezone)}>{formatDayMonthTime(iso, timezone)}</bdi>;
+}
+
+/** What the Top tables say when their own request fails or returns nothing. */
+const TOP_ERROR = "לא הצלחתי לטעון את רשימת הפעילויות.";
+const TOP_EMPTY = "אין פעילויות שהסתיימו בטווח שנבחר.";
+
+/** The activity's number, as a link into its ServiceNow form. */
+function ActivityNumber({ row, baseUrl }: { row: TopActivity; baseUrl: string | null }) {
+  return <RecordNumber number={row.number} href={buildServiceNowRecordUrl(baseUrl, row.sys_id)} />;
 }
 
 /** One bar per team, drawn from values a caller has already put in axis units. */
@@ -358,7 +158,8 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
   const top = useTopOverrun(filters.range, filters.team);
   const { data: config } = useUiConfig();
   const baseUrl = config?.servicenow_base_url ?? null;
-  const teams = query.data?.teams ?? [];
+  const all = query.data?.teams ?? [];
+  const teams = teamsWithBar(all);
 
   return (
     <ChartPanel
@@ -368,16 +169,22 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={teams.length === 0}
+      emptyMessage={emptyTimingMessage(all, "חריגה")}
       footer={
         <TopPanel title={TOP_OVERRUN_TITLE}>
           <TopSection
             variant="overrun"
             isPending={top.isPending}
             isError={top.isError}
+            errorMessage={TOP_ERROR}
+            emptyMessage={TOP_EMPTY}
             rows={top.data?.activities ?? []}
             columns={[
-              { header: "מספר", cell: (row) => <RecordNumber row={row} baseUrl={baseUrl} /> },
-              { header: ACTIVITY_NAME_HEADER, cell: (row) => <Description row={row} /> },
+              { header: "מספר", cell: (row) => <ActivityNumber row={row} baseUrl={baseUrl} /> },
+              {
+                header: ACTIVITY_NAME_HEADER,
+                cell: (row) => <Description text={row.short_description} />,
+              },
               { header: "צוות", cell: (row) => row.team },
               {
                 header: "משך מתוכנן",
@@ -408,7 +215,8 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
   const top = useTopDelay(filters.range, filters.team);
   const { data: config } = useUiConfig();
   const baseUrl = config?.servicenow_base_url ?? null;
-  const teams = query.data?.teams ?? [];
+  const all = query.data?.teams ?? [];
+  const teams = teamsWithBar(all);
 
   return (
     <ChartPanel
@@ -418,16 +226,22 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={teams.length === 0}
+      emptyMessage={emptyTimingMessage(all, "איחור")}
       footer={
         <TopPanel title={TOP_DELAY_TITLE}>
           <TopSection
             variant="delay"
             isPending={top.isPending}
             isError={top.isError}
+            errorMessage={TOP_ERROR}
+            emptyMessage={TOP_EMPTY}
             rows={top.data?.activities ?? []}
             columns={[
-              { header: "מספר", cell: (row) => <RecordNumber row={row} baseUrl={baseUrl} /> },
-              { header: ACTIVITY_NAME_HEADER, cell: (row) => <Description row={row} /> },
+              { header: "מספר", cell: (row) => <ActivityNumber row={row} baseUrl={baseUrl} /> },
+              {
+                header: ACTIVITY_NAME_HEADER,
+                cell: (row) => <Description text={row.short_description} />,
+              },
               { header: "צוות", cell: (row) => row.team },
               {
                 header: "סיום מתוכנן",

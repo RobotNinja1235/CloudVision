@@ -164,7 +164,36 @@ export function windowResponse(items, startDate, endDateExclusive) {
 
 const f = (name, label, kind, value, display = value) => ({ name, label, kind, value, display });
 
-export function detailResponse(activity) {
+/** The six related tables of a record: how each is named, and how it is laid out. */
+const SECTION_DEFS = [
+  [
+    "participants",
+    "u_list_activity_promotions",
+    "משתתפי הפעילות",
+    "ListActivityPromotions",
+    "full",
+  ],
+  [
+    "preparations",
+    "u_preliminary_actions_preparations",
+    "פעולות מקדימות והכנות",
+    "Preliminary actions - preparations",
+    "full",
+  ],
+  ["execution", "u_perform_change", "שלבי ביצוע השינוי", "perform changes", "full"],
+  ["rollback", "u_roll_back", "שלבי חזרה לאחור", "Roll Backs", "full"],
+  ["rollback_total", "u_total_roll_back", "משך חזרה לאחור כולל", "total roll backs", "narrow"],
+  ["risk", "u_risk_management", "ניהול סיכונים", "risk managements", "wide"],
+];
+
+/**
+ * One activity's record, as `GET /activity-coordination/activities/{id}` and
+ * `GET /activity-coordination/records` answer it: the eleven form fields the owner
+ * named with the instance's own labels, the files, and the six related tables with
+ * their first rows.
+ */
+export function recordResponse(activity) {
+  const duration = 5 * 86_400 + 10 * 3600;
   return {
     summary: {
       sys_id: activity.sys_id,
@@ -178,95 +207,72 @@ export function detailResponse(activity) {
       state_label: "ממתין לביצוע",
       u_type: 0,
       type_label: "תיאום פעילות יחידתי",
-      planned_duration_seconds: 5 * 86_400 + 10 * 3600,
+      planned_duration_seconds: duration,
       actual_start: null,
       actual_end: null,
       change_type: "מיגרציה",
     },
+    approval: null,
     form: {
       state: "loaded",
-      sections: [
-        {
-          caption: "",
-          fields: [
-            f("category", "Category", "text", "Cloud"),
-            f("priority", "Priority", "number", "3", "3 - Moderate"),
-            f("approval", "Approval", "text", "approved", "Approved"),
-            f("u_environment", "סביבה", "text", "PROD"),
-          ],
-        },
-        {
-          caption: "Planning",
-          fields: [
-            f("justification", "Justification", "text", "העברת שירותי הליבה לענן כחלק מהשלב השני."),
-            f(
-              "risk_impact_analysis",
-              "Risk and impact analysis",
-              "text",
-              "השבתה קצרה של שירותים משניים.",
-            ),
-          ],
-        },
-      ],
-      narrative: [
+      schedule_changed: false,
+      fetched_at: "2026-09-03T08:59:00Z",
+      fields: [
+        f("number", "Number", "text", "CHG0030061"),
+        f("assignment_group", "Assignment group", "reference", "g1", activity.team),
+        f("business_service", "Service", "reference", "s1", "Cloud Migration"),
+        f("cmdb_ci", "Configuration item", "reference", "ci1", "lb-prod-01"),
+        f("short_description", "Short description", "text", activity.title),
         f(
           "description",
-          "תיאור",
+          "Description",
           "text",
           "העברה של שירותים קריטיים לענן - שלב 2 כולל העברת שירותי ליבה, עדכון תצורות ותיאום עם צוותי התשתיות והאפליקציות.",
         ),
-        f(
-          "implementation_plan",
-          "תוכנית יישום",
-          "text",
-          "1. הכנת סביבת היעד והסקריפטים.\n2. ביצוע שינוי מדורג לפי סדר הפעולות.\n3. בדיקות תפקוד מלאות.",
-        ),
-        f("test_plan", "אימות", "text", "בדיקות קישוריות, בדיקות ביצועים ותיקוף תעבורה."),
-        f(
-          "backout_plan",
-          "ביטול (Rollback)",
-          "text",
-          "שחזור הגדרות קודמות, החזרת שירותים לסביבה הקודמת לפי הצורך.",
-        ),
+        f("u_state", "סטטוס פעילות", "choice", "-3", "ממתין לביצוע"),
+        f("u_type", "סוג פעילות", "choice", "0", "תיאום פעילות יחידתי"),
+        f("start_date", "Planned start date", "datetime", activity.planned_start),
+        f("u_duration", "משך מתוכנן", "duration", String(duration), "5 Days 10 Hours"),
+        f("end_date", "Planned end date", "datetime", activity.planned_end),
       ],
-      risk: f("risk", "Risk", "number", "3", "בינוני"),
-      impact: f("impact", "Impact", "number", "2", "2 - Medium"),
-      assigned_to: f("assigned_to", "Assigned to", "reference", "u1", "Dana Levi"),
-      actual_start: null,
-      actual_end: null,
-      excluded: [
-        { name: "comments", reason: "activity_stream" },
-        { name: "work_notes", reason: "activity_stream" },
-      ],
-      schedule_changed: false,
-      fetched_at: "2026-09-03T08:59:00Z",
     },
-    related_sections: [
-      [
-        "participants",
-        "u_list_activity_promotions",
-        "משתתפי הפעילות",
-        "ListActivityPromotions",
-        "full",
+    attachments: {
+      state: "loaded",
+      groups: [
+        {
+          field: "u_previous_investigations",
+          label: "תחקירים קודמים",
+          files: [
+            {
+              sys_id: "f".repeat(31) + "1",
+              file_name: "perfect.txt",
+              content_type: "text/plain",
+              size_bytes: 1536,
+              created_at: "2026-09-02T08:15:00Z",
+              created_by: "harel",
+              is_image: false,
+            },
+          ],
+        },
+        { field: "u_previous_investigations_2", label: "תחקירים קודמים 2", files: [] },
       ],
-      [
-        "preparations",
-        "u_preliminary_actions_preparations",
-        "פעולות מקדימות והכנות",
-        "Preliminary actions - preparations",
-        "full",
-      ],
-      ["execution", "u_perform_change", "שלבי ביצוע השינוי", "perform changes", "full"],
-      ["rollback", "u_roll_back", "שלבי חזרה לאחור", "Roll Backs", "full"],
-      ["rollback_total", "u_total_roll_back", "משך חזרה לאחור כולל", "total roll backs", "narrow"],
-      ["risk", "u_risk_management", "ניהול סיכונים", "risk managements", "wide"],
-    ].map(([key, table, label, technical_label, layout]) => ({
-      key,
-      table,
-      label,
-      technical_label,
-      layout,
-    })),
+    },
+    sections: SECTION_DEFS.map(([key, table, label, technical_label, layout]) => {
+      const loaded = RELATED[key];
+      return {
+        key,
+        table,
+        label,
+        technical_label,
+        layout,
+        state: loaded.state,
+        reason: loaded.reason,
+        columns: loaded.columns,
+        rows: loaded.rows,
+        total: loaded.total,
+        has_more: false,
+      };
+    }),
   };
 }
 

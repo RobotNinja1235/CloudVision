@@ -55,3 +55,20 @@ export function buildStatisticsTableUrl(
   if (!baseUrl) return null;
   return `${baseUrl.replace(/\/$/, "")}/${STATISTICS_SOURCE_TABLES[source]}_list.do`;
 }
+
+/**
+ * One record's form, or null when no instance is configured.
+ *
+ * By `sys_id` rather than by number, for the reason the Problem and Change
+ * builders give: the number is what a reader sees, but it is not the key, and a
+ * `sysparm_query=number=...` link opens a filtered list a click away from the
+ * record. `sys_id` is immutable and addresses the form directly.
+ */
+export function buildStatisticsRecordUrl(
+  baseUrl: string | null,
+  source: StatisticsSource,
+  sysId: string,
+): string | null {
+  if (!baseUrl || !sysId) return null;
+  return `${baseUrl.replace(/\/$/, "")}/${STATISTICS_SOURCE_TABLES[source]}.do?sys_id=${encodeURIComponent(sysId)}`;
+}

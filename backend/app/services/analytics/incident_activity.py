@@ -47,6 +47,7 @@ from app.services.analytics.common import (
     mapping_from_claimants,
     resolve_team,
     source_group_name,
+    team_filter,
     team_resolution,
 )
 
@@ -135,18 +136,22 @@ class ResolutionDuration:
     contributing: int
 
 
-def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
+def summary(session: Session, range_: TimeRange, *, team: str | None = None) -> dict[str, Any]:
     """R1, R2 and R3 - three figures on two different axes.
 
     Deliberately returned as three separately labelled results rather than one
     total. Opened and resolved are different populations, and the caller is
     responsible for saying which axis each came from.
+
+    `team` narrows both populations to one assignment group, and changes neither
+    axis.
     """
+    owned = team_filter(Incident.assignment_group, team)
     opened = int(
         session.execute(
             select(func.count())
             .select_from(Incident.__table__)
-            .where(*_in_range(range_, OPENED_AXIS))
+            .where(*_in_range(range_, OPENED_AXIS), *owned)
         ).scalar_one()
     )
 
@@ -155,7 +160,7 @@ def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
             func.count().label("records"),
             func.avg(_resolution_seconds()).label("duration_avg"),
             func.count(_resolution_seconds()).label("duration_n"),
-        ).where(*_in_range(range_, RESOLVED_AXIS))
+        ).where(*_in_range(range_, RESOLVED_AXIS), *owned)
     ).one()
 
     qualifying = int(resolved.records)
@@ -173,7 +178,9 @@ def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
     }
 
 
-def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_team(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """R4 - incidents opened in the range, grouped by assignment group.
 
     Grouped by the stable ServiceNow identity, and named afterwards.
@@ -183,7 +190,7 @@ def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     """
     rows = session.execute(
         select(Incident.assignment_group, func.count().label("count"))
-        .where(*_in_range(range_, OPENED_AXIS))
+        .where(*_in_range(range_, OPENED_AXIS), *team_filter(Incident.assignment_group, team))
         .group_by(Incident.assignment_group)
         .order_by(func.count().desc(), Incident.assignment_group)
     ).all()
@@ -205,7 +212,9 @@ def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     return buckets, total
 
 
-def opened_by_priority(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_priority(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """R5 - incidents opened in the range, grouped by the raw priority integer.
 
     Ordered numerically ascending with NULL last. The ordering carries no
@@ -225,7 +234,7 @@ def opened_by_priority(session: Session, range_: TimeRange) -> tuple[list[dict[s
     """
     rows = session.execute(
         select(Incident.priority, func.count().label("count"))
-        .where(*_in_range(range_, OPENED_AXIS))
+        .where(*_in_range(range_, OPENED_AXIS), *team_filter(Incident.assignment_group, team))
         .group_by(Incident.priority)
         .order_by(nullslast(Incident.priority.asc()))
     ).all()
@@ -246,7 +255,9 @@ def opened_by_priority(session: Session, range_: TimeRange) -> tuple[list[dict[s
     return buckets, total
 
 
-def opened_resolved_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
+def opened_resolved_trend(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> dict[str, Any]:
     """R6 - arrival against completion over time.
 
     Two series on two axes, in one chart, because the comparison *is* the
@@ -264,7 +275,7 @@ def opened_resolved_trend(session: Session, range_: TimeRange) -> dict[str, Any]
         bucket = bucket_expression(size, range_.timezone, axis)
         statement: Select[Any] = (
             select(bucket.label("bucket"), func.count().label("count"))
-            .where(*_in_range(range_, axis))
+            .where(*_in_range(range_, axis), *team_filter(Incident.assignment_group, team))
             .group_by(bucket)
         )
         for row in session.execute(statement).all():
@@ -295,6 +306,112 @@ def opened_resolved_trend(session: Session, range_: TimeRange) -> dict[str, Any]
     }
 
 
+def lifecycle(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """The incidents opened in the range, by the state each carries now.
+
+    The lifecycle strip's counts: how many of this period's arrivals are still
+    new, in progress, on hold, resolved or closed. Same population as every other
+    arrival panel - ``opened_at`` in the window - so the strip's total is the
+    opened count and the two can be compared at a glance.
+
+    Every state, closed ones included. "Open now" is the snapshot's question and
+    carries ``active``; this one is "where did the period's arrivals end up", and
+    an incident resolved last week is exactly what it is for.
+
+    Ordered by the raw value with NULL last. The numbers are ServiceNow's own and
+    the order is numeric, which happens to be the lifecycle's order for the five
+    states that matter; nothing here asserts that it always will be.
+    """
+    rows = session.execute(
+        select(Incident.state, func.count().label("count"))
+        .where(*_in_range(range_, OPENED_AXIS), *team_filter(Incident.assignment_group, team))
+        .group_by(Incident.state)
+        .order_by(nullslast(Incident.state.asc()))
+    ).all()
+
+    buckets: list[dict[str, Any]] = []
+    total = 0
+    for state, count in rows:
+        value = int(state) if state is not None else None
+        label, display = state_label(value)
+        buckets.append(
+            {"state": value, "label": label, "display_value": display, "count": int(count)}
+        )
+        total += int(count)
+    return buckets, total
+
+
+def longest_resolution(
+    session: Session,
+    range_: TimeRange,
+    *,
+    limit: int = DEFAULT_OLDEST_LIMIT,
+    team: str | None = None,
+) -> dict[str, Any]:
+    """The incidents whose handling took longest, among those resolved in the range.
+
+    Ranked on ``resolved_at - opened_at`` and nothing else. ``sys_updated_on`` is
+    not a resolution time - it moves whenever anything on the record moves - so a
+    row missing either endpoint, or whose interval is not strictly positive, is
+    excluded and **counted** rather than measured against a substitute.
+
+    The population is the resolved axis, the same one the resolved count and the
+    average resolution use, so the list is a view of exactly the rows that average
+    was taken over. That is a different population from the arrival panels and
+    the response says so (``axis_field``).
+
+    Bounded, like the other lists here: it exists so an average has a path back to
+    the tickets behind it.
+    """
+    bounded = max(1, min(limit, MAX_OLDEST_LIMIT))
+    owned = team_filter(Incident.assignment_group, team)
+    measured = _resolution_seconds()
+
+    excluded = int(
+        session.execute(
+            select(func.count())
+            .select_from(Incident.__table__)
+            .where(*_in_range(range_, RESOLVED_AXIS), *owned, measured.is_(None))
+        ).scalar_one()
+    )
+
+    rows = session.execute(
+        select(
+            Incident.sys_id,
+            Incident.number,
+            Incident.short_description,
+            Incident.assignment_group,
+            Incident.opened_at,
+            Incident.resolved_at,
+            measured.label("resolution_seconds"),
+        )
+        .where(*_in_range(range_, RESOLVED_AXIS), *owned, measured.isnot(None))
+        .order_by(measured.desc(), Incident.sys_id.asc())
+        .limit(bounded)
+    ).all()
+
+    resolution = team_resolution(session)
+    incidents: list[dict[str, Any]] = []
+    for row in rows:
+        mapping = resolve_team(row.assignment_group, resolution)
+        incidents.append(
+            {
+                "sys_id": row.sys_id,
+                "number": row.number,
+                "short_description": row.short_description,
+                "team_id": row.assignment_group,
+                "team_name": mapping.name,
+                "mapping_status": mapping.status,
+                "opened_at": row.opened_at.isoformat(),
+                "resolved_at": row.resolved_at.isoformat(),
+                "resolution_seconds": float(row.resolution_seconds),
+            }
+        )
+    return {"incidents": incidents, "excluded_count": excluded}
+
+
 def _snapshot_row(rows: list[Any], endpoint: str) -> Any:
     """The capture row every snapshot statement is guaranteed to return.
 
@@ -308,7 +425,7 @@ def _snapshot_row(rows: list[Any], endpoint: str) -> Any:
     return rows[0]
 
 
-def open_by_state(session: Session) -> dict[str, Any]:
+def open_by_state(session: Session, *, team: str | None = None) -> dict[str, Any]:
     """S1 - a current-state snapshot, in exactly one database statement.
 
     Membership is ``active IS TRUE``. That is the field the sync contract
@@ -331,13 +448,19 @@ def open_by_state(session: Session) -> dict[str, Any]:
     rather than no rows at all.
     """
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
-    totals = select(
-        func.count().filter(Incident.active.is_(True)).label("total_open"),
-        func.count().filter(Incident.active.is_(None)).label("unknown_active"),
-    ).cte("totals")
+    owned = team_filter(Incident.assignment_group, team)
+    totals = (
+        select(
+            func.count().filter(Incident.active.is_(True)).label("total_open"),
+            func.count().filter(Incident.active.is_(None)).label("unknown_active"),
+        )
+        .select_from(Incident.__table__)
+        .where(*owned)
+        .cte("totals")
+    )
     buckets = (
         select(Incident.state.label("state"), func.count().label("count"))
-        .where(Incident.active.is_(True))
+        .where(Incident.active.is_(True), *owned)
         .group_by(Incident.state)
         .cte("buckets")
     )
@@ -381,7 +504,9 @@ def open_by_state(session: Session) -> dict[str, Any]:
     }
 
 
-def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[str, Any]:
+def oldest_open(
+    session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT, team: str | None = None
+) -> dict[str, Any]:
     """S2 - the longest-standing currently open incidents, in one statement.
 
     A bounded list, and the only place Phase 14 returns records at all. It
@@ -410,6 +535,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
     invisible.
     """
     bounded = max(1, min(limit, MAX_OLDEST_LIMIT))
+    owned = team_filter(Incident.assignment_group, team)
 
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
 
@@ -420,7 +546,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
         )
         .select_from(Incident.__table__)
         .join(capture, true())
-        .where(Incident.active.is_(True))
+        .where(Incident.active.is_(True), *owned)
         .cte("counts")
     )
 
@@ -456,6 +582,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
             Incident.active.is_(True),
             Incident.opened_at.isnot(None),
             Incident.opened_at <= capture.c.captured_at,
+            *owned,
         )
         .order_by(Incident.opened_at.asc(), Incident.sys_id.asc())
         .limit(bounded)
@@ -520,6 +647,8 @@ __all__ = [
     "OPENED_AXIS",
     "RESOLVED_AXIS",
     "ResolutionDuration",
+    "lifecycle",
+    "longest_resolution",
     "oldest_open",
     "open_by_state",
     "opened_by_priority",

@@ -223,6 +223,58 @@ def resolve_team(group: str | None, resolution: dict[str, TeamMapping]) -> TeamM
     return resolution.get(group, TeamMapping(MAPPING_UNMAPPED, None))
 
 
+def team_filter(column: Any, team: str | None) -> list[Any]:
+    """The predicate that narrows a statement to one assignment group, or none.
+
+    The filter is the group's **identity** - its ServiceNow ``sys_id`` - and not
+    its name. A name is resolved after aggregation and can be absent, shared or
+    ambiguous; the identity is what every grouped panel already counts by, so a
+    page narrowed to one team describes exactly the rows that team's bar counts.
+
+    Absent or empty means every team. An identity that matches nothing is not an
+    error: it is a team with no work in this population, and the honest answer
+    is an empty one.
+    """
+    return [column == team] if team else []
+
+
+def team_options(session: Session, column: Any) -> list[dict[str, Any]]:
+    """Every assignment group a mirror table holds, named for a selector.
+
+    Not range-scoped, for the reason the Change selector is not: the selector
+    narrows the whole page, so a team whose work all falls outside the current
+    window must still be selectable - otherwise choosing it would be impossible
+    exactly when someone widens the range to find it.
+
+    Each option carries the identity, the resolved name and the mapping state, so
+    the page labels a team exactly as its charts do. A group nobody can name is
+    still offered, under its identity: dropping it would make the work it owns
+    impossible to isolate.
+
+    Ordered by name, with unnamed groups last and the identity as the tie-break,
+    so two requests can never disagree about the order.
+    """
+    groups = [
+        group
+        for (group,) in session.execute(select(column).where(column.isnot(None)).distinct()).all()
+    ]
+    resolution = team_resolution(session)
+    options: list[dict[str, Any]] = []
+    for group in groups:
+        mapping = resolve_team(group, resolution)
+        options.append(
+            {"team_id": group, "team_name": mapping.name, "mapping_status": mapping.status}
+        )
+    options.sort(
+        key=lambda option: (
+            option["team_name"] is None,
+            (option["team_name"] or "").casefold(),
+            option["team_id"],
+        )
+    )
+    return options
+
+
 def bucket_size(range_: TimeRange) -> str:
     """Trend granularity, decided from the span.
 
@@ -316,5 +368,7 @@ __all__ = [
     "mapping_from_claimants",
     "resolve_team",
     "source_group_name",
+    "team_filter",
+    "team_options",
     "team_resolution",
 ]

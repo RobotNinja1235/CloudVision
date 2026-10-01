@@ -242,10 +242,10 @@ function readRecords(value: unknown, what: string): ProblemRecord[] {
 }
 
 export function validateProblemSummary(value: unknown): ProblemSummaryResponse {
-  const body = checkEnvelope(value, "סיכום הבעיות");
+  const body = checkEnvelope(value, "סיכום התקלות");
   const counts = ["opened_count", "still_open_count", "closed_count", "unknown_active_count"];
   for (const key of [...counts, "state_disagreement_count"]) {
-    if (!isCount(body[key])) fail(`סיכום הבעיות: ${key} אינו מונה תקין`);
+    if (!isCount(body[key])) fail(`סיכום התקלות: ${key} אינו מונה תקין`);
   }
 
   const opened = body.opened_count as number;
@@ -256,116 +256,116 @@ export function validateProblemSummary(value: unknown): ProblemSummaryResponse {
   // The split is exhaustive: every problem in the population is open, closed or
   // of unknown status. A total that does not reconcile means one of the three
   // is measuring a different set, which no chart would show.
-  if (split !== opened) fail("סיכום הבעיות: הפילוח אינו מסתכם לאוכלוסייה");
+  if (split !== opened) fail("סיכום התקלות: הפילוח אינו מסתכם לאוכלוסייה");
   if ((body.state_disagreement_count as number) > opened) {
-    fail("סיכום הבעיות: מספר הסתירות גדול מהאוכלוסייה");
+    fail("סיכום התקלות: מספר הסתירות גדול מהאוכלוסייה");
   }
 
   const duration = body.resolution_duration;
-  if (!isRecord(duration)) fail("סיכום הבעיות: חסר מדד משך טיפול");
+  if (!isRecord(duration)) fail("סיכום התקלות: חסר מדד משך טיפול");
   const { average_seconds: average, qualifying_count: qualifying } = duration;
   const contributing = duration.contributing_count;
   if (!isCount(qualifying) || !isCount(contributing)) {
-    fail("סיכום הבעיות: מוני הכיסוי אינם תקינים");
+    fail("סיכום התקלות: מוני הכיסוי אינם תקינים");
   }
-  if (contributing > qualifying) fail("סיכום הבעיות: התורמים רבים מהאוכלוסייה");
-  if (qualifying > opened) fail("סיכום הבעיות: אוכלוסיית המשך גדולה מהאוכלוסייה");
+  if (contributing > qualifying) fail("סיכום התקלות: התורמים רבים מהאוכלוסייה");
+  if (qualifying > opened) fail("סיכום התקלות: אוכלוסיית המשך גדולה מהאוכלוסייה");
   if (contributing === 0) {
     // Nothing measurable contributed, so there is no average to report. A
     // number here would be an average of nothing.
-    if (average !== null) fail("סיכום הבעיות: אין רשומות תורמות אך קיים ממוצע");
+    if (average !== null) fail("סיכום התקלות: אין רשומות תורמות אך קיים ממוצע");
   } else if (!isNumber(average) || average < 0) {
     // Zero is reachable honestly: every contributing problem resolved in the
     // second it was opened. Negative is not.
-    fail("סיכום הבעיות: הממוצע אינו משך זמן תקין");
+    fail("סיכום התקלות: הממוצע אינו משך זמן תקין");
   }
   return body as unknown as ProblemSummaryResponse;
 }
 
 export function validateProblemTrend(value: unknown): ProblemTrendResponse {
-  const body = checkEnvelope(value, "מגמת הבעיות");
-  if (typeof body.timezone !== "string" || !body.timezone) fail("מגמת הבעיות: חסר אזור זמן");
+  const body = checkEnvelope(value, "מגמת התקלות");
+  if (typeof body.timezone !== "string" || !body.timezone) fail("מגמת התקלות: חסר אזור זמן");
   if (typeof body.bucket !== "string" || !BUCKETS.includes(body.bucket)) {
-    fail("מגמת הבעיות: גודל החלוקה אינו מוכר");
+    fail("מגמת התקלות: גודל החלוקה אינו מוכר");
   }
-  if (!Array.isArray(body.points)) fail("מגמת הבעיות: הסדרה אינה מערך");
+  if (!Array.isArray(body.points)) fail("מגמת התקלות: הסדרה אינה מערך");
 
   const points = body.points as TrendPoint[];
   for (const point of body.points) {
     if (!isRecord(point) || !isAwareTimestamp(point.bucket_start) || !isCount(point.opened)) {
-      fail("מגמת הבעיות: נקודה אינה תקינה");
+      fail("מגמת התקלות: נקודה אינה תקינה");
     }
   }
   // The series is the total. A trend whose points do not add up to the figure
   // beside it is two different answers to one question.
   const summed = points.reduce((carry, point) => carry + point.opened, 0);
   if (!isCount(body.opened_total) || summed !== body.opened_total) {
-    fail("מגמת הבעיות: סכום הנקודות אינו שווה לסך הכולל");
+    fail("מגמת התקלות: סכום הנקודות אינו שווה לסך הכולל");
   }
   return body as unknown as ProblemTrendResponse;
 }
 
 export function validateProblemStates(value: unknown): ProblemStateResponse {
-  const body = checkEnvelope(value, "הבעיות לפי מצב");
+  const body = checkEnvelope(value, "התקלות לפי מצב");
   if (!Array.isArray(body.states) || !body.states.every(isStateBucket)) {
-    fail("הבעיות לפי מצב: קטגוריה אינה תקינה");
+    fail("התקלות לפי מצב: קטגוריה אינה תקינה");
   }
   const states = body.states as StateBucket[];
-  checkTotal(states, body.total, "הבעיות לפי מצב");
+  checkTotal(states, body.total, "התקלות לפי מצב");
   // One state, one bucket. A repeated value would draw two bars for one thing.
   const seen = new Set(states.map((bucket) => bucket.state));
-  if (seen.size !== states.length) fail("הבעיות לפי מצב: מצב מופיע יותר מפעם אחת");
+  if (seen.size !== states.length) fail("התקלות לפי מצב: מצב מופיע יותר מפעם אחת");
   return body as unknown as ProblemStateResponse;
 }
 
 export function validateProblemTeams(value: unknown): ProblemTeamResponse {
-  const body = checkEnvelope(value, "הבעיות לפי צוות");
+  const body = checkEnvelope(value, "התקלות לפי צוות");
   if (!Array.isArray(body.teams) || !body.teams.every(isTeamBucket)) {
-    fail("הבעיות לפי צוות: קטגוריה אינה תקינה");
+    fail("התקלות לפי צוות: קטגוריה אינה תקינה");
   }
   const teams = body.teams as ProblemTeamBucket[];
   teams.forEach(checkTeamNaming);
-  checkTotal(teams, body.total, "הבעיות לפי צוות");
+  checkTotal(teams, body.total, "התקלות לפי צוות");
   return body as unknown as ProblemTeamResponse;
 }
 
 export function validateProblemServices(value: unknown): ProblemServiceResponse {
-  const body = checkEnvelope(value, "הבעיות לפי שירות");
+  const body = checkEnvelope(value, "התקלות לפי שירות");
   if (!Array.isArray(body.services) || !body.services.every(isServiceBucket)) {
-    fail("הבעיות לפי שירות: קטגוריה אינה תקינה");
+    fail("התקלות לפי שירות: קטגוריה אינה תקינה");
   }
   const services = body.services as ProblemServiceBucket[];
   for (const bucket of services) {
     // A name that arrived without a catalogue match is a name from nowhere.
     if (bucket.mapping_status !== "mapped" && bucket.service_name !== null) {
-      fail("הבעיות לפי שירות: שם שירות הוחזר ללא התאמה בקטלוג");
+      fail("התקלות לפי שירות: שם שירות הוחזר ללא התאמה בקטלוג");
     }
     if (bucket.mapping_status === "mapped" && !bucket.service_name) {
-      fail("הבעיות לפי שירות: התאמה בקטלוג ללא שם");
+      fail("התקלות לפי שירות: התאמה בקטלוג ללא שם");
     }
   }
-  checkTotal(services, body.total, "הבעיות לפי שירות");
+  checkTotal(services, body.total, "התקלות לפי שירות");
   return body as unknown as ProblemServiceResponse;
 }
 
 export function validateLongestOpen(value: unknown): LongestOpenResponse {
-  if (!isRecord(value)) fail("הבעיות הפתוחות: אינה אובייקט");
-  if (!isAwareTimestamp(value.captured_at)) fail("הבעיות הפתוחות: חסר מועד קריאה");
+  if (!isRecord(value)) fail("התקלות הפתוחות: אינה אובייקט");
+  if (!isAwareTimestamp(value.captured_at)) fail("התקלות הפתוחות: חסר מועד קריאה");
   // A snapshot is not filtered by a range, and must not claim to be.
-  if ("applied_range" in value) fail("הבעיות הפתוחות: תמונת מצב עם טווח מוחל");
-  const problems = readRecords(value.problems, "הבעיות הפתוחות");
+  if ("applied_range" in value) fail("התקלות הפתוחות: תמונת מצב עם טווח מוחל");
+  const problems = readRecords(value.problems, "התקלות הפתוחות");
   for (const key of ["missing_opened_at_count", "invalid_future_opened_at_count"]) {
-    if (!isCount(value[key])) fail(`הבעיות הפתוחות: ${key} אינו מונה תקין`);
+    if (!isCount(value[key])) fail(`התקלות הפתוחות: ${key} אינו מונה תקין`);
   }
   // Every ranked row is open and therefore has an age. A row without one was
   // not eligible for this list at all.
   if (problems.some((problem) => problem.age_seconds === null)) {
-    fail("הבעיות הפתוחות: רשומה מדורגת ללא גיל");
+    fail("התקלות הפתוחות: רשומה מדורגת ללא גיל");
   }
   // Oldest first. The order is the answer, and a re-sorted list would present a
   // different one under the same heading.
   if (!isDescending(problems.map((problem) => problem.age_seconds))) {
-    fail("הבעיות הפתוחות: הדירוג אינו מהוותיקה לחדשה");
+    fail("התקלות הפתוחות: הדירוג אינו מהוותיקה לחדשה");
   }
   return value as unknown as LongestOpenResponse;
 }
@@ -384,13 +384,13 @@ export function validateLongestResolution(value: unknown): LongestResolutionResp
 }
 
 export function validateProblemRecords(value: unknown): ProblemRecordsResponse {
-  const body = checkEnvelope(value, "רשומות הבעיות");
-  const problems = readRecords(body.problems, "רשומות הבעיות");
-  if (!isCount(body.total)) fail("רשומות הבעיות: הסך הכולל אינו תקין");
+  const body = checkEnvelope(value, "רשומות התקלות");
+  const problems = readRecords(body.problems, "רשומות התקלות");
+  if (!isCount(body.total)) fail("רשומות התקלות: הסך הכולל אינו תקין");
   // The list is capped; the total is the population. More rows than the
   // population means the two describe different sets.
   if (problems.length > (body.total as number)) {
-    fail("רשומות הבעיות: הוחזרו יותר רשומות מגודל האוכלוסייה");
+    fail("רשומות התקלות: הוחזרו יותר רשומות מגודל האוכלוסייה");
   }
   return body as unknown as ProblemRecordsResponse;
 }
@@ -410,20 +410,20 @@ function isMessage(value: unknown): value is CorrelatedMessage {
 }
 
 export function validateProblemDetail(value: unknown): ProblemDetailResponse {
-  if (!isRecord(value)) fail("פרטי הבעיה: אינה אובייקט");
+  if (!isRecord(value)) fail("פרטי התקלה: אינה אובייקט");
   if (!isProblemRecord({ ...value, age_seconds: null, resolution_seconds: null })) {
-    fail("פרטי הבעיה: שדות המקור אינם תקינים");
+    fail("פרטי התקלה: שדות המקור אינם תקינים");
   }
   if (value.active !== null && typeof value.active !== "boolean") {
-    fail("פרטי הבעיה: סימון הפתיחה אינו תקין");
+    fail("פרטי התקלה: סימון הפתיחה אינו תקין");
   }
   if (!Array.isArray(value.messages) || !value.messages.every(isMessage)) {
-    fail("פרטי הבעיה: הודעה מקושרת אינה תקינה");
+    fail("פרטי התקלה: הודעה מקושרת אינה תקינה");
   }
   const messages = value.messages as CorrelatedMessage[];
   // Canonical message identity. The same message arriving twice would be one
   // human sentence shown twice, which is the double-counting in miniature.
   const identities = new Set(messages.map((message) => message.message_id));
-  if (identities.size !== messages.length) fail("פרטי הבעיה: הודעה מופיעה יותר מפעם אחת");
+  if (identities.size !== messages.length) fail("פרטי התקלה: הודעה מופיעה יותר מפעם אחת");
   return value as unknown as ProblemDetailResponse;
 }

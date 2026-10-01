@@ -1,9 +1,10 @@
 """The Incident dashboard API surface.
 
-Contract-level, no database: these pin that the six endpoints exist, are
+Contract-level, no database: these pin that the nine endpoints exist, are
 read-only, that the range endpoints take the one shared time contract while the
-snapshot endpoints take no time input at all, and that mixed-axis responses
-never claim a single business axis.
+snapshot endpoints take no time input at all, that a team narrows every
+measurement by identity and by binding, and that mixed-axis responses never
+claim a single business axis.
 
 The axis rule is the one worth stating. `/summary` and `/trend` each combine two
 different timestamps, and a single envelope `axis_field` on either would be a
@@ -17,6 +18,7 @@ import pathlib
 import re
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -28,16 +30,21 @@ from sqlalchemy.sql import operators
 
 from app.models.assistant import AiConversation, AiMessage, AiMessageSource
 from app.models.search import SearchChunk, SearchDocument, SearchIndexGeneration
+from app.models.servicenow import Incident
+from app.schemas.analytics import TeamOptionsResponse
 from app.schemas.incident_analytics import (
+    IncidentLifecycleResponse,
     IncidentPriorityResponse,
     IncidentSummaryResponse,
     IncidentTeamResponse,
     IncidentTrendResponse,
+    LongestResolvedResponse,
     OldestOpenResponse,
     OpenIncidentsResponse,
 )
 from app.schemas.time_range import TimeRange
 from app.services.analytics import incident_activity
+from app.services.analytics.common import team_options
 
 PREFIX = "/api/analytics/incidents"
 
@@ -46,12 +53,23 @@ RANGE_ENDPOINTS = [
     f"{PREFIX}/by-team",
     f"{PREFIX}/by-priority",
     f"{PREFIX}/trend",
+    f"{PREFIX}/lifecycle",
+    f"{PREFIX}/resolved/longest",
 ]
 SNAPSHOT_ENDPOINTS = [
     f"{PREFIX}/open",
     f"{PREFIX}/open/oldest",
 ]
-ENDPOINTS = RANGE_ENDPOINTS + SNAPSHOT_ENDPOINTS
+#: The selector's own list. Not a measurement: no range, and nothing to narrow.
+OPTION_ENDPOINTS = [f"{PREFIX}/teams"]
+#: Every endpoint a team can narrow.
+NARROWABLE_ENDPOINTS = RANGE_ENDPOINTS + SNAPSHOT_ENDPOINTS
+ENDPOINTS = NARROWABLE_ENDPOINTS + OPTION_ENDPOINTS
+
+#: An identity no fixture uses, and one that would be an injection if it were
+#: ever pasted into SQL instead of bound.
+TEAM = "f" * 32
+HOSTILE_TEAM = "x' OR 1=1 --"
 
 VALID = {
     "from": "2026-08-01T00:00:00+03:00",
@@ -182,12 +200,30 @@ SERVICE_CALLS = {
     "by-team": lambda s: incident_activity.opened_by_team(s, _window()),
     "by-priority": lambda s: incident_activity.opened_by_priority(s, _window()),
     "trend": lambda s: incident_activity.opened_resolved_trend(s, _window()),
+    "lifecycle": lambda s: incident_activity.lifecycle(s, _window(), team=None),
+    "resolved/longest": lambda s: incident_activity.longest_resolution(s, _window(), limit=10),
     "open": lambda s: incident_activity.open_by_state(s),
     "open/oldest": lambda s: incident_activity.oldest_open(s, limit=10),
 }
 
 
-def built_statements_for(endpoint: str) -> list[Select]:
+def narrowed_calls(team: str) -> dict[str, Any]:
+    """The same calls with a team, so a guard can compare the two."""
+    return {
+        "summary": lambda s: incident_activity.summary(s, _window(), team=team),
+        "by-team": lambda s: incident_activity.opened_by_team(s, _window(), team=team),
+        "by-priority": lambda s: incident_activity.opened_by_priority(s, _window(), team=team),
+        "trend": lambda s: incident_activity.opened_resolved_trend(s, _window(), team=team),
+        "lifecycle": lambda s: incident_activity.lifecycle(s, _window(), team=team),
+        "resolved/longest": lambda s: incident_activity.longest_resolution(
+            s, _window(), limit=10, team=team
+        ),
+        "open": lambda s: incident_activity.open_by_state(s, team=team),
+        "open/oldest": lambda s: incident_activity.oldest_open(s, limit=10, team=team),
+    }
+
+
+def built_statements_for(endpoint: str, *, team: str | None = None) -> list[Select]:
     """The statement *objects* one endpoint builds, before compilation.
 
     Compiled SQL is a string, and a string cannot say which of several
@@ -196,8 +232,23 @@ def built_statements_for(endpoint: str) -> list[Select]:
     statement tree rather than parsing text.
     """
     session = CapturingSession()
-    SERVICE_CALLS[endpoint](session)
+    calls = SERVICE_CALLS if team is None else narrowed_calls(team)
+    calls[endpoint](session)
     return list(session.statements)
+
+
+def bound_statements_for(endpoint: str, *, team: str | None = None) -> list[tuple[str, dict]]:
+    """Each statement as PostgreSQL receives it: text and parameters, separately.
+
+    The literal-binds rendering above is right for reading what a query says and
+    wrong for asking whether a value was *bound*, because it pastes every value
+    into the text.
+    """
+    out: list[tuple[str, dict]] = []
+    for statement in built_statements_for(endpoint, team=team):
+        compiled = statement.compile(dialect=postgresql.dialect())
+        out.append((str(compiled), dict(compiled.params)))
+    return out
 
 
 def statements_for(endpoint: str) -> list[str]:
@@ -261,13 +312,17 @@ class TestSurface:
         """A dashboard reads. There is no Phase 14 write endpoint."""
         assert set(app.openapi()["paths"][endpoint]) == {"get"}
 
-    def test_the_incident_surface_is_exactly_these_six_routes(self, app: FastAPI) -> None:
-        """No request, problem or cross-dashboard analytics exist yet."""
+    def test_the_incident_surface_is_exactly_these_nine_routes(self, app: FastAPI) -> None:
+        """Six range-scoped, two snapshots, and the selector's list.
+
+        Named rather than loosened: a tenth route has to be added here on
+        purpose, with its axis stated, instead of arriving unannounced.
+        """
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/incidents")
         }
         assert found == set(ENDPOINTS)
-        assert len(ENDPOINTS) == 6
+        assert len(ENDPOINTS) == 9
 
     def test_the_change_dashboard_surface_is_untouched(self, app: FastAPI) -> None:
         """Phase 13 is FINAL; Phase 14 adds routes beside it, never inside it."""
@@ -301,7 +356,7 @@ class TestTimeContract:
         }
         assert {"from", "to", "timezone"} <= names
 
-    @pytest.mark.parametrize("endpoint", SNAPSHOT_ENDPOINTS)
+    @pytest.mark.parametrize("endpoint", SNAPSHOT_ENDPOINTS + OPTION_ENDPOINTS)
     def test_snapshot_endpoints_accept_no_time_parameters(
         self, app: FastAPI, endpoint: str
     ) -> None:
@@ -351,6 +406,8 @@ class TestTimeContract:
             incident_analytics.read_by_team,
             incident_analytics.read_by_priority,
             incident_analytics.read_trend,
+            incident_analytics.read_lifecycle,
+            incident_analytics.read_longest_resolved,
         ):
             hint = get_type_hints(handler, include_extras=True)["window"]
             assert get_args(hint)[0] is TimeRange
@@ -358,7 +415,11 @@ class TestTimeContract:
     def test_the_snapshot_handlers_take_no_window(self) -> None:
         from app.api.routes import incident_analytics
 
-        for handler in (incident_analytics.read_open, incident_analytics.read_oldest_open):
+        for handler in (
+            incident_analytics.read_open,
+            incident_analytics.read_oldest_open,
+            incident_analytics.read_teams,
+        ):
             assert "window" not in handler.__annotations__
 
 
@@ -400,6 +461,18 @@ class TestAxisMetadata:
 
         assert set(get_args(IncidentTimeAxis)) == {"opened", "resolved_current_mirror"}
 
+    def test_the_lifecycle_is_single_axis_on_arrival(self) -> None:
+        """Its population is the opened one, so the envelope may say so."""
+        response = IncidentLifecycleResponse.model_fields
+        assert response["time_axis"].default == "opened"
+        assert response["axis_field"].default == "opened_at"
+
+    def test_the_longest_resolved_list_is_on_the_resolution_axis(self) -> None:
+        """A different population from the arrival panels, and it says so."""
+        response = LongestResolvedResponse.model_fields
+        assert response["time_axis"].default == "resolved_current_mirror"
+        assert response["axis_field"].default == "resolved_at"
+
     def test_a_trend_series_carries_an_axis(self) -> None:
         from app.schemas.incident_analytics import TrendSeries
 
@@ -422,15 +495,30 @@ class TestResponsesAreAggregates:
             IncidentTeamResponse,
             IncidentPriorityResponse,
             IncidentTrendResponse,
+            IncidentLifecycleResponse,
             OpenIncidentsResponse,
+            TeamOptionsResponse,
         ],
     )
     def test_no_metric_response_carries_source_records(self, model: type) -> None:
         for forbidden in ("incidents", "records", "rows"):
             assert forbidden not in model.model_fields
 
-    def test_only_the_bounded_list_returns_records(self) -> None:
-        assert "incidents" in OldestOpenResponse.model_fields
+    @pytest.mark.parametrize("model", [OldestOpenResponse, LongestResolvedResponse])
+    def test_only_the_two_bounded_lists_return_records(self, model: type) -> None:
+        assert "incidents" in model.model_fields
+
+    def test_the_longest_resolved_list_is_bounded_like_the_oldest_one(self, app: FastAPI) -> None:
+        parameters = app.openapi()["paths"][f"{PREFIX}/resolved/longest"]["get"]["parameters"]
+        limit = next(p for p in parameters if p["name"] == "limit")
+        assert limit["schema"]["maximum"] == incident_activity.MAX_OLDEST_LIMIT
+        assert limit["schema"]["default"] == incident_activity.DEFAULT_OLDEST_LIMIT
+
+    def test_an_over_limit_longest_resolved_request_is_rejected(
+        self, healthy_client: TestClient
+    ) -> None:
+        response = healthy_client.get(f"{PREFIX}/resolved/longest", params={**VALID, "limit": 500})
+        assert response.status_code == 422
 
     def test_the_record_limit_is_enforced_by_the_schema(self, app: FastAPI) -> None:
         parameters = app.openapi()["paths"][f"{PREFIX}/open/oldest"]["get"]["parameters"]
@@ -848,6 +936,119 @@ class TestPriorityOrderingIsStructural:
             assert sentinel not in source, f"a finite NULL-last sentinel remains: {sentinel}"
 
 
+class TestTeamNarrowing:
+    """One assignment group narrows the whole page, and only ever by identity."""
+
+    @pytest.mark.parametrize("endpoint", NARROWABLE_ENDPOINTS)
+    def test_every_measurement_declares_an_optional_team(self, app: FastAPI, endpoint: str) -> None:
+        parameters = app.openapi()["paths"][endpoint]["get"]["parameters"]
+        team = next(p for p in parameters if p["name"] == "team")
+        assert team["required"] is False
+        # Bounded, because it is user input compared against a column.
+        assert any(branch.get("maxLength") == 64 for branch in team["schema"]["anyOf"])
+
+    @pytest.mark.parametrize("endpoint", NARROWABLE_ENDPOINTS)
+    def test_a_team_does_not_change_the_time_contract(self, app: FastAPI, endpoint: str) -> None:
+        """The two are independent: narrowing by team must not make a snapshot
+        range-scoped, nor a range endpoint stop requiring its range."""
+        names = {
+            parameter["name"] for parameter in app.openapi()["paths"][endpoint]["get"]["parameters"]
+        }
+        has_range = endpoint in RANGE_ENDPOINTS
+        assert ({"from", "to", "timezone"} <= names) is has_range
+
+    @pytest.mark.parametrize("endpoint", sorted(SERVICE_CALLS))
+    @pytest.mark.parametrize("team", [TEAM, HOSTILE_TEAM])
+    def test_the_team_is_bound_never_interpolated(self, endpoint: str, team: str) -> None:
+        """The value goes to PostgreSQL as a parameter. A value that reached the SQL
+        text would be an injection, and the hostile one proves the difference."""
+        statements = bound_statements_for(endpoint, team=team)
+        assert any(team in params.values() for _, params in statements), (
+            f"{endpoint} never bound the team"
+        )
+        for sql, _ in statements:
+            assert team not in sql, f"{endpoint} pasted the team into the SQL text"
+
+    @pytest.mark.parametrize("endpoint", sorted(SERVICE_CALLS))
+    def test_every_statement_that_reads_incidents_is_narrowed(self, endpoint: str) -> None:
+        """Not "some statement": each one that reads the table.
+
+        A page narrowed in its headline and not in its list would show one team's
+        count above another team's tickets, and nothing in either response would
+        say so. Counted per statement, because a snapshot is several CTEs of one.
+
+        A read is `FROM incident` followed by whitespace or the end: `EXTRACT(epoch
+        FROM incident.resolved_at ...)` also says `FROM incident`, and is a column
+        reference inside a read, not a second one.
+        """
+        reads = 0
+        predicates = 0
+        for sql, _ in bound_statements_for(endpoint, team=TEAM):
+            reads += len(re.findall(r"\bFROM incident(?![\w.])", sql))
+            predicates += len(re.findall(r"incident\.assignment_group = ", sql))
+        assert reads, f"{endpoint} reads no incident statement"
+        assert predicates >= reads, (
+            f"{endpoint} reads incident {reads} time(s) but narrows {predicates}"
+        )
+
+    @pytest.mark.parametrize("endpoint", sorted(SERVICE_CALLS))
+    def test_no_team_means_no_predicate(self, endpoint: str) -> None:
+        """Absent is the one spelling of "every team"; nothing is added for it."""
+        for sql, params in bound_statements_for(endpoint):
+            assert not re.search(r"incident\.assignment_group = ", sql)
+            assert TEAM not in params.values()
+
+    def test_an_empty_team_is_every_team(self) -> None:
+        """`?team=` is how a cleared selector may arrive. It must not become a
+        filter for the group whose id is the empty string."""
+        from app.services.analytics.common import team_filter
+
+        assert team_filter(Incident.assignment_group, "") == []
+        assert team_filter(Incident.assignment_group, None) == []
+
+    @pytest.mark.parametrize("endpoint", sorted(SERVICE_CALLS))
+    def test_narrowing_never_changes_the_axis(self, endpoint: str) -> None:
+        """The same columns decide membership with or without a team."""
+        for column in ("opened_at", "resolved_at", "active"):
+            before = " ".join(statements_for(endpoint)).lower().count(column)
+            narrowed_sql = [
+                str(
+                    statement.compile(
+                        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+                    )
+                )
+                for statement in built_statements_for(endpoint, team=TEAM)
+            ]
+            after = " ".join(narrowed_sql).lower().count(column)
+            assert after == before, f"{endpoint}: {column} usage changed with a team"
+
+
+class TestTeamOptionsAreReadOnly:
+    """The selector's list is the one endpoint with no measurement behind it."""
+
+    def test_it_only_reads(self) -> None:
+        session = CapturingSession()
+        team_options(session, Incident.assignment_group)
+        assert session.statements
+        for statement in session.statements:
+            sql = str(statement.compile(dialect=postgresql.dialect()))
+            assert sql.strip().split(None, 1)[0].upper() in {"SELECT", "WITH"}
+            words = set(re.findall(r"[A-Z]+", sql.upper()))
+            assert not words & {"INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER"}
+
+    def test_it_reads_the_mirror_and_the_group_names_and_nothing_else(self) -> None:
+        session = CapturingSession()
+        team_options(session, Incident.assignment_group)
+        joined = " ".join(
+            str(statement.compile(dialect=postgresql.dialect())).lower()
+            for statement in session.statements
+        )
+        for table in sorted(AI_OWNED_TABLES):
+            assert not re.search(rf"\b{re.escape(table)}\b", joined), f"offers teams from {table}"
+        for table in HISTORY_TABLES:
+            assert table not in joined
+
+
 class TestSnapshotQueryParametersAreRejected:
     """ "Not accepted" has to mean rejected, not silently ignored.
 
@@ -868,10 +1069,10 @@ class TestSnapshotQueryParametersAreRejected:
             "limit=10",
         ],
     )
-    def test_open_rejects_every_query_parameter(
+    def test_open_rejects_every_query_parameter_but_team(
         self, healthy_client: TestClient, query: str
     ) -> None:
-        """`/open` declares none, including `limit`."""
+        """`/open` declares only `team`; `limit` is not its parameter."""
         response = healthy_client.get(f"{PREFIX}/open?{query}")
         assert response.status_code == 422, f"{query} was accepted"
 
@@ -884,7 +1085,7 @@ class TestSnapshotQueryParametersAreRejected:
             "foo=bar",
         ],
     )
-    def test_oldest_rejects_everything_except_limit(
+    def test_oldest_rejects_everything_except_limit_and_team(
         self, healthy_client: TestClient, query: str
     ) -> None:
         response = healthy_client.get(f"{PREFIX}/open/oldest?{query}")
@@ -892,7 +1093,13 @@ class TestSnapshotQueryParametersAreRejected:
 
     @pytest.mark.parametrize(
         "url",
-        [f"{PREFIX}/open", f"{PREFIX}/open/oldest", f"{PREFIX}/open/oldest?limit=10"],
+        [
+            f"{PREFIX}/open",
+            f"{PREFIX}/open?team={TEAM}",
+            f"{PREFIX}/open/oldest",
+            f"{PREFIX}/open/oldest?limit=10",
+            f"{PREFIX}/open/oldest?limit=10&team={TEAM}",
+        ],
     )
     def test_a_permitted_request_passes_the_guard(
         self, healthy_client: TestClient, url: str
@@ -913,6 +1120,23 @@ class TestSnapshotQueryParametersAreRejected:
         assert response.status_code == 422
         body = response.json()
         assert "current state" in str(body)
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from=2026-08-01T00:00:00%2B03:00",
+            "timezone=Asia/Jerusalem",
+            "team=anything",
+            "foo=bar",
+        ],
+    )
+    def test_the_team_list_takes_no_parameter_at_all(
+        self, healthy_client: TestClient, query: str
+    ) -> None:
+        """The selector offers every team. A range or a team handed to it would be
+        ignored, and a caller would believe the list had been narrowed."""
+        response = healthy_client.get(f"{PREFIX}/teams?{query}")
+        assert response.status_code == 422, f"{query} was accepted"
 
     @pytest.mark.parametrize("endpoint", RANGE_ENDPOINTS)
     def test_the_range_endpoints_still_accept_their_range(

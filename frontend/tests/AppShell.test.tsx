@@ -15,7 +15,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
-import { NAV_ROUTES } from "@/navigation/routes";
+import { NAV_ROUTES, routableRoutes } from "@/navigation/routes";
+import { ComingSoonPage } from "@/pages/ComingSoonPage";
 
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
@@ -124,7 +125,7 @@ describe("application shell", () => {
       // Exact names, not substrings: "תיאום פעילויות" contains "פעילויות",
       // so a regex matches two different destinations.
       const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
-      for (const label of ["פעילויות", "בעיות", "בקשות", "טיקטים"]) {
+      for (const label of ["פעילויות", "תקלות", "בקשות", "טיקטים"]) {
         expect(within(nav).getByRole("link", { name: label })).toBeInTheDocument();
       }
     });
@@ -183,51 +184,61 @@ describe("application shell", () => {
   });
 
   describe("future destinations are truthful", () => {
-    it("names the phase that will build the page", async () => {
-      // Change Activity became real in Phase 13, the incident dashboard in
-      // Phase 14, requests in Phase 15, problems in Phase 16, the Big Project
-      // in Phase 17 and Activity Coordination in Phase 18, so the placeholder
-      // contract is demonstrated on whichever destination a later phase still
-      // owns.
-      renderWithProviders(<App />, { route: "/dci" });
+    /*
+     * Phase 20 built DCI, the last destination still waiting for its phase, so
+     * no route in the navigation resolves to the placeholder any more. The
+     * contract has not changed - a placeholder names what it stands in for,
+     * fetches nothing and shows no figure - and is now checked on the
+     * placeholder itself. It was demonstrated on Cloud Teams, Big Project,
+     * Activity Coordination and DCI in turn; each became a real page.
+     */
+    it("builds every destination the navigation offers", () => {
+      const unbuilt = routableRoutes().filter((route) => !route.implemented);
 
-      expect(await screen.findByRole("heading", { name: "DCI" })).toBeInTheDocument();
-      expect(screen.getByText(/שלב 20/)).toBeInTheDocument();
+      expect(unbuilt.map((route) => route.path)).toEqual([]);
     });
 
-    it("fetches nothing for a placeholder page", async () => {
+    it("names the phase that owns a destination it stands in for", () => {
+      // The phase comes from the same route metadata the navigation reads.
+      // Cloud Teams is real, but team management itself still belongs to 21.
+      renderWithProviders(<ComingSoonPage />, { route: "/teams" });
+
+      expect(screen.getByRole("heading", { name: "צוותי הענן" })).toBeInTheDocument();
+      expect(screen.getByText(/שלב 21/)).toBeInTheDocument();
+    });
+
+    it("says only that a page it cannot name is not built", () => {
+      renderWithProviders(<ComingSoonPage />, { route: "/not-a-destination" });
+
+      expect(screen.getByRole("heading", { name: "עמוד זה" })).toBeInTheDocument();
+      expect(screen.getByText("העמוד טרם נבנה.")).toBeInTheDocument();
+    });
+
+    it("fetches nothing for a placeholder page", () => {
       // A placeholder that called an API would be the first step towards a
-      // dashboard that looks built. The only permitted call is the shell's own
-      // UI configuration.
-      //
-      // Demonstrated on DCI since Phase 18: Cloud Teams, Big Project and then
-      // Activity Coordination were the example here, and all three now have
-      // real pages that legitimately fetch. The rule has not changed - the
-      // destination that illustrates it has.
-      renderWithProviders(<App />, { route: "/dci" });
+      // dashboard that looks built.
+      renderWithProviders(<ComingSoonPage />, { route: "/teams" });
 
-      await screen.findByRole("heading", { name: "DCI" });
-      const called = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
-      expect(called.every((url) => url.includes("/ui-config"))).toBe(true);
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
     });
 
-    it("renders no metrics or figures", async () => {
-      renderWithProviders(<App />, { route: "/dci" });
+    it("renders no metrics or figures", () => {
+      renderWithProviders(<ComingSoonPage />, { route: "/teams" });
 
-      const main = await screen.findByRole("main");
+      const main = screen.getByRole("main");
       // Nothing that could be mistaken for data: no table, no chart region.
       expect(within(main).queryByRole("table")).not.toBeInTheDocument();
       expect(within(main).queryByRole("figure")).not.toBeInTheDocument();
     });
 
-    it("distinguishes planned destinations in the navigation", async () => {
+    it("marks no destination as planned once every page is built", async () => {
       renderWithProviders(<App />);
 
-      const built = await screen.findByRole("link", { name: "AI" });
-      const planned = screen.getByRole("link", { name: /^DCI/ });
-
-      expect(built.className).not.toContain("app-nav__link--planned");
-      expect(planned.className).toContain("app-nav__link--planned");
+      const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
+      expect(within(nav).getByRole("link", { name: /^DCI/ }).className).not.toContain(
+        "app-nav__link--planned",
+      );
+      expect(nav.querySelector(".app-nav__link--planned")).toBeNull();
     });
   });
 

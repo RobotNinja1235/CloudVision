@@ -102,7 +102,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # PATCH and DELETE on /api/ai/sessions/{id}, which rename a
         # conversation and hide one. Both act on ai_conversations and nothing
         # else, and the DELETE removes no row - it sets `deleted_at`, leaving
-        # every message and every cited source in place.
+        # every message and every cited source in place. The coordination board
+        # adds POST and DELETE on /api/activity-coordination/activities/{id}/
+        # approval, which append to activity_approval_events and nothing else:
+        # the DELETE writes a withdrawal row and removes none.
         #
         # ServiceNow remains read-only regardless. No route in this application
         # writes to it, and a browser CORS policy could not create one if there

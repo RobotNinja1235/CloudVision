@@ -115,6 +115,23 @@ const OLDEST = {
   invalid_future_opened_at_count: 1,
 };
 
+/** The period's arrivals by raw state. No state here has a name, and none is given one. */
+const LIFECYCLE = {
+  ...ENVELOPE,
+  states: [
+    { state: -5, label: "מצב -5", count: 4 },
+    { state: 1, label: "מצב 1", count: 38 },
+  ],
+  total: 42,
+};
+
+const TEAM_OPTIONS = {
+  teams: [
+    { team_id: "a".repeat(32), team_name: "פלטפורמה", mapping_status: "mapped" },
+    { team_id: "b".repeat(32), team_name: null, mapping_status: "unmapped" },
+  ],
+};
+
 /** Wording the page renders, named so the cases below stay readable. */
 const OPENED_LABEL = "נפתחו";
 const NO_OPEN_REQUESTS = "אין בקשות פתוחות.";
@@ -138,16 +155,22 @@ function routeFetch(url: unknown) {
   if (path.includes("/requests/by-urgency")) return Promise.resolve(jsonResponse(BY_URGENCY));
   if (path.includes("/requests/by-priority")) return Promise.resolve(jsonResponse(BY_PRIORITY));
   if (path.includes("/requests/trend")) return Promise.resolve(jsonResponse(TREND));
+  if (path.includes("/requests/lifecycle")) return Promise.resolve(jsonResponse(LIFECYCLE));
+  if (path.includes("/requests/teams")) return Promise.resolve(jsonResponse(TEAM_OPTIONS));
   if (path.includes("/requests/open/oldest")) return Promise.resolve(jsonResponse(OLDEST));
   if (path.includes("/requests/open")) return Promise.resolve(jsonResponse(OPEN));
   return Promise.resolve(jsonResponse({}));
 }
 
+/**
+ * The measurement requests. The selector's own list is not one: it is offered
+ * every team whatever the range, so it carries neither a range nor a team.
+ */
 function requestCalls(): string[] {
   return vi
     .mocked(fetch)
     .mock.calls.map(([url]) => String(url))
-    .filter((url) => url.includes("/analytics/requests/"));
+    .filter((url) => url.includes("/analytics/requests/") && !url.includes("/requests/teams"));
 }
 
 function snapshotCalls(): string[] {
@@ -191,7 +214,10 @@ describe("Request dashboard", () => {
 
       expect(await screen.findByRole("heading", { name: "בקשות", level: 1 })).toBeInTheDocument();
       expect(await screen.findByText("בטווח הזמן שנבחר")).toBeInTheDocument();
-      expect(await screen.findByText("מצב נוכחי")).toBeInTheDocument();
+      // A heading, not any text: every current-state card also wears the chip.
+      expect(
+        await screen.findByRole("heading", { name: "מצב נוכחי", level: 2 }),
+      ).toBeInTheDocument();
       expect(
         await screen.findByText("נתוני מצב נוכחי. אינם מושפעים מטווח הזמן שנבחר."),
       ).toBeInTheDocument();
@@ -698,19 +724,221 @@ describe("Request dashboard", () => {
     });
   });
 
+  describe("the lifecycle strip", () => {
+    it("draws one stage per state the arrivals are in, each as its raw number", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      await waitFor(() => expect(within(strip).queryByText("…")).not.toBeInTheDocument());
+      const stages = within(strip).getAllByRole("listitem");
+      expect(stages.map((stage) => stage.textContent)).toEqual([
+        expect.stringContaining("4מצב -5"),
+        expect.stringContaining("38מצב 1"),
+      ]);
+    });
+
+    it("never names a state the source has not named", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      await waitFor(() => expect(within(strip).queryByText("…")).not.toBeInTheDocument());
+      for (const sampled of SAMPLED_LABELS) {
+        expect(within(strip).queryByText(sampled)).not.toBeInTheDocument();
+      }
+      expect(
+        within(strip).getByText(/אין ל-CloudVision מיפוי שמות מאומת למצבי בקשה/),
+      ).toBeInTheDocument();
+    });
+
+    it("says nothing was opened rather than drawing an empty strip", async () => {
+      serveOverride("lifecycle", { ...LIFECYCLE, states: [], total: 0 });
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      expect(await within(strip).findByText("לא נפתחו בקשות בטווח שנבחר.")).toBeInTheDocument();
+      expect(within(strip).queryAllByRole("listitem")).toHaveLength(0);
+    });
+
+    it("keeps a single stage the size it has in a full strip", async () => {
+      serveOverride("lifecycle", {
+        ...LIFECYCLE,
+        states: [{ state: 1, label: "מצב 1", count: 42 }],
+      });
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      await waitFor(() => expect(strip.querySelector(".lifecycle__flow--few")).toBeInTheDocument());
+    });
+
+    it("fails on its own, with a retry, and leaves the rest of the page alone", async () => {
+      vi.mocked(fetch).mockImplementation((url) =>
+        String(url).includes("/requests/lifecycle")
+          ? Promise.resolve(jsonResponse({ detail: "boom" }, 500))
+          : routeFetch(url),
+      );
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      expect(await within(strip).findByRole("alert")).toHaveTextContent(
+        "לא הצלחתי לטעון את מצב הבקשות.",
+      );
+      expect(within(strip).getByRole("button", { name: "נסה שוב" })).toBeInTheDocument();
+      expect(await screen.findByText("42")).toBeInTheDocument();
+    });
+
+    it("refuses a strip whose parts do not add up to its whole", async () => {
+      serveOverride("lifecycle", { ...LIFECYCLE, total: 41 });
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      expect(await within(strip).findByRole("alert")).toBeInTheDocument();
+    });
+
+    it("refuses a state that has been given a name", async () => {
+      serveOverride("lifecycle", {
+        ...LIFECYCLE,
+        states: [{ state: 1, label: "Open", count: 42 }],
+      });
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const strip = await screen.findByRole("region", { name: "מצב הבקשות שנפתחו" });
+      expect(await within(strip).findByRole("alert")).toBeInTheDocument();
+      expect(within(strip).queryByText("Open")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("narrowing to a team", () => {
+    const TEAM = "a".repeat(32);
+
+    it("offers every team the selector knows, and starts on all of them", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const field = await screen.findByLabelText("שם צוות");
+      expect(field).toHaveValue("");
+      await waitFor(() => expect(within(field).getAllByRole("option")).toHaveLength(3));
+      const labels = within(field)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(labels[0]).toBe("כל הצוותים");
+      expect(labels[1]).toBe("פלטפורמה");
+      expect(labels[2]).toContain("צוות לא ממופה");
+      expect(labels[2]).toContain("b".repeat(8));
+    });
+
+    it("sits in the same filter card as the range, like the Change dashboard's", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      const card = await screen.findByTestId("stats-filters");
+      expect(within(card).getByLabelText("טווח זמן")).toBeInTheDocument();
+      expect(within(card).getByLabelText("שם צוות")).toBeInTheDocument();
+    });
+
+    it("sends the team to every measurement - and still no range to a snapshot", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: ROUTE });
+      await screen.findByText("42");
+
+      vi.mocked(fetch).mockClear();
+      await user.selectOptions(await screen.findByLabelText("שם צוות"), TEAM);
+
+      await waitFor(() => expect(snapshotCalls().length).toBeGreaterThan(1));
+      for (const url of requestCalls()) {
+        expect(url).toContain(`team=${TEAM}`);
+      }
+      for (const url of snapshotCalls()) {
+        expect(url).not.toContain("from=");
+        expect(url).not.toContain("timezone=");
+      }
+      for (const endpoint of [
+        "summary",
+        "by-team",
+        "by-urgency",
+        "by-priority",
+        "trend",
+        "lifecycle",
+      ]) {
+        expect(rangeCalls().some((url) => url.includes(`/requests/${endpoint}?`))).toBe(true);
+      }
+    });
+
+    it("keeps the team in the address, so a pasted link lands where it was", async () => {
+      renderWithProviders(<App />, { route: `${ROUTE}?team=${TEAM}` });
+
+      const field = await screen.findByLabelText("שם צוות");
+      await waitFor(() => expect(field).toHaveValue(TEAM));
+      await waitFor(() => expect(requestCalls().length).toBeGreaterThan(0));
+      for (const url of requestCalls()) {
+        expect(url).toContain(`team=${TEAM}`);
+      }
+    });
+
+    it("sends no team at all for every team", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: `${ROUTE}?team=${TEAM}` });
+      await screen.findByText("42");
+
+      vi.mocked(fetch).mockClear();
+      await user.selectOptions(await screen.findByLabelText("שם צוות"), "");
+
+      await waitFor(() => expect(rangeCalls().length).toBeGreaterThan(0));
+      for (const url of requestCalls()) {
+        expect(url).not.toContain("team=");
+      }
+    });
+
+    it("does not carry a team over from another dashboard's address", async () => {
+      renderWithProviders(<App />, { route: "/statistics/incidents?team=" + TEAM });
+      expect(await screen.findByRole("heading", { name: "טיקטים", level: 1 })).toBeInTheDocument();
+      // The Request dashboard's own requests never saw it.
+      expect(requestCalls()).toHaveLength(0);
+    });
+  });
+
+  describe("which population each card describes", () => {
+    it("marks the range cards and the current-state cards apart", async () => {
+      renderWithProviders(<App />, { route: ROUTE });
+
+      await screen.findByRole("region", { name: OLDEST_PANEL });
+      expect(screen.getAllByText("בטווח שנבחר").length).toBeGreaterThan(0);
+      for (const name of [OPEN_STATE_PANEL, OLDEST_PANEL]) {
+        expect(
+          within(screen.getByRole("region", { name })).getByText("מצב נוכחי"),
+        ).toBeInTheDocument();
+      }
+    });
+  });
+
+  describe("a range that does not resolve", () => {
+    it("keeps the header and its filters, because they are how the range is fixed", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<App />, { route: ROUTE });
+      await screen.findByText("42");
+
+      await user.selectOptions(screen.getByLabelText("טווח זמן"), "custom");
+      await user.clear(screen.getByLabelText("מתאריך"));
+
+      expect(screen.getByLabelText("טווח זמן")).toBeInTheDocument();
+      expect(screen.getByLabelText("שם צוות")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+    });
+  });
+
   describe("other routes are unaffected", () => {
     it("leaves the Incident dashboard working", async () => {
       renderWithProviders(<App />, { route: "/statistics/incidents" });
       expect(await screen.findByRole("heading", { name: "טיקטים", level: 1 })).toBeInTheDocument();
     });
 
-    it("leaves an unbuilt destination as a placeholder", async () => {
-      // Was the Problem dashboard until Phase 16 built it, the Big Project
-      // until Phase 17 built that, and Activity Coordination until Phase 18.
-      // The assertion is about whatever is still unbuilt, not about any
-      // particular route.
+    it("leaves the DCI page to itself", async () => {
+      // Was the Problem dashboard until Phase 16 built it, then Big Project,
+      // Activity Coordination and DCI in turn - whatever was still unbuilt.
+      // Phase 20 built the last one; the assertion is still that this page's
+      // routes leave another page alone.
       renderWithProviders(<App />, { route: "/dci" });
-      expect(await screen.findByText(/שלב 20/)).toBeInTheDocument();
+      expect(
+        await screen.findByRole("heading", { name: "קווי הDCI", level: 1 }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/העמוד ייפתח בשלב/)).not.toBeInTheDocument();
     });
   });
 });

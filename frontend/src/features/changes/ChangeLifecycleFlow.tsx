@@ -1,5 +1,6 @@
 import { useChangeLifecycle } from "@/api/changeDashboard";
 import { useUiConfig } from "@/api/uiConfig";
+import { LifecycleStrip, type LifecycleStage } from "@/features/statistics/LifecycleStrip";
 
 import { buildServiceNowListUrl } from "./serviceNowLinks";
 import type { ChangeFilters } from "./useChangeFilters";
@@ -37,11 +38,11 @@ const SEQUENCE = [
   // The parenthetical gloss is gone and the footnote is singular, both to
   // the Phase 15.6 contract. "(חדשות)" said nothing the count and the label
   // did not already say, and it read as a second status beside "נפתח".
-  { uState: -5, label: "נפתח", footnote: "לא הועבר למנכ״ל" },
-  { uState: -2, label: "ממתין לאישור" },
-  { uState: -3, label: "ממתין לביצוע" },
-  { uState: -1, label: "בביצוע" },
-  { uState: 3, label: "הסתיימו", terminal: true },
+  { uState: -5, label: "נפתח", tone: "open", footnote: "לא הועבר למנכ״ל" },
+  { uState: -2, label: "ממתין לאישור", tone: "approve" },
+  { uState: -3, label: "ממתין לביצוע", tone: "execute" },
+  { uState: -1, label: "בביצוע", tone: "progress" },
+  { uState: 3, label: "הסתיימו", tone: "done", terminal: true },
 ] as const;
 
 export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
@@ -59,81 +60,36 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
   const from = filters.range?.from;
   const to = filters.range?.to;
 
+  const stages: LifecycleStage[] = SEQUENCE.map((stage) => {
+    const count = counts.get(stage.uState) ?? 0;
+    return {
+      key: String(stage.uState),
+      label: stage.label,
+      count,
+      tone: stage.tone,
+      footnote: "footnote" in stage ? stage.footnote : undefined,
+      terminal: "terminal" in stage && stage.terminal,
+      dataState: stage.uState,
+      href: buildServiceNowListUrl({
+        baseUrl: config?.servicenow_base_url ?? null,
+        uState: stage.uState,
+        team: filters.team,
+        from,
+        to,
+        timezone: filters.timezone,
+        dateField,
+      }),
+      linkLabel: `${stage.label}: ${count} פעילויות. פתיחה ב-ServiceNow`,
+    };
+  });
+
   return (
-    <section className="panel lifecycle" aria-label="מצב הפעילויות">
-      {LIFECYCLE_TITLE ? (
-        <header className="panel__header">
-          <h2 className="panel__title">{LIFECYCLE_TITLE}</h2>
-        </header>
-      ) : null}
-      {lifecycle.isError ? (
-        <p className="panel__state panel__state--error" role="alert">
-          לא הצלחתי לטעון את מצב הפעילויות.
-        </p>
-      ) : (
-        <ol className="lifecycle__flow">
-          {SEQUENCE.map((stage) => {
-            const count = counts.get(stage.uState) ?? 0;
-            const terminal = "terminal" in stage && stage.terminal;
-            const href = buildServiceNowListUrl({
-              baseUrl: config?.servicenow_base_url ?? null,
-              uState: stage.uState,
-              team: filters.team,
-              from,
-              to,
-              timezone: filters.timezone,
-              dateField,
-            });
-
-            const body = (
-              <>
-                <span className="lifecycle__count">{count}</span>
-                <span className="lifecycle__label">{stage.label}</span>
-                {"footnote" in stage && stage.footnote ? (
-                  <span className="lifecycle__footnote">{stage.footnote}</span>
-                ) : null}
-              </>
-            );
-
-            const shapeClass = `lifecycle__shape lifecycle__shape--${
-              terminal ? "circle" : "arrow"
-            }`;
-
-            return (
-              <li
-                key={stage.uState}
-                className={`lifecycle__stage${terminal ? " lifecycle__stage--terminal" : ""}`}
-              >
-                {/* The terminal stage is a circle set apart from the chain, so
-                    the strip needs something to reach it with. A drawn bar
-                    rather than a border on the circle: the gap is wider than a
-                    border and the reference shows it in the stage's own grey. */}
-                {terminal ? <span className="lifecycle__link" aria-hidden="true" /> : null}
-                {href ? (
-                  <a
-                    className={shapeClass}
-                    href={href}
-                    target="_blank"
-                    // `noopener` matters: without it the opened tab gets a
-                    // handle back to this one and can navigate it.
-                    rel="noopener noreferrer"
-                    data-u-state={stage.uState}
-                    aria-label={`${stage.label}: ${count} פעילויות. פתיחה ב-ServiceNow`}
-                  >
-                    {body}
-                  </a>
-                ) : (
-                  // No instance configured. Plain text rather than a link to
-                  // nowhere, which would look like it should work.
-                  <div className={shapeClass} data-u-state={stage.uState}>
-                    {body}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-    </section>
+    <LifecycleStrip
+      label="מצב הפעילויות"
+      title={LIFECYCLE_TITLE || undefined}
+      stages={stages}
+      isError={lifecycle.isError}
+      errorMessage="לא הצלחתי לטעון את מצב הפעילויות."
+    />
   );
 }

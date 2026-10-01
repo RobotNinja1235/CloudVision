@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type {
   ActivitiesResponse,
+  ActivitySort,
   ProjectActivity,
   ProjectConfiguration,
   ProjectMessage,
@@ -18,9 +19,14 @@ import { apiFetch } from "./client";
  * slow activity query must not hold up the message list - so one failing panel
  * is one failing panel, never an empty page.
  *
- * No time range in either key. The Big Project route is not opted into the
- * shared dashboard filter, and giving it one here would invent a second date
- * contract for a page whose two halves run on different clocks.
+ * Both sections read the one shared dashboard range, each against its own
+ * clock: the server places a message by when it was sent and a Change by its
+ * planned start, as the Activities dashboard does. The window travels as the
+ * shared contract's half-open instants (`from` inclusive, `to` exclusive) and is
+ * part of each section's query key.
+ *
+ * The activity table sorts on the server, by any of its columns, because it is
+ * paged; the sort is part of the query key and so is the page it applies to.
  *
  * Responses are shape-checked before they are cached. A malformed body caught
  * during render throws inside React and unmounts the whole page; caught here
@@ -151,17 +157,40 @@ export function validateActivities(body: unknown): ActivitiesResponse {
     offset: num(body.offset, "offset"),
     teams: strings(body.teams, "teams"),
     services: strings(body.services, "services"),
+    // Tolerated as absent, like the senders above: an older backend that does
+    // not send it should leave the page without an undated note, not a panel
+    // that refuses to render.
+    undated_count: body.undated_count === undefined ? 0 : num(body.undated_count, "undated_count"),
   };
+}
+
+/**
+ * A window as instants.
+ *
+ * `from` is inclusive and `to` exclusive, both ISO-8601 with an offset, and
+ * either may be absent: "since the first" and "until the cutover" are questions
+ * with one end. An empty window is no date filter at all.
+ */
+export interface DateWindow {
+  from?: string;
+  to?: string;
+}
+
+function windowParams(params: URLSearchParams, window: DateWindow): void {
+  if (window.from) params.set("from", window.from);
+  if (window.to) params.set("to", window.to);
 }
 
 export interface ActivityFilters {
   search: string;
   team: string;
   service: string;
+  /** The column the table is sorted by, or null for the server's default order. */
+  sort: ActivitySort | null;
   offset: number;
 }
 
-function activitySearch(filters: ActivityFilters, limit: number): string {
+function activitySearch(filters: ActivityFilters, limit: number, window: DateWindow): string {
   const params = new URLSearchParams({
     limit: String(limit),
     offset: String(filters.offset),
@@ -169,50 +198,80 @@ function activitySearch(filters: ActivityFilters, limit: number): string {
   if (filters.search.trim()) params.set("search", filters.search.trim());
   if (filters.team) params.set("team", filters.team);
   if (filters.service) params.set("service", filters.service);
+  if (filters.sort) {
+    params.set("sort", filters.sort.key);
+    params.set("direction", filters.sort.direction);
+  }
+  windowParams(params, window);
   return params.toString();
 }
 
-function messageSearch(
-  newestFirst: boolean,
-  limit: number,
-  offset: number,
-  sender: string,
-): string {
+export interface MessageQuery {
+  newestFirst: boolean;
+  limit: number;
+  offset: number;
+  sender: string;
+  search: string;
+  window: DateWindow;
+  /** False while the reader's own dates contradict each other: nothing is asked. */
+  enabled: boolean;
+}
+
+function messageSearch(query: MessageQuery): string {
   const params = new URLSearchParams({
-    newest_first: String(newestFirst),
-    limit: String(limit),
-    offset: String(offset),
+    newest_first: String(query.newestFirst),
+    limit: String(query.limit),
+    offset: String(query.offset),
   });
   // Encoded rather than interpolated: a sender is a person's name as the export
   // wrote it, and one containing `&`, `#` or a space would otherwise change the
-  // query rather than be part of it.
-  if (sender) params.set("sender", sender);
+  // query rather than be part of it. The same holds for free text.
+  if (query.sender) params.set("sender", query.sender);
+  if (query.search.trim()) params.set("search", query.search.trim());
+  windowParams(params, query.window);
   return params.toString();
 }
 
-export function useProjectMessages(
-  newestFirst: boolean,
-  limit: number,
-  offset: number,
-  sender = "",
-) {
+export function useProjectMessages(query: MessageQuery) {
   return useQuery({
-    queryKey: [BIG_PROJECT_QUERY_ROOT, "messages", newestFirst, limit, offset, sender] as const,
+    queryKey: [
+      BIG_PROJECT_QUERY_ROOT,
+      "messages",
+      query.newestFirst,
+      query.limit,
+      query.offset,
+      query.sender,
+      query.search.trim(),
+      query.window.from ?? "",
+      query.window.to ?? "",
+    ] as const,
     queryFn: async () =>
-      validateMessages(
-        await apiFetch<unknown>(
-          `/big-project/messages?${messageSearch(newestFirst, limit, offset, sender)}`,
-        ),
-      ),
+      validateMessages(await apiFetch<unknown>(`/big-project/messages?${messageSearch(query)}`)),
+    enabled: query.enabled,
   });
 }
 
-export function useProjectActivities(filters: ActivityFilters, limit: number) {
+export function useProjectActivities(
+  filters: ActivityFilters,
+  limit: number,
+  window: DateWindow = {},
+  enabled = true,
+) {
   return useQuery({
-    queryKey: [BIG_PROJECT_QUERY_ROOT, "activities", filters, limit] as const,
+    queryKey: [
+      BIG_PROJECT_QUERY_ROOT,
+      "activities",
+      filters,
+      limit,
+      window.from ?? "",
+      window.to ?? "",
+    ] as const,
     queryFn: async () =>
       validateActivities(
-        await apiFetch<unknown>(`/big-project/activities?${activitySearch(filters, limit)}`),
+        await apiFetch<unknown>(
+          `/big-project/activities?${activitySearch(filters, limit, window)}`,
+        ),
       ),
+    enabled,
   });
 }

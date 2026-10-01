@@ -51,6 +51,7 @@ from app.services.analytics.common import (
     mapping_from_claimants,
     resolve_team,
     source_group_name,
+    team_filter,
     team_resolution,
 )
 
@@ -121,25 +122,33 @@ def priority_label(priority: int | None) -> str:
     return f"עדיפות {priority}"
 
 
-def summary(session: Session, range_: TimeRange) -> dict[str, Any]:
+def summary(session: Session, range_: TimeRange, *, team: str | None = None) -> dict[str, Any]:
     """R1 - how many requested items were opened in the period.
 
     One figure on one axis. A row whose ``opened_at`` is NULL has no position on
     this axis and is in no window; it is not counted, and it is deliberately
     *not* reported as a range-scoped exclusion - a record with no timestamp is
     not "excluded from January" any more than from any other month.
+
+    `team` narrows the population to one assignment group and changes nothing
+    about the axis.
     """
     opened = int(
         session.execute(
             select(func.count())
             .select_from(RequestItem.__table__)
-            .where(*_in_range(range_, OPENED_AXIS))
+            .where(
+                *_in_range(range_, OPENED_AXIS),
+                *team_filter(RequestItem.assignment_group, team),
+            )
         ).scalar_one()
     )
     return {"opened_count": opened}
 
 
-def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_team(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """R2 - requests opened in the range, grouped by assignment group.
 
     Grouped by the stable ServiceNow identity, and named afterwards.
@@ -156,7 +165,10 @@ def opened_by_team(session: Session, range_: TimeRange) -> tuple[list[dict[str, 
     """
     rows = session.execute(
         select(RequestItem.assignment_group, func.count().label("count"))
-        .where(*_in_range(range_, OPENED_AXIS))
+        .where(
+            *_in_range(range_, OPENED_AXIS),
+            *team_filter(RequestItem.assignment_group, team),
+        )
         .group_by(RequestItem.assignment_group)
         .order_by(func.count().desc(), nullslast(RequestItem.assignment_group.asc()))
     ).all()
@@ -184,6 +196,7 @@ def _grouped_by_number(
     column: Any,
     key: str,
     label: Any,
+    team: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """R3 and R4 - one raw nullable integer column, grouped and labelled.
 
@@ -207,7 +220,10 @@ def _grouped_by_number(
     """
     rows = session.execute(
         select(column, func.count().label("count"))
-        .where(*_in_range(range_, OPENED_AXIS))
+        .where(
+            *_in_range(range_, OPENED_AXIS),
+            *team_filter(RequestItem.assignment_group, team),
+        )
         .group_by(column)
         .order_by(nullslast(column.asc()))
     ).all()
@@ -228,7 +244,9 @@ def _grouped_by_number(
     return buckets, total
 
 
-def opened_by_urgency(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_urgency(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """R3 - requests opened in the range, grouped by the raw urgency integer.
 
     This is the deterministic foundation of the priority-misuse question: how
@@ -237,10 +255,14 @@ def opened_by_urgency(session: Session, range_: TimeRange) -> tuple[list[dict[st
     that assertion - there is no completion signal and ``impact`` is not
     mirrored, so ServiceNow's own derivation cannot even be re-checked.
     """
-    return _grouped_by_number(session, range_, RequestItem.urgency, "urgency", urgency_label)
+    return _grouped_by_number(
+        session, range_, RequestItem.urgency, "urgency", urgency_label, team=team
+    )
 
 
-def opened_by_priority(session: Session, range_: TimeRange) -> tuple[list[dict[str, Any]], int]:
+def opened_by_priority(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """R4 - requests opened in the range, grouped by the raw priority integer.
 
     Kept separate from R3 rather than derived from it. They are different source
@@ -248,10 +270,12 @@ def opened_by_priority(session: Session, range_: TimeRange) -> tuple[list[dict[s
     rule relating them, so presenting one as a function of the other would be
     inventing the rule.
     """
-    return _grouped_by_number(session, range_, RequestItem.priority, "priority", priority_label)
+    return _grouped_by_number(
+        session, range_, RequestItem.priority, "priority", priority_label, team=team
+    )
 
 
-def opened_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
+def opened_trend(session: Session, range_: TimeRange, *, team: str | None = None) -> dict[str, Any]:
     """R5 - request volume over time, as one series.
 
     One series, because this table offers one business axis. Phase 14's chart
@@ -266,7 +290,10 @@ def opened_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
     bucket = bucket_expression(size, range_.timezone, OPENED_AXIS)
     statement: Select[Any] = (
         select(bucket.label("bucket"), func.count().label("count"))
-        .where(*_in_range(range_, OPENED_AXIS))
+        .where(
+            *_in_range(range_, OPENED_AXIS),
+            *team_filter(RequestItem.assignment_group, team),
+        )
         .group_by(bucket)
     )
     counted: dict[datetime, int] = {
@@ -283,6 +310,43 @@ def opened_trend(session: Session, range_: TimeRange) -> dict[str, Any]:
     return {"bucket": size, "points": points, "opened_total": total}
 
 
+def lifecycle(
+    session: Session, range_: TimeRange, *, team: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """The requests opened in the range, by the state each carries now.
+
+    The lifecycle strip's counts: where this period's arrivals ended up. Same
+    population as every other panel - ``opened_at`` in the window - so the strip's
+    total is the opened count and the two can be compared at a glance.
+
+    Every state, closed ones included: "open now" is the snapshot's question and
+    carries ``active``, while this one is about arrivals. Each state is shown as
+    its number, because discovery captured this table's state choices from sample
+    records and CloudVision holds no authoritative name for any of them. A state
+    nobody has named is still a state, and dropping it would under-report.
+
+    Ordered by the raw value with NULL last, so two requests can never disagree
+    about the order.
+    """
+    rows = session.execute(
+        select(RequestItem.state, func.count().label("count"))
+        .where(
+            *_in_range(range_, OPENED_AXIS),
+            *team_filter(RequestItem.assignment_group, team),
+        )
+        .group_by(RequestItem.state)
+        .order_by(nullslast(RequestItem.state.asc()))
+    ).all()
+
+    buckets: list[dict[str, Any]] = []
+    total = 0
+    for state, count in rows:
+        value = int(state) if state is not None else None
+        buckets.append({"state": value, "label": state_label(value), "count": int(count)})
+        total += int(count)
+    return buckets, total
+
+
 def _snapshot_row(rows: list[Any], endpoint: str) -> Any:
     """The capture row every snapshot statement is guaranteed to return.
 
@@ -296,7 +360,7 @@ def _snapshot_row(rows: list[Any], endpoint: str) -> Any:
     return rows[0]
 
 
-def open_by_state(session: Session) -> dict[str, Any]:
+def open_by_state(session: Session, *, team: str | None = None) -> dict[str, Any]:
     """S1 - a current-state snapshot, in exactly one database statement.
 
     Membership is ``active IS TRUE``. That is the field the sync contract
@@ -320,14 +384,20 @@ def open_by_state(session: Session) -> dict[str, Any]:
     open requests still returns the capture instant and the unknown count rather
     than no rows at all.
     """
+    owned = team_filter(RequestItem.assignment_group, team)
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
-    totals = select(
-        func.count().filter(RequestItem.active.is_(True)).label("total_open"),
-        func.count().filter(RequestItem.active.is_(None)).label("unknown_active"),
-    ).cte("totals")
+    totals = (
+        select(
+            func.count().filter(RequestItem.active.is_(True)).label("total_open"),
+            func.count().filter(RequestItem.active.is_(None)).label("unknown_active"),
+        )
+        .select_from(RequestItem.__table__)
+        .where(*owned)
+        .cte("totals")
+    )
     buckets = (
         select(RequestItem.state.label("state"), func.count().label("count"))
-        .where(RequestItem.active.is_(True))
+        .where(RequestItem.active.is_(True), *owned)
         .group_by(RequestItem.state)
         .cte("buckets")
     )
@@ -369,7 +439,9 @@ def open_by_state(session: Session) -> dict[str, Any]:
     }
 
 
-def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[str, Any]:
+def oldest_open(
+    session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT, team: str | None = None
+) -> dict[str, Any]:
     """S2 - the longest-standing currently open requests, in one statement.
 
     A bounded list, and the only place Phase 15 returns records at all. It
@@ -398,6 +470,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
     invisible.
     """
     bounded = max(1, min(limit, MAX_OLDEST_LIMIT))
+    owned = team_filter(RequestItem.assignment_group, team)
 
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
 
@@ -408,7 +481,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
         )
         .select_from(RequestItem.__table__)
         .join(capture, true())
-        .where(RequestItem.active.is_(True))
+        .where(RequestItem.active.is_(True), *owned)
         .cte("counts")
     )
 
@@ -442,6 +515,7 @@ def oldest_open(session: Session, *, limit: int = DEFAULT_OLDEST_LIMIT) -> dict[
             RequestItem.active.is_(True),
             RequestItem.opened_at.isnot(None),
             RequestItem.opened_at <= capture.c.captured_at,
+            *owned,
         )
         .order_by(RequestItem.opened_at.asc(), RequestItem.sys_id.asc())
         .limit(bounded)
@@ -507,6 +581,7 @@ __all__ = [
     "NO_STATE_LABEL",
     "NO_URGENCY_LABEL",
     "OPENED_AXIS",
+    "lifecycle",
     "oldest_open",
     "open_by_state",
     "opened_by_priority",

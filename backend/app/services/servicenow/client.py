@@ -128,11 +128,17 @@ class ServiceNowClient:
 
     # -- transport ---------------------------------------------------------
 
-    def _get(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
+    def _get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
         """Perform one GET with bounded retries.
 
         This is the only method in the package that performs network I/O, and
-        it hard-codes the HTTP verb.
+        it hard-codes the HTTP verb. `headers` are added to the client's own for
+        this request only (the attachment endpoint serves files, not JSON).
         """
         attempts = self._config.max_retries + 1
         last_error: Exception | None = None
@@ -140,7 +146,7 @@ class ServiceNowClient:
         for attempt in range(1, attempts + 1):
             started = time.perf_counter()
             try:
-                response = self._http.get(path, params=params)
+                response = self._http.get(path, params=params, headers=headers)
             except httpx.TimeoutException as exc:
                 last_error = ServiceNowTimeoutError(
                     f"ServiceNow request timed out: {describe_request(ALLOWED_METHOD, path)}"
@@ -372,6 +378,20 @@ class ServiceNowClient:
             ),
         )
         return self._parse_result(response, path, expect_list=False)
+
+    def get_attachment_file(self, attachment_id: str) -> tuple[bytes, str | None]:
+        """Read one attachment's bytes by its stable identity, and its content type.
+
+        The same GET, retries and error mapping as every other read, through the
+        same transport that refuses every other verb. The identity is checked as
+        alphanumeric before it is placed in a path; nothing else about the request
+        comes from a caller.
+        """
+        if not attachment_id or not attachment_id.isalnum():
+            raise ServiceNowResponseError(f"Invalid attachment id: {attachment_id!r}")
+        path = f"/api/now/attachment/{attachment_id}/file"
+        response = self._get(path, headers={"Accept": "*/*"})
+        return response.content, response.headers.get("Content-Type")
 
     def table_exists(self, table: str) -> bool:
         """Whether the Table API exposes this table to the configured account.

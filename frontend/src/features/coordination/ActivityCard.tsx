@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 
 import type { CoordinationActivity } from "@/types/coordination";
 
+import { ApprovalMark } from "./ApprovalStamp";
 import { intervalLabel } from "./calendar";
 import { paletteFor } from "./teamPalette";
 import { accessibleName } from "./text";
@@ -14,6 +15,10 @@ import { accessibleName } from "./text";
  * accessible name carries what the colour and the position say to a sighted
  * reader - the team, the full interval, and whether it runs past the edge of
  * what is shown.
+ *
+ * An activity the coordination meeting has approved carries a small round stamp
+ * beside its title. A stamp, not a colour: the card's colour is its team, and an
+ * approval is a fact about the meeting that must not repaint it.
  */
 
 export interface ActivityCardProps {
@@ -82,6 +87,7 @@ export function ActivityCard({
       }
     >
       <span className="coord-card__title" dir="auto" lang={rtlTitle ? "he" : "en"}>
+        {activity.approval ? <ApprovalMark approval={activity.approval} /> : null}
         {activity.title ?? activity.number ?? "פעילות"}
       </span>
       <span className="coord-card__time" dir="ltr">

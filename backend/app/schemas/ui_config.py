@@ -43,6 +43,15 @@ class UiConfigResponse(BaseModel):
             "person to a filtered list. Host only - never a credential."
         ),
     )
+    grafana_dashboard_url: str | None = Field(
+        default=None,
+        description=(
+            "The DCI dashboard's address in Grafana, offered to the person as a link. "
+            "Scheme, host, port and path only - never a credential, query or token - "
+            "and null when no dashboard is configured. The browser opens it in a new "
+            "tab; the application itself never requests it."
+        ),
+    )
 
 
 __all__ = ["UiConfigResponse"]

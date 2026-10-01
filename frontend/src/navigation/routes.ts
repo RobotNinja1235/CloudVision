@@ -88,13 +88,14 @@ export const NAV_ROUTES: readonly NavRoute[] = [
         usesTimeFilter: true,
       },
       {
-        // **"בעיות", not "תקלות".** The product owner's terminology is settled:
-        // `תקלה`/`טיקט` names an Incident and `בעיה` names a Problem. While
-        // this said "תקלות", a user clicking it got Problem data under the word
-        // the assistant uses for the hundred-row Incident dataset - two parts
-        // of one product disagreeing about what the reader was looking at.
+        // **"תקלות", and the owner's word for it.** This destination is the
+        // Problem dashboard - an internal cloud fault or outage - and the owner
+        // names it `תקלות`; every word on the page follows. It was `בעיות`
+        // through Phase 16.1, when `תקלה`/`טיקט` meant an Incident, and the
+        // choice was reversed on purpose: `טיקטים` is the customer's ticket and
+        // already has its own label, so the word `תקלה` is free for the fault.
         path: "/statistics/problems",
-        label: "בעיות",
+        label: "תקלות",
         name: "Internal Problem Dashboard",
         implemented: true,
         phase: 16,
@@ -109,14 +110,16 @@ export const NAV_ROUTES: readonly NavRoute[] = [
     implemented: true,
     phase: 17,
     /*
-     * Deliberately false, and left that way by Phase 17.
-     *
-     * The page has two sections whose natural clocks are different - a
-     * WhatsApp discussion happens when it is written, a Change is planned for
-     * a window that may be months away - so one shared range would have to
-     * mean two things at once. Each section states its own axis instead.
+     * True since the owner's review of 2026-10-01. It was deliberately false
+     * from Phase 17, on the argument that the page's two sections run on
+     * different clocks - a WhatsApp discussion happens when it is written, a
+     * Change is planned for a window that may be months away - so one range
+     * would have to mean two things. The owner asked for the dashboards' own
+     * `טווח זמן` control, with the Activities page's logic, in the header. The
+     * clocks are still different and the server still reads each on its own: a
+     * message by when it was sent, an activity by its planned start.
      */
-    usesTimeFilter: false,
+    usesTimeFilter: true,
   },
   {
     path: "/coordination",
@@ -130,10 +133,14 @@ export const NAV_ROUTES: readonly NavRoute[] = [
     usesTimeFilter: false,
   },
   {
+    /*
+     * Real since Phase 20. The shared range reaches the page's history section
+     * only; the topology above it is the current state and ignores the range.
+     */
     path: "/dci",
     label: "DCI",
     name: "DCI",
-    implemented: false,
+    implemented: true,
     phase: 20,
     usesTimeFilter: true,
   },

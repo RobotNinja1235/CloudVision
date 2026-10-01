@@ -192,11 +192,13 @@ class IncidentTrendResponse(BaseModel):
     series: list[TrendSeries] = Field(description="Exactly two: opened and resolved")
 
 
-# ------------------------------------------------- /open and /open/oldest
-
-
 class StateBucket(BaseModel):
-    """One lifecycle state among the currently open incidents.
+    """One lifecycle state, and how many incidents carry it.
+
+    Used by two responses with two populations: the open snapshot counts the
+    incidents open right now, and the lifecycle strip counts the period's
+    arrivals by the state each ended up in. The bucket is the same; the
+    envelope around it says which population it came from.
 
     `state` is the raw integer identity. `display_value` is the English label
     Phase 02 discovery verified from the instance's own choice metadata, and is
@@ -210,6 +212,65 @@ class StateBucket(BaseModel):
         default=None, description="Verified English display value, when discovery covered it"
     )
     count: int
+
+
+# ------------------------------------------------------------- /lifecycle
+
+
+class IncidentLifecycleResponse(BaseModel):
+    """The incidents opened in the range, by the state each carries now.
+
+    Single-axis, on the arrival timestamp, so the envelope axis is honest. Every
+    state is present - closed ones too - because the question is where the
+    period's arrivals ended up, not what is open.
+    """
+
+    applied_range: AppliedRange
+    time_axis: IncidentTimeAxis = "opened"
+    axis_field: IncidentAxisField = "opened_at"
+    states: list[StateBucket]
+    total: int
+
+
+# ------------------------------------------------------- /resolved/longest
+
+
+class ResolvedIncident(BaseModel):
+    """One resolved incident, with how long its handling took."""
+
+    sys_id: str
+    number: str | None
+    short_description: str | None
+    team_id: str | None
+    team_name: str | None
+    mapping_status: MappingStatus
+    opened_at: str
+    resolved_at: str
+    resolution_seconds: float = Field(
+        description="resolved_at - opened_at, computed in PostgreSQL. Strictly positive."
+    )
+
+
+class LongestResolvedResponse(BaseModel):
+    """A bounded, deterministically ordered list on the resolution axis.
+
+    The population is the one the resolved count and the average resolution use,
+    so it is a different population from the arrival panels - and the envelope
+    says so. `excluded_count` keeps source data quality visible: rows in that
+    population with no usable duration are counted, not measured against a
+    substitute timestamp.
+    """
+
+    applied_range: AppliedRange
+    time_axis: IncidentTimeAxis = "resolved_current_mirror"
+    axis_field: IncidentAxisField = "resolved_at"
+    incidents: list[ResolvedIncident]
+    excluded_count: int = Field(
+        description="Resolved-in-range incidents with no strictly positive duration"
+    )
+
+
+# ------------------------------------------------- /open and /open/oldest
 
 
 class OpenIncidentsResponse(BaseModel):
@@ -263,18 +324,21 @@ __all__ = [
     "RESOLVED_AXIS_METADATA",
     "AxisMetadata",
     "IncidentAxisField",
+    "IncidentLifecycleResponse",
     "IncidentPriorityResponse",
     "IncidentSummaryResponse",
     "IncidentTeamBucket",
     "IncidentTeamResponse",
     "IncidentTimeAxis",
     "IncidentTrendResponse",
+    "LongestResolvedResponse",
     "OldestOpenIncident",
     "OldestOpenResponse",
     "OpenIncidentsResponse",
     "OpenedMetric",
     "PriorityBucket",
     "ResolutionDurationMetric",
+    "ResolvedIncident",
     "ResolvedMetric",
     "StateBucket",
     "TrendPoint",
