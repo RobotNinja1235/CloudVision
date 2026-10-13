@@ -12,15 +12,17 @@ tables, the files - is read live, and is in :mod:`.record`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.models.change_analysis import ChangeStateHistory
 from app.models.servicenow import (
+    CHANGE_U_STATE_CLOSED,
     CHANGE_U_STATE_LABELS,
     CHANGE_U_TYPE_LABELS,
     ChangeRequest,
@@ -51,6 +53,9 @@ class MirrorSummary:
     actual_start: datetime | None
     actual_end: datetime | None
     change_type: str | None
+    #: When the activity entered the status it has now, as far as CloudVision observed it;
+    #: ``None`` when that moment was never seen (see :func:`read_state_since`).
+    state_since: datetime | None = None
 
 
 def _seconds(value: timedelta | None) -> int | None:
@@ -87,11 +92,51 @@ def _summary(row: ChangeRequest) -> MirrorSummary:
     )
 
 
+def read_state_since(session: Session, rows: Sequence[ChangeRequest]) -> dict[str, datetime]:
+    """When each of these activities entered the status it has now, in one statement.
+
+    The mirror holds only the latest row, so the moment of a status change is not on it.
+    The source of the moment is the transition CloudVision observed: the newest
+    ``change_state_history`` entry whose *new* state is the activity's current one, at the
+    source's own ``sys_updated_on`` of that update. An activity that was already in its
+    state when CloudVision first saw it has no such entry, and neither does one whose
+    entry predates the history - for those the moment is **not known** and is left out:
+    ``sys_updated_on`` is the last change of *anything*, so using it would state a time
+    the activity never entered the status at. The one honest second source is a closed
+    activity's ``db_actual_end_date``, which ChangeForge sets to the source time of the
+    transition into Closed.
+    """
+    pairs = [(row.sys_id, row.u_state) for row in rows if row.u_state is not None]
+    since: dict[str, datetime] = {}
+    if pairs:
+        found = session.execute(
+            select(
+                ChangeStateHistory.change_sys_id,
+                func.max(ChangeStateHistory.source_sys_updated_on),
+            )
+            .where(
+                tuple_(ChangeStateHistory.change_sys_id, ChangeStateHistory.new_state).in_(pairs)
+            )
+            .group_by(ChangeStateHistory.change_sys_id, ChangeStateHistory.new_state)
+        ).all()
+        since = {sys_id: moment for sys_id, moment in found}
+    for row in rows:
+        if (
+            row.sys_id not in since
+            and row.u_state == CHANGE_U_STATE_CLOSED
+            and row.db_actual_end_date is not None
+        ):
+            since[row.sys_id] = row.db_actual_end_date
+    return since
+
+
 def read_summary(session: Session, sys_id: str) -> MirrorSummary | None:
     row = session.execute(
         select(ChangeRequest).where(ChangeRequest.sys_id == sys_id)
     ).scalar_one_or_none()
-    return None if row is None else _summary(row)
+    if row is None:
+        return None
+    return replace(_summary(row), state_since=read_state_since(session, [row]).get(sys_id))
 
 
 def read_summaries(session: Session, sys_ids: Iterable[str]) -> dict[str, MirrorSummary]:
@@ -99,13 +144,17 @@ def read_summaries(session: Session, sys_ids: Iterable[str]) -> dict[str, Mirror
     wanted = list(dict.fromkeys(sys_ids))
     if not wanted:
         return {}
-    rows = session.execute(select(ChangeRequest).where(ChangeRequest.sys_id.in_(wanted))).scalars()
-    return {row.sys_id: _summary(row) for row in rows}
+    rows = list(
+        session.execute(select(ChangeRequest).where(ChangeRequest.sys_id.in_(wanted))).scalars()
+    )
+    since = read_state_since(session, rows)
+    return {row.sys_id: replace(_summary(row), state_since=since.get(row.sys_id)) for row in rows}
 
 
 __all__ = [
     "MirrorSummary",
     "open_client",
+    "read_state_since",
     "read_summaries",
     "read_summary",
 ]

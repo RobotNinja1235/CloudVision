@@ -42,14 +42,14 @@ afterEach(() => {
 });
 
 describe("the default", () => {
-  it("opens on the same week every other dashboard opens on", () => {
+  it("opens on the same range every other dashboard opens on: the last three months", () => {
     const { result } = render();
 
-    expect(result.current.preset).toBe("last_week");
-    expect(Date.parse(result.current.range?.to ?? "")).toBe(NOW);
-    expect(
-      Date.parse(result.current.range?.to ?? "") - Date.parse(result.current.range?.from ?? ""),
-    ).toBe(168 * HOUR);
+    expect(result.current.preset).toBe("last_3_months");
+    // From the start of 30 June to the start of 1 October, Jerusalem time: the three
+    // months up to and including today - the same window the shared range resolves.
+    expect(result.current.range?.from).toBe("2026-06-29T21:00:00.000Z");
+    expect(result.current.range?.to).toBe("2026-09-30T21:00:00.000Z");
     expect(result.current.error).toBe("");
     expect(result.current.timezone).toBe("Asia/Jerusalem");
   });

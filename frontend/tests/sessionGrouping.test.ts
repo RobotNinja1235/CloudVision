@@ -7,6 +7,7 @@ import {
   GROUP_YESTERDAY,
   groupNameFor,
   groupSessions,
+  messageTimeLabel,
   sessionTimeLabel,
 } from "@/features/ai/grouping";
 import type { SessionSummary } from "@/types/sessions";
@@ -135,10 +136,7 @@ describe("grouping history by day", () => {
 
     it("falls back to another timestamp when a conversation has no activity", () => {
       const created = local(2026, 9, 7, 9);
-      const groups = groupSessions(
-        [{ ...session(1, created), last_message_at: null }],
-        NOON,
-      );
+      const groups = groupSessions([{ ...session(1, created), last_message_at: null }], NOON);
 
       expect(groups[0]?.name).toBe(GROUP_YESTERDAY);
     });
@@ -158,6 +156,30 @@ describe("grouping history by day", () => {
 
     it("renders nothing for an unreadable timestamp", () => {
       expect(sessionTimeLabel("not a date", NOON)).toBe("");
+    });
+  });
+
+  describe("the time under a message", () => {
+    it("says היום and the clock for something written today", () => {
+      expect(messageTimeLabel(local(2026, 9, 8, 10, 24), NOON)).toMatch(/^היום, 10:24$/);
+    });
+
+    it("says אתמול and the clock for something written yesterday", () => {
+      expect(messageTimeLabel(local(2026, 9, 7, 16, 32), NOON)).toMatch(/^אתמול, 16:32$/);
+    });
+
+    it("gives the whole date, and the clock, for anything older", () => {
+      expect(messageTimeLabel(local(2026, 8, 12, 9, 21), NOON)).toMatch(/^12\.08\.2026, 09:21$/);
+    });
+
+    it("reads the day in the reader's calendar, not by elapsed hours", () => {
+      // 23:50 last night, read at 00:10: twenty minutes, and already "yesterday".
+      const justAfterMidnight = new Date(2026, 8, 8, 0, 10);
+      expect(messageTimeLabel(local(2026, 9, 7, 23, 50), justAfterMidnight)).toMatch(/^אתמול, /);
+    });
+
+    it("renders nothing for an unreadable timestamp", () => {
+      expect(messageTimeLabel("not a date", NOON)).toBe("");
     });
   });
 });

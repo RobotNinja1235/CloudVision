@@ -2,9 +2,9 @@
 
 What matters here is a property of the data, not of Python: that the table is
 append-only, that the *latest* event decides, that an approval remembers the plan
-it was given for, and that "approved for a plan that has since moved" is told
-apart from "approved". A test that mocked the session would pass for a query that
-got every one of those wrong - `DISTINCT ON` with the wrong ordering returns the
+it was given for, and that an approval does not change when the activity is
+rescheduled afterwards. A test that mocked the session would pass for a query that
+got any of those wrong - `DISTINCT ON` with the wrong ordering returns the
 oldest row, and nothing short of a database notices.
 """
 
@@ -73,26 +73,24 @@ def events_of(db: Session, sys_id: str) -> list[ActivityApprovalEvent]:
 
 
 def now_of(db: Session, sys_id: str) -> approvals.Approval | None:
-    """The Change's approval against the plan the mirror holds right now."""
-    row = db.execute(
-        text("SELECT start_date, end_date FROM change_request WHERE sys_id = :s"),
-        {"s": sys_id},
-    ).one()
-    return approvals.current_approvals(db, {sys_id: (row.start_date, row.end_date)}).get(sys_id)
+    """The Change's approval, as the board reads it."""
+    return approvals.current_approvals(db, [sys_id]).get(sys_id)
 
 
 class TestApproving:
-    def test_an_activity_is_approved_for_the_plan_the_mirror_holds(self, db: Session) -> None:
+    def test_an_activity_is_approved_and_the_plan_the_mirror_held_is_recorded(
+        self, db: Session
+    ) -> None:
         populate(db, change("a"))
 
         approval = approvals.approve(db, A)
 
         assert approval is not None
-        assert approval.planned_start == START
-        assert approval.planned_end == END
-        assert approval.plan_changed is False
         # The stamp is the database clock's, as stored.
         assert abs(approval.approved_at - datetime.now(UTC)) < timedelta(minutes=5)
+        # What the meeting saw is kept in the history, even though nothing compares it later.
+        (recorded,) = events_of(db, A)
+        assert (recorded.planned_start, recorded.planned_end) == (START, END)
 
     def test_it_is_read_back_as_approved(self, db: Session) -> None:
         populate(db, change("a"))
@@ -107,7 +105,7 @@ class TestApproving:
         assert approvals.approve(db, B) is None
         assert events_of(db, B) == []
 
-    def test_approving_twice_for_the_same_plan_keeps_the_first_stamp(self, db: Session) -> None:
+    def test_approving_twice_keeps_the_first_stamp(self, db: Session) -> None:
         populate(db, change("a"))
 
         first = approvals.approve(db, A)
@@ -118,83 +116,61 @@ class TestApproving:
         assert len(events_of(db, A)) == 1
 
     def test_an_activity_with_no_planned_window_can_still_be_approved(self, db: Session) -> None:
-        # The mirror may not hold a plan; an approval is then for "no plan", and
-        # stays unchanged for as long as there is still none.
         populate(db, change("a", start=None, end=None))
 
         approval = approvals.approve(db, A)
 
         assert approval is not None
-        assert (approval.planned_start, approval.planned_end) == (None, None)
-        assert approval.plan_changed is False
+        (recorded,) = events_of(db, A)
+        assert (recorded.planned_start, recorded.planned_end) == (None, None)
 
 
-class TestThePlanAnApprovalWasGivenFor:
-    def test_a_reschedule_is_reported_not_hidden(self, db: Session) -> None:
-        populate(db, change("a"))
-        approvals.approve(db, A)
+class TestAnApprovalDoesNotDependOnTheSchedule:
+    """Once the meeting approved an activity it is approved, whatever happens to its dates."""
 
+    def reschedule(self, db: Session, **values: datetime) -> None:
+        sets = ", ".join(f"{name} = :{name}" for name in values)
         db.execute(
-            text("UPDATE change_request SET start_date = :s, end_date = :e WHERE sys_id = :id"),
-            {"s": START + timedelta(days=2), "e": END + timedelta(days=2), "id": A},
-        )
-        stamped = now_of(db, A)
-
-        # Still the meeting's approval - it did approve something - but for a
-        # plan that is no longer the activity's.
-        assert stamped is not None
-        assert stamped.plan_changed is True
-        assert stamped.planned_start == START
-        assert stamped.planned_end == END
-
-    def test_a_change_to_only_the_end_counts_too(self, db: Session) -> None:
-        populate(db, change("a"))
-        approvals.approve(db, A)
-
-        db.execute(
-            text("UPDATE change_request SET end_date = :e WHERE sys_id = :id"),
-            {"e": END + timedelta(hours=1), "id": A},
+            text(f"UPDATE change_request SET {sets} WHERE sys_id = :id"), {**values, "id": A}
         )
 
-        stamped = now_of(db, A)
-        assert stamped is not None and stamped.plan_changed is True
+    def test_a_reschedule_leaves_the_approval_as_it_was(self, db: Session) -> None:
+        populate(db, change("a"))
+        given = approvals.approve(db, A)
 
-    def test_approving_again_is_approval_of_the_new_plan(self, db: Session) -> None:
+        self.reschedule(db, start_date=START + timedelta(days=2), end_date=END + timedelta(days=2))
+
+        assert given is not None
+        assert now_of(db, A) == given
+
+    def test_a_change_to_only_the_end_leaves_it_too(self, db: Session) -> None:
+        populate(db, change("a"))
+        given = approvals.approve(db, A)
+
+        self.reschedule(db, end_date=END + timedelta(hours=1))
+
+        assert now_of(db, A) == given
+
+    def test_approving_after_a_reschedule_does_not_move_the_stamp(self, db: Session) -> None:
         populate(db, change("a"))
         first = approvals.approve(db, A)
-        db.execute(
-            text("UPDATE change_request SET start_date = :s, end_date = :e WHERE sys_id = :id"),
-            {"s": START + timedelta(days=2), "e": END + timedelta(days=2), "id": A},
-        )
+        self.reschedule(db, start_date=START + timedelta(days=2), end_date=END + timedelta(days=2))
 
         again = approvals.approve(db, A)
 
         assert first is not None and again is not None
-        assert again.plan_changed is False
-        assert again.planned_start == START + timedelta(days=2)
-        assert again.approved_at >= first.approved_at
-        # A new event, not an edit of the old one.
-        assert len(events_of(db, A)) == 2
+        assert again.approved_at == first.approved_at
+        # No new event: the approval was never in doubt.
+        assert len(events_of(db, A)) == 1
 
-    def test_a_plan_that_comes_back_is_unchanged_again(self, db: Session) -> None:
-        # Compared with what the approval was given for, not with some earlier
-        # state: moving the activity away and back leaves nothing to re-approve.
+    def test_a_withdrawal_after_a_reschedule_still_ends_it(self, db: Session) -> None:
         populate(db, change("a"))
         approvals.approve(db, A)
-        db.execute(
-            text("UPDATE change_request SET start_date = :s WHERE sys_id = :id"),
-            {"s": START + timedelta(days=1), "id": A},
-        )
-        moved = now_of(db, A)
-        assert moved is not None and moved.plan_changed is True
+        self.reschedule(db, start_date=START + timedelta(days=2), end_date=END + timedelta(days=2))
 
-        db.execute(
-            text("UPDATE change_request SET start_date = :s WHERE sys_id = :id"),
-            {"s": START, "id": A},
-        )
+        assert approvals.revoke(db, A) is True
 
-        restored = now_of(db, A)
-        assert restored is not None and restored.plan_changed is False
+        assert now_of(db, A) is None
 
 
 class TestTakingAnApprovalBack:
@@ -269,9 +245,7 @@ class TestTheBoardsQuery:
         approvals.approve(db, B)
         approvals.revoke(db, B)
 
-        plans = {A: (START, END), B: (START, END), C: (START, END)}
-
-        assert set(approvals.current_approvals(db, plans)) == {A}
+        assert set(approvals.current_approvals(db, [A, B, C])) == {A}
 
     def test_each_activity_is_decided_by_its_own_latest_event(self, db: Session) -> None:
         # The ordering the whole query rests on: a Change approved, withdrawn and
@@ -283,7 +257,7 @@ class TestTheBoardsQuery:
         approvals.approve(db, B)
         approvals.revoke(db, B)
 
-        result = approvals.current_approvals(db, {A: (START, END), B: (START, END)})
+        result = approvals.current_approvals(db, [A, B])
 
         assert set(result) == {A}
 
@@ -291,29 +265,15 @@ class TestTheBoardsQuery:
         populate(db, change("a"), change("b"))
         approvals.approve(db, A)
 
-        plans = {A: (START, END), B: (START, END)}
-
-        assert set(approvals.current_approvals(db, plans)) == {A}
-        assert B not in approvals.current_approvals(db, plans)
+        assert set(approvals.current_approvals(db, [A, B])) == {A}
+        assert B not in approvals.current_approvals(db, [A, B])
 
     def test_an_activity_not_asked_about_is_not_returned(self, db: Session) -> None:
         populate(db, change("a"), change("b"))
         approvals.approve(db, A)
         approvals.approve(db, B)
 
-        assert set(approvals.current_approvals(db, {A: (START, END)})) == {A}
-
-    def test_each_activity_is_compared_with_its_own_plan(self, db: Session) -> None:
-        populate(db, change("a"), change("b"))
-        approvals.approve(db, A)
-        approvals.approve(db, B)
-
-        result = approvals.current_approvals(
-            db, {A: (START, END), B: (START + timedelta(days=1), END)}
-        )
-
-        assert result[A].plan_changed is False
-        assert result[B].plan_changed is True
+        assert set(approvals.current_approvals(db, [A])) == {A}
 
     def test_no_activities_asks_the_database_nothing(self, db: Session) -> None:
         statements: list[str] = []
@@ -324,7 +284,7 @@ class TestTheBoardsQuery:
         engine = db.get_bind()
         event.listen(engine, "before_cursor_execute", record)
         try:
-            assert approvals.current_approvals(db, {}) == {}
+            assert approvals.current_approvals(db, []) == {}
         finally:
             event.remove(engine, "before_cursor_execute", record)
 
@@ -340,8 +300,8 @@ class TestTheBoardsQuery:
             row.number = f"CHG{index:07d}"
             rows.append(row)
         populate(db, *rows)
-        plans = {row.sys_id: (START, END) for row in rows}
-        for sys_id in list(plans)[:10]:
+        ids = [row.sys_id for row in rows]
+        for sys_id in ids[:10]:
             approvals.approve(db, sys_id)
 
         statements: list[str] = []
@@ -352,7 +312,7 @@ class TestTheBoardsQuery:
         engine = db.get_bind()
         event.listen(engine, "before_cursor_execute", record)
         try:
-            result = approvals.current_approvals(db, plans)
+            result = approvals.current_approvals(db, ids)
         finally:
             event.remove(engine, "before_cursor_execute", record)
 
@@ -374,7 +334,7 @@ class TestTheTableItself:
             approvals.approve(db, A)
             approvals.revoke(db, A)
             approvals.approve(db, A)
-            approvals.current_approvals(db, {A: (START, END)})
+            approvals.current_approvals(db, [A])
         finally:
             event.remove(engine, "before_cursor_execute", record)
 

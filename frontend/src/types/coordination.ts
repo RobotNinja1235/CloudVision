@@ -15,19 +15,14 @@ export interface CoordinationWindow {
 }
 
 /**
- * An activity the coordination meeting has approved, and for which plan.
+ * An activity the coordination meeting has approved.
  *
  * The meeting's own record, kept in CloudVision - ServiceNow has no such field
- * and is never written. `plan_changed` is the server's judgement that the
- * activity's planned window is no longer the one that was approved: the page
- * shows it, and never works it out from the two windows.
+ * and is never written. An approval stays an approval: rescheduling the activity
+ * afterwards does not change it, only a withdrawal does.
  */
 export interface Approval {
   approved_at: string;
-  /** The planned window the approval was given for. */
-  planned_start: string | null;
-  planned_end: string | null;
-  plan_changed: boolean;
 }
 
 export interface CoordinationActivity {
@@ -82,7 +77,7 @@ export interface FieldValue {
 export type FormState = "loaded" | "not_configured" | "forbidden" | "not_found" | "error";
 
 /**
- * The Change fields the record shows - the eleven the owner named, in the order the
+ * The Change fields the record shows - the ten the owner named, in the order the
  * Change form lays them out - read live from ServiceNow. A field the instance does
  * not have is absent from `fields`, not present and empty.
  */
@@ -91,6 +86,34 @@ export interface RecordForm {
   fields: FieldValue[];
   schedule_changed: boolean;
   fetched_at: string | null;
+}
+
+/** Where a search hit matched: the field or section, and the words around the match. */
+export interface SearchMatch {
+  field: string;
+  label: string;
+  snippet: string;
+}
+
+export interface SearchHit {
+  sys_id: string;
+  number: string | null;
+  title: string | null;
+  team: string | null;
+  planned_start: string | null;
+  planned_end: string | null;
+  state_label: string | null;
+  type_label: string | null;
+  matches: SearchMatch[];
+}
+
+export interface SearchResponse {
+  query: string;
+  terms: string[];
+  /** How many activities matched, whatever the answer carries. */
+  total: number;
+  items: SearchHit[];
+  truncated: boolean;
 }
 
 export interface ActivitySummary {
@@ -109,7 +132,28 @@ export interface ActivitySummary {
   actual_start: string | null;
   actual_end: string | null;
   change_type: string | null;
+  /**
+   * When the activity entered the status it has now, as CloudVision observed it; null when that
+   * moment was never seen. The record words "approved N days ago" and "closed N days ago" from it.
+   */
+  state_since: string | null;
 }
+
+/**
+ * What CloudVision holds of a file - in PostgreSQL, never fetched from ServiceNow when
+ * somebody opens it:
+ *
+ * - `available` - the stored bytes are of the file's current version;
+ * - `outdated` - the stored bytes are of an *earlier* version; a newer one is known and
+ *   its bytes are not stored yet (`update_state` says why);
+ * - `pending` - nothing stored yet; the first fetch is waiting for a synchronisation;
+ * - `failed` - nothing stored, and the last attempt failed (it is retried by itself);
+ * - `too_large` - above the supported limit: never stored, and not downloadable here.
+ */
+export type FileContentState = "available" | "outdated" | "pending" | "failed" | "too_large";
+
+/** For an `outdated` file: what became of the newer version. */
+export type FileUpdateState = "pending" | "failed" | "too_large";
 
 export interface AttachmentFile {
   sys_id: string;
@@ -120,6 +164,20 @@ export interface AttachmentFile {
   created_by: string | null;
   /** A picture the page may show in place; anything else is only downloaded. */
   is_image: boolean;
+  content_state: FileContentState;
+  update_state: FileUpdateState | null;
+  /**
+   * An opaque token of the stored bytes' version. The file's address carries it, so a
+   * replaced file has a new address and a browser never keeps showing the old one.
+   * Null when nothing is stored.
+   */
+  version: string | null;
+  /** The newest version the source reported (`sys_updated_on`). */
+  source_updated_at: string | null;
+  /** The source version the stored bytes belong to. */
+  stored_updated_at: string | null;
+  /** When the stored bytes were put in PostgreSQL - the copy's own moment. */
+  stored_published_at: string | null;
 }
 
 /**
@@ -133,15 +191,51 @@ export interface AttachmentGroup {
   files: AttachmentFile[];
 }
 
-export type AttachmentState = "loaded" | "not_configured" | "forbidden" | "error";
+/**
+ * `not_synced` - the record is read from CloudVision's own copy and this activity's
+ * related data has not been published there yet. Not "empty": nothing is known.
+ */
+export type AttachmentState = "loaded" | "not_configured" | "forbidden" | "error" | "not_synced";
 
 export interface RecordAttachments {
   state: AttachmentState;
   groups: AttachmentGroup[];
 }
 
+/**
+ * Whether the files of the activities from last week to next month are being kept up to date, and
+ * since when. The synchronisation does it - one list request every ten minutes - never the page:
+ *
+ * - `ok` - the last attempt completed; `failed` - it did not, and `refreshed_at` is the last one
+ *   that did; `never` - none has completed yet; `disabled` - it is switched off.
+ *
+ * `start_date` to `end_date_exclusive` are local dates in `timezone`: whole weeks, so a week the
+ * reader reaches is complete.
+ */
+export type FilesWindowState = "ok" | "failed" | "never" | "disabled";
+
+export interface FilesWindow {
+  state: FilesWindowState;
+  start_date: string;
+  end_date_exclusive: string;
+  timezone: string;
+  refreshed_at: string | null;
+  attempted_at: string | null;
+  activities: number | null;
+  files: number | null;
+}
+
 export type SectionState =
-  "loaded" | "unavailable" | "unmapped" | "forbidden" | "not_configured" | "error";
+  | "loaded"
+  | "unavailable"
+  | "unmapped"
+  | "forbidden"
+  | "not_configured"
+  | "error"
+  /** Read from CloudVision's copy, and this activity's data is not published there yet. */
+  | "not_synced"
+  /** The instance's table no longer matches the verified mapping; on hold. */
+  | "changed";
 
 export interface RelatedColumn {
   /** The ServiceNow technical name of the column. */
@@ -155,7 +249,11 @@ export interface RelatedRow {
   cells: FieldValue[];
 }
 
-export type SectionLayout = "full" | "narrow" | "wide";
+/**
+ * Where a section is drawn: `full` is a card of its own; `attached` is drawn inside the card of the
+ * section before it, under a dashed divider (the rollback total, under the rollback steps).
+ */
+export type SectionLayout = "full" | "attached";
 
 /**
  * One related table of a record, with its first rows. `total` is how many rows the
@@ -176,13 +274,94 @@ export interface RecordSection {
   has_more: boolean;
 }
 
+/**
+ * An activity's nature (מהות הפעילות) and who decided it. Not a ServiceNow field:
+ * CloudVision's own classification, which a model makes. `ai` only when a model's
+ * accepted answer stands behind the value; `default` when the activity is waiting
+ * for one (or predates the classifier) and carries the default; `unknown` when
+ * nothing vouches for it.
+ */
+export type NatureSource = "ai" | "default" | "unknown";
+
+export interface RecordNature {
+  value: string;
+  source: NatureSource;
+  /** How sure the model said it was, 0 to 1. Only for `ai`. */
+  confidence: number | null;
+  classified_at: string | null;
+  model: string | null;
+}
+
+export interface SimilarActivity {
+  sys_id: string;
+  number: string | null;
+  title: string | null;
+  team: string | null;
+  planned_start: string | null;
+  planned_end: string | null;
+  u_state: number | null;
+  state_label: string | null;
+}
+
+export type SimilarState = "found" | "none" | "unknown";
+
+/**
+ * "Were there similar activities lately?" - same service, same nature, in the two
+ * months before (or the last two months, for an activity that has not started),
+ * computed when asked and never stored. `unknown` means it could not be answered,
+ * which is not the same as no.
+ */
+export interface RecordSimilar {
+  state: SimilarState;
+  reason: "no_service" | "no_planned_start" | null;
+  window_start: string | null;
+  window_end: string | null;
+  /** How many there are in all - which may exceed `items`. */
+  total: number;
+  items: SimilarActivity[];
+}
+
 /** Everything the modal shows for an activity, in one answer. */
+/**
+ * How current a record is. Every record is read from CloudVision's copy in PostgreSQL;
+ * opening it never reads ServiceNow.
+ *
+ * Three moments, kept apart because they mean different things: when this activity's
+ * related data was published, when the last cycle completed (the copy was compared
+ * with ServiceNow then), and when the nightly comparison - the only thing that notices
+ * a row ServiceNow deleted - last completed.
+ */
+export interface RecordFreshness {
+  source: "db";
+  state: "fresh" | "stale" | "unknown";
+  published_at: string | null;
+  mirror_checked_at: string | null;
+  children_checked_at: string | null;
+  reconciled_at: string | null;
+  stale_after_minutes: number;
+  last_error: string | null;
+  /** Streams that failed in the latest cycle; their data may be behind the others'. */
+  failed_streams: string[];
+  /** A change was reported that this record has not caught up with. */
+  waiting: boolean;
+  /** The last attempt to refresh this record failed: what is shown is from an earlier read. */
+  refresh_failed: boolean;
+  /**
+   * Something the source stopped listing is still shown here: its removal waits for a later
+   * complete read to confirm it, so that a read problem is never taken for a deletion.
+   */
+  removal_pending: boolean;
+}
+
 export interface ActivityRecord {
   summary: ActivitySummary;
   approval: Approval | null;
+  nature: RecordNature;
+  similar: RecordSimilar;
   form: RecordForm;
   attachments: RecordAttachments;
   sections: RecordSection[];
+  freshness: RecordFreshness | null;
 }
 
 export interface RecordsResponse {

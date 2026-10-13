@@ -95,13 +95,12 @@ describe("every chart series carries the shared motion props", () => {
     // If this ever drops to nothing, the rest of this file passes vacuously -
     // which is the exact failure mode the whole suite is being audited for.
     const files = new Set(ALL.map((s) => s.file));
-    expect(files.size).toBeGreaterThanOrEqual(5);
-    // Thirteen across seven modules today. It was eighteen before the three
-    // dashboards that draw one bar per category moved onto the shared
-    // `BarsChart`: one component now declares the series that fourteen
-    // hand-written charts used to, which is fewer places to forget the spread and
-    // not fewer charts.
-    expect(ALL.length).toBeGreaterThanOrEqual(12);
+    expect(files.size).toBeGreaterThanOrEqual(4);
+    // Eighteen across five modules once, then thirteen across seven when the three dashboards
+    // moved onto one shared chart. Tickets, Requests and Problems now draw every chart from
+    // `features/dashboards/charts.tsx` - two components - so the count is lower again, and so is
+    // the number of places to forget the spread; the number of charts is not.
+    expect(ALL.length).toBeGreaterThanOrEqual(8);
   });
 
   it("spreads chartMotion() on every Bar, Line and Area", () => {
@@ -139,13 +138,12 @@ describe("every chart series carries the shared motion props", () => {
     }
   });
 
-  it("covers all four dashboards and the shared charts", () => {
+  it("covers the dashboards' charts and the shared charts", () => {
     const files = new Set(ALL.map((s) => s.file));
     for (const expected of [
       "src/features/changes/ChangeCharts.tsx",
-      "src/features/problems/charts.tsx",
-      "src/features/incidents/charts.tsx",
-      "src/features/requests/charts.tsx",
+      // Tickets, Requests and Problems draw all their charts from this one module.
+      "src/features/dashboards/charts.tsx",
       "src/features/analytics/charts.tsx",
     ]) {
       expect(files, `no Recharts series found in ${expected}`).toContain(expected);

@@ -1865,6 +1865,11 @@ follows its chart instead of being pushed to the foot of a shared grid row.
 
 ### The AI page
 
+> **Superseded visually on 2026-10-12** by the amendment "The AI page — the
+> `page-ai3.png` direction" at the end of this file. What is recorded below was
+> true of Phases 16.1 and 17.1 and is kept as history; the structure it
+> describes (the dock as a sibling of the transcript) is unchanged.
+
 Rebuilt around `page-ai2.png`: a broad pink-to-blue wash, a translucent hero,
 a lavender history sidebar, and a bottom dock holding the suggestions and the
 composer. The dock is a sibling of the scrolling transcript rather than an
@@ -3360,3 +3365,144 @@ AI and secret policies intact.
 
 No earlier phase text, closure evidence, accepted behavior outside the stated
 conflicts, or historical filename has been removed by this amendment.
+
+
+---
+
+## Amendment — The AI page: the `page-ai3.png` direction (2026-10-12)
+
+**Owner decision.** The AI page's visual direction is replaced. The reference is now
+`visual-references/page-ai3.png`: a conversation on a white working surface with a pale history
+column, avatars, a pale question bubble, open answer text, boxed tables and sources, a row of example
+pills, and one rounded composer. It supersedes the pink-to-indigo wallpaper of Phases 16.1
+(`page-ai2.png`, built from gradients) and 17.1 (`new-background-ai.png`, the artwork itself), which
+the owner's friends found hard to read and not attractive enough. Those phases' records are history
+and are not rewritten; their references stay in `visual-references/` and no longer govern the page.
+
+**What did not change.** The product shell and header, the history behaviour (open, search, rename,
+delete in two steps), the conversation and persistence paths (`POST /ai/chat` is still the only way a
+turn is taken), the source cards and their collapsed-by-default detail, Hebrew RTL, and the structure
+the layout tests pin: the dock is a
+sibling of the scrolling transcript, and the examples live in the dock. No backend contract changed
+for the redesign.
+
+The answer-rating backend and quality-control panel described in the original redesign were
+removed on 2026-10-12 at the owner's request. Offline evaluation remains independent of them.
+
+**What changed.**
+
+- The page is one flat white surface. `.page--ai` no longer paints an image; the artwork is no longer
+  bundled (the production bundle is about 1 MB smaller). The surface is held by assertions in
+  `frontend/scripts/visual-parity-contract.mjs` rather than by comparison with a golden image: the
+  new reference's pixels are content, and the part that is the design's decision is the surface under
+  it.
+- One stylesheet block ("The AI page" in `global.css`) replaces the three layers that had accumulated
+  for it (base, Phase 15.2 additions, Phase 16.1/17.1 overrides).
+- A turn is an avatar and its content: the question as a bubble with its time underneath, the answer
+  signed "CloudVision AI" and set as open text. Type is sized for a working day (answer text 15px,
+  lead line 18px, table names 14px bold) against the product's 12.8px root.
+- The table shows the record's **name** in bold and no description; day and hour share a line, so
+  ten rows fit a laptop screen. A name search marks the words it matched.
+- Answers the database computed have their numbers set apart; a status breakdown is a row of labelled
+  counts; notices are callouts with a drawing.
+- The view follows the conversation: a new question is brought to the foot of the page, and an answer
+  is read from its first line with its question above it.
+- The empty page is a centred greeting with five example cards (the fifth, "מה זה Kubernetes?", is
+  about the technology rather than the company's records); in a conversation they become a row of
+  pills above the composer.
+- The quality-control panel moved from the top of the conversation to the foot of the history column.
+- The per-answer rating control is gone from the page: the "was this helpful" line, the five gold
+  animated stars and the "add feedback on correctness" form were taken out at the owner's request
+  the same day. Only what is seen was removed. The backend that stores a rating, the endpoint, the
+  summary and the frontend client stay, because the review workflow (`cloudvision-evaluate`, the
+  assistant hand-off) reads ratings - a reviewer, a person or Claude Code or Codex, records them through
+  the API.
+
+**Not built, deliberately.** The reference shows attach-files and options controls in the composer
+(no server side exists for them) and a "clear history" button (the system is shared by every user and
+has no user identity, so one click would delete everyone's conversations). Neither was added; a
+control that does nothing, or that destroys others' work, is worse than none.
+
+**Evidence.** `tests/AiPageDesign.test.tsx` (structure, states, follow-the-conversation, and a guard
+that the wallpaper does not return), `tests/AnswerText.test.tsx`, the updated record-table, sidebar,
+grouping and page tests; `npm run check:visual` against the new contract; the page inspected in real
+Chrome at 1344x752 (the owner's laptop), 1920x1080, 1024x768, 820x1180 and 390x844.
+
+## Amendment — The Tickets, Requests and Problems dashboards (2026-10-13)
+
+**Owner decision.** The three dashboards behind `/statistics/incidents`, `/statistics/requests` and
+`/statistics/problems` are redesigned to match `visual-references/dashboard-tickets.png`,
+`dashboard-requests.png` and `dashboard-problems.png`, and are driven by real data. This amends the
+metric sets of Phases 14, 15 and 16, whose records are history and are not rewritten. The Activities
+(Changes) dashboard is unchanged: its page, endpoints and stylesheet were not touched, and a
+before-and-after render of it differs only where the live counts moved.
+
+**What replaced what.**
+
+- **Status comes from the instance's custom `u_new_status` choice**, not from the native `state`.
+  Tickets: new / awaiting caller / in progress / closed. Requests: open / awaiting caller / in
+  progress / closed. Problems: investigating / resolved. The value is mirrored raw (migration `0038`);
+  NULL is *unclassified*, a value outside the vocabulary is *unsupported* and kept verbatim, and the
+  native `state` is never substituted for either. This supersedes the Phase 14, 15 and 16 decision to
+  render `state` as a raw integer with a neutral label: the owner added the status field precisely so
+  the dashboards could name what a ticket, request or problem is doing.
+- **Impact.** Tickets read `incident.impact` directly (1 = High, 2 = Medium, 3 = Low in the
+  instance, offered as High / Normal / Low). The instance's field has no Urgent choice, so Tickets
+  offer no Urgent: it was reported to the owner rather than invented, and `priority`, `urgency` and
+  any priority matrix play no part. Requests read the catalogue variable
+  `is_an_urgent_production_issue` (true is Urgent, false is Normal, absent or unrecognisable is
+  unclassified and belongs to neither), through `sc_item_option_mtom`, `sc_item_option` and
+  `item_option_new`, GET only, in batches. Problems have no Impact filter: nothing on a problem
+  says one, although the reference image draws a control there.
+- **Three derived-fact tables** hold what ServiceNow does not: `incident_first_responses`,
+  `request_item_variables` and `record_classifications` (see `DATABASE_MODEL.md` 4.6). A scheduled
+  `record_facts` job fills them, reading ServiceNow only through the GET-only access policy and
+  writing nothing to it; `python -m app.jobs.refresh_record_facts` runs the same steps once by hand.
+  This supersedes the Phase 15 statement that request fulfilment, resource and project facts are
+  not knowable from the mirror: they are now read from the form, and each value says where from.
+- **Nine read-only endpoints** replace the page-by-page use of the earlier analytics endpoints
+  (which remain, unused by these pages): `GET /api/analytics/incidents/{board,first-response,
+  handling-duration}`, `/api/analytics/requests/{board,resources/{object_storage|block_storage|
+  memory|cpu}}` and `/api/analytics/problems/{board,resolution-duration,investigation-duration,
+  nature}`. Every one takes the shared time range and the team; the ticket and request ones take
+  `impact`, and "all levels selected" sends no parameter.
+
+**Rules that hold on every page.** One population per page: the records opened in the range,
+narrowed by team and impact. A status is where a record is now, not a transition, so the rail is a
+current distribution of that population. Shares are over the classified records; unclassified and
+unsupported records are counted apart and said so under the rail, never folded into a segment.
+Durations are never negative and zero is a valid value; a record that lacks what a duration needs
+is *not measured* and the card says how many of how many were. Nothing is estimated by a model
+except the nature of a problem, and that is stored apart, from a closed 13-value vocabulary, below
+a confidence floor it is recorded and not used, and is never written to ServiceNow.
+
+**Per page.**
+
+- **Tickets** - rail `חדש / ממתין לפונה / בטיפול` and the circle `סה"כ נסגרו` (closed only);
+  average handling time by team, for closed tickets, from opening to the recorded closure; average
+  first response by team, from verified first answers in the customer-visible journal only; and the
+  False Urgent card. **False Urgent is unavailable**: ServiceNow defines no authoritative rule for
+  "marked urgent but was not", CloudVision does not guess one, and the card says so in words.
+- **Requests** - the same rail, and exactly four chart-and-table cards: Block Storage, Object
+  Storage, memory and vCPU, each the projects asking for the most. Quantities come from the form's
+  variables or from the explicit resources block of the description, converted to one unit per
+  resource and never summed across units.
+- **Problems** - a two-segment rail with no total circle; average time to resolution (resolved
+  problems) and average **age** in investigation (open problems, labelled as an age because it is
+  still running); and `מהות התקלות לפי צוות`, the stacked chart of problem natures by team.
+
+**Not built, or not as drawn.** The Problems Impact control (above). The reference's exact segment
+colours are replaced by the owner's specified hex values (`#DC2626`, `#FACC15`, `#2563EB`,
+`#22C55E`, `#F97316`), which differ from the image by a few shades. Resource quantities and
+projects exist only for requests whose form or description carries them; the development instance
+carries few, and the cards say how many requests were measured. First responses are likewise absent
+on the development instance, so that card reads "measured 0 of N" until the journals have them.
+
+**Evidence.** `backend/tests/schema/test_dashboards.py`, `test_record_facts.py`,
+`test_new_status_sync.py` and `tests/services/record_facts/` (status mapping, unclassified and
+unsupported, impact filters independently, the GET-only boundary, the closed vocabulary in the
+database); the frontend page, format, validation, style and shared-component tests
+(`IncidentsPage`, `RequestsPage`, `ProblemsPage`, `ImpactFilter`, `dashboardFormat`,
+`dashboardValidate`, `dashboardStyles`, `sharedDashboardComponents`); `tsc -b`, `eslint`,
+`npm run build`, `npm run check:visual`; the pages inspected in real Chrome at 1449x1086 and 900x1000
+against the three reference images.

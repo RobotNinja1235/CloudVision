@@ -89,7 +89,7 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
       title={LIFECYCLE_TITLE || undefined}
       stages={stages}
       isError={lifecycle.isError}
-      errorMessage="לא הצלחתי לטעון את מצב הפעילויות."
+      errorMessage="לא ניתן לטעון את מצב הפעילויות."
     />
   );
 }

@@ -9,6 +9,11 @@
  * gutters, and the band between the transcript and the dock. A point that
  * drifts onto a card measures the card, which is how a visual check comes to
  * pass while the page is visibly wrong.
+ *
+ * A page is held to golden images when its background is a picture (the
+ * dashboards' blue halo) and to assertions alone when its background is a
+ * decision about a surface (the AI page, a white working surface). An entry
+ * with no `references` is checked by its assertions only.
  */
 
 /** The viewport both the references and the live pages are compared at. */
@@ -33,120 +38,57 @@ export const PAGES = [
     /** The element whose background is under test; absence is a hard failure. */
     root: ".page--ai",
     /**
-     * The owner-approved artwork, and only it.
+     * No golden image, on purpose.
      *
-     * Phase 16.1 compared against two references because the page *approximated*
-     * a design with stacked gradients, and the pair bracketed how much the
-     * approximation was allowed to differ. Phase 17.1 paints the file itself, so
-     * there is nothing to bracket: the page either renders this artwork or it
-     * does not. `page-ai2.png` and `background-ai2.png` describe the previous
-     * design and would now fail a correct page.
-     */
-    references: ["new-background-ai.png"],
-    /**
-     * Sample the reference the way the page draws it.
+     * Through Phase 17.1 this page was a wallpaper, and the gate compared its pixels with the
+     * owner's artwork. The reference is now `page-ai3.png`: a populated conversation on a white
+     * working surface. Most of that screenshot's pixels are *content* - a question, an answer, a
+     * table - which no gate can reproduce without the data behind it, and the part that is the
+     * design's own decision is the surface under the content. So this page is held to what the
+     * reference says about the surface, as assertions, and not to the screenshot's pixels.
      *
-     * The artwork is 1344x752 and the viewport is 1449x1086, so `cover` scales
-     * by height and crops the sides. Without this the check would read fraction
-     * 0.988 of the *file* and compare it to fraction 0.988 of the *page*, which
-     * are different parts of the picture.
+     * The points are on exposed surface at `VIEWPORT` with the page empty - the greeting centred
+     * in the pane - so a point cannot land on a card: the gutters either side of the reading
+     * column, the strip above the greeting, the strip below the composer, and the history column
+     * between its rows and the control at its foot.
      */
-    fit: "cover",
+    references: [],
     points: {
-      "warm-upper-right": [0.988, 0.11],
-      "pane-mid-left": [0.25, 0.5],
-      "pane-centre": [0.5, 0.5],
-      "lower-band": [0.5, 0.78],
-      "right-gutter-low": [0.965, 0.8],
-      "below-dock": [0.5, 0.99],
+      "main-gutter-left": [0.22, 0.5],
+      "main-gutter-right": [0.965, 0.5],
+      "main-crown": [0.6, 0.12],
+      "main-foot": [0.6, 0.97],
+      "sidebar-list": [0.06, 0.8],
     },
     /**
-     * The failures that are worth naming, rather than leaving to the envelope.
+     * What the reference says about the surface, and the states it replaced.
      *
-     * Re-derived in Phase 17.1 from the new artwork's own measured pixels, not
-     * carried over: the previous set encoded a blue-footed design and three of
-     * its four assertions describe colours this artwork does not contain. What
-     * is preserved is their *purpose* - each still fails for the states that
-     * actually went wrong before: a centre drained to pale grey-lavender, a foot
-     * gone white, a crown that lost its warmth.
-     *
-     * Measured on `new-background-ai.png` under `cover` at this viewport:
-     *   warm-upper-right rgb(253,207,155)  pane-centre     rgb(238,149,157)
-     *   pane-mid-left    rgb(201,117,162)  lower-band      rgb(111, 75,150)
-     *   right-gutter-low rgb(118, 71,142)  below-dock      rgb( 47, 43,129)
+     * Each fails for something that actually happened: the wallpaper's pink-to-indigo wash
+     * behind the text (the reason the page was hard to read), a glass panel that let the wash
+     * through the history column, and a "calm" surface that drifted to grey or to a tint.
      */
     assertions: [
       {
-        id: "centre-is-warm-not-pale",
-        describe: "the pane centre keeps its warm pink, not a pale lavender",
-        /**
-         * Warmth rather than luminance. The old rule capped centre luminance at
-         * 165 because the washed-out build measured 197; this artwork's centre
-         * is a bright warm pink at 168, so the same cap would fail a correct
-         * page. What separates the two is hue, not brightness: the artwork
-         * measures r-b = +81 and the washed-out build measured r-b = -38.
-         */
-        check: ({ points }) => {
-          const [r, g, b] = points["pane-centre"];
+        id: "the-conversation-sits-on-a-pale-wash",
+        describe: "the pane around the conversation is the pale pastel background, never dark or saturated",
+        check: ({ points, luminance }) => {
+          const main = ["main-gutter-left", "main-gutter-right", "main-crown", "main-foot"];
+          const dark = main.filter((name) => luminance(points[name]) < 225);
           return (
-            r - b >= 30 ||
-            `pane centre rgb(${r},${g},${b}) has lost its warmth ` +
-              `(needs r-b >= 30, artwork measures +81, the washed-out build measured -38)`
+            dark.length === 0 ||
+            `these points are too dark for the soft background: ${dark.map((n) => `${n} rgb(${points[n]})`).join(", ")}`
           );
         },
       },
       {
-        id: "lower-region-stays-deep",
-        describe: "the lower region stays deep, not near-white",
-        /** Unchanged threshold: the artwork measures 88, 86 and 50 against it. */
+        id: "the-history-is-a-pale-solid-panel",
+        describe: "the history column is a pale, nearly colourless panel",
         check: ({ points, luminance }) => {
-          const bad = ["lower-band", "right-gutter-low", "below-dock"].filter(
-            (p) => luminance(points[p]) > 150,
-          );
-          return bad.length === 0 || `lower points are too light: ${bad.join(", ")}`;
-        },
-      },
-      {
-        id: "deep-indigo-foot",
-        describe: "the foot of the pane keeps its deep indigo",
-        /**
-         * The artwork's foot is rgb(47,43,129) - indigo, not the previous
-         * design's royal blue rgb(0,58,178). The bounds are set around what is
-         * there, and a white or pale foot still fails every one of them.
-         */
-        check: ({ points, luminance }) => {
-          const [r, g, b] = points["below-dock"];
+          const [r, g, b] = points["sidebar-list"];
+          const spread = Math.max(r, g, b) - Math.min(r, g, b);
           return (
-            (b - r >= 50 && b >= 100 && r <= 90 && luminance([r, g, b]) <= 90) ||
-            `foot rgb(${r},${g},${b}) is not a deep indigo ` +
-              `(needs b-r >= 50, b >= 100, r <= 90, luminance <= 90)`
-          );
-        },
-      },
-      {
-        id: "warm-crown-survives",
-        describe: "the upper-right stays warm",
-        check: ({ points }) => {
-          const [r, g, b] = points["warm-upper-right"];
-          return r > b || `upper-right rgb(${r},${g},${b}) is not warm (needs r > b)`;
-        },
-      },
-      {
-        id: "the-page-runs-warm-to-deep",
-        describe: "the crown is far lighter than the foot",
-        /**
-         * The artwork's defining structure: warm and bright at the top, deep and
-         * cool at the bottom. Measured span is 213 - 50 = 163. A flat fill, a
-         * missing image or an inverted one all fail this even if every point
-         * happens to land inside its own envelope.
-         */
-        check: ({ points, luminance }) => {
-          const top = luminance(points["warm-upper-right"]);
-          const foot = luminance(points["below-dock"]);
-          return (
-            top - foot >= 90 ||
-            `crown ${top} is not meaningfully lighter than foot ${foot} ` +
-              `(needs a span of 90, artwork measures 163)`
+            (luminance([r, g, b]) >= 238 && spread <= 14) ||
+            `history rgb(${r},${g},${b}) is not a pale panel (needs luminance >= 238 and a channel spread <= 14)`
           );
         },
       },

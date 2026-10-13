@@ -272,3 +272,32 @@ class TestApplicationTimezone:
         from zoneinfo import ZoneInfo
 
         ZoneInfo(make_settings(app_timezone="Pacific/Honolulu").app_timezone)
+
+
+class TestAssistantModelSettings:
+    """What the assistant model may think, and how long its prompt may be."""
+
+    def test_thinking_is_not_constrained_unless_asked(self) -> None:
+        assert make_settings().ai_assistant_reasoning_effort is None
+        assert (
+            make_settings(ai_assistant_reasoning_effort="  ").ai_assistant_reasoning_effort is None
+        )
+
+    @pytest.mark.parametrize(
+        "effort", ["none", "minimal", "low", "medium", "high", "NONE", " Low "]
+    )
+    def test_a_known_effort_is_accepted_in_any_case(self, effort: str) -> None:
+        settings = make_settings(ai_assistant_reasoning_effort=effort)
+        assert settings.ai_assistant_reasoning_effort == effort.strip().lower()
+
+    def test_an_unknown_effort_is_refused_at_startup(self) -> None:
+        with pytest.raises(ValidationError):
+            make_settings(ai_assistant_reasoning_effort="a-lot")
+
+    def test_the_prompt_budget_fits_the_development_window_by_default(self) -> None:
+        assert make_settings().ai_assistant_prompt_budget_tokens == 2600
+
+    @pytest.mark.parametrize("budget", [0, 100, 799])
+    def test_a_budget_too_small_to_hold_the_instructions_is_refused(self, budget: int) -> None:
+        with pytest.raises(ValidationError):
+            make_settings(ai_assistant_prompt_budget_tokens=budget)

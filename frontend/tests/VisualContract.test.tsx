@@ -69,13 +69,12 @@ afterEach(() => {
 
 describe("navigation vocabulary", () => {
   it("offers the binding destinations", () => {
-    /** The five labels the phase names, each reachable from the header. */
+    /** The remaining destinations stay reachable after removing Cloud Teams. */
     renderWithProviders(<App />, { route: "/ai" });
     const nav = screen.getByRole("navigation", { name: "ניווט ראשי" });
 
-    for (const label of ["סטטיסטיקות הענן", "צוותי הענן"]) {
-      expect(within(nav).getByText(label)).toBeInTheDocument();
-    }
+    expect(within(nav).getByText("סטטיסטיקות הענן")).toBeInTheDocument();
+    expect(within(nav).queryByText("צוותי הענן")).not.toBeInTheDocument();
   });
 
   it("keeps the three statistics destinations distinct", async () => {
@@ -101,7 +100,6 @@ describe("navigation vocabulary", () => {
       "הפרויקט הגדול",
       "תיאום פעילויות",
       "DCI",
-      "צוותי הענן",
     ]);
   });
 
@@ -184,38 +182,12 @@ describe("the knowledge-source popup", () => {
   });
 });
 
-describe("Knowledge Management stays where it was accepted", () => {
-  it("lives under Cloud Teams", async () => {
-    renderWithProviders(<App />, { route: "/teams" });
+describe("general knowledge location", () => {
+  it("opens from AI after Cloud Teams was removed", async () => {
+    renderWithProviders(<App />, { route: "/ai" });
+    await userEvent.click(screen.getByRole("button", { name: "ידע כללי" }));
 
-    expect(await screen.findByRole("heading", { name: "ניהול ידע" })).toBeInTheDocument();
-  });
-
-  it("offers no way to create a service", async () => {
-    /** The catalogue is ServiceNow's. A create affordance would be a second one. */
-    renderWithProviders(<App />, { route: "/teams" });
-    await screen.findByRole("heading", { name: "ניהול ידע" });
-    await userEvent.click(screen.getByRole("tab", { name: "שירותי ענן" }));
-
-    expect(screen.queryByRole("button", { name: /שירות חדש/ })).not.toBeInTheDocument();
-  });
-
-  it("says the catalogue is read-only", async () => {
-    renderWithProviders(<App />, { route: "/teams" });
-    await screen.findByRole("heading", { name: "ניהול ידע" });
-    await userEvent.click(screen.getByRole("tab", { name: "שירותי ענן" }));
-
-    // Said in more than one place on the page, which is the point.
-    expect(screen.getAllByText(/מגיע מ-ServiceNow/).length).toBeGreaterThan(0);
-  });
-
-  it("carries no Phase 21 team or org controls", async () => {
-    renderWithProviders(<App />, { route: "/teams" });
-    await screen.findByRole("heading", { name: "ניהול ידע" });
-
-    for (const forbidden of [/צוות חדש/, /הוספת אדם/, /ניהול צוותים/, /מבנה ארגוני/]) {
-      expect(screen.queryByRole("button", { name: forbidden })).not.toBeInTheDocument();
-    }
-    expect(screen.getByText(/ייבנה בשלב 21/)).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "ידע כללי" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "שירותי ענן" })).not.toBeInTheDocument();
   });
 });

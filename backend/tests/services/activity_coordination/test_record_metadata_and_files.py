@@ -1,9 +1,8 @@
 """The record's metadata and files, against an in-memory instance.
 
-The route that serves a file is pinned in the API tests with a stand-in client.
-What is pinned here is what that stand-in replaces: the real client's file read,
-the attachment lookup that decides whose a file is, and the narrow dictionary read
-that says which fields and which file columns a Change has.
+A file is served from PostgreSQL (pinned in the API tests); what is pinned here is
+what the synchronisation uses to put it there - the real client's file read - and the
+narrow dictionary read that says which fields and which file columns a Change has.
 
 As everywhere in this package, the instance is a test double: what these prove is
 what CloudVision asks for and how it reads the answer, not that a particular
@@ -11,8 +10,6 @@ ServiceNow instance holds such fields.
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 import pytest
 
@@ -27,7 +24,6 @@ from app.services.servicenow.exceptions import (
 from .fake_instance import FakeInstance, dictionary_entry
 
 ATTACHMENT = "f" * 32
-CHANGE = "a" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +40,7 @@ def dictionary_instance() -> FakeInstance:
             "change_request": [
                 dictionary_entry("change_request", "number", "string", "Number"),
                 dictionary_entry(
-                    "change_request", "cmdb_ci", "reference", "Configuration item", "cmdb_ci"
+                    "change_request", "business_service", "reference", "Service", "cmdb_ci_service"
                 ),
                 dictionary_entry("change_request", "u_previous_b", "file_attachment", "תחקירים 2"),
                 dictionary_entry("change_request", "u_previous_a", "file_attachment", "תחקירים"),
@@ -58,7 +54,7 @@ def dictionary_instance() -> FakeInstance:
 
 
 def read_meta(
-    instance: FakeInstance, wanted: tuple[str, ...] = ("number", "cmdb_ci", "end_date")
+    instance: FakeInstance, wanted: tuple[str, ...] = ("number", "business_service", "end_date")
 ) -> metadata.RecordMeta:
     with instance.client() as client:
         return metadata.read_record_meta(client, "change_request", wanted)
@@ -68,9 +64,9 @@ class TestTheNarrowDictionaryRead:
     def test_a_wanted_field_the_instance_does_not_have_is_simply_absent(self) -> None:
         meta = read_meta(dictionary_instance())
 
-        assert list(meta.fields) == ["number", "cmdb_ci"]
-        assert meta.fields["cmdb_ci"].label == "Configuration item"
-        assert meta.fields["cmdb_ci"].reference == "cmdb_ci"
+        assert list(meta.fields) == ["number", "business_service"]
+        assert meta.fields["business_service"].label == "Service"
+        assert meta.fields["business_service"].reference == "cmdb_ci_service"
 
     def test_every_file_column_is_found_in_name_order_whatever_its_type_name(self) -> None:
         meta = read_meta(dictionary_instance())
@@ -88,7 +84,7 @@ class TestTheNarrowDictionaryRead:
         read_meta(instance)
 
         assert instance.queries_for("sys_dictionary") == [
-            "nameINchange_request^elementINnumber,cmdb_ci,end_date",
+            "nameINchange_request^elementINnumber,business_service,end_date",
             "nameINchange_request^internal_typeINfile_attachment,user_image",
         ]
 
@@ -111,85 +107,6 @@ class TestTheNarrowDictionaryRead:
         read_meta(instance)
 
         assert {request.method for request in instance.requests} == {"GET"}
-
-
-# --- whose file it is ------------------------------------------------------------------
-
-
-def attachment_instance(**changes: Any) -> FakeInstance:
-    row = {
-        "sys_id": ATTACHMENT,
-        "file_name": "perfect.txt",
-        "content_type": "text/plain",
-        "size_bytes": "5",
-        "table_name": "ZZ_YYchange_request",
-        "table_sys_id": CHANGE,
-    }
-    row.update(changes)
-    instance = FakeInstance()
-    instance.data["sys_attachment"] = lambda query: ([row], 1)
-    return instance
-
-
-def read_info(instance: FakeInstance, attachment: str = ATTACHMENT):
-    with instance.client() as client:
-        return attachments.read_info(client, attachment)
-
-
-class TestWhoseFileItIs:
-    def test_an_attachment_is_looked_up_by_its_identity_alone(self) -> None:
-        instance = attachment_instance()
-
-        info = read_info(instance)
-
-        assert instance.queries_for("sys_attachment") == [f"sys_id={ATTACHMENT}"]
-        assert info is not None
-        assert (info.file_name, info.content_type, info.size_bytes) == (
-            "perfect.txt",
-            "text/plain",
-            5,
-        )
-        assert (info.table_name, info.table_sys_id) == ("ZZ_YYchange_request", CHANGE)
-
-    def test_an_attachment_the_instance_does_not_have_is_none(self) -> None:
-        instance = FakeInstance()
-        instance.data["sys_attachment"] = lambda query: ([], 0)
-
-        assert read_info(instance) is None
-
-    def test_a_size_that_is_not_a_number_is_unknown_not_zero(self) -> None:
-        info = read_info(attachment_instance(size_bytes=""))
-
-        assert info is not None and info.size_bytes is None
-
-    @pytest.mark.parametrize("attachment", ["", "short", "Z" * 32, "../etc/passwd", "a" * 33])
-    def test_a_malformed_identity_asks_nothing(self, attachment: str) -> None:
-        instance = attachment_instance()
-
-        with pytest.raises(ValueError, match="32 lowercase"):
-            read_info(instance, attachment)
-
-        assert instance.requests == []
-
-    @pytest.mark.parametrize(
-        ("table", "owner", "belongs"),
-        [
-            ("change_request", CHANGE, True),
-            ("ZZ_YYchange_request", CHANGE, True),
-            ("incident", CHANGE, False),
-            ("ZZ_YYincident", CHANGE, False),
-            ("change_request_x", CHANGE, False),
-            ("change_request", "", False),
-            ("change_request", "not-an-identity", False),
-        ],
-    )
-    def test_only_a_changes_files_belong_to_a_change(
-        self, table: str, owner: str, belongs: bool
-    ) -> None:
-        info = read_info(attachment_instance(table_name=table, table_sys_id=owner))
-
-        assert info is not None
-        assert attachments.belongs_to_a_change(info) is belongs
 
 
 class TestWhatTheBrowserIsTold:

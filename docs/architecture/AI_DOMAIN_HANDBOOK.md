@@ -14,7 +14,7 @@ then taught one thing while the executor does another.
 ## 1. The problem this solves
 
 Plug a capable language model into a closed network. It has never heard of this
-company, this schema, ServiceNow, or the word "תקלות". Ask it "אילו תקלות
+company, this schema, ServiceNow, or the word "טיקטים". Ask it "אילו טיקטים
 פתוחות כרגע?" and it has no way to know that:
 
 - `incident` is the hundred-row ticket dataset and `problem` is a different,
@@ -302,3 +302,8 @@ The two facts that used to be duplicated - the words that name a dataset and the
 noun that displays it - now live only here. When they were two lists they
 disagreed, and a question the planner routed to `incident` came back announced
 as "טיקטים" while a count over `problem` called itself "תקלות".
+
+The current product vocabulary deliberately uses those latter labels:
+`טיקט`/`טיקטים` selects `incident`; `תקלה`/`תקלות` and `בעיה`/`בעיות` select
+`problem`. The planner and renderer derive both words from `domain.py`; do not
+restore an older Incident/Problem synonym list when updating prompt text.

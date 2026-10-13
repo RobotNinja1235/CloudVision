@@ -36,6 +36,8 @@ RUN_TYPES = (
     "manual_sync",
     "whatsapp_import",
     "grafana_sync",
+    "activity_children_sync",
+    "activity_children_reconcile",
 )
 
 RUN_STATUSES = ("running", "succeeded", "failed", "partial")

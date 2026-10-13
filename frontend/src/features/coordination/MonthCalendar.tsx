@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { dayOfWeek } from "@/features/time-range/zonedTime";
+import { dayOfWeek, type ZonedDate } from "@/features/time-range/zonedTime";
 import type { CoordinationActivity } from "@/types/coordination";
 
 import { ActivityCard } from "./ActivityCard";
@@ -35,6 +35,8 @@ export interface MonthCalendarProps {
   onOpen: (sysId: string) => void;
   selectedSysId: string | null;
   loading: boolean;
+  /** The date that is today, in the application zone; its cell is tinted. */
+  today?: ZonedDate | null;
 }
 
 export function MonthCalendar({
@@ -44,6 +46,7 @@ export function MonthCalendar({
   onOpen,
   selectedSysId,
   loading,
+  today = null,
 }: MonthCalendarProps) {
   const template = gridTemplate(range.weeks[0]!.dates, null);
   const style = {
@@ -100,6 +103,11 @@ export function MonthCalendar({
                 {week.dates.map((date, index) => {
                   const outside =
                     focus !== null && (date.month !== focus.month || date.year !== focus.year);
+                  const isToday =
+                    today !== null &&
+                    date.year === today.year &&
+                    date.month === today.month &&
+                    date.day === today.day;
                   return (
                     <div
                       key={index}
@@ -107,6 +115,7 @@ export function MonthCalendar({
                         "coord-cell",
                         "coord-month__cell",
                         isWeekend(date) ? "coord-cell--weekend" : "",
+                        isToday ? "coord-cell--today" : "",
                         outside ? "coord-month__cell--outside" : "",
                       ]
                         .filter(Boolean)
@@ -114,7 +123,7 @@ export function MonthCalendar({
                       style={{ gridColumn: index + 1, gridRow: "1 / -1" }}
                     >
                       <span
-                        className="coord-month__date"
+                        className={`coord-month__date${isToday ? " coord-month__date--today" : ""}`}
                         aria-hidden={outside ? "true" : undefined}
                       >
                         {date.day}

@@ -1,6 +1,7 @@
 import { Outlet } from "react-router-dom";
 
 import { KnowledgeSourcesButton } from "@/features/ai/KnowledgeSources";
+import { usePresence } from "@/features/presence/usePresence";
 import { TimeRangeProvider } from "@/features/time-range/TimeRangeProvider";
 
 import { AppNav } from "./AppNav";
@@ -26,6 +27,7 @@ import { AppNav } from "./AppNav";
  * control.
  */
 export function AppShell() {
+  usePresence();
   return (
     <TimeRangeProvider>
       <div className="app-shell" dir="rtl" lang="he">

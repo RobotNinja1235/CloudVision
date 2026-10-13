@@ -145,6 +145,30 @@ class TestTheAnswerIsBounded:
         assert "max_tokens" not in recorder.payload()
 
 
+class TestThinkingIsOptional:
+    """Thinking is paid for out of the output ceiling, so it has to be switchable.
+
+    On the development server a reasoning model asked to choose three numbers spent
+    700 tokens thinking, and on a harder question it spent the whole ceiling and
+    answered nothing. ``reasoning_effort="none"`` made the same choice in 13 tokens.
+    """
+
+    def test_a_configured_effort_is_sent(self) -> None:
+        recorder = Recorder(httpx.Response(200, json=envelope("ok")))
+
+        gateway(recorder, reasoning_effort="none").complete("x")
+
+        assert recorder.payload()["reasoning_effort"] == "none"
+
+    def test_no_effort_means_the_field_is_absent_rather_than_null(self) -> None:
+        """A gateway that does not know the field must be sent nothing, not a null."""
+        recorder = Recorder(httpx.Response(200, json=envelope("ok")))
+
+        gateway(recorder).complete("x")
+
+        assert "reasoning_effort" not in recorder.payload()
+
+
 class TestAuthentication:
     def test_the_key_goes_into_the_authorization_header_and_nowhere_else(self) -> None:
         recorder = Recorder(httpx.Response(200, json=envelope("ok")))

@@ -784,7 +784,7 @@ class TestSortingTheActivityTable:
             # New, implementation, closed: the order the lifecycle runs in.
             ("state", ["alpha", "charlie", "bravo"]),
             # מיגרציה, שדרוג, then the default category (תחזוקה).
-            ("type", ["alpha", "bravo", "charlie"]),
+            ("nature", ["alpha", "bravo", "charlie"]),
         ],
     )
     def test_each_column_sorts_both_ways(
@@ -805,7 +805,7 @@ class TestSortingTheActivityTable:
             "planned_start",
             "planned_end",
             "state",
-            "type",
+            "nature",
         }
 
     def test_a_blank_sorts_last_in_both_directions(self, db: Session) -> None:

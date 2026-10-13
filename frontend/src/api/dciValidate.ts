@@ -307,7 +307,7 @@ function checkLastChange(value: unknown): DciLastChange | null {
     !isTimestamp(value.not_before) ||
     !isTimestamp(value.at)
   ) {
-    malformed("השינוי האחרון של קו");
+    malformed("העדכון האחרון של קו");
   }
   return value as unknown as DciLastChange;
 }

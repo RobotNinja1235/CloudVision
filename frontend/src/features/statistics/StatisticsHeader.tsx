@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { LinkIcon } from "@/features/changes/icons";
 import { TimeRangeSelector } from "@/features/time-range/TimeRangeSelector";
 import type { TimeRangeState } from "@/features/time-range/timeRangeState";
+import type { TimePreset } from "@/types/timeRange";
 
 /**
  * The one header every Cloud Statistics page wears.
@@ -58,6 +59,9 @@ export function StatisticsHeader({
   rangeState,
   team,
   filters,
+  compact = false,
+  wide = false,
+  presetLabels,
   children,
 }: {
   /** The id the page's landmark is labelled by. */
@@ -81,11 +85,25 @@ export function StatisticsHeader({
    * here only when the endpoints behind the page actually accept it.
    */
   filters?: ReactNode;
+  /**
+   * The card holds the range and nothing else (Big Project), so it is as wide as
+   * that needs - 26rem, and 43rem while a custom range adds its two date fields -
+   * instead of the 44rem the pages with a team field beside the range share out.
+   */
+  compact?: boolean;
+  /**
+   * The card carries three fields (range, team, impact) and is as wide as the reference draws it,
+   * instead of the 44rem the two-field pages share. A modifier on the header, so every rule that
+   * widens it lives in the page's own stylesheet.
+   */
+  wide?: boolean;
+  /** Other words for some range presets, for a page that says them differently. */
+  presetLabels?: Partial<Record<TimePreset, string>>;
   /** Anything else the page wants in the sticky region. */
   children?: ReactNode;
 }) {
   return (
-    <header className="stats-header">
+    <header className={`stats-header${wide ? " stats-header--wide" : ""}`}>
       <div className="stats-header__inner">
         <div className="stats-header__identity">
           <h1 id={titleId} className="stats-header__title">
@@ -105,13 +123,19 @@ export function StatisticsHeader({
           <p className="stats-header__lead">{lead}</p>
         </div>
 
-        <div className="stats-header__controls">
+        <div
+          className={`stats-header__controls${compact ? " stats-header__controls--compact" : ""}`}
+        >
           <div className="stats-filters" data-testid="stats-filters">
             {/* The shared selector, not a copy. Four dashboards mount it and
                 must agree on what "last month" means; a second implementation
                 written to match a card's appearance is exactly where they would
                 start to differ. */}
-            <TimeRangeSelector state={rangeState} showAppliedWindow={false} />
+            <TimeRangeSelector
+              state={rangeState}
+              showAppliedWindow={false}
+              labels={presetLabels}
+            />
             {team}
             {filters}
           </div>

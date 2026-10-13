@@ -22,6 +22,7 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.paths import REPO_ROOT
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.discovery import DiscoveryEngine
@@ -88,7 +89,7 @@ def print_summary(result: ServiceNowDiscoveryResult, paths: tuple[Path, Path]) -
         print(f"  {path}")
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = get_settings()
     configure_logging(settings)
@@ -140,6 +141,12 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
     return EXIT_OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
+    with access.synchronization(access.CONTEXT_MANUAL):
+        return _main(argv)
 
 
 if __name__ == "__main__":

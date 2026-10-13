@@ -3,6 +3,8 @@ import { useState } from "react";
 import type { AssistantSource } from "@/types/assistant";
 import { EVIDENCE_EXACT_RECORD, EVIDENCE_STRUCTURED } from "@/types/assistant";
 
+import { BookIcon, ChevronIcon, DatabaseIcon, DocumentIcon } from "./icons";
+
 /**
  * One piece of evidence, presented so the answer can be checked.
  *
@@ -25,15 +27,13 @@ const ROLE_LABELS: Record<string, string> = {
 /**
  * What each dataset is called.
  *
- * `incident` is "תקלה" and `problem` is "בעיה", matching the words the
- * assistant routes questions on. They were the other way round, so a card
- * answering a question about תקלות was labelled "טיקט" while a problem record
- * claimed to be a תקלה - the label contradicted the question that produced it.
+ * Match the current dashboard vocabulary: incident = טיקט, problem = תקלה.
+ * The assistant must route the same words to the same tables.
  */
 const TABLE_LABELS: Record<string, string> = {
-  change_request: "שינוי",
-  incident: "תקלה",
-  problem: "בעיה",
+  change_request: "פעילות",
+  incident: "טיקט",
+  problem: "תקלה",
   sc_req_item: "בקשה",
   conversation_groups: "שיחה",
   cloud_service_profile: "שירות",
@@ -145,16 +145,21 @@ export function SourceCard({ source }: { source: AssistantSource }) {
     : null;
   const origin = source.source_kind ? (ORIGIN_LABELS[source.source_kind] ?? null) : null;
   const reference = source.source_reference?.trim() || null;
+  const referenceUrl =
+    source.source_kind === GENERAL_KNOWLEDGE &&
+    typeof source.metadata?.reference_url === "string" &&
+    /^https:\/\/[^\s@]+$/i.test(source.metadata.reference_url)
+      ? source.metadata.reference_url
+      : null;
   // Built from the parts rather than printed as one string, so the record
   // number can carry its own direction: "CHG0012345" inside an RTL line is
   // reordered by the bidirectional algorithm into something meaningless.
   //
   // The backend's label is the fallback, for a card that has no parts to build
   // from - a structured fact has no origin and no number, and its label names
-  // the query that produced it. `evidence_id` is the last resort and a poor
-  // one: "S1" is the token the answer text cites, and as a heading it names
-  // nothing at all.
-  const fallbackHeading = source.display_label?.trim() || source.evidence_id;
+  // the query that produced it. An evidence token is never a human heading.
+  const fallbackHeading =
+    source.display_label?.trim() || (structured ? "חישוב מהמסד" : "מקור מידע");
   const timestamp = formatTimestamp(source.source_timestamp);
   const team = teamLabel(source);
   const detailId = `source-detail-${source.evidence_id}`;
@@ -171,6 +176,15 @@ export function SourceCard({ source }: { source: AssistantSource }) {
         aria-expanded={expanded}
         aria-controls={detailId}
       >
+        <span className="source-card__icon" aria-hidden="true">
+          {structured ? (
+            <DatabaseIcon />
+          ) : source.source_kind === GENERAL_KNOWLEDGE ? (
+            <BookIcon />
+          ) : (
+            <DocumentIcon />
+          )}
+        </span>
         <span
           className={
             source.source_kind === GENERAL_KNOWLEDGE
@@ -183,10 +197,16 @@ export function SourceCard({ source }: { source: AssistantSource }) {
               {origin}
               {origin && reference ? " · " : null}
               {reference ? (
-                // Technical identifiers stay left-to-right inside the RTL line.
-                <span className="technical" dir="ltr">
-                  {reference}
-                </span>
+                // Technical identifiers stay left-to-right inside the RTL line. A reference
+                // written in Hebrew - the title of a library article - is a phrase, not an
+                // identifier, and is read like the rest of the line.
+                /[א-ת]/.test(reference) ? (
+                  <span>{reference}</span>
+                ) : (
+                  <span className="technical" dir="ltr">
+                    {reference}
+                  </span>
+                )
               ) : null}
             </>
           ) : (
@@ -198,8 +218,13 @@ export function SourceCard({ source }: { source: AssistantSource }) {
         {structured && scalarValue !== null ? (
           <span className="source-card__value">{scalarValue}</span>
         ) : null}
-        <span className="source-card__chevron" aria-hidden="true">
-          {expanded ? "▾" : "◂"}
+        <span
+          className={
+            expanded ? "source-card__chevron source-card__chevron--open" : "source-card__chevron"
+          }
+          aria-hidden="true"
+        >
+          <ChevronIcon />
         </span>
       </button>
 
@@ -283,6 +308,18 @@ export function SourceCard({ source }: { source: AssistantSource }) {
               <dt>דור אינדקס</dt>
               <dd className="technical" dir="ltr">
                 {source.search_generation_id}
+              </dd>
+            </>
+          ) : null}
+          {referenceUrl ? (
+            <>
+              <dt>מקור טכני</dt>
+              <dd>
+                <a href={referenceUrl} target="_blank" rel="noopener noreferrer">
+                  {typeof source.metadata?.reference_title === "string"
+                    ? source.metadata.reference_title
+                    : "מסמך המקור"}
+                </a>
               </dd>
             </>
           ) : null}

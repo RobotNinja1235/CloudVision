@@ -335,7 +335,7 @@ Requirements:
 Below the two analytics cards, reproduce the full-width card:
 
 Title:
-סוגי הפעילויות לפי צוות
+מהות הפעילות לפי צוות
 
 Use a small chart/statistics icon beside the heading.
 

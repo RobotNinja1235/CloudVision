@@ -1,5 +1,7 @@
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
+import { SendIcon } from "./icons";
+
 /**
  * The multiline composer.
  *
@@ -47,11 +49,11 @@ export function Composer({ onSend, busy }: { onSend: (message: string) => void; 
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={handleKeyDown}
         placeholder="שאל על הפעילויות, התקלות, הטיקטים והבקשות שלך…"
-        rows={2}
+        rows={1}
         disabled={busy}
       />
-      <button type="submit" className="composer__send" disabled={!canSend}>
-        {busy ? "שולח…" : "שלח"}
+      <button type="submit" className="composer__send" aria-label="שלח" disabled={!canSend}>
+        <SendIcon className="composer__send-icon" />
       </button>
     </form>
   );

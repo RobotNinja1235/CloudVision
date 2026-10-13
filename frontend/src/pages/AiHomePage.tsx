@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 
 import { AssistantChat } from "@/features/ai/AssistantChat";
+import { KnowledgeLibraryDialog } from "@/features/ai/KnowledgeLibraryDialog";
 import { ReadinessBanner } from "@/features/ai/ReadinessBanner";
 import { SessionSidebar } from "@/features/ai/SessionSidebar";
 
@@ -38,6 +39,8 @@ export function AiHomePage() {
         // chat is the only state that is still true.
         onActiveSessionDeleted={newChat}
       />
+
+      <KnowledgeLibraryDialog />
 
       <div className="ai-main">
         {/* Above the conversation, because the answer to "why did it say

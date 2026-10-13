@@ -188,7 +188,9 @@ class TestTheCatalogue:
             "u_total_roll_back",
             "u_risk_management",
         ]
-        assert [spec.layout for spec in related.SECTIONS[-2:]] == ["narrow", "wide"]
+        # The rollback steps and their total share a card (the total is attached to the steps);
+        # the risk table has a card of its own.
+        assert [spec.layout for spec in related.SECTIONS[-3:]] == ["full", "attached", "full"]
 
 
 class TestValues:
@@ -260,7 +262,6 @@ FORM_FIELDS = [
     ("number", "string", "Number"),
     ("assignment_group", "reference", "Assignment group"),
     ("business_service", "reference", "Service"),
-    ("cmdb_ci", "reference", "Configuration item"),
     ("short_description", "string", "Short description"),
     ("description", "string", "Description"),
     ("u_state", "integer", "סטטוס פעילות"),
@@ -297,7 +298,6 @@ def change_row(sys_id: str, **overrides: dict[str, str]) -> dict[str, Any]:
         "number": raw("CHG0030061"),
         "assignment_group": raw("g" * 32, "Software"),
         "business_service": raw("s" * 32, "OpenShift"),
-        "cmdb_ci": raw("", ""),
         "short_description": raw("Upgrade"),
         "description": raw("Upgrade the workers"),
         "u_state": raw("3", "הסתיים"),
@@ -330,7 +330,7 @@ def attachment_row(
 
 
 def record_instance() -> FakeInstance:
-    """A Change table with the eleven fields, two file columns and one related table."""
+    """A Change table with the ten fields, two file columns and one related table."""
     entries = [
         dictionary_entry("change_request", name, kind, label) for name, kind, label in FORM_FIELDS
     ]
@@ -381,7 +381,7 @@ def read_records(*summaries: MirrorSummary) -> dict[str, record.ActivityRecord]:
 
 
 class TestTheNamedFields:
-    def test_only_the_eleven_fields_are_asked_for_and_none_of_the_rest(self, use) -> None:
+    def test_only_the_ten_fields_are_asked_for_and_none_of_the_rest(self, use) -> None:
         instance = use(record_instance())
 
         read_records(summary(START, END))
@@ -432,20 +432,23 @@ class TestTheNamedFields:
         assert values["u_duration"].value == str(3 * 3600)
         assert values["assignment_group"].display == "Software"
         # An empty reference is empty, not the string "None".
-        assert values["cmdb_ci"].display is None
+        assert values["business_service"].display == "OpenShift"
+        assert values["number"].display == "CHG0030061"
 
     def test_a_field_the_instances_dictionary_lacks_is_absent_not_empty(self, use) -> None:
         instance = record_instance()
         instance.dictionary["change_request"] = [
-            e for e in instance.dictionary["change_request"] if e["element"]["value"] != "cmdb_ci"
+            e
+            for e in instance.dictionary["change_request"]
+            if e["element"]["value"] != "description"
         ]
         use(instance)
 
         form = read_records(summary(START, END))[CHANGE].form
 
-        assert "cmdb_ci" not in [f.name for f in form.fields]
+        assert "description" not in [f.name for f in form.fields]
         [request] = instance.calls_to("change_request")
-        assert "cmdb_ci" not in instance.param(request, "sysparm_fields").split(",")
+        assert "description" not in instance.param(request, "sysparm_fields").split(",")
 
     def test_a_schedule_that_moved_since_the_last_sync_is_flagged(self, use) -> None:
         use(record_instance())

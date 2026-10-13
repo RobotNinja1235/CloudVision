@@ -71,6 +71,14 @@ def _clean_local_tables(schema_engine: Engine) -> Iterator[None]:
         empty()
 
 
+#: A model answer that stands on the evidence: the record's own number, cited. An answer such as
+#: "תשובה" says nothing the evidence says, and is refused - which is what these tests do not test.
+_SUPPORTED_REPLY = (
+    '{"answer": "הפעילות CHG0012345 נמצאה במערכת [S1]", "cited_evidence_ids": ["S1"], '
+    '"insufficient_evidence": false}'
+)
+
+
 @dataclass
 class StubGateway:
     """A gateway that answers predictably and remembers what it was asked."""
@@ -116,17 +124,18 @@ class TestAcceptanceScenarios:
     ) -> None:
         """Scenario: STRUCTURED. The number comes from the database.
 
-        The stub would happily produce any number asked of it. The assertion is
-        that it was *told* one - the count reaches the prompt as a computed
-        fact, and appears in the sources as structured evidence rather than as
-        a record citation.
+        A count is not phrased by a model at all: PostgreSQL computes it and the
+        service says it in a fixed sentence. The stub would happily produce any
+        number asked of it, so the assertions are that it was never asked, that
+        the number in the answer is the computed one, and that it appears in the
+        sources as structured evidence rather than as a record citation.
         """
         _seed_changes(db, team=TEAM_PLATFORM, count=7, title="migration work", prefix="11")
         db.commit()
         assert builder(session_factory, backend).build().activated
 
         gateway = StubGateway(
-            reply='{"answer": "בוצעו 7 שינויים", "cited_evidence_ids": ["Q1"], '
+            reply='{"answer": "בוצעו 999 שינויים", "cited_evidence_ids": ["Q1"], '
             '"insufficient_evidence": false}'
         )
         result = _service(session_factory, backend, gateway).ask("כמה שינויים היו?")
@@ -136,7 +145,9 @@ class TestAcceptanceScenarios:
         assert len(facts) == 1
         assert facts[0]["value"] == 7
         assert facts[0]["contributing_count"] == 7
-        assert "= 7" in gateway.prompts[0], "the computed number was not given to the model"
+        assert not gateway.prompts, "a computed number was handed to a model to restate"
+        assert result.answer == "נמצאו 7 פעילויות."
+        assert "999" not in result.answer
 
     def test_a_semantic_question_returns_record_evidence(
         self,
@@ -224,7 +235,9 @@ class TestAcceptanceScenarios:
         db.commit()
         assert builder(session_factory, backend).build().activated
 
-        result = _service(session_factory, backend, StubGateway()).ask("מה קרה ב-CHG0012345?")
+        result = _service(session_factory, backend, StubGateway(reply=_SUPPORTED_REPLY)).ask(
+            "מה קרה ב-CHG0012345?"
+        )
 
         # Two shapes of evidence now, and `.get` rather than `[...]` because of
         # it: a named record is established in SQL *and* enriched by retrieval,
@@ -380,8 +393,16 @@ class TestConversationSemantics:
         second = service.ask("ומי עשה את זה?", conversation_id=first.conversation_id)
 
         assert second.conversation_id == first.conversation_id
-        identities = {s["source_identity"] for s in second.sources if s.get("source_identity")}
+        # The follow-up is answered from the record's own row, so the subject it kept is
+        # the identity of that row: it travels in the computed fact, not in a card.
+        identities = {
+            row["sys_id"]
+            for source in second.sources
+            if source.get("evidence_type") == "structured" and isinstance(source["value"], list)
+            for row in source["value"]
+        }
         assert identities == {"c" * 32}, "the follow-up lost the subject"
+        assert "CHG0012345" in second.answer
 
     def test_a_follow_up_reads_current_data_not_the_previous_answer(
         self,
@@ -401,11 +422,10 @@ class TestConversationSemantics:
         db.commit()
         assert builder(session_factory, backend).build().activated
 
-        service = _service(session_factory, backend, StubGateway())
+        gateway = StubGateway()
+        service = _service(session_factory, backend, gateway)
         first = service.ask("מה קרה ב-CHG0012345?")
-        assert "original firmware plan" in " ".join(
-            excerpt for excerpt in _prompt_excerpts(service, 0)
-        )
+        assert "original firmware plan" in first.answer
 
         # The source moves, and Phase 10 converges on it.
         db.rollback()
@@ -420,13 +440,15 @@ class TestConversationSemantics:
 
         second = service.ask("ומה הסטטוס שלו עכשיו?", conversation_id=first.conversation_id)
 
-        prompt = service._gateway.prompts[-1]  # type: ignore[union-attr]
-        assert "revised database migration" in prompt, (
+        # The follow-up reads the row again; it neither repeats the first answer nor
+        # asks a model to paraphrase it. Both would carry the superseded title.
+        assert "revised database migration" in second.answer, (
             "the follow-up was answered from stale evidence"
         )
-        assert "original firmware plan" not in prompt, (
-            "the superseded text was still being handed to the model"
+        assert "original firmware plan" not in second.answer, (
+            "the superseded text was repeated from the previous turn"
         )
+        assert len(gateway.prompts) == 1, "the follow-up was phrased by a model"
         assert second.conversation_id == first.conversation_id
 
     def test_a_time_filtered_follow_up_applies_the_window(
@@ -438,8 +460,8 @@ class TestConversationSemantics:
     ) -> None:
         """Scenario: time-filtered follow-up.
 
-        The applied window is surfaced in the prompt rather than assumed
-        silently, so a reader can see which range produced the answer.
+        The applied window is stated in the answer rather than assumed
+        silently, so a reader can see which range produced the number.
 
         The follow-up continues the conversation. It previously passed
         ``conversation_id=None``, which starts a new one - so "מהם" referred to
@@ -459,9 +481,12 @@ class TestConversationSemantics:
 
         second = service.ask("וכמה מהם היו החודש?", conversation_id=first.conversation_id)
 
-        assert len(gateway.prompts) > prompts_after_first, "the follow-up never reached the model"
+        assert len(gateway.prompts) == prompts_after_first == 0, "a count was phrased by a model"
         assert second.route == "structured"
-        assert "טווח זמן שהוחל" in gateway.prompts[-1]
+        assert "פעילויות החודש." in second.answer, second.answer
+        assert "בטווח" not in second.answer
+        fact = next(s for s in second.sources if s["evidence_type"] == "structured")
+        assert fact["time_range"]["label"] == "החודש"
 
     def test_the_turn_and_its_cited_sources_are_persisted(
         self,
@@ -638,11 +663,6 @@ class TestSafetyProperties:
         )
 
 
-def _prompt_excerpts(service: AssistantService, index: int) -> list[str]:
-    gateway = service._gateway  # type: ignore[attr-defined]
-    return [gateway.prompts[index]] if gateway and gateway.prompts else []
-
-
 def _now() -> datetime:
     return NOW
 
@@ -700,7 +720,9 @@ class TestUnresolvedExactReferences:
         db.commit()
         assert builder(session_factory, backend).build().activated
 
-        result = _service(session_factory, backend, StubGateway()).ask("מה קרה ב-CHG0012345?")
+        result = _service(session_factory, backend, StubGateway(reply=_SUPPORTED_REPLY)).ask(
+            "מה קרה ב-CHG0012345?"
+        )
 
         assert result.status == "answered"
         # `.get`, because a named record now also carries a structured
@@ -725,7 +747,7 @@ class TestUnresolvedExactReferences:
         db.commit()
         assert builder(session_factory, backend).build().activated
 
-        result = _service(session_factory, backend, StubGateway()).ask(
+        result = _service(session_factory, backend, StubGateway(reply=_SUPPORTED_REPLY)).ask(
             f"מה קרה ב-https://example.service-now.com/change_request.do?sys_id={sys_id}"
         )
 
@@ -1014,7 +1036,7 @@ class TestPopulationInheritance:
                 .all()
             )
         context = stored[0]["context"]
-        assert context["filters"]["teams"] == [TEAM_PLATFORM]
+        assert context["filters"]["teams"] == ["פלטפורמה", TEAM_PLATFORM]
         assert "999" not in str(context), "the answer's own text leaked into inherited context"
 
         second = service.ask("וכמה מהם היו מיגרציות?", conversation_id=first.conversation_id)
@@ -1036,9 +1058,13 @@ class TestRequestTimezone:
 
         gateway = StubGateway()
         service = _service(session_factory, backend, gateway)
-        service.ask("כמה שינויים היו היום?", now=NOW)
+        result = service.ask("כמה שינויים היו היום?", now=NOW)
 
-        assert "טווח זמן שהוחל" in gateway.prompts[-1]
+        # 12:00 UTC on 1 August is mid-afternoon in Jerusalem: the same date, in the source.
+        assert " היום." in result.answer, result.answer
+        fact = next(s for s in result.sources if s["evidence_type"] == "structured")
+        assert fact["time_range"]["from"].startswith("2026-08-01")
+        assert fact["time_range"]["from"].endswith("+03:00")
 
     def test_a_request_timezone_moves_the_day_boundary(
         self,
@@ -1062,13 +1088,16 @@ class TestRequestTimezone:
         db.commit()
         assert builder(session_factory, backend).build().activated
 
-        jerusalem = _service(session_factory, backend, StubGateway())
-        jerusalem.ask("כמה שינויים היו היום?", now=late)
-        pacific = _service(session_factory, backend, StubGateway())
-        pacific.ask("כמה שינויים היו היום?", now=late, timezone="Pacific/Honolulu")
+        def day(result: object) -> str:
+            # The answer says "היום" in both zones; the day itself is in the source.
+            fact = next(s for s in result.sources if s["evidence_type"] == "structured")  # type: ignore[attr-defined]
+            return fact["time_range"]["from"][:10]
 
-        first = jerusalem._gateway.prompts[-1]  # type: ignore[union-attr]
-        second = pacific._gateway.prompts[-1]  # type: ignore[union-attr]
-        assert "2026-08-02" in first, "the configured zone did not roll over to the next day"
-        assert "2026-08-01" in second, "the request zone was ignored"
+        jerusalem = _service(session_factory, backend, StubGateway())
+        first = day(jerusalem.ask("כמה שינויים היו היום?", now=late))
+        pacific = _service(session_factory, backend, StubGateway())
+        second = day(pacific.ask("כמה שינויים היו היום?", now=late, timezone="Pacific/Honolulu"))
+
+        assert first == "2026-08-02", "the configured zone did not roll over to the next day"
+        assert second == "2026-08-01", "the request zone was ignored"
         assert first != second, "the request timezone did not change the resolved day"

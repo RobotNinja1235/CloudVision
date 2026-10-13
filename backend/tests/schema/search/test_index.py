@@ -538,8 +538,14 @@ class TestCompatibility:
         assert generation.compatibility_key == compatibility_key(
             backend, INDEX_DOCUMENT_VERSION, CHUNK_VERSION
         )
+        # Any other chunk or document version is a different key. Derived from the live
+        # constants, so bumping either one for real cannot turn this into a comparison
+        # of a value with itself.
         assert generation.compatibility_key != compatibility_key(
-            backend, INDEX_DOCUMENT_VERSION, "search-chunk-v2"
+            backend, INDEX_DOCUMENT_VERSION, f"{CHUNK_VERSION}-next"
+        )
+        assert generation.compatibility_key != compatibility_key(
+            backend, f"{INDEX_DOCUMENT_VERSION}-next", CHUNK_VERSION
         )
         assert generation.document_version == INDEX_DOCUMENT_VERSION
 

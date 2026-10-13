@@ -84,6 +84,13 @@ AVERAGE_MARKERS: tuple[str, ...] = ("ממוצע", "בממוצע", "average", "me
 #: What follows "לפי" / "by" / "per", mapped to a dimension the executor has a
 #: real column for.
 GROUP_PHRASES: tuple[tuple[str, GroupDimension], ...] = (
+    # The owner's name for the category is "מהות הפעילות" - the ChangeForge
+    # classification (maintenance, upgrade, ...), which is not ServiceNow's
+    # "סוג פעילות" (`u_type`). The older "סוג" phrasings are still understood, and
+    # the answer is labelled with the new name so the reader sees what was grouped.
+    ("מהות הפעילות", GroupDimension.CHANGE_TYPE),
+    ("מהות השינוי", GroupDimension.CHANGE_TYPE),
+    ("מהות", GroupDimension.CHANGE_TYPE),
     ("סוג השינוי", GroupDimension.CHANGE_TYPE),
     ("סוג", GroupDimension.CHANGE_TYPE),
     ("change type", GroupDimension.CHANGE_TYPE),
@@ -106,8 +113,15 @@ GROUP_PHRASES: tuple[tuple[str, GroupDimension], ...] = (
 #: "לפי X", "by X", "per X" - the marker plus whatever it introduces. The tail
 #: is captured so an unrecognised dimension can be named back to the user
 #: instead of silently becoming a different one.
+#:
+#: "לכל X" ("for each X") groups too, but only when X is a dimension word. "לכל" is mostly
+#: the ordinary preposition ("תוכנית חזרה לכל הפעילויות"), and treating every use as a
+#: grouping would turn that sentence into a refusal to group by "הפעילויות".
 GROUP_MARKER = re.compile(
-    r"(?:לפי|group(?:ed)?\s+by|by|per)\s+(?:ה)?([\w֐-׿][\w֐-׿\s'\"-]{0,40})",
+    r"(?:לפי|group(?:ed)?\s+by|by|per)\s+(?:ה)?([\w֐-׿][\w֐-׿\s'\"-]{0,40})"
+    r"|(?:לכל|for\s+each|for\s+every)\s+(?:ה)?"
+    r"((?:שירות|צוות|לקוח|סטטוס|מצב|עדיפות|סוג|מהות|service|team|customer|status|priority|type)"
+    r"[\w֐-׿\s'\"-]{0,40})",
     re.IGNORECASE,
 )
 
@@ -470,7 +484,7 @@ def group_dimension(question: str) -> tuple[GroupDimension | None, str]:
     match = GROUP_MARKER.search(question)
     if match is None:
         return None, ""
-    tail = match.group(1).strip()
+    tail = (match.group(1) or match.group(2) or "").strip()
     dimension = _first_phrase(tail, GROUP_PHRASES)
     return dimension, "" if dimension else tail
 

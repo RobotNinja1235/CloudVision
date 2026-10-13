@@ -106,8 +106,22 @@ class ServiceNowConfig:
         )
 
 
+def configured_instance(settings: Settings) -> str:
+    """The bare host of the configured instance, or ``""`` when none is configured.
+
+    The same value :attr:`ServiceNowConfig.host` gives the synchronisation, so a file the
+    synchronisation stored under an instance is found by the HTTP layer under the same name -
+    and a file stored under *another* instance (a clone, a different company) is not found
+    at all, whatever its ``sys_id`` or its filename.
+    """
+    if not settings.servicenow_url:
+        return ""
+    return instance_host(str(settings.servicenow_url).rstrip("/"))
+
+
 __all__ = [
     "TABLE_API_PREFIX",
+    "configured_instance",
     "TABLE_NAME_RE",
     "ServiceNowConfig",
     "validate_table_name",

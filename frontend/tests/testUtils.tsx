@@ -31,6 +31,18 @@ export function renderWithProviders(ui: ReactElement, options: { route?: string 
   };
 }
 
+/**
+ * A matcher for a paragraph that *reads as* this text, whatever it is made of.
+ *
+ * `getByText` compares an element's own text nodes, so a sentence with a number set apart in its
+ * own `<strong>` no longer matches the sentence. This compares what a reader sees: the paragraph's
+ * whole text, markup aside.
+ */
+export function readsAs(text: string) {
+  return (_content: string, element: Element | null) =>
+    element?.tagName === "P" && element.textContent === text;
+}
+
 /** Build a `fetch` stub returning a JSON body with the given status. */
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

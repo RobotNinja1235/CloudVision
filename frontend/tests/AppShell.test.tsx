@@ -198,15 +198,6 @@ describe("application shell", () => {
       expect(unbuilt.map((route) => route.path)).toEqual([]);
     });
 
-    it("names the phase that owns a destination it stands in for", () => {
-      // The phase comes from the same route metadata the navigation reads.
-      // Cloud Teams is real, but team management itself still belongs to 21.
-      renderWithProviders(<ComingSoonPage />, { route: "/teams" });
-
-      expect(screen.getByRole("heading", { name: "צוותי הענן" })).toBeInTheDocument();
-      expect(screen.getByText(/שלב 21/)).toBeInTheDocument();
-    });
-
     it("says only that a page it cannot name is not built", () => {
       renderWithProviders(<ComingSoonPage />, { route: "/not-a-destination" });
 
@@ -217,13 +208,13 @@ describe("application shell", () => {
     it("fetches nothing for a placeholder page", () => {
       // A placeholder that called an API would be the first step towards a
       // dashboard that looks built.
-      renderWithProviders(<ComingSoonPage />, { route: "/teams" });
+      renderWithProviders(<ComingSoonPage />, { route: "/not-a-destination" });
 
       expect(vi.mocked(fetch)).not.toHaveBeenCalled();
     });
 
     it("renders no metrics or figures", () => {
-      renderWithProviders(<ComingSoonPage />, { route: "/teams" });
+      renderWithProviders(<ComingSoonPage />, { route: "/not-a-destination" });
 
       const main = screen.getByRole("main");
       // Nothing that could be mistaken for data: no table, no chart region.

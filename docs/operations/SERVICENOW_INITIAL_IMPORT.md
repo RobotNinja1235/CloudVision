@@ -96,6 +96,7 @@ cd backend
 | `--allow-rerun` | Proceed although a successful import already exists |
 | `--table changes` | Import one dataset. Accepts a logical name or an internal table name; repeatable |
 | `--page-size 500` | Records per request; defaults to `SERVICENOW_IMPORT_PAGE_SIZE` |
+| `--refresh-existing` | Also rewrite rows the source has not changed since they were stored; implies `--allow-rerun`. See "Backfilling a column added later" |
 
 ## 7. Expected output
 
@@ -176,6 +177,24 @@ python -m app.jobs.initial_servicenow_import --confirm --allow-rerun
   `inserted: 0, updated: 0, unchanged: N`.
 - `sync_runs` gains a new attempt; history is never overwritten.
 - Derived values set by later phases are preserved.
+
+### Backfilling a column added later
+
+A rerun skips a row whose `sys_updated_on` has not moved, which is right for a row it already holds
+in full and wrong for a row stored before a column was mirrored: the instance has the value, the
+row lacks it, and its version has not changed. When a mirror gains a column (the dashboards'
+`u_new_status` and `incident.closed_at`, migration `0038`), run once:
+
+```bash
+python -m app.jobs.initial_servicenow_import --confirm --refresh-existing
+```
+
+It reads every page again and rewrites the rows that differ, GET only. A row older than the stored
+one is still never written, and `*_db` columns and every derived-fact table are untouched. The
+watermark is handed off exactly as on any rerun (section 17) and never moves backwards, so the
+incremental sync carries on from there. Afterwards,
+`python -m app.jobs.refresh_record_facts` brings the derived facts up to date at once instead of
+waiting for the scheduler's next cycle.
 
 ## 11. Partial failure recovery
 

@@ -56,7 +56,8 @@ class SectionSpec:
     table: str
     label: str
     technical_label: str
-    #: ``full`` - its own row; ``narrow`` / ``wide`` - share the last row.
+    #: ``full`` - a card of its own; ``attached`` - drawn inside the card of the section
+    #: before it, under a dashed divider (the total under the steps it adds up).
     layout: str
 
 
@@ -76,12 +77,19 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "Preliminary actions - preparations",
         "full",
     ),
-    SectionSpec("execution", "u_perform_change", "שלבי ביצוע השינוי", "perform changes", "full"),
+    SectionSpec("execution", "u_perform_change", "שלבי ביצוע הפעילות", "perform changes", "full"),
+    # The rollback steps and their total share a card: the total is the sum of those
+    # steps, and reads under them after a divider - not beside the risk table, which is
+    # about something else and has a card of its own.
     SectionSpec("rollback", "u_roll_back", "שלבי חזרה לאחור", "Roll Backs", "full"),
     SectionSpec(
-        "rollback_total", "u_total_roll_back", "משך חזרה לאחור כולל", "total roll backs", "narrow"
+        "rollback_total",
+        "u_total_roll_back",
+        "סהכ זמן חזרה לאחור",
+        "total roll backs",
+        "attached",
     ),
-    SectionSpec("risk", "u_risk_management", "ניהול סיכונים", "risk managements", "wide"),
+    SectionSpec("risk", "u_risk_management", "ניהול סיכונים", "risk managements", "full"),
 )
 
 SECTIONS_BY_KEY = {spec.key: spec for spec in SECTIONS}

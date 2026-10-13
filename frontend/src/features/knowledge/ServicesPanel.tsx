@@ -79,7 +79,7 @@ export function ServicesPanel() {
 
       {services.isError ? (
         <p className="knowledge-note knowledge-note--error" role="status">
-          לא הצלחתי לטעון את קטלוג השירותים.
+          לא ניתן לטעון את קטלוג השירותים.
         </p>
       ) : null}
 
@@ -141,7 +141,7 @@ function ServiceDetailView({ serviceId }: { serviceId: string }) {
   if (detail.isError || !detail.data) {
     return (
       <p className="knowledge-note knowledge-note--error" role="status">
-        לא הצלחתי לטעון את פרטי השירות.
+        לא ניתן לטעון את פרטי השירות.
       </p>
     );
   }

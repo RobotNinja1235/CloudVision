@@ -24,6 +24,7 @@ from app.services.sync.cursor import (
     build_boundary_query,
     build_first_query,
     build_forward_query,
+    build_single_query,
     closed_through,
     cursor_of,
 )
@@ -126,21 +127,50 @@ class TestTheQueries:
         with pytest.raises(ValueError):
             build_boundary_query(FIELD, SyncCursor(T, None))
 
-    def test_no_or_group_separator_is_used(self) -> None:
-        """Deliberate: see the module docstring in `cursor.py`.
+    def test_the_two_halves_are_written_as_one_query_with_a_new_query_separator(self) -> None:
+        query = build_single_query(FIELD, SyncCursor(T, B), SYNC_TO)
 
-        The same boundary is expressible as one query with ServiceNow's `^NQ`
-        group separator. It is not used, because that syntax has never been
-        exercised against this instance and a misparse in the narrowing
-        direction is a silent skip.
-        """
-        for query in (
-            build_boundary_query(FIELD, SyncCursor(T, B)),
-            build_forward_query(FIELD, SyncCursor(T, B), SYNC_TO, inclusive=False),
-        ):
-            assert "NQ" not in query
-            # `^ORDERBY` is not an OR, so it is taken out before looking for one.
-            assert "^OR" not in query.replace("^ORDERBY", "")
+        assert query == (
+            "sys_updated_on>2026-08-19 12:30:00^sys_updated_on<=2026-08-19 13:00:00"
+            f"^NQsys_updated_on=2026-08-19 12:30:00^sys_id>{B}^sys_updated_on<=2026-08-19 13:00:00"
+            "^ORDERBYsys_updated_on^ORDERBYsys_id"
+        )
+
+    def test_the_upper_bound_is_on_both_branches(self) -> None:
+        """``^NQ`` starts a new query: a bound written once would not bind the other branch."""
+        first, second = build_single_query(FIELD, SyncCursor(T, B), SYNC_TO).split("^NQ")
+
+        assert "sys_updated_on<=2026-08-19 13:00:00" in first
+        assert "sys_updated_on<=2026-08-19 13:00:00" in second
+
+    def test_a_scope_is_on_both_branches(self) -> None:
+        scope = "table_nameINchange_request,ZZ_YYchange_request"
+
+        first, second = build_single_query(FIELD, SyncCursor(T, B), SYNC_TO, scope=scope).split(
+            "^NQ"
+        )
+
+        assert f"^{scope}" in first and f"^{scope}" in second
+
+    def test_the_order_is_one_total_order_at_the_end(self) -> None:
+        query = build_single_query(FIELD, SyncCursor(T, B), SYNC_TO)
+
+        assert query.endswith("^ORDERBYsys_updated_on^ORDERBYsys_id")
+        assert query.count("ORDERBY") == 2  # not once per branch
+
+    def test_a_cursor_that_names_only_a_second_needs_one_branch_and_no_separator(self) -> None:
+        query = build_single_query(FIELD, SyncCursor(T, None), SYNC_TO, scope="x=1")
+
+        assert query == (
+            "sys_updated_on>=2026-08-19 12:30:00^sys_updated_on<=2026-08-19 13:00:00"
+            "^x=1^ORDERBYsys_updated_on^ORDERBYsys_id"
+        )
+
+    def test_there_is_no_or_in_it_only_the_separator(self) -> None:
+        query = build_single_query(FIELD, SyncCursor(T, B), SYNC_TO)
+
+        assert "^OR" not in query.replace("^ORDERBY", "")
+        assert query.count("^NQ") == 1
 
 
 class TestTheWireRoundTrip:

@@ -9,7 +9,6 @@ behaviour that SQLite would either fake or fail to express.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -172,16 +171,6 @@ class PagedInstance:
     ignored the query.
     """
 
-    #: The boundary shapes `app.services.sync.cursor` builds.
-    _FORWARD = re.compile(
-        r"^(?P<field>\w+)(?P<op>>=|>)(?P<from>[^^]+)"
-        r"\^(?P=field)<=(?P<to>[^^]+)"
-        r"\^ORDERBY(?P=field)\^ORDERBYsys_id$"
-    )
-    _BOUNDARY = re.compile(
-        r"^(?P<field>\w+)=(?P<at>[^^]+)\^sys_id>(?P<after>[^^]+)\^ORDERBYsys_id$"
-    )
-
     def __init__(self, pages: dict[str, list[list[dict[str, Any]]]]) -> None:
         self.corpus: dict[str, list[dict[str, Any]]] = {
             table: sorted(
@@ -233,34 +222,34 @@ class PagedInstance:
         undated = [row for row in rows if "sys_updated_on" not in row]
         rows = [row for row in rows if "sys_updated_on" in row]
 
-        boundary = self._BOUNDARY.match(query)
-        if boundary:
-            at = boundary.group("at")
-            after = boundary.group("after")
-            return undated + [
-                row
-                for row in rows
-                if raw_value(row.get("sys_updated_on")) == at
-                and raw_value(row.get("sys_id")) > after
-            ]
+        # ``^NQ`` starts a new query: the answer is the union of its branches, each an ordinary
+        # conjunction. The corpus is in the instance's order, so filtering it keeps that order.
+        branches = [
+            [part for part in branch.split("^") if part and not part.startswith("ORDERBY")]
+            for branch in query.split("^NQ")
+        ]
+        if not any(branches):
+            raise AssertionError(f"unrecognised encoded query: {query!r}")
+        return undated + [
+            row
+            for row in rows
+            if any(all(self._holds(row, clause) for clause in parts) for parts in branches)
+        ]
 
-        forward = self._FORWARD.match(query)
-        if forward:
-            lower = forward.group("from")
-            upper = forward.group("to")
-            inclusive = forward.group("op") == ">="
-            return undated + [
-                row
-                for row in rows
-                if (
-                    raw_value(row["sys_updated_on"]) >= lower
-                    if inclusive
-                    else raw_value(row["sys_updated_on"]) > lower
-                )
-                and raw_value(row["sys_updated_on"]) <= upper
-            ]
-
-        raise AssertionError(f"unrecognised encoded query: {query!r}")
+    @staticmethod
+    def _holds(row: dict[str, Any], clause: str) -> bool:
+        for operator in (">=", "<=", ">", "<", "="):
+            if operator in clause:
+                field, value = clause.split(operator, 1)
+                actual = raw_value(row.get(field))
+                return {
+                    ">=": actual >= value,
+                    "<=": actual <= value,
+                    ">": actual > value,
+                    "<": actual < value,
+                    "=": actual == value,
+                }[operator]
+        raise AssertionError(f"unrecognised clause: {clause!r}")
 
     def queries_for(self, table: str) -> list[str]:
         return [

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.knowledge.exceptions import KnowledgePackError
+from app.services.textnorm import name_key
 
 #: What a pack may contain. Markdown keeps its heading structure through
 #: chunking; plain text is for notes that never had any.
@@ -63,8 +64,22 @@ DOCUMENT_KEYS: frozenset[str] = frozenset(
         "organization",
         "license",
         "license_note",
+        "aliases",
+        "technology_aliases",
+        "definition_aliases",
+        "role",
     }
 )
+
+#: What a document is for. An ``overview`` is the one article a bare "what is X?"
+#: is answered from; a ``detail`` article goes deep on one aspect and is found by
+#: its own terms. A technology has at most one overview.
+ROLES: frozenset[str] = frozenset({"overview", "detail"})
+DEFAULT_ROLE = "detail"
+
+#: Limits on the alias list, so a typo cannot turn one article into a catch-all.
+MAX_ALIASES = 60
+MAX_ALIAS_LENGTH = 64
 
 MANIFEST_KEYS: frozenset[str] = frozenset(
     {"pack_id", "pack_version", "prepared_at", "documents", "retired", "defaults"}
@@ -87,6 +102,84 @@ class PackDocument:
     organization: str | None = None
     license: str | None = None
     license_note: str | None = None
+    #: Other names the same subject goes by: spellings, transliterations, product
+    #: families, and the terms an article is the home of ("TTL", "PKCE"). They are
+    #: how a question finds the article before any similarity ranking happens.
+    aliases: tuple[str, ...] = ()
+    #: Other names of the *technology itself* - spellings, transliterations, the product
+    #: family ("רדיס", "k8s"). Only an overview carries them, because only an overview
+    #: speaks for the whole technology; an ``aliases`` entry on any article is a term
+    #: whose home is that one article.
+    technology_aliases: tuple[str, ...] = ()
+    #: Names that identify this overview as the answer to a *bare definition* only
+    #: ("מה זה פעילות?"). Everyday words of the product - the names of its records - are
+    #: asked about all day in the company's own questions, so they must never route a
+    #: question to an article; asked "what is it?", they should.
+    definition_aliases: tuple[str, ...] = ()
+    role: str = DEFAULT_ROLE
+
+    @property
+    def editorial_hash(self) -> str:
+        """A hash of everything about the document that is not its body.
+
+        A correction to a source reference, a licence or an alias list changes what
+        a reader is told even though the text did not move, so it has to be able to
+        produce a new version. The body hash alone could not.
+        """
+        return editorial_hash(
+            title=self.title,
+            topic=self.topic,
+            technology=self.technology,
+            source_title=self.source_title,
+            source_reference=self.source_reference,
+            author=self.author,
+            organization=self.organization,
+            license=self.license,
+            license_note=self.license_note,
+            aliases=self.aliases,
+            technology_aliases=self.technology_aliases,
+            definition_aliases=self.definition_aliases,
+            role=self.role,
+        )
+
+
+def editorial_hash(
+    *,
+    title: str | None,
+    topic: str | None,
+    technology: str | None,
+    source_title: str | None,
+    source_reference: str | None,
+    author: str | None,
+    organization: str | None,
+    license: str | None,  # noqa: A002 - the manifest key
+    license_note: str | None,
+    aliases: tuple[str, ...] | list[str],
+    role: str | None,
+    technology_aliases: tuple[str, ...] | list[str] = (),
+    definition_aliases: tuple[str, ...] | list[str] = (),
+) -> str:
+    payload = {
+        "title": title or "",
+        "topic": topic or "",
+        "technology": technology or "",
+        "source_title": source_title or "",
+        "source_reference": source_reference or "",
+        "author": author or "",
+        "organization": organization or "",
+        "license": license or "",
+        "license_note": license_note or "",
+        "aliases": sorted({alias.casefold() for alias in aliases}),
+        "role": role or DEFAULT_ROLE,
+    }
+    if technology_aliases:
+        # Only present when there are some, so a document without them keeps the hash it
+        # had before the field existed and does not read as edited.
+        payload["technology_aliases"] = sorted({alias.casefold() for alias in technology_aliases})
+    if definition_aliases:
+        payload["definition_aliases"] = sorted({alias.casefold() for alias in definition_aliases})
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -168,6 +261,79 @@ def _text_or_none(entry: dict[str, Any], key: str) -> str | None:
     return cleaned or None
 
 
+def _aliases(entry: dict[str, Any], key: str, field_name: str = "aliases") -> tuple[str, ...]:
+    """An alias list of one document: strings, short, de-duplicated, in order."""
+    raw = entry.get(field_name)
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+        raise KnowledgePackError(f"document {key!r}: {field_name!r} must be a list of strings")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        alias = " ".join(item.split())
+        if not alias:
+            continue
+        if len(alias) > MAX_ALIAS_LENGTH:
+            raise KnowledgePackError(
+                f"document {key!r}: alias {alias[:20]!r}... is longer than {MAX_ALIAS_LENGTH}"
+            )
+        folded = name_key(alias)
+        if not folded:
+            raise KnowledgePackError(
+                f"document {key!r}: alias {alias!r} in {field_name!r} has no letters or digits"
+            )
+        if folded in seen:
+            continue
+        seen.add(folded)
+        cleaned.append(alias)
+    if len(cleaned) > MAX_ALIASES:
+        raise KnowledgePackError(f"document {key!r}: more than {MAX_ALIASES} in {field_name!r}")
+    return tuple(cleaned)
+
+
+def _check_identities(documents: list[PackDocument]) -> None:
+    """Names must mean one thing, and a technology has one overview.
+
+    An alias that two *different* technologies claim would send a question to
+    whichever article was read last, which is the silent behaviour this pipeline
+    exists to avoid. The same alias on two articles of one technology is the normal
+    case - "Redis" names the whole family - and is allowed.
+    """
+    owners: dict[str, dict[str, str]] = {}
+    for document in documents:
+        technology = (document.technology or document.title).casefold()
+        names = [
+            document.technology,
+            document.title,
+            *document.aliases,
+            *document.technology_aliases,
+            *document.definition_aliases,
+        ]
+        for name in names:
+            folded = name_key(name)
+            if folded:
+                owners.setdefault(folded, {}).setdefault(technology, document.canonical_key)
+    for folded, by_technology in owners.items():
+        if len(by_technology) > 1:
+            keys = sorted(by_technology.values())
+            raise KnowledgePackError(
+                f"the name {folded!r} is claimed by different technologies: {keys}"
+            )
+
+    overviews: dict[str, str] = {}
+    for document in documents:
+        if document.role != "overview":
+            continue
+        technology = (document.technology or document.title).casefold()
+        if technology in overviews:
+            raise KnowledgePackError(
+                f"technology {document.technology!r} has two overviews: "
+                f"{overviews[technology]!r} and {document.canonical_key!r}"
+            )
+        overviews[technology] = document.canonical_key
+
+
 def _parse_date(value: Any, label: str) -> date | None:
     if value is None:
         return None
@@ -243,6 +409,10 @@ def read_pack(directory: Path) -> KnowledgePack:
             # unrestricted" look identical once it is stored.
             warnings.append(f"{key}: no licence recorded")
 
+        role = _text_or_none(entry, "role") or DEFAULT_ROLE
+        if role not in ROLES:
+            raise KnowledgePackError(f"document {key!r}: role must be one of {sorted(ROLES)}")
+
         documents.append(
             PackDocument(
                 canonical_key=key,
@@ -257,8 +427,24 @@ def read_pack(directory: Path) -> KnowledgePack:
                 organization=_text_or_none(entry, "organization"),
                 license=licence,
                 license_note=_text_or_none(entry, "license_note"),
+                aliases=_aliases(entry, key),
+                technology_aliases=_aliases(entry, key, "technology_aliases"),
+                definition_aliases=_aliases(entry, key, "definition_aliases"),
+                role=role,
             )
         )
+
+    for document in documents:
+        if (document.technology_aliases or document.definition_aliases) and (
+            document.role != "overview"
+        ):
+            raise KnowledgePackError(
+                f"document {document.canonical_key!r}: 'technology_aliases' and "
+                "'definition_aliases' belong on an overview; an article that is not one "
+                "names terms through 'aliases'"
+            )
+
+    _check_identities(documents)
 
     retired = manifest.get("retired") or []
     if not isinstance(retired, list) or any(not isinstance(item, str) for item in retired):
@@ -316,7 +502,8 @@ def _pack_hash(
         "pack_version": manifest.get("pack_version"),
         "prepared_at": manifest.get("prepared_at"),
         "documents": sorted(
-            (document.canonical_key, document.content_hash) for document in documents
+            (document.canonical_key, document.content_hash, document.editorial_hash)
+            for document in documents
         ),
         "retired": sorted(retired),
     }
@@ -325,12 +512,15 @@ def _pack_hash(
 
 
 __all__ = [
+    "DEFAULT_ROLE",
     "DOCUMENT_KEYS",
     "MANIFEST_NAME",
+    "ROLES",
     "SUPPORTED_SUFFIXES",
     "KnowledgePack",
     "PackDocument",
     "content_hash",
+    "editorial_hash",
     "normalize_body",
     "read_pack",
 ]

@@ -10,7 +10,7 @@ import { parseRecord } from "@/api/coordination";
 import {
   FIELD_LABELS,
   fieldsFromSummary,
-  splitFields,
+  fieldMap,
   stateTone,
 } from "@/features/coordination/fieldLayout";
 import { mergeRows } from "@/features/coordination/relatedRows";
@@ -38,12 +38,11 @@ describe("a file's size", () => {
 });
 
 describe("the labels the record falls back on", () => {
-  it("are exactly the eleven fields the owner named, in form order", () => {
+  it("are exactly the ten fields the record reads, in form order", () => {
     expect(Object.keys(FIELD_LABELS)).toEqual([
       "number",
       "assignment_group",
       "business_service",
-      "cmdb_ci",
       "short_description",
       "description",
       "u_state",
@@ -118,36 +117,29 @@ describe("the mirror standing in for the form", () => {
   });
 });
 
-describe("how the fields are arranged", () => {
-  it("puts the two long texts apart from the facts, each in form order", () => {
-    const { facts, texts } = splitFields(RECORD().form.fields);
+describe("the fields by name", () => {
+  it("finds each field by its ServiceNow name, so a layout places it by what it is", () => {
+    const all = RECORD().form.fields;
+    const byName = fieldMap(all);
 
-    expect(facts.map((field) => field.name)).toEqual([
-      "number",
-      "assignment_group",
-      "business_service",
-      "cmdb_ci",
-      "u_state",
-      "u_type",
-      "start_date",
-      "u_duration",
-      "end_date",
-    ]);
-    expect(texts.map((field) => field.name)).toEqual(["short_description", "description"]);
+    expect(byName.size).toBe(all.length);
+    expect(byName.get("start_date")?.name).toBe("start_date");
+    expect(byName.get("u_duration")?.kind).toBe("duration");
   });
 
-  it("loses no field, and adds none", () => {
-    const all = RECORD().form.fields;
-    const { facts, texts } = splitFields(all);
+  it("has no configuration item: the record does not read it", () => {
+    expect(fieldMap(RECORD().form.fields).has("cmdb_ci")).toBe(false);
+  });
 
-    expect(facts.length + texts.length).toBe(all.length);
+  it("answers nothing for a field the form did not carry", () => {
+    expect(fieldMap([]).get("end_date")).toBeUndefined();
   });
 });
 
 describe("an activity's state, by colour", () => {
   it.each([
     [-5, "open"],
-    [-3, "waiting"],
+    [-3, "scheduled"],
     [-2, "waiting"],
     [-1, "active"],
     [3, "done"],

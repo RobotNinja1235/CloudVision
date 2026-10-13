@@ -318,12 +318,24 @@ def _assert_change_candidates_match_the_contract() -> None:
 _assert_change_candidates_match_the_contract()
 
 
+#: The instance's own *new status* choice, on Incident, Problem and Request Item. A custom
+#: field (`u_` prefix) the product owner added so the dashboards' status rails read one deliberate
+#: field instead of inferring a status from the native `state` ladder, whose values mean something
+#: different on each table. The three tables share the column name and not the choices. Optional:
+#: a record the instance has not given one yet simply has none.
+NEW_STATUS_FIELD = FieldSpec(
+    "new_status",
+    ("u_new_status",),
+    description="Dashboard status: the instance's custom new-status choice, raw value",
+)
+
 INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("priority", ("priority",), required=True, description="Original priority"),
     FieldSpec("urgency", ("urgency",), description="Original urgency"),
     FieldSpec("impact", ("impact",), description="Original impact"),
     FieldSpec("opened_at", ("opened_at",), required=True, description="Ticket open time"),
     FieldSpec("resolved_at", ("resolved_at", "closed_at"), description="Resolution time"),
+    FieldSpec("closed_at", ("closed_at",), description="Closure time"),
     FieldSpec("caller", ("caller_id", "opened_by"), description="Reporting person"),
     FieldSpec("company", ("company", "account"), description="Customer"),
     FieldSpec(
@@ -337,6 +349,7 @@ INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         description="Customer-visible dialogue; availability only, not ingested in Phase 02",
     ),
     FieldSpec("work_notes", ("work_notes",), description="Internal dialogue; availability only"),
+    NEW_STATUS_FIELD,
 )
 
 
@@ -349,6 +362,7 @@ PROBLEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         ("business_service", "service_offering", "cmdb_ci"),
         description="Affected service",
     ),
+    NEW_STATUS_FIELD,
 )
 
 
@@ -361,6 +375,7 @@ REQUEST_ITEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("company", ("company",), description="Customer organisation"),
     FieldSpec("catalog_item", ("cat_item", "u_cat_item"), description="Requested catalogue item"),
     FieldSpec("parent_request", ("request",), description="Parent request, when modelled"),
+    NEW_STATUS_FIELD,
 )
 
 
@@ -548,6 +563,7 @@ __all__ = [
     "COMMON_FIELDS",
     "DATASET_SPECS",
     "INCIDENT_FIELDS",
+    "NEW_STATUS_FIELD",
     "PROBLEM_FIELDS",
     "REQUEST_ITEM_FIELDS",
     "USER_GROUP_FIELDS",

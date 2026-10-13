@@ -130,12 +130,12 @@ describe("the three mandated colours", () => {
    * palette still fails a test - which is the whole point of this block.
    *
    * Note that maintenance is no longer the pink the Phase 16.1 remediation
-   * specified; `#fff654` is a yellow. That is a deliberate visual change and
+   * specified; `#dfd400` is a yellow. That is a deliberate visual change and
    * not a defect to correct here, but it does mean the colour *names* in
    * `palette.ts`'s trailing comments no longer describe their values.
    */
   it("תחזוקה (maintenance, the default category) has its own stable colour", () => {
-    expect(TYPE_COLOURS_BY_TYPE["תחזוקה"]).toBe("#fff654");
+    expect(TYPE_COLOURS_BY_TYPE["תחזוקה"]).toBe("#dfd400");
   });
 
   it("חידוש תעודות (certificate renewal) is blue", () => {

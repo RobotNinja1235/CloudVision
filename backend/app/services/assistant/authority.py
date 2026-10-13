@@ -38,7 +38,7 @@ import re
 from dataclasses import dataclass
 
 from app.services.assistant.plans import StructuredOperation
-from app.services.assistant.rendering import render_facts
+from app.services.assistant.rendering import DEFAULT_DISPLAY_TIMEZONE, render_facts
 from app.services.assistant.structured_queries import StructuredFact
 
 #: Every digit-run, so "999" and "2026-09-08" are both seen. Compared as strings
@@ -76,8 +76,16 @@ def authoritative_numbers(facts: list[StructuredFact], rendering: str) -> set[st
             allowed.update(_NUMERIC.findall(fact.time_range.start.isoformat()))
             allowed.update(_NUMERIC.findall(fact.time_range.end.isoformat()))
         for row in fact.representative:
-            allowed.update(_NUMERIC.findall(str(row)))
+            # Text somebody typed into a record is not a number CloudVision computed: a
+            # description that mentions "10,000 writes" does not make 10,000 a figure the
+            # answer may state as its own.
+            counted = {key: value for key, value in row.items() if key not in _FREE_TEXT_FIELDS}
+            allowed.update(_NUMERIC.findall(str(counted)))
     return allowed
+
+
+#: Fields of a record summary that carry what a person wrote rather than what was computed.
+_FREE_TEXT_FIELDS = frozenset({"description", "cause"})
 
 
 #: The operations whose answer *is* an identity rather than a quantity.
@@ -128,7 +136,14 @@ def validate_prose(prose: str, facts: list[StructuredFact], rendering: str) -> s
     return ""
 
 
-def compose(facts: list[StructuredFact], prose: str, *, window_label: str = "") -> ComposedAnswer:
+def compose(
+    facts: list[StructuredFact],
+    prose: str,
+    *,
+    window_label: str = "",
+    timezone: str = DEFAULT_DISPLAY_TIMEZONE,
+    question: str = "",
+) -> ComposedAnswer:
     """The final answer: computed facts first, model prose second and optional.
 
     With no facts there is nothing to protect and nothing to compose - a purely
@@ -138,7 +153,7 @@ def compose(facts: list[StructuredFact], prose: str, *, window_label: str = "") 
     if not facts:
         return ComposedAnswer(answer=prose, kept_prose=True)
 
-    rendering = render_facts(facts, window_label=window_label)
+    rendering = render_facts(facts, window_label=window_label, timezone=timezone, question=question)
     reason = validate_prose(prose, facts, rendering)
     if reason or not prose.strip():
         return ComposedAnswer(answer=rendering, kept_prose=False, rejected_reason=reason)

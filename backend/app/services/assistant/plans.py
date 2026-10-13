@@ -70,17 +70,13 @@ STRUCTURED_TABLES: frozenset[str] = frozenset(
 
 #: Upper bound on any list a plan may request, whoever asked for it.
 MAX_RESULT_LIMIT = 50
-DEFAULT_RESULT_LIMIT = 10
 
-#: How many records a listing shows in full before it summarises instead.
+#: The page of every record table: the ten most recent, and the reader pages for the rest.
 #:
-#: A question like "אילו תקלות פתוחות כרגע?" wants the records when there are a
-#: few and the number when there are many. Thirty is the line the product owner
-#: drew: at or below it the answer is the list, above it the answer is the count
-#: plus the most recent :data:`DEFAULT_RESULT_LIMIT` and an offer to narrow.
-#: Showing ten of sixty-five without saying so is the failure this prevents -
-#: the reader has no way to tell a complete list from a truncated one.
-FULL_LIST_THRESHOLD = 30
+#: Always ten, however few or many there are. Showing ten of sixty-five without saying so is
+#: the failure this size comes with, so the total travels with every page and the table
+#: says "11-20 of 65".
+DEFAULT_RESULT_LIMIT = 10
 
 
 class Route(StrEnum):
@@ -111,6 +107,24 @@ class StructuredOperation(StrEnum):
     #: different question with a real number, and answering it with the nearest
     #: retrieved paragraph describes the technology rather than this deployment.
     SERVICE_LOOKUP = "service_lookup"
+    #: How many services the catalogue holds - "כמה שירותים יש בקטלוג?".
+    #:
+    #: Without it the question named no dataset and fell to the default, so it was
+    #: answered with the number of *changes* in the mirror: a real count of a
+    #: different thing, under the heading of the question that was asked.
+    SERVICE_COUNT = "service_count"
+    #: The catalogue's services themselves, optionally those one team owns.
+    SERVICE_LIST = "service_list"
+
+
+#: The operations that read the service catalogue, and nothing else does.
+CATALOGUE_OPERATIONS: frozenset[StructuredOperation] = frozenset(
+    {
+        StructuredOperation.SERVICE_LOOKUP,
+        StructuredOperation.SERVICE_COUNT,
+        StructuredOperation.SERVICE_LIST,
+    }
+)
 
 
 class GroupDimension(StrEnum):
@@ -208,6 +222,22 @@ class TimeRange:
             "label": self.label,
         }
 
+    @classmethod
+    def from_dict(cls, payload: Any) -> TimeRange | None:
+        """The window :meth:`as_dict` wrote, or ``None`` when there was none.
+
+        Raises ``ValueError`` or ``KeyError`` for a window that was written and no longer
+        parses, so a caller that must not guess can tell that from "no window".
+        """
+        if not isinstance(payload, dict) or not payload.get("from") or not payload.get("to"):
+            return None
+        return cls(
+            start=datetime.fromisoformat(payload["from"]),
+            end=datetime.fromisoformat(payload["to"]),
+            axis=TimeAxis(payload.get("axis", TimeAxis.CREATED)),
+            label=str(payload.get("label", "")),
+        )
+
 
 @dataclass(frozen=True)
 class RecordRef:
@@ -222,6 +252,48 @@ class RecordRef:
             raise ValueError(f"unsupported table: {self.table}")
         if not self.number and not self.sys_id:
             raise ValueError("a record reference needs a number or a sys_id")
+
+
+class NameMode(StrEnum):
+    """How a question compares a record's name with the words it gave."""
+
+    STARTS = "starts"
+    ENDS = "ends"
+    CONTAINS = "contains"
+    EQUALS = "equals"
+
+
+@dataclass(frozen=True)
+class NameMatch:
+    """What a question said about a record's *name*: it starts with, ends with, contains or is
+    these words.
+
+    "הפעילויות שמתחילות בהחלפת צומת" constrains the name - the short description, which is what
+    the table shows - and nothing else. That is a different thing from a mention
+    (``PlanFilters.text_terms``), which looks in the description as well and says so.
+    """
+
+    mode: NameMode
+    term: str
+    #: "שלא מכילות", "שאינן מתחילות ב": every record whose name does *not* match.
+    negate: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"mode": str(self.mode), "term": self.term, "negate": self.negate}
+
+    @classmethod
+    def from_dict(cls, payload: Any) -> NameMatch:
+        """The match :meth:`as_dict` wrote. Raises for one that no longer parses."""
+        if not isinstance(payload, dict):
+            raise TypeError("a name match is a mapping")
+        term = str(payload["term"]).strip()
+        if not term:
+            raise ValueError("a name match needs words")
+        return cls(
+            mode=NameMode(payload["mode"]),
+            term=term,
+            negate=bool(payload.get("negate", False)),
+        )
 
 
 @dataclass(frozen=True)
@@ -244,15 +316,47 @@ class PlanFilters:
     #: lifecycle question every mirror can answer - see :class:`Lifecycle`.
     lifecycle: Lifecycle | None = None
     change_types: tuple[str, ...] = ()
+    #: Words the title or description must contain. Used where a dataset has no
+    #: structured link to the thing asked about - a request has no service column,
+    #: so "what was requested about Redis?" can only be answered by the mention - and
+    #: always stated as such in the answer, because a mention is not a membership.
+    text_terms: tuple[str, ...] = ()
+    #: What the question said about the record's name: starts with, ends with, contains.
+    names: tuple[NameMatch, ...] = ()
 
     @property
     def retrievable_only(self) -> bool:
         """Whether every filter here can be honoured by semantic retrieval."""
-        return not (self.teams or self.services or self.customers or self.lifecycle)
+        return not (
+            self.teams
+            or self.services
+            or self.customers
+            or self.lifecycle
+            or self.text_terms
+            or self.names
+        )
 
     @property
     def is_empty(self) -> bool:
         return self == PlanFilters()
+
+    @classmethod
+    def from_dict(cls, payload: Any) -> PlanFilters:
+        """The filters :meth:`as_dict` wrote, re-validated on the way in.
+
+        Raises ``TypeError`` or ``ValueError`` for a value that no longer parses.
+        """
+        raw = payload if isinstance(payload, dict) else {}
+        return cls(
+            teams=tuple(str(v) for v in raw.get("teams", [])),
+            services=tuple(str(v) for v in raw.get("services", [])),
+            customers=tuple(str(v) for v in raw.get("customers", [])),
+            states=tuple(int(v) for v in raw.get("states", [])),
+            lifecycle=Lifecycle(raw["lifecycle"]) if raw.get("lifecycle") else None,
+            change_types=tuple(str(v) for v in raw.get("change_types", [])),
+            text_terms=tuple(str(v) for v in raw.get("text_terms", [])),
+            names=tuple(NameMatch.from_dict(item) for item in raw.get("names", [])),
+        )
 
     def inheriting(self, earlier: PlanFilters) -> PlanFilters:
         """This turn's filters, with an earlier turn's kept where silent.
@@ -283,9 +387,11 @@ class PlanFilters:
             states=states,
             lifecycle=lifecycle,
             change_types=self.change_types or earlier.change_types,
+            text_terms=self.text_terms or earlier.text_terms,
+            names=self.names or earlier.names,
         )
 
-    def as_dict(self) -> dict[str, list[str] | list[int] | str | None]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "teams": list(self.teams),
             "services": list(self.services),
@@ -297,6 +403,8 @@ class PlanFilters:
             # dictionary exists to prevent.
             "lifecycle": str(self.lifecycle) if self.lifecycle else None,
             "change_types": list(self.change_types),
+            "text_terms": list(self.text_terms),
+            "names": [match.as_dict() for match in self.names],
         }
 
 
@@ -320,14 +428,15 @@ class StructuredRequest:
     offset: int = 0
 
     def __post_init__(self) -> None:
-        # The catalogue is queryable for exactly one operation. It carries no
-        # state, no window and no assignment dimension, so letting a count or a
-        # grouping name it would offer aggregates over a lookup table that mean
-        # nothing - which is why this is an operation-scoped exception rather
-        # than a fifth member of ``STRUCTURED_TABLES``.
-        if self.operation is StructuredOperation.SERVICE_LOOKUP:
+        # The catalogue is queryable for three operations only: a lookup of the
+        # services a question named, a count, and a listing, each narrowed at most
+        # by the owning team. It carries no state and no time window, so letting a
+        # grouping or an average name it would offer aggregates over a lookup table
+        # that mean nothing - which is why this is an operation-scoped exception
+        # rather than a fifth member of ``STRUCTURED_TABLES``.
+        if self.operation in CATALOGUE_OPERATIONS:
             if self.table != SERVICE_TABLE:
-                raise ValueError("a service lookup reads the service catalogue")
+                raise ValueError("a catalogue operation reads the service catalogue")
         elif self.table not in STRUCTURED_TABLES:
             raise ValueError(f"{self.table} is not a table structured queries may use")
         if self.operation is StructuredOperation.GROUP_COUNT and self.group_by is None:
@@ -343,6 +452,21 @@ class StructuredRequest:
             raise ValueError("offset cannot be negative")
         if self.offset and self.operation is not StructuredOperation.LIST_RECORDS:
             raise ValueError("only a listing can resume from an offset")
+
+
+@dataclass(frozen=True)
+class ExtraQuery:
+    """One more dataset the same question asks about ("אילו טיקטים ותקלות יש ל-Kafka?").
+
+    The planner used to read the first dataset a question named and drop the rest without
+    a word, which answered half of it and looked like the whole. Each dataset gets its own
+    request, its own filters (a table without a service column filters by mention) and its
+    own clock, and each is answered.
+    """
+
+    request: StructuredRequest
+    filters: PlanFilters
+    time_range: TimeRange | None = None
 
 
 @dataclass(frozen=True)
@@ -394,6 +518,12 @@ class ConversationContext:
     #: The dimension a preserved grouping grouped by. Carried beside the
     #: operation because ``group_count`` without one is not a request.
     group_by: str = ""
+    #: Subject of a general technical explanation, for a pronoun follow-up.
+    #: This is an identity to resolve again, never inherited reference text.
+    technology_subject: str = ""
+    #: The company question the last turn answered about one service ("מי הצוות האחראי"),
+    #: so "ועל Redis?" asks the same of another. The question, never its answer.
+    company_clause: str = ""
 
     @property
     def is_empty(self) -> bool:
@@ -410,6 +540,7 @@ class ConversationContext:
             or self.time_range is not None
             or self.listed_table
             or self.filters != PlanFilters()
+            or self.technology_subject
         )
 
     @property
@@ -431,6 +562,8 @@ class ConversationContext:
             "listed_table": self.listed_table,
             "operation": self.operation,
             "group_by": self.group_by,
+            "technology_subject": self.technology_subject,
+            "company_clause": self.company_clause,
         }
 
     @classmethod
@@ -457,28 +590,8 @@ class ConversationContext:
                 for item in payload.get("exact_records", [])
                 if isinstance(item, dict) and item.get("table") in SUPPORTED_TABLES
             )
-            raw_filters = payload.get("filters") or {}
-            filters = PlanFilters(
-                teams=tuple(str(v) for v in raw_filters.get("teams", [])),
-                services=tuple(str(v) for v in raw_filters.get("services", [])),
-                customers=tuple(str(v) for v in raw_filters.get("customers", [])),
-                states=tuple(int(v) for v in raw_filters.get("states", [])),
-                lifecycle=(
-                    Lifecycle(raw_filters["lifecycle"]) if raw_filters.get("lifecycle") else None
-                ),
-                change_types=tuple(str(v) for v in raw_filters.get("change_types", [])),
-            )
-            window = payload.get("time_range")
-            time_range = (
-                TimeRange(
-                    start=datetime.fromisoformat(window["from"]),
-                    end=datetime.fromisoformat(window["to"]),
-                    axis=TimeAxis(window.get("axis", TimeAxis.CREATED)),
-                    label=str(window.get("label", "")),
-                )
-                if isinstance(window, dict) and window.get("from") and window.get("to")
-                else None
-            )
+            filters = PlanFilters.from_dict(payload.get("filters"))
+            time_range = TimeRange.from_dict(payload.get("time_range"))
         except (KeyError, TypeError, ValueError):
             return cls()
         return cls(
@@ -504,6 +617,8 @@ class ConversationContext:
             group_by=(
                 str(payload["group_by"]) if payload.get("group_by") in set(GroupDimension) else ""
             ),
+            technology_subject=str(payload.get("technology_subject") or "")[:128],
+            company_clause=str(payload.get("company_clause") or "")[:300],
         )
 
 
@@ -524,7 +639,7 @@ class QuestionPlan:
 
     **It is not always the same text.** A turn that answers a clarification is
     completed from the question it answers - "Object Storage" is planned as
-    "כמה שינויים היו בשירות storage? Object Storage" - because those two words
+    "כמה פעילויות היו בשירות storage? Object Storage" - because those two words
     are the missing piece of a sentence rather than a question of their own.
     That completion never reaches the user or the record: ``question`` is still
     what they typed, and ``semantic_query`` carries the completed text to
@@ -560,6 +675,43 @@ class QuestionPlan:
     #: asked for is what turns "CHG0099999 does not exist" into a broad
     #: semantic search that confidently describes some other change.
     unresolved_records: tuple[str, ...] = ()
+    #: Exact current offline-reference identities. Never a vector-guessed topic.
+    knowledge_keys: tuple[str, ...] = ()
+    technology_subject: str = ""
+    #: A separate company-scope question, never answered by general evidence.
+    company_part: bool = False
+    #: A company-only follow-up to a previously established technology subject.
+    company_only: bool = False
+    #: "definition" for a bare "what is X?", "explanation" for anything deeper. Decides
+    #: whether the editor's short answer may stand in for a model.
+    technical_kind: str = ""
+    #: Every technology the question named, canonical, in the order it named them.
+    technologies: tuple[str, ...] = ()
+    #: Names the question used that the reference library knows nothing about, and the
+    #: known names closest to them (offered as a question, never substituted).
+    unknown_subjects: tuple[str, ...] = ()
+    suggestions: tuple[str, ...] = ()
+    #: Names more than one technology claims.
+    ambiguous_subjects: tuple[str, ...] = ()
+    #: The one document a bare definition is answered from.
+    primary_key: str = ""
+    #: The question named the company's *service* ("מהו שירות Redis?").
+    service_framed: bool = False
+    #: The general part of the question, with any company clause cut off.
+    focus: str = ""
+    #: The clause that asked about this company, kept verbatim for the company half.
+    company_clause: str = ""
+    #: A clause that asked for operational records alongside the definition.
+    operational_clause: str = ""
+    #: The other datasets the question named, each answered on its own.
+    extra_queries: tuple[ExtraQuery, ...] = ()
+    #: The question asked for the whole picture of one service ("מה קורה עם Redis?").
+    overview: bool = False
+    #: A conceptual question that names no technology the library knows ("למה הגדלת
+    #: max_connections לא תמיד פותרת את הבעיה?"). Answered from the library's own sentences,
+    #: found by meaning among the general-knowledge articles only - never from ServiceNow
+    #: records, and never as a claim about this company.
+    open_concept: bool = False
 
     def __post_init__(self) -> None:
         unsupported = set(self.source_tables) - SUPPORTED_TABLES
@@ -585,6 +737,8 @@ class QuestionPlan:
         """
         if self.unresolved_records and not self.exact_records:
             return False
+        if self.company_only:
+            return False
         return self.route in (Route.SEMANTIC, Route.HYBRID) or bool(self.exact_records)
 
     @property
@@ -595,12 +749,15 @@ class QuestionPlan:
         is empty, which is exactly the case for a pure ``STRUCTURED`` turn: it
         sets no semantic scope because it performs no search, but it very
         definitely established which table the conversation is about. Without
-        this, "כמה שינויים היו?" followed by "וכמה מהם היו החודש?" leaves the
+        this, "כמה פעילויות היו?" followed by "וכמה מהם היו החודש?" leaves the
         second turn with nothing to refer to.
         """
         tables = self.source_tables
         if not tables and self.structured_request is not None:
             tables = (self.structured_request.table,)
+        tables = tuple(
+            dict.fromkeys((*tables, *(query.request.table for query in self.extra_queries)))
+        )
         # A clarification carries the question it could not answer, so the reply
         # to it is planned as a reply rather than as a new question. Any other
         # route clears it: the conversation moved on, and a stale pending
@@ -616,11 +773,15 @@ class QuestionPlan:
             pending_proposal=self.clarification_proposal if clarifying else "",
             operation=str(request.operation) if request is not None else "",
             group_by=str(request.group_by) if request and request.group_by else "",
+            technology_subject=self.technology_subject,
+            company_clause=self.company_clause if self.company_only else "",
         )
 
     def as_dict(self) -> dict[str, object]:
         return {
             "route": str(self.route),
+            "technology_subject": self.technology_subject,
+            "open_concept": self.open_concept,
             "source_tables": list(self.source_tables),
             "exact_records": [
                 {"table": ref.table, "number": ref.number, "sys_id": ref.sys_id}
@@ -645,15 +806,18 @@ class QuestionPlan:
 
 
 __all__ = [
+    "CATALOGUE_OPERATIONS",
     "DEFAULT_RESULT_LIMIT",
-    "FULL_LIST_THRESHOLD",
     "MAX_RESULT_LIMIT",
     "STRUCTURED_TABLES",
     "SUPPORTED_TABLES",
     "AverageField",
     "ConversationContext",
+    "ExtraQuery",
     "GroupDimension",
     "Lifecycle",
+    "NameMatch",
+    "NameMode",
     "PlanFilters",
     "QuestionPlan",
     "RecordRef",

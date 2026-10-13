@@ -81,6 +81,7 @@ from app.services.changeforge.sync import (
 )
 from app.services.company_knowledge import publication
 from app.services.search.service import SearchIndexService
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
@@ -107,9 +108,9 @@ from app.services.source_publication import join_source_publication
 from app.services.sync import audit, watermark
 from app.services.sync.cursor import (
     SyncCursor,
-    build_boundary_query,
     build_first_query,
     build_forward_query,
+    build_single_query,
     closed_through,
     cursor_of,
 )
@@ -276,6 +277,21 @@ class ServiceNowSyncService:
     ) -> SyncResult:
         """Run one synchronisation cycle across the selected tables.
 
+        Every request it makes is a delta read, and says so in the request log and in the
+        ``User-Agent`` (``purpose=delta_scan``), with the cycle's run record once it is open.
+        """
+        with access.purpose(access.PURPOSE_DELTA_SCAN):
+            return self._sync_all(datasets=datasets, dry_run=dry_run, trigger=trigger)
+
+    def _sync_all(
+        self,
+        *,
+        datasets: Sequence[LogicalDataset] | None = None,
+        dry_run: bool = False,
+        trigger: str = "manual",
+    ) -> SyncResult:
+        """Run one synchronisation cycle across the selected tables.
+
         ``trigger`` names what caused this cycle - ``startup``, ``interval`` or
         ``manual`` - and is recorded on the cycle log events. Without it a slow
         cycle in a log cannot be told from the immediate run-on-start one, and
@@ -298,6 +314,7 @@ class ServiceNowSyncService:
             return result
 
         result.run_id = self._open_parent_run(cycle_sync_to, selected)
+        access.bind_run(result.run_id)  # undone with the purpose block that encloses this
         cycle_started = time.perf_counter()
         logger.info(
             "servicenow_sync_started",
@@ -740,35 +757,20 @@ class ServiceNowSyncService:
         because the boundary travels with the data rather than counting from
         the start of a result set that is no longer the same result set.
 
-        Two query shapes, alternating (see :mod:`app.services.sync.cursor`):
-
-        ``boundary``
-            the rest of the second the cursor sits inside. Entered whenever a
-            page ends full, because a full page may have stopped in the middle
-            of a shared second.
-
-        ``forward``
-            everything after that second. Entered when a boundary page comes
-            back short, which is the instance saying the second is drained.
-
-        A short forward page ends the walk: the window holds nothing more.
+        **One query per page** (see :mod:`app.services.sync.cursor`): everything after the
+        cursor - the rest of its second *or* anything later, written as two branches of one
+        ``^NQ`` query with the upper bound on both - ordered by ``sys_updated_on`` then
+        ``sys_id``. A page that ends full may have stopped inside a shared second; the cursor is
+        then the exact row it stopped on, and the next page is the same query from there. A
+        short page ends the walk: the window holds nothing more. (Before, the rest of the second
+        and everything later were two requests, and an idle cycle paid both.)
         """
         columns = list(get_importable_source_columns(resolved.internal_name))
         date_field = resolved.import_date_field
-        # A cursor naming only a second has not had that second processed, so
-        # the first forward query has to include it. An exact cursor has, so it
-        # moves strictly past.
-        draining = cursor.is_exact
 
         while True:
-            query = (
-                build_boundary_query(date_field, cursor)
-                if draining
-                else build_forward_query(date_field, cursor, sync_to, inclusive=not cursor.is_exact)
-            )
-            raw, elapsed_ms = self._fetch_page(
-                resolved, query, columns, "boundary" if draining else "forward"
-            )
+            query = build_single_query(date_field, cursor, sync_to)
+            raw, elapsed_ms = self._fetch_page(resolved, query, columns, "single")
             self._fetch_elapsed_ms += elapsed_ms
             self._validate_page(resolved.internal_name, raw)
 
@@ -797,16 +799,8 @@ class ServiceNowSyncService:
                 yield page, ends_at
                 cursor = ends_at
 
-            short = len(raw) < self._page_size
-            if draining:
-                # A short boundary page means the second is drained; a full one
-                # means there is more of it to come.
-                draining = not short
-                continue
-            if short:
+            if len(raw) < self._page_size:
                 return
-            # A full forward page may have stopped inside a shared second.
-            draining = True
 
     @staticmethod
     def _page_cursor(

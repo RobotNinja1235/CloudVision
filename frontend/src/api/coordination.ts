@@ -7,18 +7,29 @@ import type {
   Approval,
   AttachmentFile,
   AttachmentState,
+  FileContentState,
+  FileUpdateState,
   CoordinationActivity,
   FieldValue,
+  FilesWindow,
+  FilesWindowState,
   FormState,
+  NatureSource,
   RecordAttachments,
   RecordForm,
+  RecordFreshness,
+  RecordNature,
   RecordSection,
+  RecordSimilar,
   RecordsResponse,
   RelatedColumn,
   RelatedRow,
   RelatedSection,
+  SearchResponse,
   SectionLayout,
   SectionState,
+  SimilarActivity,
+  SimilarState,
 } from "@/types/coordination";
 
 import { apiFetch, buildUrl } from "./client";
@@ -91,15 +102,7 @@ function instant(value: unknown, what: string): string {
 function approval(value: unknown, what: string): Approval | null {
   if (value === null || value === undefined) return null;
   if (!isRecord(value)) fail(what);
-  if (typeof value.plan_changed !== "boolean") fail(`${what}.plan_changed`);
-  const start = value.planned_start === null ? null : instant(value.planned_start, `${what}.start`);
-  const end = value.planned_end === null ? null : instant(value.planned_end, `${what}.end`);
-  return {
-    approved_at: instant(value.approved_at, `${what}.approved_at`),
-    planned_start: start,
-    planned_end: end,
-    plan_changed: value.plan_changed,
-  };
+  return { approved_at: instant(value.approved_at, `${what}.approved_at`) };
 }
 
 function activity(value: unknown): CoordinationActivity {
@@ -174,6 +177,39 @@ export function parseActivities(raw: unknown): ActivitiesResponse {
   };
 }
 
+export function parseSearch(raw: unknown): SearchResponse {
+  if (!isRecord(raw) || !Array.isArray(raw.items) || !Array.isArray(raw.terms)) fail("search body");
+  const total = nullableNum(raw.total, "search.total");
+  if (total === null || typeof raw.truncated !== "boolean") fail("search counts");
+  return {
+    query: str(raw.query, "search.query"),
+    terms: raw.terms.map((term) => str(term, "search.term")),
+    total,
+    truncated: raw.truncated,
+    items: raw.items.map((hit) => {
+      if (!isRecord(hit) || !Array.isArray(hit.matches)) fail("search hit");
+      return {
+        sys_id: str(hit.sys_id, "hit.sys_id"),
+        number: nullableStr(hit.number, "hit.number"),
+        title: nullableStr(hit.title, "hit.title"),
+        team: nullableStr(hit.team, "hit.team"),
+        planned_start: nullableStr(hit.planned_start, "hit.planned_start"),
+        planned_end: nullableStr(hit.planned_end, "hit.planned_end"),
+        state_label: nullableStr(hit.state_label, "hit.state_label"),
+        type_label: nullableStr(hit.type_label, "hit.type_label"),
+        matches: hit.matches.map((match) => {
+          if (!isRecord(match)) fail("search match");
+          return {
+            field: str(match.field, "match.field"),
+            label: str(match.label, "match.label"),
+            snippet: str(match.snippet, "match.snippet"),
+          };
+        }),
+      };
+    }),
+  };
+}
+
 function field(value: unknown, what: string): FieldValue {
   if (!isRecord(value)) fail(what);
   return {
@@ -207,6 +243,7 @@ const ATTACHMENT_STATES = [
   "not_configured",
   "forbidden",
   "error",
+  "not_synced",
 ] as const satisfies readonly AttachmentState[];
 const SECTION_STATES = [
   "loaded",
@@ -215,8 +252,26 @@ const SECTION_STATES = [
   "forbidden",
   "not_configured",
   "error",
+  "not_synced",
+  "changed",
 ] as const satisfies readonly SectionState[];
-const LAYOUTS = ["full", "narrow", "wide"] as const satisfies readonly SectionLayout[];
+const FILE_CONTENT_STATES = [
+  "available",
+  "outdated",
+  "pending",
+  "failed",
+  "too_large",
+] as const satisfies readonly FileContentState[];
+const FILE_UPDATE_STATES = [
+  "pending",
+  "failed",
+  "too_large",
+] as const satisfies readonly FileUpdateState[];
+const FRESHNESS_STATES = ["fresh", "stale", "unknown"] as const;
+const LAYOUTS = ["full", "attached"] as const satisfies readonly SectionLayout[];
+const NATURE_SOURCES = ["ai", "default", "unknown"] as const satisfies readonly NatureSource[];
+const SIMILAR_STATES = ["found", "none", "unknown"] as const satisfies readonly SimilarState[];
+const SIMILAR_REASONS = ["no_service", "no_planned_start"] as const;
 
 function summary(value: Record<string, unknown>): ActivitySummary {
   return {
@@ -235,6 +290,11 @@ function summary(value: Record<string, unknown>): ActivitySummary {
     actual_start: nullableStr(value.actual_start, "summary.actual_start"),
     actual_end: nullableStr(value.actual_end, "summary.actual_end"),
     change_type: nullableStr(value.change_type, "summary.change_type"),
+    // Absent from an older server: the moment is then simply not known.
+    state_since:
+      value.state_since === undefined
+        ? null
+        : nullableStr(value.state_since, "summary.state_since"),
   };
 }
 
@@ -276,6 +336,24 @@ function attachmentFile(value: unknown, what: string): AttachmentFile {
     created_at: nullableInstant(value.created_at, `${what}.created_at`),
     created_by: nullableStr(value.created_by, `${what}.created_by`),
     is_image: value.is_image,
+    content_state: oneOf(FILE_CONTENT_STATES, value.content_state, `${what}.content_state`),
+    update_state:
+      value.update_state === null || value.update_state === undefined
+        ? null
+        : oneOf(FILE_UPDATE_STATES, value.update_state, `${what}.update_state`),
+    version: nullableStr(value.version ?? null, `${what}.version`),
+    source_updated_at: nullableInstant(
+      value.source_updated_at ?? null,
+      `${what}.source_updated_at`,
+    ),
+    stored_updated_at: nullableInstant(
+      value.stored_updated_at ?? null,
+      `${what}.stored_updated_at`,
+    ),
+    stored_published_at: nullableInstant(
+      value.stored_published_at ?? null,
+      `${what}.stored_published_at`,
+    ),
   };
 }
 
@@ -315,6 +393,76 @@ function recordSection(value: unknown, what: string): RecordSection {
   };
 }
 
+function freshness(value: unknown): RecordFreshness | null {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value) || value.source !== "db") fail("freshness");
+  return {
+    source: "db",
+    state: oneOf(FRESHNESS_STATES, value.state, "freshness.state"),
+    published_at: nullableInstant(value.published_at, "freshness.published_at"),
+    mirror_checked_at: nullableInstant(value.mirror_checked_at, "freshness.mirror_checked_at"),
+    children_checked_at: nullableInstant(
+      value.children_checked_at,
+      "freshness.children_checked_at",
+    ),
+    reconciled_at: nullableInstant(value.reconciled_at, "freshness.reconciled_at"),
+    stale_after_minutes:
+      nullableNum(value.stale_after_minutes, "freshness.stale_after_minutes") ?? 0,
+    last_error: nullableStr(value.last_error, "freshness.last_error"),
+    failed_streams: Array.isArray(value.failed_streams)
+      ? value.failed_streams.filter((name): name is string => typeof name === "string")
+      : [],
+    waiting: value.waiting === true,
+    refresh_failed: value.refresh_failed === true,
+    removal_pending: value.removal_pending === true,
+  };
+}
+
+function nature(value: unknown): RecordNature {
+  if (!isRecord(value)) fail("nature");
+  const confidence = nullableNum(value.confidence, "nature.confidence");
+  if (confidence !== null && (confidence < 0 || confidence > 1)) fail("nature.confidence range");
+  return {
+    value: str(value.value, "nature.value"),
+    source: oneOf(NATURE_SOURCES, value.source, "nature.source"),
+    confidence,
+    classified_at: nullableInstant(value.classified_at, "nature.classified_at"),
+    model: nullableStr(value.model, "nature.model"),
+  };
+}
+
+function similarActivity(value: unknown, what: string): SimilarActivity {
+  if (!isRecord(value)) fail(what);
+  return {
+    sys_id: str(value.sys_id, `${what}.sys_id`),
+    number: nullableStr(value.number, `${what}.number`),
+    title: nullableStr(value.title, `${what}.title`),
+    team: nullableStr(value.team, `${what}.team`),
+    planned_start: nullableInstant(value.planned_start, `${what}.planned_start`),
+    planned_end: nullableInstant(value.planned_end, `${what}.planned_end`),
+    u_state: nullableNum(value.u_state, `${what}.u_state`),
+    state_label: nullableStr(value.state_label, `${what}.state_label`),
+  };
+}
+
+function similar(value: unknown): RecordSimilar {
+  if (!isRecord(value) || !Array.isArray(value.items)) fail("similar");
+  const state = oneOf(SIMILAR_STATES, value.state, "similar.state");
+  const total = nullableNum(value.total, "similar.total");
+  if (total === null || total < 0) fail("similar.total");
+  return {
+    state,
+    reason:
+      value.reason === null || value.reason === undefined
+        ? null
+        : oneOf(SIMILAR_REASONS, value.reason, "similar.reason"),
+    window_start: nullableInstant(value.window_start, "similar.window_start"),
+    window_end: nullableInstant(value.window_end, "similar.window_end"),
+    total,
+    items: value.items.map((item, i) => similarActivity(item, `similar.items[${i}]`)),
+  };
+}
+
 /**
  * One activity's record. Every piece has its own state, so one that could not be
  * read is a state the page draws - and the others are still whole.
@@ -332,9 +480,12 @@ export function parseRecord(raw: unknown): ActivityRecord {
   return {
     summary: summary(raw.summary),
     approval: approval(raw.approval, "approval"),
+    nature: nature(raw.nature),
+    similar: similar(raw.similar),
     form: recordForm(raw.form),
     attachments: recordAttachments(raw.attachments),
     sections: raw.sections.map((section, i) => recordSection(section, `sections[${i}]`)),
+    freshness: freshness(raw.freshness),
   };
 }
 
@@ -398,6 +549,76 @@ export function useCoordinationActivities(request: WindowRequest | null) {
         await apiFetch(`/activity-coordination/activities?${params}`, { signal }),
       );
     },
+  });
+}
+
+const FILES_WINDOW_STATES: readonly FilesWindowState[] = ["ok", "failed", "never", "disabled"];
+
+export function parseFilesWindow(raw: unknown): FilesWindow {
+  if (!isRecord(raw)) fail("files window body");
+  return {
+    state: oneOf(FILES_WINDOW_STATES, raw.state, "filesWindow.state"),
+    start_date: str(raw.start_date, "filesWindow.start_date"),
+    end_date_exclusive: str(raw.end_date_exclusive, "filesWindow.end_date_exclusive"),
+    timezone: str(raw.timezone, "filesWindow.timezone"),
+    refreshed_at: nullableStr(raw.refreshed_at, "filesWindow.refreshed_at"),
+    attempted_at: nullableStr(raw.attempted_at, "filesWindow.attempted_at"),
+    activities: nullableNum(raw.activities, "filesWindow.activities"),
+    files: nullableNum(raw.files, "filesWindow.files"),
+  };
+}
+
+/** How often the page asks again when the files were last refreshed: a read of PostgreSQL. */
+export const FILES_WINDOW_POLL_MS = 60_000;
+
+/**
+ * The dates whose files are kept up to date, and when they last were. A read of PostgreSQL: asking
+ * it never reaches ServiceNow and never starts a refresh - the synchronisation lists the files
+ * every cycle. When a refresh has completed since the last answer, the records on the page are
+ * read again, so what it found - a new file, a replaced one, one that was deleted - is what the
+ * meeting sees.
+ */
+export function useFilesWindow() {
+  const client = useQueryClient();
+  return useQuery({
+    queryKey: [COORDINATION_QUERY_ROOT, "files-window"],
+    refetchInterval: FILES_WINDOW_POLL_MS,
+    queryFn: async ({ signal }) => {
+      const before = client.getQueryData<FilesWindow>([COORDINATION_QUERY_ROOT, "files-window"]);
+      const next = parseFilesWindow(
+        await apiFetch("/activity-coordination/files/window", { signal }),
+      );
+      if (before && next.refreshed_at !== before.refreshed_at) {
+        void client.invalidateQueries({ queryKey: [COORDINATION_QUERY_ROOT, "record"] });
+      }
+      return next;
+    },
+  });
+}
+
+/** The shortest query the server searches. */
+export const MIN_SEARCH_LENGTH = 2;
+
+/**
+ * Every activity - whatever its date - that contains every word of `query`, in any of
+ * its fields. One more read of PostgreSQL: a search never reaches ServiceNow.
+ *
+ * Keyed by the words, whitespace collapsed, so the same search typed with different
+ * spacing is one answer; a slow answer for an earlier query lands in its own entry and
+ * never under the words that replaced it.
+ */
+export function useCoordinationSearch(query: string) {
+  const words = query.split(/\s+/).filter(Boolean).join(" ");
+  return useQuery({
+    queryKey: [COORDINATION_QUERY_ROOT, "search", words],
+    enabled: words.length >= MIN_SEARCH_LENGTH,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) =>
+      parseSearch(
+        await apiFetch(`/activity-coordination/search?${new URLSearchParams({ q: words })}`, {
+          signal,
+        }),
+      ),
   });
 }
 
@@ -482,13 +703,25 @@ export function useRelatedMore(sysId: string, key: string, firstOffset: number) 
 }
 
 /**
- * Where a Change's file is read from: this server, which holds the ServiceNow
- * credentials the browser has not. `inline` asks for a picture to be shown in
- * place; the server shows nothing but a picture that way, whatever is asked.
+ * Where a Change's file is read from: this server, from the bytes stored in PostgreSQL -
+ * never from ServiceNow, which the browser has no credentials for and which opening a file
+ * never contacts. `inline` asks for a picture to be shown in place; the server shows
+ * nothing but a picture that way, whatever is asked.
+ *
+ * `version` is the record's token for the stored bytes. It changes whenever they do, so a
+ * file that was replaced has a new address and the browser's cache cannot keep the old
+ * one on screen. The server ignores it: it is what makes the *address* new, nothing more.
  */
-export function attachmentUrl(attachmentId: string, options: { inline?: boolean } = {}): string {
+export function attachmentUrl(
+  attachmentId: string,
+  options: { inline?: boolean; version?: string | null } = {},
+): string {
   const path = `/activity-coordination/attachments/${encodeURIComponent(attachmentId)}/file`;
-  return buildUrl(options.inline ? `${path}?inline=true` : path);
+  const query = new URLSearchParams();
+  if (options.inline) query.set("inline", "true");
+  if (options.version) query.set("v", options.version);
+  const text = query.toString();
+  return buildUrl(text ? `${path}?${text}` : path);
 }
 
 /**

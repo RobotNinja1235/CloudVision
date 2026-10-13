@@ -1,0 +1,37 @@
+# CloudVision - the catalogue variables the Requests dashboard reads.
+#
+# A request item's form variables are not columns of `sc_req_item`: they are read from
+# `sc_item_option_mtom`, `sc_item_option` and `item_option_new`, GET only, by the record-facts
+# job. This file says what the *instance* calls the variables a fact comes from. Names are the
+# variables' technical names (`item_option_new.name`), compared case-insensitively. Everything
+# is optional; delete what you do not need.
+#
+# `urgent_production_issue` is the product's definition of an urgent request - a Boolean
+# catalogue variable, true is Urgent and false is Normal. A form without it, or with an answer
+# that is neither, is unclassified: never Normal.
+#
+# The resources and the project are read from variables when a name is given here, and
+# otherwise from the explicit block in the request's description:
+#
+#     משאבים מבוקשים:
+#     Object Storage: 10 TB
+#     Block Storage: 2 TB
+#     Memory: 32 GB
+#     CPU: 8 vCPU
+#
+# (a project is also read from a title of the form "... לפרויקט <name> - ..."). A variable named
+# here always wins over the description. Values may carry a unit ("50 TB", "512 GB", "8 vCPU");
+# CloudVision converts each resource to its one canonical unit - TB for storage, GB for memory,
+# vCPU for processors - and never adds unlike units. Never put a URL, username, password or token
+# in this file.
+
+[variables]
+urgent_production_issue = "is_an_urgent_production_issue"
+
+# Uncomment and set the names this instance's catalogue items use.
+# project = "project_name"
+# planned_date = "planned_date"
+# object_storage = "object_storage_size"
+# block_storage = "block_storage_size"
+# memory = "memory_size"
+# cpu = "cpu_count"

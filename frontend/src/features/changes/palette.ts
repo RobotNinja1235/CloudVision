@@ -63,7 +63,7 @@ export const CHANGE_TYPES: readonly ChangeType[] = [
  * every other entry at legend-swatch size and in a thin stacked-bar segment.
  */
 export const TYPE_COLOURS_BY_TYPE: Readonly<Record<ChangeType, string>> = {
-  תחזוקה: "#fff654", // pink-600 - the default category; the most common colour in the chart
+  תחזוקה: "#dfd400", // pink-600 - the default category; the most common colour in the chart
   שדרוג: "#8f4ffd", // violet-600
   "גיבוי ושחזור": "#11b44d", // green-600
   מיגרציה: "#1dd5d2", // cyan-600

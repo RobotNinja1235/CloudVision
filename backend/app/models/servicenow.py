@@ -243,6 +243,17 @@ PROBLEM_STATE_HEBREW: dict[int, str] = {
     107: "סגור",
 }
 
+#: The Hebrew status of a record, by table: the words the dashboards show.
+#:
+#: **Requests are absent on purpose.** ``sc_req_item`` has no verified state names, and the
+#: requests dashboard shows the original ServiceNow number for that reason. A table with no
+#: ladder here is shown the same way everywhere: as its number.
+STATE_LABELS_BY_TABLE: dict[str, dict[int, str]] = {
+    CHANGE_TABLE: CHANGE_U_STATE_LABELS,
+    INCIDENT_TABLE: INCIDENT_STATE_HEBREW,
+    PROBLEM_TABLE: PROBLEM_STATE_HEBREW,
+}
+
 
 def _sys_id() -> Mapped[str]:
     return mapped_column(String(SYS_ID_LENGTH), primary_key=True)
@@ -251,6 +262,19 @@ def _sys_id() -> Mapped[str]:
 def _reference() -> Mapped[str | None]:
     """A ServiceNow reference column: holds the referenced sys_id."""
     return mapped_column(String(SYS_ID_LENGTH), nullable=True)
+
+
+def _dashboard_status() -> Mapped[str | None]:
+    """The instance's custom ``u_new_status`` choice, kept as ServiceNow stores it.
+
+    The raw stored value - ``new``, ``awaiting_caller``, ``in_progress``, ``closed`` and the like
+    - never a label and never a number, and never converted into the native ``state``. A record
+    nobody has given the new status yet holds NULL, and a value the instance adds later is kept
+    verbatim so it can be reported rather than lost. What the values mean on each table is
+    :mod:`app.services.dashboards.vocabulary`'s business; the three tables share a column name and
+    not a vocabulary.
+    """
+    return mapped_column(String(64), nullable=True)
 
 
 def _display_name() -> Mapped[str | None]:
@@ -507,9 +531,14 @@ class Incident(
     impact: Mapped[int | None] = mapped_column(Integer, nullable=True)
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: When the incident was closed. A different instant from ``resolved_at`` - an incident is
+    #: resolved first and closed after - and the one the Tickets dashboard's handling time ends
+    #: at: the instance's closed tickets carry this and no resolution time.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     caller_id: Mapped[str | None] = _reference()
     company: Mapped[str | None] = _reference()
     business_service: Mapped[str | None] = _reference()
+    u_new_status: Mapped[str | None] = _dashboard_status()
     #: Latest journal entry only. See the class docstring.
     comments: Mapped[str | None] = mapped_column(Text, nullable=True)
     work_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -534,6 +563,7 @@ class Problem(
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cause_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     business_service: Mapped[str | None] = _reference()
+    u_new_status: Mapped[str | None] = _dashboard_status()
 
 
 class CmdbCiService(Base):
@@ -670,6 +700,7 @@ class RequestItem(
     cat_item: Mapped[str | None] = _reference()
     #: Parent sc_request. Not mirrored in Phase 03; stored as raw identity.
     request: Mapped[str | None] = _reference()
+    u_new_status: Mapped[str | None] = _dashboard_status()
 
 
 __all__ = [
@@ -698,6 +729,7 @@ __all__ = [
     "SERVICENOW_MIRROR_TABLES",
     "SERVICENOW_INDEXED_TABLES",
     "SERVICE_TABLE",
+    "STATE_LABELS_BY_TABLE",
     "USER_GROUP_TABLE",
     "CmdbCiService",
     "ChangeRequest",

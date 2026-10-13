@@ -1,4 +1,7 @@
-import { SUGGESTIONS } from "./AiHero";
+import type { ReactElement } from "react";
+
+import { SUGGESTIONS, type SuggestionIcon } from "./AiHero";
+import { AlertIcon, ChevronIcon, CloudIcon, DocumentIcon, HelmIcon, TeamIcon } from "./icons";
 
 /**
  * The questions worth trying, docked at the bottom of the AI pane.
@@ -16,7 +19,21 @@ import { SUGGESTIONS } from "./AiHero";
  * Real buttons in a real list. A row of cards is a set of choices, and a
  * reader using the keyboard has to be able to reach each one and know how many
  * there are; a div with a click handler would give them neither.
+ *
+ * One list, two looks. On an empty page they are cards with a drawing each, an invitation; once a
+ * conversation is under way they are a single row of pills that takes a line of the page rather
+ * than three. The drawing and the heading stay in the markup either way - only the stylesheet
+ * decides which is shown - so the structure a reader navigates does not change with the look.
  */
+
+const DRAWINGS: Record<SuggestionIcon, () => ReactElement> = {
+  team: () => <TeamIcon />,
+  alert: () => <AlertIcon />,
+  cloud: () => <CloudIcon />,
+  document: () => <DocumentIcon />,
+  helm: () => <HelmIcon />,
+};
+
 export function AiSuggestions({
   onAsk,
   busy,
@@ -27,7 +44,6 @@ export function AiSuggestions({
   return (
     <section className="ai-suggestions" aria-labelledby="ai-suggestions-title">
       <h2 id="ai-suggestions-title" className="ai-suggestions__title">
-        <span aria-hidden="true">💡</span>
         דוגמאות לשאלות שכדאי לנסות
       </h2>
       <ul className="ai-suggestions__list">
@@ -40,9 +56,10 @@ export function AiSuggestions({
               onClick={() => onAsk(suggestion.question)}
             >
               <span className="ai-suggestions__icon" aria-hidden="true">
-                {suggestion.icon}
+                {DRAWINGS[suggestion.icon]()}
               </span>
               <span className="ai-suggestions__label">{suggestion.label}</span>
+              <ChevronIcon className="ai-suggestions__chevron" />
             </button>
           </li>
         ))}

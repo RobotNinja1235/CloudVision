@@ -82,11 +82,11 @@ class TestIncidentIsNotProblem:
         assert PROBLEM_TABLE in domain.ENTITIES[INCIDENT_TABLE].distinct_from
         assert INCIDENT_TABLE in domain.ENTITIES[PROBLEM_TABLE].distinct_from
 
-    @pytest.mark.parametrize("word", ["תקלה", "תקלות", "טיקט", "טיקטים"])
-    def test_a_fault_word_names_the_incident_dataset(self, word: str) -> None:
+    @pytest.mark.parametrize("word", ["טיקט", "טיקטים"])
+    def test_a_ticket_word_names_the_incident_dataset(self, word: str) -> None:
         assert word in domain.ENTITIES[INCIDENT_TABLE].hebrew
 
-    @pytest.mark.parametrize("word", ["בעיה", "בעיות"])
+    @pytest.mark.parametrize("word", ["תקלה", "תקלות", "בעיה", "בעיות"])
     def test_a_problem_word_names_the_problem_dataset(self, word: str) -> None:
         assert word in domain.ENTITIES[PROBLEM_TABLE].hebrew
 

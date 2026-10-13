@@ -103,6 +103,8 @@ _ROLLING_WEEKS = re.compile(
 #: "בשעתיים האחרונות" - Hebrew's dual, which is not a digit anywhere.
 _TWO_HOURS = _phrase("שעתיים האחרונות", "שעתיים")
 _ROLLING_YEAR = _phrase("שנה האחרונה", "שנה אחרונה", "last year", "past year")
+_TWO_MONTHS = _phrase("חודשיים האחרונים", "חודשיים")
+_TWO_YEARS = _phrase("שנתיים האחרונות", "שנתיים")
 
 #: Hebrew counts these periods in words at least as often as in digits, and the
 #: dual (``יומיים``, ``שבועיים``) has no digit form at all. Without these,
@@ -110,16 +112,40 @@ _ROLLING_YEAR = _phrase("שנה האחרונה", "שנה אחרונה", "last ye
 #: nothing and the window is lost.
 _WORDED_DAYS: tuple[tuple[re.Pattern[str], int], ...] = (
     (_phrase("יומיים"), 2),
-    (_phrase("שלושה ימים", "שלושת הימים"), 3),
-    (_phrase("ארבעה ימים", "ארבעת הימים"), 4),
-    (_phrase("חמישה ימים", "חמשת הימים"), 5),
-    (_phrase("שישה ימים", "ששת הימים"), 6),
-    (_phrase("שבעה ימים", "שבעת הימים"), 7),
-    (_phrase("עשרה ימים", "עשרת הימים"), 10),
     (_phrase("שבועיים"), 14),
-    (_phrase("שלושים הימים", "שלושים ימים"), 30),
-    (_phrase("חודשיים"), 60),
 )
+
+#: Numbers written as Hebrew words, in both genders and in the construct state that
+#: precedes a counted noun ("שלושת החודשים", "שלוש שעות", "שלושה שבועות").
+#: Without these, "בשלושת החודשים האחרונים" - how a person actually writes a quarter -
+#: had no window and the question was refused as a time phrase nobody could read.
+_COUNT_WORDS: dict[str, int] = {
+    "שני": 2, "שתי": 2, "שניים": 2, "שתיים": 2,
+    "שלושה": 3, "שלושת": 3, "שלוש": 3,
+    "ארבעה": 4, "ארבעת": 4, "ארבע": 4,
+    "חמישה": 5, "חמשה": 5, "חמשת": 5, "חמש": 5,
+    "שישה": 6, "ששה": 6, "ששת": 6, "שש": 6,
+    "שבעה": 7, "שבעת": 7, "שבע": 7,
+    "שמונה": 8, "שמונת": 8,
+    "תשעה": 9, "תשעת": 9, "תשע": 9,
+    "עשרה": 10, "עשרת": 10, "עשר": 10,
+    "עשרים": 20, "שלושים": 30, "ארבעים": 40, "חמישים": 50,
+    "שישים": 60, "ששים": 60, "שבעים": 70, "שמונים": 80, "תשעים": 90, "מאה": 100,
+}  # fmt: skip
+_HEBREW_LETTERS = chr(0x0590) + "-" + chr(0x05FF)
+_COUNT_WORD = "|".join(sorted(_COUNT_WORDS, key=len, reverse=True))
+#: "<number word> <period>" with an optional "the last" / "the coming" after it.
+#: Direction is carried by the adjective: אחרונים/אחרונות look back, קרובים/הבאים look
+#: ahead, and a bare "שלושה חודשים" looks back like every other trailing window.
+_WORDED_PERIOD = re.compile(
+    f"(?:^|[^\\w{_HEBREW_LETTERS}])(?:[בלכמו]|וב|ול)?ה?({_COUNT_WORD})\\s+ה?(ימים|חודשים|שבועות|שעות|שנים)"
+    f"(?:\\s+ה?(אחרונים|אחרונות|קרובים|קרובות|הבאים|הבאות))?(?![\\w{_HEBREW_LETTERS}])"
+)
+_DIGIT_AHEAD = re.compile(
+    r"(\d{1,3})\s*(?:-)?\s*ה?(ימים|חודשים|שבועות|שעות)\s+ה?(?:קרובים|קרובות|הבאים|הבאות)"
+)
+_AHEAD_ADJECTIVES = frozenset({"קרובים", "קרובות", "הבאים", "הבאות"})
+_UNIT_LABELS = {"ימים": "הימים", "חודשים": "החודשים", "שבועות": "השבועות", "שעות": "השעות"}
 
 # -- calendar periods --------------------------------------------------------
 _PREVIOUS_MONTH = _phrase("חודש הקודם", "חודש שעבר", "previous month")
@@ -178,7 +204,7 @@ _MONTH_NAME = re.compile(
 #: The last is resolved against the year of the *caller's* clock, never the real
 #: one - see :func:`_explicit_range`.
 _ISO_DATE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
-_LOCAL_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+_LOCAL_DATE = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b")
 _SHORT_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?!/|\d)")
 
 #: Directional operators. These carry the *shape* of the window, and reading one
@@ -200,7 +226,19 @@ _BETWEEN = _phrase("בין", "between")
 #: as *this* week and *this* month - the opposite of what was asked, labelled
 #: confidently. Recognised here so the caller refuses instead.
 _RELATIVE_POINT = _phrase("לפני")
-_NEXT_PERIOD = _phrase("חודש הבא", "שבוע הבא", "שנה הבאה", "next month", "next week", "next year")
+#: Still refused: a whole year ahead is not a window this product reasons about.
+_NEXT_PERIOD = _phrase("שנה הבאה", "next year")
+
+#: Windows ahead of now. Planned activities are about the future by nature - "מה
+#: מתוכנן בשבוע הקרוב?" is among the commonest operational questions - so these
+#: resolve instead of being refused. "הקרוב" (coming) is a rolling window from now;
+#: "הבא" (next) is the following calendar period.
+_COMING_WEEK = _phrase("שבוע הקרוב", "coming week", "next 7 days")
+_COMING_MONTH = _phrase("חודש הקרוב", "coming month", "next 30 days")
+_NEXT_WEEK = _phrase("שבוע הבא", "next week")
+_NEXT_MONTH = _phrase("חודש הבא", "next month")
+_TOMORROW = _phrase("מחר", "tomorrow")
+_DAY_AFTER_TOMORROW = _phrase("מחרתיים")
 
 #: Everything before the earliest record this product can hold, for the
 #: left-open side of "עד X". CloudVision has no unbounded range - a
@@ -221,9 +259,21 @@ _UNBOUNDED_PAST = datetime(1970, 1, 1, tzinfo=UTC)
 _TIME_SHAPED = re.compile(
     f"{_EDGE}{_CLITIC}(?:"
     r"יום|יומיים|אתמול|שבוע|שבועיים|שבועות|חודש|חודשיים|חודשים|שנה|שנתיים|שנים|"
-    r"שעה|שעות|שעתיים|ימים|לאחרונה|תחילת|מאז|בין|עד|היום|"
-    r"today|yesterday|week|weeks|month|months|year|years|hours?|days?|since|between|recent"
+    r"שעה|שעות|שעתיים|ימים|לאחרונה|תחילת|מאז|היום|"
+    r"today|yesterday|week|weeks|month|months|year|years|hours?|days?|since|recent"
     r")(?![\w֐-׿])",
+    re.IGNORECASE,
+)
+
+
+_MONTH_ALTERNATION = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
+#: "בין אוגוסט לנובמבר 2026" - a span of whole months. Before this existed the first
+#: month alone was read and the question was answered about one month of four: a
+#: narrower population, labelled with a month name, and nothing to show it was wrong.
+_MONTH_SPAN = re.compile(
+    f"{_EDGE}(?:בין|between|from)\\s+(?:חודש\\s+)?({_MONTH_ALTERNATION})(?:\\s+(\\d{{4}}))?"
+    f"\\s+(?:ל-?|ועד|עד|to|and)\\s*(?:חודש\\s+)?({_MONTH_ALTERNATION})(?![\\w{_HEBREW_LETTERS}])"
+    f"(?:\\s+(\\d{{4}}))?",
     re.IGNORECASE,
 )
 
@@ -439,6 +489,89 @@ def _rolling(moment: datetime, days: int, axis: TimeAxis, label: str) -> TimeRan
     return TimeRange(_elapsed_before(moment, timedelta(days=days)), moment, axis, label=label)
 
 
+def _month_span(
+    question: str, zone: ZoneInfo, axis: TimeAxis, moment: datetime
+) -> TimeResolution | None:
+    """Whole months from one named month to another, both ends included."""
+    found = _MONTH_SPAN.search(question)
+    if found is None:
+        return None
+    first_name, first_year, second_name, second_year = found.groups()
+    first = _MONTH_NAMES[first_name.lower()]
+    second = _MONTH_NAMES[second_name.lower()]
+    wraps = first > second  # "נובמבר עד ינואר" crosses a year boundary
+    if first_year:
+        start_year = int(first_year)
+    elif second_year:
+        start_year = int(second_year) - (1 if wraps else 0)
+    else:
+        start_year = moment.year if first <= moment.month else moment.year - 1
+    end_year = int(second_year) if second_year else start_year + (1 if wraps else 0)
+    start = _make_date(start_year, first, 1, zone)
+    last = _make_date(end_year, second, 1, zone)
+    if start is None or last is None or last < start:
+        return TimeResolution(unresolved=found.group(0).strip())
+    end = _day_start((last + timedelta(days=32)).replace(day=1))
+    label = f"{first_name} {start_year} עד {second_name} {end_year}"
+    return TimeResolution(window=TimeRange(start, end, axis, label=label))
+
+
+def _ahead_window(question: str, moment: datetime, axis: TimeAxis) -> TimeRange | None:
+    """A window that starts now or in the future, or None when the question looks back."""
+    digits = _DIGIT_AHEAD.search(question)
+    if digits is not None:
+        count, unit = int(digits.group(1)), digits.group(2)
+        return _forward(moment, axis, count, unit)
+    worded = _WORDED_PERIOD.search(question)
+    if worded is not None and worded.group(3) in _AHEAD_ADJECTIVES:
+        return _forward(moment, axis, _COUNT_WORDS[worded.group(1)], worded.group(2))
+    if _COMING_WEEK.search(question):
+        return _forward(moment, axis, 7, "ימים")
+    if _COMING_MONTH.search(question):
+        return _forward(moment, axis, 30, "ימים")
+    if _NEXT_WEEK.search(question):
+        start = _week_start(moment) + timedelta(days=7)
+        return TimeRange(start, start + timedelta(days=7), axis, label="השבוע הבא")
+    if _NEXT_MONTH.search(question):
+        start = (_month_start(moment) + timedelta(days=32)).replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1)
+        return TimeRange(start, end, axis, label="החודש הבא")
+    if _DAY_AFTER_TOMORROW.search(question):
+        start = _day_start(moment) + timedelta(days=2)
+        return TimeRange(start, start + timedelta(days=1), axis, label="מחרתיים")
+    if _TOMORROW.search(question):
+        start = _day_start(moment) + timedelta(days=1)
+        return TimeRange(start, start + timedelta(days=1), axis, label="מחר")
+    return None
+
+
+def _forward(moment: datetime, axis: TimeAxis, count: int, unit: str) -> TimeRange:
+    """``count`` units from now, as elapsed time for days and hours, calendar for months."""
+    label = f"{count} {_UNIT_LABELS[unit]} הקרובים"
+    if unit == "שעות":
+        return TimeRange(moment, moment + timedelta(hours=count), axis, label=label)
+    if unit == "שבועות":
+        return TimeRange(moment, moment + timedelta(days=7 * count), axis, label=label)
+    if unit == "חודשים":
+        return TimeRange(moment, _months_before(moment, -count), axis, label=label)
+    return TimeRange(moment, moment + timedelta(days=count), axis, label=label)
+
+
+def _backward(moment: datetime, axis: TimeAxis, count: int, unit: str) -> TimeRange:
+    """The trailing window of ``count`` units, in the same vocabulary as the digit forms."""
+    label = f"{count} {_UNIT_LABELS.get(unit, unit)} האחרונים"
+    if unit == "שעות":
+        return TimeRange(_elapsed_before(moment, timedelta(hours=count)), moment, axis, label=label)
+    if unit == "חודשים":
+        return TimeRange(_months_before(moment, count), moment, axis, label=label)
+    if unit == "שנים":
+        return TimeRange(
+            _months_before(moment, 12 * count), moment, axis, label=f"{count} השנים האחרונות"
+        )
+    days = 7 * count if unit == "שבועות" else count
+    return _rolling(moment, days, axis, label)
+
+
 def resolve_window(
     question: str,
     *,
@@ -463,6 +596,16 @@ def resolve_window(
     explicit = _explicit_range(question, zone, axis, moment)
     if explicit is not None:
         return explicit
+
+    # -- a span between two named months ------------------------------------
+    span = _month_span(question, zone, axis, moment)
+    if span is not None:
+        return span
+
+    # -- windows ahead of now -----------------------------------------------
+    ahead = _ahead_window(question, moment, axis)
+    if ahead is not None:
+        return found(window=ahead)
 
     # -- directions this module has no semantics for ------------------------
     #
@@ -496,6 +639,13 @@ def resolve_window(
                 label="שעתיים האחרונות",
             )
         )
+    worded = _WORDED_PERIOD.search(question)
+    if worded is not None and worded.group(3) not in _AHEAD_ADJECTIVES:
+        return found(window=_backward(moment, axis, _COUNT_WORDS[worded.group(1)], worded.group(2)))
+    if _TWO_MONTHS.search(question):
+        return found(window=_backward(moment, axis, 2, "חודשים"))
+    if _TWO_YEARS.search(question):
+        return found(window=_backward(moment, axis, 2, "שנים"))
     months = _ROLLING_MONTHS.search(question)
     if months is not None:
         count = int(months.group(1))

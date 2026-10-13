@@ -123,7 +123,7 @@ export function TimeRangeProvider({
       const message =
         caught instanceof InvalidRangeError
           ? "טווח התאריכים אינו תקין. תאריך הסיום חייב להיות אחרי תאריך ההתחלה."
-          : "לא הצלחתי לפרש את טווח התאריכים.";
+          : "לא ניתן לפרש את טווח התאריכים.";
       return { range: null, error: message };
     }
   }, [preset, custom.value, timezone, clock]);

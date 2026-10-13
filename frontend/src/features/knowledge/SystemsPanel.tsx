@@ -173,7 +173,7 @@ export function SystemsPanel({ customerId }: { customerId: number | null }) {
 
       {systems.isError ? (
         <p className="knowledge-note knowledge-note--error" role="status">
-          לא הצלחתי לטעון את רשימת המערכות.
+          לא ניתן לטעון את רשימת המערכות.
         </p>
       ) : null}
 

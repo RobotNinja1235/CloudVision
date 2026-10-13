@@ -183,6 +183,27 @@ class EvidencePackage:
 SOURCE_GENERAL_KNOWLEDGE = "general_knowledge"
 
 
+def split_chunk(chunk: str) -> tuple[str, str]:
+    """``(section, body)``: a reference chunk without the identity lines the index put on top.
+
+    Every chunk of an article is stored under the article's name, technology and aliases
+    (so it can be found and cited on its own) and under the path of headings above it.
+    Those lines are the index's, not the article's: shown to a reader or to a model they
+    repeat the same three lines in front of every passage and spend the prompt on them.
+    The section is the last heading of the path - where in the article the passage is.
+    """
+    section = ""
+    body: list[str] = []
+    for line in chunk.splitlines():
+        if line.startswith(("Reference:", "Aliases:")):
+            continue
+        if line.startswith("Section:"):
+            section = line.removeprefix("Section:").strip().split(" > ")[-1]
+            continue
+        body.append(line)
+    return section, "\n".join(body).strip()
+
+
 def from_results(
     results: list[SearchResult], *, exact_identities: set[str] | None = None, start: int = 1
 ) -> list[RecordEvidence]:
@@ -252,4 +273,5 @@ __all__ = [
     "EvidencePackage",
     "RecordEvidence",
     "from_results",
+    "split_chunk",
 ]

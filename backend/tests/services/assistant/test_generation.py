@@ -99,6 +99,17 @@ class TestPromptContents:
         prompt = build_prompt("מה קרה?", EvidencePackage(), _plan())
         assert "אין ראיות זמינות" in prompt
 
+    def test_english_only_answer_is_retried_then_refused(self) -> None:
+        gateway = StubGateway(
+            reply=(
+                '{"answer":"Redis is an in-memory database.",'
+                '"cited_evidence_ids":[],"insufficient_evidence":false}'
+            )
+        )
+        with pytest.raises(InvalidModelResponseError, match="Hebrew"):
+            generate(gateway, "מהו Redis?", EvidencePackage(), _plan())
+        assert len(gateway.prompts) == 2
+
     def test_a_populated_package_does_not_claim_emptiness(self) -> None:
         package = EvidencePackage()
         package.records.append(_record())
@@ -155,7 +166,7 @@ class TestParsingTheReply:
         package = EvidencePackage()
         package.records.append(_record())
         answer = generate(StubGateway(), "מה קרה?", package, _plan())
-        assert answer.answer == "תשובה"
+        assert answer.answer == "תשובה [S1]"  # the marker is put beside the claim
         assert answer.cited_evidence_ids == ["S1"]
         assert answer.model_id == "stub-assistant"
 
@@ -168,7 +179,7 @@ class TestParsingTheReply:
         package = EvidencePackage()
         package.records.append(_record())
         answer = generate(gateway, "כמה?", package, _plan())
-        assert answer.answer == "ארבעה"
+        assert answer.answer == "ארבעה [S1]"
         assert answer.cited_evidence_ids == ["S1"]
 
 

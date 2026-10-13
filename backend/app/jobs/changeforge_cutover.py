@@ -73,6 +73,7 @@ from app.services.changeforge import cutover, population
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import require_embedding_backend
 from app.services.search.generations import GenerationBuilder
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
@@ -376,7 +377,7 @@ def run(
     return EXIT_OK
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _main(argv: Sequence[str] | None = None) -> int:
     """Resolve what the cutover needs, then run it - or say what is missing.
 
     Both collaborators are required, and both are checked before the lock is
@@ -424,6 +425,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             importer=importer,
             generation_builder=builder,
         )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
+    with access.synchronization(access.CONTEXT_MANUAL):
+        return _main(argv)
 
 
 if __name__ == "__main__":  # pragma: no cover - CLI entry point

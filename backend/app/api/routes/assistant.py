@@ -36,6 +36,7 @@ from app.schemas.assistant import (
     ConversationMessage,
     ConversationResponse,
     ModelProvenance,
+    RecordPageResponse,
     SessionDetailResponse,
     SessionListResponse,
     SessionRenameRequest,
@@ -44,7 +45,7 @@ from app.schemas.assistant import (
 )
 from app.services.ai import readiness
 from app.services.ai.factory import build_assistant_gateway
-from app.services.assistant import conversations, sessions
+from app.services.assistant import conversations, pages, sessions
 from app.services.assistant.service import AssistantService
 from app.services.search.factory import build_embedding_backend
 
@@ -68,6 +69,7 @@ def _service(settings: SettingsDep) -> AssistantService:
         top_k=settings.ai_assistant_retrieval_top_k,
         context_turns=settings.ai_assistant_max_conversation_turns,
         default_recent_days=settings.ai_assistant_default_recent_days,
+        prompt_budget_tokens=settings.ai_assistant_prompt_budget_tokens,
     )
 
 
@@ -223,6 +225,34 @@ def delete_session(conversation_id: int, session: SessionDep) -> None:
     if sessions.soft_delete(session, conversation_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
     session.commit()
+
+
+@router.get(
+    "/sessions/{conversation_id}/messages/{message_id}/sources/{evidence_id}/rows",
+    response_model=RecordPageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Another page of the records an answer's table showed",
+)
+def read_record_page(
+    conversation_id: int,
+    message_id: int,
+    evidence_id: str,
+    session: SessionDep,
+    offset: int = Query(default=0, ge=0, le=pages.MAX_OFFSET),
+) -> RecordPageResponse:
+    """The ten records at ``offset`` of the listing a stored answer cited.
+
+    The caller names the answer and the evidence, never what to look for: the query is the one
+    stored with that evidence, so a page can only show what the question had already
+    established. Anything else - a hidden conversation, evidence that is not a listing - is the
+    same 404.
+    """
+    page = pages.read_page(session, conversation_id, message_id, evidence_id, offset)
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="listing not found")
+    return RecordPageResponse(
+        rows=page.rows, offset=page.offset, page_size=page.page_size, total=page.total
+    )
 
 
 @router.get(

@@ -12,9 +12,9 @@ builder, and the reason a WhatsApp message is not an activity lived in a prompt
 string. None of it was addressable, none of it was testable as *knowledge*, and
 the model was never told any of it. A model that has never heard of ServiceNow
 cannot infer that ``sc_req_item`` is a request, that ``u_state`` 3 means
-finished, or that "תקלות" is the hundred-row incident dataset rather than the
-forty-row problem one. So it guessed, and a guess dressed in a real citation is
-the failure this whole architecture exists to prevent.
+finished, or that "טיקטים" is the incident dataset while "תקלות" names the
+problem dataset in the current UI. So it guessed, and a guess dressed in a real
+citation is the failure this whole architecture exists to prevent.
 
 **The rule that shapes it: teach meaning, query facts.** Nothing here is a row.
 Nothing here goes stale when somebody opens a ticket. What an incident *is*, how
@@ -281,40 +281,44 @@ _ENTITY_LIST: tuple[Entity, ...] = (
     Entity(
         key=CHANGE_TABLE,
         table=CHANGE_TABLE,
-        noun="שינויים",
-        singular="שינוי",
+        noun="פעילויות",
+        singular="פעילות",
         meaning=(
             "פעילות תשתית מתוכננת שמבוצעת על הענן - שדרוג, מיגרציה, תחזוקה, גריטה. "
-            "לשינוי יש חלון מתוכנן ולרוב גם חלון ביצוע בפועל."
+            "לפעילות יש חלון מתוכנן ולרוב גם חלון ביצוע בפועל."
         ),
         corpus=Corpus.MIRROR,
-        hebrew=("שינוי", "שינויים", "פעילות", "פעילויות"),
+        # "שינוי" ו"שינויים" נשארים כאן כמילים שהמשתמש עשוי להקליד - הם מזוהים בקלט
+        # ואף פעם לא נכתבים בפלט. השם של Change במוצר הוא "פעילות".
+        hebrew=("פעילות", "פעילויות", "שינוי", "שינויים"),
         english=("change", "changes"),
         number_prefix=_PREFIX_BY_TABLE.get(CHANGE_TABLE),
         identity=("number", "sys_id"),
         fields=(
             DomainField("number", "מספר רשומה", "המזהה שאדם מקליד, למשל CHG0030078."),
-            DomainField("short_description", "תיאור קצר", "מה השינוי עושה, בשורה אחת."),
+            DomainField("short_description", "תיאור קצר", "מה הפעילות עושה, בשורה אחת."),
             DomainField(
                 "u_state",
                 "סטטוס",
-                "סולם ששת המצבים של המופע. זהו עמוד הסטטוס של שינוי - לא state המובנה.",
+                "סולם ששת המצבים של המופע. זהו עמוד הסטטוס של פעילות - לא state המובנה.",
             ),
             DomainField("assignment_group", "צוות מבצע", "שם הצוות, לא מזהה."),
             DomainField("business_service", "שירות", "שם השירות המושפע, לא מזהה."),
-            DomainField("start_date", "התחלה מתוכננת", "מתי השינוי אמור היה להתחיל."),
-            DomainField("end_date", "סיום מתוכנן", "מתי השינוי אמור היה להסתיים."),
+            DomainField("start_date", "התחלה מתוכננת", "מתי הפעילות אמורה הייתה להתחיל."),
+            DomainField("end_date", "סיום מתוכנן", "מתי הפעילות אמורה הייתה להסתיים."),
             DomainField(
                 "db_actual_start_date",
                 "התחלה בפועל",
-                "מתי השינוי באמת התחיל. ריק כל עוד לא בוצע - ולכן 'מתי קרה' נקבע לפי "
+                "מתי הפעילות באמת התחילה. ריק כל עוד לא בוצעה - ולכן 'מתי קרה' נקבע לפי "
                 "התחלה בפועל, ובהיעדרה לפי ההתחלה המתוכננת.",
             ),
-            DomainField("db_actual_end_date", "סיום בפועל", "מתי השינוי באמת הסתיים."),
+            DomainField("db_actual_end_date", "סיום בפועל", "מתי הפעילות באמת הסתיימה."),
             DomainField(
                 "db_change_type",
-                "סוג שינוי",
-                "סיווג של CloudVision לפי טקסונומיה קבועה. אינו שדה מקור.",
+                "מהות הפעילות",
+                "סיווג של CloudVision לפי טקסונומיה קבועה (תחזוקה, שדרוג, גיבוי ושחזור, "
+                "מיגרציה, גריטה, חידוש תעודות, טיפול בתקלה). אינו שדה מקור, ואינו 'סוג "
+                "הפעילות' של ServiceNow (u_type).",
             ),
         ),
         relationships=(
@@ -333,35 +337,35 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         ),
         distinct_from=(INCIDENT_TABLE, WHATSAPP_PROJECTION_TABLE),
         notes=(
-            "שינוי הוא פעילות יזומה. תקלה היא אירוע שקרה. אלה שני מאגרים נפרדים.",
+            "פעילות היא עבודה יזומה ומתוכננת. תקלה היא אירוע שקרה. אלה שני מאגרים נפרדים.",
             "הודעת וואטסאפ אינה מקור לגילוי פעילויות. פעילות קיימת רק אם יש לה רשומה.",
         ),
     ),
     Entity(
         key=INCIDENT_TABLE,
         table=INCIDENT_TABLE,
-        noun="תקלות",
-        singular="תקלה",
+        noun="טיקטים",
+        singular="טיקט",
         meaning=(
             "פנייה תפעולית שנפתחה על תקלה או שיבוש בשירות. זהו מאגר הטיקטים - "
-            "המאגר הגדול מבין הארבעה, וזה שבו יושבות התקלות הפתוחות."
+            "המאגר הגדול מבין הארבעה. במסכי CloudVision הוא נקרא טיקטים."
         ),
         corpus=Corpus.MIRROR,
-        hebrew=("טיקט", "טיקטים", "תקלה", "תקלות", "פנייה", "פניות"),
+        hebrew=("טיקט", "טיקטים", "פנייה", "פניות"),
         english=("ticket", "tickets", "incident", "incidents"),
         number_prefix=_PREFIX_BY_TABLE.get(INCIDENT_TABLE),
         identity=("number", "sys_id"),
         fields=(
             DomainField("number", "מספר רשומה", "המזהה שאדם מקליד, למשל INC0010170."),
             DomainField("short_description", "תיאור קצר", "מה דווח, בשורה אחת."),
-            DomainField("state", "סטטוס", "סולם המצבים המובנה של תקלות: 1-8."),
+            DomainField("state", "סטטוס", "סולם המצבים המובנה של טיקטים: 1-8."),
             DomainField("priority", "עדיפות", "מספר גולמי. אינו מתורגם לשם חומרה."),
             DomainField("assignment_group", "צוות מטפל", "מזהה קבוצה, לא שם."),
             DomainField("business_service", "שירות", "מזהה שירות, לא שם."),
             DomainField(
                 "opened_at",
                 "נפתחה",
-                "מתי התקלה נפתחה. זהו השעון של 'לאחרונה' לתקלות - ולא sys_created_on, "
+                "מתי הטיקט נפתח. זהו השעון של 'לאחרונה' לטיקטים - ולא sys_created_on, "
                 "שהוא מתי השורה נוצרה ב-ServiceNow ונבדל ממנו בכמחצית הרשומות.",
             ),
             DomainField("resolved_at", "נפתרה", "מתי הטיפול הסתיים."),
@@ -389,21 +393,21 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         ),
         distinct_from=(PROBLEM_TABLE, CHANGE_TABLE),
         notes=(
-            "'תקלה' ו'טיקט' הם אותו מאגר. 'בעיה' היא מאגר אחר.",
+            "'טיקט' הוא רשומת Incident. 'תקלה' ו'בעיה' הן רשומות Problem במסכי CloudVision.",
             "הרשומה עונה על מה, מתי, מה הסטטוס. ההקשר הטקסטואלי עשוי לענות על למה.",
         ),
     ),
     Entity(
         key=PROBLEM_TABLE,
         table=PROBLEM_TABLE,
-        noun="בעיות",
-        singular="בעיה",
+        noun="תקלות",
+        singular="תקלה",
         meaning=(
-            "תקלת יסוד שנפתחה לניתוח שורש - הסיבה שמאחורי תקלות, ולא הפנייה עצמה. "
+            "תקלת יסוד שנפתחה לניתוח שורש - הסיבה שמאחורי טיקטים, ולא הפנייה עצמה. "
             "מאגר נפרד, סולם מצבים נפרד, ומחזור חיים ארוך יותר."
         ),
         corpus=Corpus.MIRROR,
-        hebrew=("בעיה", "בעיות"),
+        hebrew=("תקלה", "תקלות", "בעיה", "בעיות"),
         english=("problem", "problems"),
         number_prefix=_PREFIX_BY_TABLE.get(PROBLEM_TABLE),
         identity=("number", "sys_id"),
@@ -413,7 +417,7 @@ _ENTITY_LIST: tuple[Entity, ...] = (
             DomainField(
                 "state",
                 "סטטוס",
-                "סולם מצבים משלה, 101-107. אותו מספר אינו אותו מצב כמו בתקלות.",
+                "סולם מצבים משלה, 101-107. אותו מספר אינו אותו מצב כמו בטיקטים.",
             ),
             DomainField("opened_at", "נפתחה", "השעון של 'לאחרונה' לבעיות."),
             DomainField("resolved_at", "נפתרה", "מתי הניתוח הסתיים."),
@@ -435,7 +439,7 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         ),
         distinct_from=(INCIDENT_TABLE,),
         notes=(
-            "בעיה אינה תקלה. שאלה על 'תקלות' אינה שאלה על המאגר הזה.",
+            "תקלה/בעיה היא Problem במסכי CloudVision; טיקט הוא Incident.",
             "העמודה active היא הקובעת לפתוח/סגור, ולא state - השתיים חלוקות בפועל.",
         ),
     ),
@@ -446,8 +450,8 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         singular="בקשה",
         meaning="פריט שהתבקש מקטלוג השירותים - הקצאה, הרשאה, משאב.",
         corpus=Corpus.MIRROR,
-        hebrew=("בקשה", "בקשות"),
-        english=("request", "requests"),
+        hebrew=("בקשה", "בקשות", "בקשת", "ביקש"),
+        english=("request", "requests", "requested"),
         number_prefix=_PREFIX_BY_TABLE.get(REQUEST_ITEM_TABLE),
         identity=("number", "sys_id"),
         fields=(
@@ -517,7 +521,7 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         ),
         notes=(
             "שאלה על שירות היא חיפוש בקטלוג, לא חיפוש סמנטי של המילה.",
-            "המראה אינה אחידה: שינוי שומר את שם השירות, תקלה שומרת את המזהה שלו.",
+            "המראה אינה אחידה: פעילות שומרת את שם השירות, תקלה שומרת את המזהה שלו.",
             "אם הרשומה דלה - אמור רק את מה שידוע. אל תשלים מידע כללי על הטכנולוגיה.",
         ),
     ),
@@ -533,7 +537,7 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         identity=("sys_id", "name"),
         fields=(DomainField("name", "שם הצוות", "שם הקבוצה כפי שהמופע מציג אותו."),),
         notes=(
-            "המראה אינה אחידה: שינוי שומר את שם הצוות, ושלושת האחרים את המזהה שלו.",
+            "המראה אינה אחידה: פעילות שומרת את שם הצוות, ושלושת האחרים את המזהה שלו.",
             "שם אחד יכול להיות גם צוות וגם שירות. המילה שלפניו קובעת.",
         ),
     ),
@@ -605,6 +609,10 @@ _ENTITY_LIST: tuple[Entity, ...] = (
     ),
 )
 
+#: Hebrew words a user may still type for a dataset, that the product no longer says.
+#: Matched on input and never written on output.
+RETIRED_HEBREW_NAMES: frozenset[str] = frozenset({"שינוי", "שינויים"})
+
 ENTITIES: dict[str, Entity] = {entity.key: entity for entity in _ENTITY_LIST}
 
 #: Entities a structured question may be asked about, in the order a reader
@@ -624,7 +632,7 @@ ENTITY_NOUNS: dict[str, str] = {
 }
 
 #: The singular, for the places that name one record rather than a population.
-#: Derived rather than inflected: "שינויים" with its ending removed is "שינויי",
+#: Derived rather than inflected: "פעילויות" with its ending removed is "פעילוי",
 #: which is a different word and not one anybody would write.
 ENTITY_SINGULARS: dict[str, str] = {
     entity.table: entity.singular for entity in _ENTITY_LIST if entity.table is not None
@@ -669,6 +677,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         entities=(SERVICE_TABLE,),
     ),
     Capability(
+        key="catalogue_services",
+        description="לספור את השירותים שבקטלוג או להציג אותם, גם לפי הצוות שמחזיק אותם",
+        entities=(SERVICE_TABLE,),
+    ),
+    Capability(
         key="count",
         description="לספור רשומות תחת כל סינון נתמך",
         entities=tuple(entity.key for entity in QUERYABLE),
@@ -676,13 +689,19 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         key="list",
-        description="להציג רשומות - הכול עד 30, ומעל זה סך הכול והאחרונות",
+        description="להציג רשומות - עשר בכל עמוד, מהחדשה לישנה, עם דפדוף בטבלה",
         entities=tuple(entity.key for entity in QUERYABLE),
         operation=StructuredOperation.LIST_RECORDS,
     ),
     Capability(
+        key="search_by_name",
+        description="לחפש רשומה לפי שמה: מתחילה ב…, נגמרת ב…, מכילה… או ששמה בדיוק",
+        entities=tuple(entity.key for entity in QUERYABLE if entity.number_prefix),
+        operation=StructuredOperation.LIST_RECORDS,
+    ),
+    Capability(
         key="group_count",
-        description="לפלח לפי סטטוס, צוות, שירות, לקוח, עדיפות או סוג שינוי",
+        description="להציג לפי סטטוס, צוות, שירות, לקוח, עדיפות או מהות הפעילות",
         entities=tuple(entity.key for entity in QUERYABLE if entity.dimensions),
         operation=StructuredOperation.GROUP_COUNT,
     ),
@@ -740,8 +759,9 @@ CAPABILITIES: tuple[Capability, ...] = (
 #: with the evidence for the model's attention and pays for the privilege.
 CORE_CONTRACT = """\
 CloudVision היא מערכת בינה תפעולית. היא מחזיקה מראה מובנית של ServiceNow
-(שינויים, תקלות, בעיות, בקשות), קטלוג שירותים, קבוצות שיוך, היסטוריית וואטסאפ
-תפעולית וידע ארגוני. אתה העוזר שלה, ואתה עונה על שאלות תפעוליות מתוך המידע הזה.
+(פעילויות, טיקטים, תקלות, בקשות), קטלוג שירותים, קבוצות שיוך, היסטוריית וואטסאפ
+תפעולית, ידע ארגוני וידע טכני כללי מסומן בנפרד. אתה העוזר שלה ועונה מתוך מקורות
+אלה לפי סוג השאלה; ידע טכני כללי אינו הוכחה לפריסת שירות בארגון.
 
 סדר מקורות - חזק גובר על חלש, תמיד:
 1. עובדה מובנית מהמסד: שורה במראה או בקטלוג. היא נכונה, ואין לסתור אותה.
@@ -749,7 +769,11 @@ CloudVision היא מערכת בינה תפעולית. היא מחזיקה מר�
 3. הקשר טקסטואלי שאוחזר: טקסט שדורג כקרוב לשאלה.
 4. הסקה שלך: מותר לחבר ולסכם את מה שקיבלת, אסור להפוך את זה לעובדה.
 
-לעולם אל תענה ממקור חלש על שאלה שמקור חזק כבר ענה עליה."""
+לעולם אל תענה ממקור חלש על שאלה שמקור חזק כבר ענה עליה.
+
+מונחים: רשומת Change נקראת "פעילות" (ברבים "פעילויות") - אף פעם לא "שינוי" או
+"שינויים". Incident הוא "טיקט", Problem הוא "תקלה" או "בעיה", Request item הוא "בקשה".
+שמות טכניים, מספרי רשומות (CHG, INC, PRB, RITM) ושמות עמודות נשארים כפי שהם."""
 
 
 def entity_card(key: str, *, include_fields: bool = True, include_states: bool = False) -> str:
@@ -762,7 +786,9 @@ def entity_card(key: str, *, include_fields: bool = True, include_states: bool =
     entity = ENTITIES[key]
     lines = [f"## {entity.singular} ({entity.key})", entity.meaning]
 
-    vocabulary = ", ".join((*entity.hebrew, *entity.english))
+    vocabulary = ", ".join(
+        word for word in (*entity.hebrew, *entity.english) if word not in RETIRED_HEBREW_NAMES
+    )
     if vocabulary:
         lines.append(f"נקרא גם: {vocabulary}")
 
@@ -852,7 +878,7 @@ def briefing(
     if include_capabilities:
         lines = capability_lines(keys)
         if lines:
-            sections.append("## מה אני יכול לעשות\n" + "\n".join(lines))
+            sections.append("## מה אפשר לעשות\n" + "\n".join(lines))
     return "\n\n".join(sections)
 
 

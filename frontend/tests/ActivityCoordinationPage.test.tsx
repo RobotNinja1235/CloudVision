@@ -18,13 +18,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { App } from "@/App";
-import { recordKey } from "@/api/coordination";
+import { COORDINATION_QUERY_ROOT, recordKey } from "@/api/coordination";
 import { VIEW_LABELS } from "@/features/coordination/selection";
-import { formatDuration } from "@/features/coordination/text";
+import { formatDurationLong } from "@/features/coordination/text";
 import { NAV_ROUTES } from "@/navigation/routes";
 import { ActivityCoordinationPage } from "@/pages/ActivityCoordinationPage";
 
 import {
+  FILE_VERSION,
   SYS,
   file,
   formFields,
@@ -540,10 +541,21 @@ describe("the record", () => {
     return { user, card, dialog };
   }
 
-  const fieldsOf = (dialog: HTMLElement) =>
-    within(dialog).getByRole("region", { name: "פרטי הפעילות" });
-  const valueOf = (fields: HTMLElement, name: string) =>
-    fields.querySelector(`[data-field="${name}"] dd, [data-field="${name}"] p`)?.textContent;
+  // The record's own fields are the hero, the schedule and the facts; they are read
+  // from the dialog as a whole, by the ServiceNow name each one carries.
+  const fieldsOf = (dialog: HTMLElement) => dialog;
+  const valueOf = (fields: HTMLElement, name: string) => {
+    const field = fields.querySelector(`[data-field="${name}"]`);
+    if (!field) return undefined;
+    if (name === "start_date" || name === "end_date") {
+      const time = field.querySelector(".coord-sched__time")?.textContent;
+      const date = field.querySelector(".coord-sched__date")?.textContent;
+      return time && date ? `${date} ${time}` : field.querySelector(".coord-value")?.textContent;
+    }
+    return field.querySelector(
+      ".coord-number, .coord-hero__title, .coord-hero__text, .coord-sched__pill, dd",
+    )?.textContent;
+  };
 
   it("opens a centred modal for the clicked record, with focus inside", async () => {
     const { dialog } = await openCloudMigration();
@@ -554,31 +566,34 @@ describe("the record", () => {
     expect(within(dialog).getByText("Move the workloads")).toBeInTheDocument();
   });
 
-  it("shows the eleven named fields, each under the instance's own label, in form order", async () => {
+  it("shows the ten fields it reads, plus the two CloudVision makes, each under its label", async () => {
     const { dialog } = await openCloudMigration();
-    const fields = fieldsOf(dialog);
 
-    // The facts in a grid, then the two long texts: form order within each.
+    // The hero first, then the schedule drawn as one interval, then the facts.
     expect(
-      [...fields.querySelectorAll("[data-field]")].map((el) => el.getAttribute("data-field")),
+      [
+        ...dialog.querySelectorAll(
+          ".coord-hero [data-field], .coord-sched [data-field], .coord-facts [data-field]",
+        ),
+      ].map((el) => el.getAttribute("data-field")),
     ).toEqual([
       "number",
-      "assignment_group",
-      "business_service",
-      "cmdb_ci",
-      "u_state",
-      "u_type",
+      "short_description",
+      "description",
       "start_date",
       "u_duration",
       "end_date",
-      "short_description",
-      "description",
+      "assignment_group",
+      "business_service",
+      "u_state",
+      "u_type",
+      "nature",
+      "similar",
     ]);
     for (const label of [
       "Number",
       "Assignment group",
       "Service",
-      "Configuration item",
       "Short description",
       "Description",
       "סטטוס פעילות",
@@ -586,9 +601,14 @@ describe("the record", () => {
       "Planned start date",
       "משך מתוכנן",
       "Planned end date",
+      "מהות הפעילות",
+      "האם היו פעילויות דומות לאחרונה?",
     ]) {
-      expect(within(fields).getByText(label)).toBeInTheDocument();
+      expect(within(dialog).getByText(label)).toBeInTheDocument();
     }
+    // The configuration item is not part of the record.
+    expect(within(dialog).queryByText("Configuration item")).not.toBeInTheDocument();
+    expect(dialog.querySelector('[data-field="cmdb_ci"]')).toBeNull();
   });
 
   it("shows each value as a person reads it - dates in the application zone, a duration", async () => {
@@ -601,40 +621,121 @@ describe("the record", () => {
     expect(valueOf(fields, "u_state")).toBe("ממתין לביצוע");
     expect(valueOf(fields, "u_type")).toBe("תיאום פעילות יחידתי");
     expect(valueOf(fields, "start_date")).toBe("10.09.2026 09:00");
-    expect(valueOf(fields, "u_duration")).toBe(formatDuration(21_600));
+    expect(valueOf(fields, "u_duration")).toBe(formatDurationLong(21_600));
     expect(valueOf(fields, "end_date")).toBe("10.09.2026 15:00");
     expect(valueOf(fields, "short_description")).toBe("Cloud Migration - Phase 2");
     expect(valueOf(fields, "description")).toBe("Move the workloads");
   });
 
   it("says a field the source holds nothing in is empty rather than leaving it blank", async () => {
+    respond = defaultResponder(undefined, () => ({
+      form: {
+        state: "loaded",
+        fields: formFields({
+          u_type: {
+            name: "u_type",
+            label: "סוג פעילות",
+            kind: "choice",
+            value: null,
+            display: null,
+          },
+        }),
+        schedule_changed: false,
+        fetched_at: null,
+      },
+    }));
     const { dialog } = await openCloudMigration();
 
-    expect(valueOf(fieldsOf(dialog), "cmdb_ci")).toBe("לא הוזן");
+    expect(valueOf(fieldsOf(dialog), "u_type")).toBe("לא הוזן");
   });
 
   it("shows only the fields it was given: one the instance lacks is absent, not empty", async () => {
     respond = defaultResponder(undefined, () => ({
       form: {
         state: "loaded",
-        fields: formFields().filter((entry) => entry.name !== "cmdb_ci"),
+        fields: formFields().filter((entry) => entry.name !== "u_type"),
         schedule_changed: false,
         fetched_at: null,
       },
     }));
     const { dialog } = await openCloudMigration();
-    const fields = fieldsOf(dialog);
 
-    expect(fields.querySelector('[data-field="cmdb_ci"]')).toBeNull();
-    expect(within(fields).queryByText("Configuration item")).not.toBeInTheDocument();
-    expect(fields.querySelectorAll("[data-field]")).toHaveLength(10);
+    expect(dialog.querySelector('[data-field="u_type"]')).toBeNull();
+    expect(within(dialog).queryByText("סוג פעילות")).not.toBeInTheDocument();
+    // The rest of the record is whole.
+    expect(valueOf(dialog, "number")).toBe("CHG0030061");
+    expect(valueOf(dialog, "nature")).toContain("שדרוג");
+  });
+
+  it("draws the schedule as one interval: both ends, the length between them", async () => {
+    const { dialog } = await openCloudMigration();
+    const schedule = within(dialog).getByRole("region", { name: "לוח זמנים של הפעילות" });
+
+    expect(schedule.querySelector(".coord-sched__pill")).toHaveTextContent("6 שעות");
+    expect(schedule.querySelector(".coord-sched__point--start")).toHaveTextContent("09:00");
+    expect(schedule.querySelector(".coord-sched__point--end")).toHaveTextContent("15:00");
+    // The dates agree with the stated duration, so nothing is flagged.
+    expect(schedule.querySelector(".coord-sched__warn")).toBeNull();
+  });
+
+  it("says so when the stated duration is not the gap between the dates", async () => {
+    respond = defaultResponder(undefined, () => ({
+      form: {
+        state: "loaded",
+        fields: formFields({
+          u_duration: {
+            name: "u_duration",
+            label: "משך מתוכנן",
+            kind: "duration",
+            value: "7200",
+            display: "2 Hours",
+          },
+        }),
+        schedule_changed: false,
+        fetched_at: null,
+      },
+    }));
+    const { dialog } = await openCloudMigration();
+    const schedule = within(dialog).getByRole("region", { name: "לוח זמנים של הפעילות" });
+
+    expect(schedule.querySelector(".coord-sched__pill")).toHaveTextContent("שעתיים");
+    expect(within(schedule).getByRole("note")).toHaveTextContent("6 שעות");
+  });
+
+  it("names the nature, and marks it as decided by a model only when one decided it", async () => {
+    const { dialog } = await openCloudMigration();
+    const nature = dialog.querySelector('[data-field="nature"]') as HTMLElement;
+
+    expect(within(nature).getByText("שדרוג")).toBeInTheDocument();
+    const badge = nature.querySelector(".coord-ai") as HTMLElement;
+    expect(badge).toHaveTextContent("AI");
+    expect(within(badge).getByRole("tooltip")).toHaveTextContent("נקבעה אוטומטית באמצעות מודל AI");
+    expect(within(badge).getByRole("tooltip")).toHaveTextContent("92%");
+  });
+
+  it("calls a default a default, never a decision of the model", async () => {
+    respond = defaultResponder(undefined, () => ({
+      nature: {
+        value: "תחזוקה",
+        source: "default",
+        confidence: null,
+        classified_at: null,
+        model: null,
+      },
+    }));
+    const { dialog } = await openCloudMigration();
+    const nature = dialog.querySelector('[data-field="nature"]') as HTMLElement;
+
+    expect(within(nature).getByText("תחזוקה")).toBeInTheDocument();
+    expect(nature.querySelector('.coord-ai[data-source="ai"]')).toBeNull();
+    expect(within(nature).getByText("ברירת מחדל")).toBeInTheDocument();
   });
 
   it("colours the state like the board does, from the value and not the words", async () => {
     const { dialog } = await openCloudMigration();
 
-    expect(fieldsOf(dialog).querySelector('[data-field="u_state"] .coord-state')).toHaveClass(
-      "coord-state--waiting",
+    expect(dialog.querySelector('.coord-facts [data-field="u_state"] .coord-state')).toHaveClass(
+      "coord-state--scheduled",
     );
   });
 
@@ -769,6 +870,8 @@ describe("the record", () => {
       // The mirror's own planned start: the board's card for it, in the application zone.
       expect(valueOf(fields, "start_date")).toBe("08.09.2026 08:00");
       expect(within(fields).getByText("Planned start date")).toBeInTheDocument();
+      // The nature and the check for similar activities are CloudVision's own: they stay.
+      expect(valueOf(fields, "nature")).toContain("שדרוג");
     });
 
     it("does not invent what the mirror does not hold", async () => {
@@ -776,7 +879,6 @@ describe("the record", () => {
       const { dialog } = await openCloudMigration();
       const fields = fieldsOf(dialog);
 
-      expect(fields.querySelector('[data-field="cmdb_ci"]')).toBeNull();
       expect(fields.querySelector('[data-field="description"]')).toBeNull();
     });
 
@@ -819,8 +921,10 @@ describe("the record", () => {
       const bar = dialog.querySelector(".coord-record-bar") as HTMLElement;
 
       expect(bar).not.toBeNull();
+      // The files note is a chip in the same row, and only when there is nothing to list.
       expect([...bar.children].map((child) => child.className)).toEqual([
         expect.stringContaining("coord-approval"),
+        expect.stringContaining("coord-files-note"),
         expect.stringContaining("coord-names-toggle"),
       ]);
       // The approval is a button, not a panel with a stamp and a paragraph.
@@ -864,7 +968,6 @@ describe("show field names", () => {
         "number",
         "assignment_group",
         "business_service",
-        "cmdb_ci",
         "short_description",
         "description",
         "u_state",
@@ -872,30 +975,34 @@ describe("show field names", () => {
         "start_date",
         "u_duration",
         "end_date",
+        // The two CloudVision makes itself, named as its own.
+        "change_type",
+        "similar_activities",
         // The columns of a related table that loaded.
         "u_order",
         "u_subject",
       ]),
     );
     // The label is still there: the name is beside it, not instead of it.
-    expect(within(fieldsRegion(dialog)).getByText("Assignment group")).toBeInTheDocument();
+    expect(within(dialog).getByText("Assignment group")).toBeInTheDocument();
+    expect(dialog.querySelector(".coord-tech--own")).not.toBeNull();
   });
 
-  const fieldsRegion = (dialog: HTMLElement) =>
-    within(dialog).getByRole("region", { name: "פרטי הפעילות" });
-
-  it("shows the technical name of a file column too", async () => {
+  it("leaves a file column unnamed: only its files are listed", async () => {
     respond = defaultResponder(undefined, () => ({
       attachments: {
         state: "loaded",
-        groups: [{ field: "u_previous_a", label: "תחקירים קודמים", files: [] }],
+        groups: [
+          { field: "u_previous_a", label: "תחקירים קודמים", files: [file(SYS(90), "a.txt")] },
+        ],
       },
     }));
     const { user, dialog } = await open();
 
     await user.click(toggle(dialog));
 
-    expect(names(dialog)).toContain("u_previous_a");
+    // The file columns carry no name of their own any more: only the files are listed.
+    expect(names(dialog)).not.toContain("u_previous_a");
   });
 
   it("goes away again when it is switched off", async () => {
@@ -954,8 +1061,11 @@ describe("a record's files", () => {
     return { user, dialog, files };
   }
 
-  const url = (sysId: string, query = "") =>
-    new RegExp(`/activity-coordination/attachments/${sysId}/file${query}$`);
+  /** A file's address: this server's route, the picture flag if asked, and the stored version. */
+  const url = (sysId: string, options: { inline?: boolean } = {}) =>
+    new RegExp(
+      `/activity-coordination/attachments/${sysId}/file\\?${options.inline ? "inline=true&" : ""}v=${FILE_VERSION}$`,
+    );
 
   it("lists the file column's file by name, size, uploader and date", async () => {
     withAttachments({
@@ -971,7 +1081,6 @@ describe("a record's files", () => {
     });
     const { files } = await open();
 
-    expect(within(files).getByText("תחקירים קודמים")).toBeInTheDocument();
     const link = within(files).getByRole("link", { name: "perfect.txt" });
     expect(link.getAttribute("href")).toMatch(url(CHANGE_FILE));
     expect(within(files).getByText("1.5 KB · harel · 02.09.2026 11:15")).toBeInTheDocument();
@@ -981,11 +1090,17 @@ describe("a record's files", () => {
   it("says a column nothing was uploaded to is empty - a statement, not an absence", async () => {
     withAttachments({
       state: "loaded",
-      groups: [{ field: "u_previous_b", label: "תחקירים קודמים 2", files: [] }],
+      groups: [
+        {
+          field: "u_previous_a",
+          label: "תחקירים קודמים",
+          files: [file(CHANGE_FILE, "perfect.txt")],
+        },
+        { field: "u_previous_b", label: "תחקירים קודמים 2", files: [] },
+      ],
     });
     const { files } = await open();
 
-    expect(within(files).getByText("תחקירים קודמים 2")).toBeInTheDocument();
     expect(within(files).getByText("לא הועלה קובץ")).toBeInTheDocument();
   });
 
@@ -1014,13 +1129,13 @@ describe("a record's files", () => {
     // download button asks for the file as it is.
     for (const name of ["diagram.png", "פתיחת התמונה diagram.png"]) {
       expect(within(files).getByRole("link", { name }).getAttribute("href")).toMatch(
-        url(PICTURE, "\\?inline=true"),
+        url(PICTURE, { inline: true }),
       );
     }
     const download = within(files).getByRole("link", { name: "הורדת diagram.png" });
     expect(download.getAttribute("href")).toMatch(url(PICTURE));
     const preview = within(files).getByRole("img", { name: "diagram.png" });
-    expect(preview.getAttribute("src")).toMatch(url(PICTURE, "\\?inline=true"));
+    expect(preview.getAttribute("src")).toMatch(url(PICTURE, { inline: true }));
     expect(preview).toHaveAttribute("loading", "lazy");
   });
 
@@ -1090,25 +1205,57 @@ describe("a record's files", () => {
     }
   });
 
-  it("says plainly when the activity has no files at all", async () => {
+  it("says briefly, in a chip and not a panel, when the activity has no files at all", async () => {
     withAttachments({ state: "loaded", groups: [] });
-    const { files } = await open();
+    const user = await renderPage(`/coordination?activity=${CLOUD.sys_id}`);
+    const dialog = await screen.findByRole("dialog");
+    const chip = await waitFor(() => {
+      const found = dialog.querySelector(".coord-files-note") as HTMLElement | null;
+      expect(found).not.toBeNull();
+      return found!;
+    });
 
-    expect(within(files).getByText("אין קבצים מצורפים לפעילות")).toBeInTheDocument();
+    expect(chip).toHaveTextContent("אין קבצים מצורפים");
+    expect(within(dialog).queryByRole("region", { name: /^קבצים/ })).not.toBeInTheDocument();
+    expect(user).toBeDefined();
+  });
+
+  it("counts a column nothing was uploaded to as no files: still just the chip", async () => {
+    withAttachments({
+      state: "loaded",
+      groups: [{ field: "u_previous_b", label: "תחקירים קודמים 2", files: [] }],
+    });
+    await renderPage(`/coordination?activity=${CLOUD.sys_id}`);
+    const dialog = await screen.findByRole("dialog");
+
+    await waitFor(() => expect(dialog.querySelector(".coord-files-note")).not.toBeNull());
+    expect(within(dialog).queryByRole("region", { name: /^קבצים/ })).not.toBeInTheDocument();
   });
 
   it("says why the files are missing, and offers a retry only for a failure", async () => {
     withAttachments({ state: "forbidden", groups: [] });
-    const first = await open();
-    expect(within(first.files).getByText("אין הרשאה להצגת הקבצים")).toBeInTheDocument();
-    expect(within(first.files).queryByRole("button", { name: "נסה שוב" })).not.toBeInTheDocument();
+    await renderPage(`/coordination?activity=${CLOUD.sys_id}`);
+    const dialog = await screen.findByRole("dialog");
+
+    await waitFor(() =>
+      expect(dialog.querySelector(".coord-files-note")).toHaveTextContent("אין הרשאה להצגת הקבצים"),
+    );
+    const chip = dialog.querySelector(".coord-files-note") as HTMLElement;
+    expect(within(chip).queryByRole("button", { name: "נסה שוב" })).not.toBeInTheDocument();
   });
 
   it("a failed file list fails alone: the fields and the tables are whole", async () => {
     withAttachments({ state: "error", groups: [] });
-    const { user, dialog, files } = await open();
+    const user = await renderPage(`/coordination?activity=${CLOUD.sys_id}`);
+    const dialog = await screen.findByRole("dialog");
+    const chip = await waitFor(() => {
+      const found = dialog.querySelector(".coord-files-note") as HTMLElement | null;
+      expect(found).not.toBeNull();
+      return found!;
+    });
 
-    expect(within(files).getByRole("alert")).toHaveTextContent("לא ניתן לטעון כעת את הקבצים");
+    expect(chip).toHaveAttribute("role", "alert");
+    expect(chip).toHaveTextContent("לא ניתן לטעון כעת את הקבצים");
     expect(within(dialog).getByText("Move the workloads")).toBeInTheDocument();
     expect(within(dialog).getByText("Deploy")).toBeInTheDocument();
 
@@ -1116,8 +1263,334 @@ describe("a record's files", () => {
       state: "loaded",
       groups: [{ field: null, label: "קבצים מצורפים", files: [file(LOOSE, "late.txt")] }],
     });
-    await user.click(within(files).getByRole("button", { name: "נסה שוב" }));
+    await user.click(within(chip).getByRole("button", { name: "נסה שוב" }));
     expect(await within(dialog).findByRole("link", { name: "late.txt" })).toBeInTheDocument();
+  });
+});
+
+describe("stepping through the board's activities", () => {
+  async function open(sysId: string) {
+    const user = await renderPage(`/coordination?activity=${sysId}`);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Move the workloads");
+    return { user, dialog };
+  }
+
+  const prev = (dialog: HTMLElement) =>
+    within(dialog).getByRole("button", { name: "הפעילות הקודמת בלוח" });
+  const next = (dialog: HTMLElement) =>
+    within(dialog).getByRole("button", { name: "הפעילות הבאה בלוח" });
+
+  it("says where the open one stands among the activities on the board", async () => {
+    const { dialog } = await open(CLOUD.sys_id);
+
+    expect(dialog.querySelector(".coord-dialog__position")?.textContent).toMatch(/^\d+ \/ 4$/);
+  });
+
+  it("moves to the activity after it, and back, and never past the ends", async () => {
+    const { user } = await open(CLOUD.sys_id);
+    // Each activity is its own dialog, so it is looked up again after every step.
+    const now = () => screen.getByRole("dialog");
+    const position = () => now().querySelector(".coord-dialog__position")?.textContent ?? "";
+    const here = position();
+
+    if (!next(now()).hasAttribute("disabled")) {
+      await user.click(next(now()));
+      await waitFor(() => expect(position()).not.toBe(here));
+      await user.click(prev(now()));
+      await waitFor(() => expect(position()).toBe(here));
+    }
+    for (let i = 0; i < 6 && !prev(now()).hasAttribute("disabled"); i += 1) {
+      await user.click(prev(now()));
+      await waitFor(() => expect(position()).not.toBe(""));
+    }
+    expect(prev(now())).toBeDisabled();
+    expect(position()).toMatch(/^1 \//);
+  });
+});
+
+describe("a record read from CloudVision's own copy", () => {
+  const FRESH = {
+    source: "db",
+    state: "fresh",
+    published_at: "2026-09-03T08:50:00+00:00",
+    mirror_checked_at: "2026-09-03T08:55:00+00:00",
+    children_checked_at: "2026-09-03T08:55:00+00:00",
+    reconciled_at: null,
+    stale_after_minutes: 15,
+    last_error: null,
+    failed_streams: [],
+    waiting: false,
+    refresh_failed: false,
+    removal_pending: false,
+  };
+
+  async function open() {
+    const user = await renderPage(`/coordination?activity=${CLOUD.sys_id}`);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Move the workloads");
+    return { user, dialog };
+  }
+
+  it("says a failed refresh is a failed refresh - and that what is shown was published earlier", async () => {
+    respond = defaultResponder(undefined, () => ({
+      freshness: { ...FRESH, refresh_failed: true, waiting: true },
+    }));
+    const { dialog } = await open();
+
+    expect(within(dialog).getByRole("note")).toHaveTextContent("הרענון האחרון של פעילות זו");
+    expect(within(dialog).getByRole("note")).toHaveTextContent(
+      "נכשל; מוצג המידע שפורסם ב-03.09.2026",
+    );
+  });
+
+  it("names a stream that failed in the last cycle even though the copy is recent", async () => {
+    respond = defaultResponder(undefined, () => ({
+      freshness: { ...FRESH, failed_streams: ["sys_attachment"] },
+    }));
+    const { dialog } = await open();
+
+    expect(within(dialog).getByRole("note")).toHaveTextContent("חלק מהנתונים");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("נכשל");
+  });
+
+  it("says the last synchronisation did not complete when it failed without naming a stream", async () => {
+    respond = defaultResponder(undefined, () => ({
+      freshness: { ...FRESH, last_error: "sys_attachment: the instance answered 503" },
+    }));
+    const { dialog } = await open();
+
+    expect(within(dialog).getByRole("note")).toHaveTextContent("הסנכרון האחרון לא הושלם");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("מהסנכרון המוצלח האחרון");
+  });
+
+  it("says that something deleted at the source is still shown until the deletion is confirmed", async () => {
+    respond = defaultResponder(undefined, () => ({
+      freshness: { ...FRESH, waiting: true, removal_pending: true },
+    }));
+    const { dialog } = await open();
+
+    expect(within(dialog).getByRole("note")).toHaveTextContent("עדיין מוצגים כאן");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("עד שהמחיקה תאושר");
+  });
+
+  it("keeps the three moments apart - published here, last check, last full comparison", async () => {
+    respond = defaultResponder(undefined, () => ({
+      freshness: { ...FRESH, reconciled_at: "2026-09-03T01:00:00+00:00" },
+    }));
+    const { dialog } = await open();
+
+    const line = within(dialog).getByText(/נתוני ServiceNow נכון ל-/);
+    const title = line.getAttribute("title") ?? "";
+    expect(title).toMatch(/פורסם כאן: 03\.09\.2026 11:50/);
+    expect(title).toMatch(/בדיקת סנכרון אחרונה: 03\.09\.2026 11:55/);
+    expect(title).toMatch(/השוואה מלאה אחרונה: 03\.09\.2026 04:00/);
+  });
+
+  it("never describes a failed reload of the record as a failed read of ServiceNow", async () => {
+    const { dialog } = await open();
+    expect(dialog.textContent ?? "").not.toMatch(/הרענון מ-ServiceNow נכשל/);
+  });
+
+  it("says nothing about freshness when the copy is current", async () => {
+    respond = defaultResponder(undefined, () => ({ freshness: FRESH }));
+    const { dialog } = await open();
+
+    expect(dialog.querySelector(".coord-freshness")).toBeNull();
+  });
+
+  it("warns that the data may be out of date once no cycle has completed for a while", async () => {
+    respond = defaultResponder(undefined, () => ({ freshness: { ...FRESH, state: "stale" } }));
+    const { dialog } = await open();
+
+    expect(within(dialog).getByRole("note")).toHaveTextContent("יותר מ-15 דקות");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("עלולים להיות לא מעודכנים");
+  });
+
+  it("says no synchronisation has completed yet, rather than calling the data old", async () => {
+    respond = defaultResponder(undefined, () => ({ freshness: { ...FRESH, state: "unknown" } }));
+    const { dialog } = await open();
+
+    expect(within(dialog).getByRole("note")).toHaveTextContent("טרם הושלם סנכרון");
+  });
+
+  it("says an activity's related data is not synchronised yet - never an empty table", async () => {
+    respond = defaultResponder(undefined, () => ({
+      freshness: FRESH,
+      attachments: { state: "not_synced", groups: [] },
+      sections: sections({
+        execution: section("execution", "not_synced"),
+        rollback: section("rollback", "changed", [], { reason: "mapping_changed" }),
+      }),
+    }));
+    const { dialog } = await open();
+    const part = (key: string) =>
+      within(dialog).getByRole("region", { name: new RegExp(`section ${key}(?![_a-z])`) });
+
+    expect(within(part("execution")).getByText(/טרם סונכרנו/)).toBeInTheDocument();
+    expect(within(part("rollback")).getByText(/מושהית עד לאישור/)).toBeInTheDocument();
+    expect(within(part("execution")).queryByRole("table")).not.toBeInTheDocument();
+    expect(dialog.querySelector(".coord-files-note")).toHaveTextContent("הקבצים טרם סונכרנו");
+  });
+});
+
+describe("similar activities", () => {
+  const SIMILAR = {
+    state: "found",
+    reason: null,
+    window_start: "2026-07-03T06:00:00+00:00",
+    window_end: "2026-09-03T06:00:00+00:00",
+    total: 3,
+    items: [
+      {
+        sys_id: SYS(4),
+        number: "CHG0030012",
+        title: "Earlier cloud move",
+        team: "Cloud Platform",
+        planned_start: "2026-08-20T19:00:00+00:00",
+        planned_end: "2026-08-20T22:00:00+00:00",
+        u_state: 3,
+        state_label: "הסתיים",
+      },
+      {
+        sys_id: SYS(98),
+        number: "CHG0030009",
+        title: "Another one",
+        team: "Databases",
+        planned_start: "2026-08-02T19:00:00+00:00",
+        planned_end: "2026-08-02T22:00:00+00:00",
+        u_state: 4,
+        state_label: "בוטל",
+      },
+    ],
+  };
+
+  async function open() {
+    const user = await renderPage(`/coordination?activity=${CLOUD.sys_id}`);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Move the workloads");
+    return { user, dialog };
+  }
+
+  const answer = (dialog: HTMLElement) =>
+    (dialog.querySelector('[data-field="similar"] dd') as HTMLElement).textContent;
+
+  it("answers כן with how many, and lists them in the record", async () => {
+    respond = defaultResponder(undefined, () => ({ similar: SIMILAR }));
+    const { dialog } = await open();
+
+    expect(answer(dialog)).toContain("כן");
+    expect(answer(dialog)).toContain("3");
+    const section = within(dialog).getByRole("region", { name: /פעילויות דומות לאחרונה/ });
+    expect(within(section).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(section).getByText("CHG0030012")).toBeInTheDocument();
+    expect(within(section).getByText("הסתיים")).toBeInTheDocument();
+    // Two are shown of three found: it says so rather than pretend.
+    expect(within(section).getByText("מוצגות 2 האחרונות מתוך 3")).toBeInTheDocument();
+  });
+
+  it("links a precedent's number to ServiceNow and its name to its own record", async () => {
+    respond = defaultResponder(undefined, () => ({ similar: SIMILAR }));
+    const { user, dialog } = await open();
+    const section = within(dialog).getByRole("region", { name: /פעילויות דומות לאחרונה/ });
+
+    expect(within(section).getByRole("link", { name: "CHG0030012" })).toHaveAttribute(
+      "href",
+      `https://example.service-now.com/change_request.do?sys_id=${SYS(4)}`,
+    );
+    await user.click(within(section).getByRole("button", { name: "Another one" }));
+    // Its own record is asked for: this fixture does not know it, so the dialog says so.
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent(
+      "הפעילות אינה זמינה עוד",
+    );
+    // And a way back to the record it was opened from.
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "חזור" }));
+    expect(await screen.findByText("Move the workloads")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "חזור" })).not.toBeInTheDocument();
+  });
+
+  it("offers no way back for a record opened from the board", async () => {
+    const { dialog } = await open();
+
+    expect(within(dialog).queryByRole("button", { name: "חזור" })).not.toBeInTheDocument();
+  });
+
+  it("answers לא, and draws no list, when there were none", async () => {
+    const { dialog } = await open();
+
+    expect(answer(dialog)).toContain("לא");
+    expect(
+      within(dialog).queryByRole("region", { name: /פעילויות דומות לאחרונה/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says it could not check, and why, when the activity has no service", async () => {
+    respond = defaultResponder(undefined, () => ({
+      similar: {
+        state: "unknown",
+        reason: "no_service",
+        window_start: null,
+        window_end: null,
+        total: 0,
+        items: [],
+      },
+    }));
+    const { dialog } = await open();
+
+    expect(answer(dialog)).toContain("לא ניתן לבדוק");
+    expect(answer(dialog)).toContain("לפעילות אין שירות להשוואה");
+  });
+
+  it("is part of the record that was loaded behind the board: opening it asks for nothing", async () => {
+    respond = defaultResponder(undefined, () => ({ similar: SIMILAR }));
+    const user = await renderPage();
+    await waitFor(() => expect(recordRequests().length).toBeGreaterThan(0));
+    await user.click(
+      within(await screen.findByRole("group", { name: "צוות Cloud Platform" })).getByRole("button"),
+    );
+    const dialog = await screen.findByRole("dialog");
+
+    await waitFor(() => expect(answer(dialog)).toContain("כן"));
+    expect(singleReads(CLOUD.sys_id)).toEqual([]);
+  });
+});
+
+describe("today on the board", () => {
+  it("tints the column of today in the team timeline, and no other", async () => {
+    await renderPage("/coordination?time=presets&from=0&to=0");
+    const board = await screen.findByRole("region", { name: "לוח פעילויות לפי צוות" });
+
+    const tinted = [...board.querySelectorAll('[class*="--today"]')];
+    expect(tinted.length).toBeGreaterThan(0);
+    // Every tinted cell is in one and the same column: the one of 3/9.
+    const columns = new Set(tinted.map((cell) => (cell as HTMLElement).style.gridColumn));
+    expect(columns.size).toBeLessThanOrEqual(1);
+  });
+
+  it("tints the cell of today in the month, and no other", async () => {
+    await renderPage("/coordination?time=calendar&view=month&date=2026-09-08");
+    const month = await screen.findByRole("region", { name: "לוח פעילויות חודשי" });
+
+    expect(month.querySelectorAll(".coord-cell--today")).toHaveLength(1);
+    expect(month.querySelector(".coord-month__date--today")).toHaveTextContent("3");
+  });
+
+  it("tints the day view only when the day shown is today", async () => {
+    await renderPage("/coordination?time=calendar&view=day&date=2026-09-03");
+    expect(document.querySelector(".coord-day--today")).not.toBeNull();
+  });
+
+  it("leaves the day view plain for any other day", async () => {
+    await renderPage("/coordination?time=calendar&view=day&date=2026-09-08");
+    await screen.findByRole("region", { name: /לוח/ });
+    expect(document.querySelector(".coord-day--today")).toBeNull();
+  });
+
+  it("tints nothing when the window does not contain today", async () => {
+    await renderPage("/coordination?time=presets&from=1&to=1");
+    const board = await screen.findByRole("region", { name: "לוח פעילויות לפי צוות" });
+
+    expect(board.querySelectorAll('[class*="--today"]')).toHaveLength(0);
   });
 });
 
@@ -1345,17 +1818,16 @@ describe("records loaded behind the board", () => {
  *
  * The meeting walks the board and stamps each activity it agrees to. What is
  * pinned is what the meeting sees and what the page is allowed to do: the stamp
- * on the card and in the record, the button that gives it and takes it back, the
- * "approved for an earlier schedule" state when the plan has moved, and that a
- * failed save says so and changes nothing. What is *not* the page's to do is
- * decide whether an approval is stale - the server says, and the page shows it.
+ * on the card and in the record, the button that gives it and takes it back, and
+ * that a failed save says so and changes nothing. An approval has one state: once
+ * given it stays given whatever happens to the activity's dates, so the page has
+ * no "approved for an earlier schedule" state and never compares two windows.
  */
 describe("approving an activity", () => {
   interface Stored {
     approved_at: string;
-    planned_start: string | null;
-    planned_end: string | null;
-    plan_changed: boolean;
+    /** Anything else an older server might still send: the page must not read it. */
+    [extra: string]: unknown;
   }
 
   /** The server's approvals, by sys_id: what the endpoints below read and write. */
@@ -1366,13 +1838,8 @@ describe("approving an activity", () => {
 
   const STAMPED_AT = "2026-09-03T07:30:00+00:00";
 
-  function approvalFor(item: { planned_start: string; planned_end: string }): Stored {
-    return {
-      approved_at: STAMPED_AT,
-      planned_start: item.planned_start,
-      planned_end: item.planned_end,
-      plan_changed: false,
-    };
+  function approvalFor(): Stored {
+    return { approved_at: STAMPED_AT };
   }
 
   function install(items: ReturnType<typeof activity>[] = [MONGO, POSTGRES, REDIS, CLOUD]) {
@@ -1391,7 +1858,7 @@ describe("approving an activity", () => {
         if (failWrites) return jsonResponse({ detail: "boom" }, 500);
         const item = items.find((candidate) => candidate.sys_id === target[1]);
         if (!item) return jsonResponse({ detail: "Activity not found" }, 404);
-        if (method === "POST") approvals.set(item.sys_id, approvalFor(item));
+        if (method === "POST") approvals.set(item.sys_id, approvalFor());
         if (method === "DELETE") approvals.delete(item.sys_id);
         return jsonResponse({ approval: approvals.get(item.sys_id) ?? null });
       }
@@ -1438,7 +1905,7 @@ describe("approving an activity", () => {
 
   describe("on the board", () => {
     it("stamps an approved activity's card, and no other", async () => {
-      approvals.set(MONGO.sys_id, approvalFor(MONGO));
+      approvals.set(MONGO.sys_id, approvalFor());
       await renderPage();
       await screen.findByRole("group", { name: "צוות Databases" });
 
@@ -1449,7 +1916,7 @@ describe("approving an activity", () => {
     });
 
     it("says it in the card's name too, where a screen reader will hear it", async () => {
-      approvals.set(MONGO.sys_id, approvalFor(MONGO));
+      approvals.set(MONGO.sys_id, approvalFor());
       await renderPage();
       await screen.findByRole("group", { name: "צוות Databases" });
 
@@ -1458,7 +1925,7 @@ describe("approving an activity", () => {
     });
 
     it("never recolours a card: the colour is the team's, the stamp is a mark", async () => {
-      approvals.set(MONGO.sys_id, approvalFor(MONGO));
+      approvals.set(MONGO.sys_id, approvalFor());
       await renderPage();
       await screen.findByRole("group", { name: "צוות Databases" });
 
@@ -1468,36 +1935,28 @@ describe("approving an activity", () => {
       );
     });
 
-    it("marks an approval for an earlier schedule as its own state, as the server says", async () => {
-      approvals.set(MONGO.sys_id, { ...approvalFor(MONGO), plan_changed: true });
-      await renderPage();
-      await screen.findByRole("group", { name: "צוות Databases" });
-
-      expect(card(MONGO).querySelector(".coord-stamp--stale")).not.toBeNull();
-      expect(card(MONGO).getAttribute("aria-label")).toMatch(/, אושרה לתזמון קודם$/);
-    });
-
-    it("does not work out for itself whether an approval is stale", async () => {
-      // The approval was given for a different window than the card shows, and
-      // the server says the plan is unchanged: the page believes the server.
+    it("keeps an approved activity approved whatever its dates are", async () => {
+      // The approval names a window other than the one the card draws, and an older
+      // server still says the plan changed: the page neither compares nor believes it.
       approvals.set(MONGO.sys_id, {
         approved_at: STAMPED_AT,
         planned_start: "2026-01-01T00:00:00+00:00",
         planned_end: "2026-01-02T00:00:00+00:00",
-        plan_changed: false,
+        plan_changed: true,
       });
       await renderPage();
       await screen.findByRole("group", { name: "צוות Databases" });
 
-      expect(card(MONGO).querySelector(".coord-stamp--stale")).toBeNull();
       expect(card(MONGO).querySelector(".coord-stamp")).not.toBeNull();
+      expect(card(MONGO).querySelector(".coord-stamp")?.textContent).not.toBe("!");
+      expect(card(MONGO).getAttribute("aria-label")).toMatch(/, מאושר$/);
     });
   });
 
   describe("how far the meeting has got", () => {
     it("counts what is approved out of what the board shows", async () => {
-      approvals.set(MONGO.sys_id, approvalFor(MONGO));
-      approvals.set(REDIS.sys_id, approvalFor(REDIS));
+      approvals.set(MONGO.sys_id, approvalFor());
+      approvals.set(REDIS.sys_id, approvalFor());
       await renderPage();
 
       expect(await screen.findByText("אושרו 2 מתוך 4 פעילויות")).toBeInTheDocument();
@@ -1509,21 +1968,13 @@ describe("approving an activity", () => {
       expect(await screen.findByText("אושרו 0 מתוך 4 פעילויות")).toBeInTheDocument();
     });
 
-    it("counts an approval for an earlier schedule apart, not as approved", async () => {
-      approvals.set(MONGO.sys_id, approvalFor(MONGO));
-      approvals.set(REDIS.sys_id, { ...approvalFor(REDIS), plan_changed: true });
+    it("counts every approval as approved, and says nothing about earlier schedules", async () => {
+      approvals.set(MONGO.sys_id, approvalFor());
+      approvals.set(REDIS.sys_id, { ...approvalFor(), plan_changed: true });
       await renderPage();
 
-      expect(await screen.findByText("אושרו 1 מתוך 4 פעילויות")).toBeInTheDocument();
-      expect(screen.getByText("· פעילות אחת אושרה לתזמון קודם")).toBeInTheDocument();
-    });
-
-    it("uses the plural for several earlier-schedule approvals", async () => {
-      approvals.set(MONGO.sys_id, { ...approvalFor(MONGO), plan_changed: true });
-      approvals.set(REDIS.sys_id, { ...approvalFor(REDIS), plan_changed: true });
-      await renderPage();
-
-      expect(await screen.findByText("· 2 פעילויות אושרו לתזמון קודם")).toBeInTheDocument();
+      expect(await screen.findByText("אושרו 2 מתוך 4 פעילויות")).toBeInTheDocument();
+      expect(screen.queryByText(/לתזמון קודם/)).not.toBeInTheDocument();
     });
 
     it("is not shown for an empty board", async () => {
@@ -1577,7 +2028,7 @@ describe("approving an activity", () => {
     });
 
     it("shows the status in the record's header as well", async () => {
-      approvals.set(CLOUD.sys_id, approvalFor(CLOUD));
+      approvals.set(CLOUD.sys_id, approvalFor());
       const { dialog } = await openCloud();
 
       const header = dialog.querySelector(".coord-dialog__header") as HTMLElement;
@@ -1636,7 +2087,7 @@ describe("approving an activity", () => {
     });
 
     it("takes the approval back, and the card and the count follow", async () => {
-      approvals.set(CLOUD.sys_id, approvalFor(CLOUD));
+      approvals.set(CLOUD.sys_id, approvalFor());
       const { user, dialog, bar } = await openCloud();
 
       await user.click(within(bar).getByRole("button", { name: "ביטול אישור" }));
@@ -1650,7 +2101,7 @@ describe("approving an activity", () => {
     });
 
     it("can be approved again after being withdrawn", async () => {
-      approvals.set(CLOUD.sys_id, approvalFor(CLOUD));
+      approvals.set(CLOUD.sys_id, approvalFor());
       const { user, dialog, bar } = await openCloud();
       await user.click(within(bar).getByRole("button", { name: "ביטול אישור" }));
       await within(dialog).findByText("הפעילות טרם אושרה בתיאום");
@@ -1663,7 +2114,9 @@ describe("approving an activity", () => {
       expect(writes.map((write) => write.method)).toEqual(["DELETE", "POST"]);
     });
 
-    it("tells an approval for an earlier schedule apart, and offers to approve again", async () => {
+    it("stays approved when the activity's dates are not the ones it was approved for", async () => {
+      // Approved for 07.09 09:00-12:00; the activity is now on 23.09. Nothing says so:
+      // an approval is an approval until somebody takes it back.
       approvals.set(CLOUD.sys_id, {
         approved_at: STAMPED_AT,
         planned_start: "2026-09-07T06:00:00+00:00",
@@ -1673,27 +2126,12 @@ describe("approving an activity", () => {
       const { dialog, bar } = await openCloud();
 
       const header = dialog.querySelector(".coord-dialog__header") as HTMLElement;
-      expect(within(header).getByText("אושרה לתזמון קודם")).toBeInTheDocument();
-      // What the meeting agreed to, so it can be compared with what the activity is now.
-      expect(within(bar).getByText(/התזמון של הפעילות השתנה מאז האישור/)).toHaveTextContent(
-        "07.09.2026 09:00 - 07.09.2026 12:00",
-      );
-      expect(within(bar).getByRole("button", { name: "אישור מחדש" })).toBeEnabled();
-      expect(within(bar).getByRole("button", { name: "ביטול אישור" })).toBeEnabled();
+      expect(within(header).getByText("מאושר")).toBeInTheDocument();
+      expect(within(dialog).queryByText(/השתנה מאז האישור/)).not.toBeInTheDocument();
+      expect(within(dialog).queryByText(/לתזמון קודם/)).not.toBeInTheDocument();
+      expect(within(bar).queryByRole("button", { name: "אישור מחדש" })).not.toBeInTheDocument();
       expect(within(bar).queryByRole("button", { name: "מאושר" })).not.toBeInTheDocument();
-    });
-
-    it("approving again stamps the new plan, and the warning goes", async () => {
-      approvals.set(CLOUD.sys_id, { ...approvalFor(CLOUD), plan_changed: true });
-      const { user, dialog, bar } = await openCloud();
-
-      await user.click(within(bar).getByRole("button", { name: "אישור מחדש" }));
-
-      await waitFor(() =>
-        expect(within(dialog).queryByText(/התזמון של הפעילות השתנה/)).not.toBeInTheDocument(),
-      );
-      expect(within(dialog).getByRole("button", { name: "ביטול אישור" })).toBeInTheDocument();
-      await waitFor(() => expect(card(CLOUD).querySelector(".coord-stamp--stale")).toBeNull());
+      expect(within(bar).getByRole("button", { name: "ביטול אישור" })).toBeEnabled();
     });
   });
 
@@ -1719,7 +2157,7 @@ describe("approving an activity", () => {
     });
 
     it("keeps an approval in place when taking it back fails", async () => {
-      approvals.set(CLOUD.sys_id, approvalFor(CLOUD));
+      approvals.set(CLOUD.sys_id, approvalFor());
       const { user, dialog, bar } = await openCloud();
       failWrites = true;
 
@@ -1759,19 +2197,17 @@ describe("approving an activity", () => {
   });
 
   describe("while saving", () => {
-    it("holds both buttons, so one press is one request", async () => {
-      approvals.set(CLOUD.sys_id, { ...approvalFor(CLOUD), plan_changed: true });
+    it("holds the button, so one press is one request", async () => {
       const { user, dialog, bar } = await openCloud();
       let release = () => {};
       gate = new Promise<void>((resolve) => {
         release = resolve;
       });
 
-      await user.click(within(bar).getByRole("button", { name: "אישור מחדש" }));
+      await user.click(within(bar).getByRole("button", { name: "מאושר" }));
 
       const saving = await within(dialog).findByRole("button", { name: "שומר…" });
       expect(saving).toBeDisabled();
-      expect(within(dialog).getByRole("button", { name: "ביטול אישור" })).toBeDisabled();
       await user.click(saving);
       expect(writes).toHaveLength(1);
 
@@ -1791,5 +2227,240 @@ describe("approving an activity", () => {
       const status = await within(dialog).findByText(/אושרה בתיאום ב-/);
       expect(status.closest("[role=status]")).not.toBeNull();
     });
+  });
+});
+
+describe("the search box", () => {
+  function searchAnswer(query: string) {
+    return {
+      query,
+      terms: query.split(" "),
+      total: 1,
+      truncated: false,
+      items: [
+        {
+          sys_id: CLOUD.sys_id,
+          number: CLOUD.number,
+          title: CLOUD.title,
+          team: CLOUD.team,
+          planned_start: CLOUD.planned_start,
+          planned_end: CLOUD.planned_end,
+          state_label: CLOUD.state_label,
+          type_label: CLOUD.type_label,
+          matches: [{ field: "description", label: "Description", snippet: "Move the workloads" }],
+        },
+      ],
+    };
+  }
+
+  it("finds an activity, opens its record, and keeps the search for after it is closed", async () => {
+    const base = respond;
+    respond = (url) =>
+      url.includes("/activity-coordination/search")
+        ? jsonResponse(searchAnswer(new URL(url).searchParams.get("q") ?? ""))
+        : base(url);
+    const user = await renderPage();
+
+    const box = screen.getByRole("combobox", { name: "חיפוש פעילות" });
+    await user.type(box, "workloads");
+    await user.click(await screen.findByRole("option", { name: /Cloud Migration - Phase 2/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByRole("heading", { name: "Cloud Migration - Phase 2", level: 2 }),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: /סגירה/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("combobox", { name: "חיפוש פעילות" })).toHaveValue("workloads");
+  });
+
+  it("does not change the board it sits above", async () => {
+    const base = respond;
+    respond = (url) =>
+      url.includes("/activity-coordination/search")
+        ? jsonResponse(searchAnswer(new URL(url).searchParams.get("q") ?? ""))
+        : base(url);
+    const user = await renderPage();
+    const before = boardRequests().length;
+
+    await user.type(screen.getByRole("combobox", { name: "חיפוש פעילות" }), "workloads");
+    await screen.findByRole("option", { name: /Cloud Migration/ });
+
+    expect(boardRequests()).toHaveLength(before);
+  });
+});
+
+describe("the files window", () => {
+  /** The server's answer: the dates whose files are kept up to date, and when they last were. */
+  const windowOf = (extra: Record<string, unknown> = {}) => ({
+    state: "ok",
+    start_date: "2026-08-30",
+    end_date_exclusive: "2026-10-11",
+    timezone: "Asia/Jerusalem",
+    refreshed_at: "2026-09-03T08:55:00+00:00", // 11:55 in Jerusalem, five minutes before NOW
+    attempted_at: "2026-09-03T08:55:00+00:00",
+    activities: 4,
+    files: 5,
+    ...extra,
+  });
+
+  let answer: Record<string, unknown>;
+
+  beforeEach(() => {
+    answer = windowOf();
+    const base = respond;
+    fetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/activity-coordination/files/window")) return jsonResponse(answer);
+      void init;
+      return base(url);
+    });
+  });
+
+  const windowReads = () =>
+    fetchMock.mock.calls.filter(([url]) => String(url).includes("/files/window"));
+  /** Everything the page sent that was not a plain read. */
+  const writes = () => fetchMock.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET");
+  const card = (item: { sys_id: string }) =>
+    document.querySelector<HTMLElement>(`[data-sys-id="${item.sys_id}"]`) as HTMLElement;
+  const settled = (ms = 900) => new Promise((resolve) => setTimeout(resolve, ms));
+  const preset = (name: string) => screen.getByRole("button", { name });
+
+  it("has no button for it, and nothing that tells the person to press anything", async () => {
+    await renderPage();
+    await screen.findByRole("group", { name: "צוות Databases" });
+
+    expect(screen.queryByRole("button", { name: /החל פילטרים|רענן קבצים/ })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/החל מחדש|החל פילטרים|ללחוץ/);
+  });
+
+  it("says when the files were last refreshed, from what the server holds", async () => {
+    await renderPage();
+
+    expect(await screen.findByText("הקבצים עודכנו ב-11:55")).toBeInTheDocument();
+    expect(windowReads()).toHaveLength(1);
+  });
+
+  it("says the date as well when it was not today", async () => {
+    answer = windowOf({ refreshed_at: "2026-09-02T08:55:00+00:00" });
+    await renderPage();
+
+    expect(await screen.findByText("הקבצים עודכנו ב-02.09.2026 11:55")).toBeInTheDocument();
+  });
+
+  it("asks the source nothing, whatever filter is used and however often", async () => {
+    const user = await renderPage();
+    await screen.findByRole("group", { name: "צוות Databases" });
+
+    for (const name of ["שבוע +3", "שבוע +2", "שבוע הבא", "השבוע הנוכחי", "החודש"]) {
+      const button = screen.queryByRole("button", { name });
+      if (button) await user.click(button);
+    }
+    await settled();
+
+    // Not one request that is not a read - no refresh to ask for, nothing to trigger.
+    expect(writes()).toHaveLength(0);
+    expect(
+      fetchMock.mock.calls.filter(([url]) =>
+        /files\/refresh|files\/status|service-now/i.test(String(url)),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("does not read the window again for a filter: it is one fact about the files, not the page", async () => {
+    const user = await renderPage();
+    await screen.findByText(/הקבצים עודכנו ב-/);
+    const before = windowReads().length;
+
+    await user.click(preset("שבוע +2"));
+    await settled();
+
+    expect(windowReads()).toHaveLength(before);
+  });
+
+  it("opening an activity asks the source nothing either", async () => {
+    const user = await renderPage();
+    await screen.findByText(/הקבצים עודכנו ב-/);
+
+    await user.click(card(CLOUD));
+    await screen.findByRole("dialog");
+    await settled();
+
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("says plainly that dates outside the window are not kept up to date", async () => {
+    answer = windowOf({ end_date_exclusive: "2026-09-13" }); // the window ends on 12 September
+    const user = await renderPage();
+    await screen.findByText("הקבצים עודכנו ב-11:55");
+
+    await user.click(preset("שבוע +3")); // 20-26 September: past the end
+
+    expect(
+      await screen.findByText("קבצי הפעילויות מתעדכנים רק לפעילויות בין 30.08 ל-12.09"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/הקבצים עודכנו ב-/)).toBeNull();
+  });
+
+  it("says that the last refresh did not complete, and which files are shown", async () => {
+    answer = windowOf({ state: "failed", attempted_at: "2026-09-03T08:59:00+00:00" });
+    await renderPage();
+
+    expect(
+      await screen.findByText("עדכון הקבצים האחרון נכשל; מוצגים הקבצים מ-11:55"),
+    ).toBeInTheDocument();
+    expect(document.querySelector(".coord-files-status--problem")).not.toBeNull();
+    expect(document.body.textContent ?? "").not.toMatch(/sys_attachment|run_id|sysparm|http_/i);
+  });
+
+  it("says that nothing has been refreshed yet, in words that promise nothing to press", async () => {
+    answer = windowOf({ state: "never", refreshed_at: null, attempted_at: null });
+    await renderPage();
+
+    expect(await screen.findByText("הקבצים יתעדכנו בסנכרון הקרוב")).toBeInTheDocument();
+  });
+
+  it("says nothing at all when the refresh is switched off", async () => {
+    answer = windowOf({ state: "disabled", refreshed_at: null, attempted_at: null });
+    await renderPage();
+    await screen.findByRole("group", { name: "צוות Databases" });
+    await settled(300);
+
+    expect(document.querySelector(".coord-files-status")).toBeNull();
+  });
+
+  it("says nothing when the server cannot say", async () => {
+    const base = respond;
+    fetchMock.mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/files/window")) return jsonResponse({ detail: "boom" }, 500);
+      return base(url);
+    });
+    await renderPage();
+    await screen.findByRole("group", { name: "צוות Databases" });
+    await settled(300);
+
+    expect(document.querySelector(".coord-files-status")).toBeNull();
+  });
+
+  it("reads the records again when a refresh has completed since it last looked", async () => {
+    const { queryClient } = await renderPageWithClient();
+    await screen.findByText(/הקבצים עודכנו ב-/);
+    const spy = vi.spyOn(queryClient, "invalidateQueries");
+
+    answer = windowOf({ refreshed_at: "2026-09-03T09:05:00+00:00" });
+    await queryClient.refetchQueries({ queryKey: [COORDINATION_QUERY_ROOT, "files-window"] });
+
+    expect(spy).toHaveBeenCalledWith({ queryKey: [COORDINATION_QUERY_ROOT, "record"] });
+  });
+
+  it("does not read the records again when nothing was refreshed", async () => {
+    const { queryClient } = await renderPageWithClient();
+    await screen.findByText(/הקבצים עודכנו ב-/);
+    const spy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await queryClient.refetchQueries({ queryKey: [COORDINATION_QUERY_ROOT, "files-window"] });
+
+    expect(spy).not.toHaveBeenCalled();
   });
 });

@@ -53,6 +53,11 @@ TRUNCATED_TABLES = (
     "search_chunks",
     "search_documents",
     "search_index_generations",
+    # An operator may have used this disposable database for a live knowledge
+    # evaluation. Leaving that pack behind changes assistant routing in later
+    # tests, even though their search generation is otherwise fresh.
+    "knowledge_documents",
+    "knowledge_imports",
     "message_record_links",
     "conversation_group_messages",
     "conversation_groups",

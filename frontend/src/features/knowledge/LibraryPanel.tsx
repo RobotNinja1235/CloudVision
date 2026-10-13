@@ -20,6 +20,8 @@
  */
 
 import { useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import { useKnowledgeDocument, useKnowledgeDocuments } from "@/api/knowledge";
 import type { DocumentState } from "@/types/knowledge";
@@ -42,7 +44,7 @@ function formatDate(value?: string | null): string {
     : parsed.toLocaleDateString("he-IL", { year: "numeric", month: "2-digit", day: "2-digit" });
 }
 
-export function LibraryPanel() {
+export function LibraryPanel({ headingId = "library-heading" }: { headingId?: string } = {}) {
   const [query, setQuery] = useState("");
   const [opened, setOpened] = useState<number | null>(null);
   const documents = useKnowledgeDocuments(useDebounced(query));
@@ -51,14 +53,14 @@ export function LibraryPanel() {
   const rows = documents.data?.documents ?? [];
 
   return (
-    <section className="knowledge-panel" aria-labelledby="library-heading">
-      <h3 id="library-heading" className="knowledge-panel__title">
+    <section className="knowledge-panel" aria-labelledby={headingId}>
+      <h3 id={headingId} className="knowledge-panel__title">
         ידע כללי
       </h3>
 
       <p className="knowledge-note knowledge-note--general">
-        חומר עזר טכני שיובא מחבילות ידע. מתאר טכנולוגיות באופן כללי ולא את הענן של הארגון,
-        ואינו ניתן לעריכה כאן.
+        חומר עזר טכני שיובא מחבילות ידע. מתאר טכנולוגיות באופן כללי ולא את הענן של הארגון, ואינו
+        ניתן לעריכה כאן.
       </p>
 
       <label className="knowledge-field">
@@ -74,7 +76,7 @@ export function LibraryPanel() {
 
       {documents.isError ? (
         <p className="knowledge-note knowledge-note--error" role="status">
-          לא הצלחתי לטעון את ספריית הידע.
+          לא ניתן לטעון את ספריית הידע.
         </p>
       ) : null}
 
@@ -86,9 +88,7 @@ export function LibraryPanel() {
 
       {!documents.isLoading && !documents.isError && rows.length === 0 ? (
         <p className="knowledge-note" role="status">
-          {query.trim().length > 0
-            ? "אין מסמך שתואם את החיפוש."
-            : "עדיין לא יובאו חבילות ידע."}
+          {query.trim().length > 0 ? "אין מסמך שתואם את החיפוש." : "עדיין לא יובאו חבילות ידע."}
         </p>
       ) : null}
 
@@ -116,12 +116,32 @@ export function LibraryPanel() {
               <dd>{document.topic ?? "—"}</dd>
               <dt>מקור</dt>
               <dd>{document.source_title ?? "—"}</dd>
+              {document.source_reference ? (
+                <>
+                  <dt>הפניה למקור</dt>
+                  <dd dir="auto">
+                    {/^https?:\/\//i.test(document.source_reference) ? (
+                      <a href={document.source_reference} target="_blank" rel="noopener noreferrer">
+                        {document.source_reference}
+                      </a>
+                    ) : (
+                      document.source_reference
+                    )}
+                  </dd>
+                </>
+              ) : null}
               <dt>נכתב על ידי</dt>
               <dd>{document.author ?? "—"}</dd>
               <dt>ארגון</dt>
               <dd>{document.organization ?? "—"}</dd>
               <dt>רישיון</dt>
               <dd>{document.license ?? "—"}</dd>
+              {document.license_note ? (
+                <>
+                  <dt>הערת רישיון</dt>
+                  <dd>{document.license_note}</dd>
+                </>
+              ) : null}
               <dt>גרסה</dt>
               <dd className="technical" dir="ltr">
                 {document.version}
@@ -142,10 +162,14 @@ export function LibraryPanel() {
                 ) : null}
                 {detail.isError ? (
                   <p className="knowledge-note knowledge-note--error" role="status">
-                    לא הצלחתי לטעון את תוכן המסמך.
+                    לא ניתן לטעון את תוכן המסמך.
                   </p>
                 ) : null}
-                {detail.data ? <pre className="knowledge-body__text">{detail.data.body}</pre> : null}
+                {detail.data ? (
+                  <div className="knowledge-body__text" dir="auto">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{detail.data.body}</ReactMarkdown>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </li>

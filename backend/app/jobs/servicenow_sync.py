@@ -38,6 +38,7 @@ from app.services.change_classification.factory import build_classification_serv
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import build_embedding_backend
 from app.services.search.service import SearchIndexService
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import (
@@ -165,7 +166,7 @@ def build_search_index_service(settings: Settings) -> SearchIndexService | None:
     return SearchIndexService(get_session_factory(), backend, engine=get_engine())
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = get_settings()
     configure_logging(settings)
@@ -221,6 +222,12 @@ def main(argv: list[str] | None = None) -> int:
 
     print_summary(result)
     return EXIT_OK if result.succeeded else EXIT_FAILED
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
+    with access.synchronization(access.CONTEXT_MANUAL):
+        return _main(argv)
 
 
 if __name__ == "__main__":

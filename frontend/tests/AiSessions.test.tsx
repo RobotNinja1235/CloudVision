@@ -46,7 +46,7 @@ const DETAIL: SessionDetail = {
     {
       message_id: 1,
       role: "user",
-      content: "מה קרה עם השינויים?",
+      content: "מה קרה עם הפעילויות?",
       created_at: "2026-09-08T09:00:00+00:00",
       insufficient_evidence: false,
       sources: [],
@@ -173,7 +173,7 @@ describe("AI page sessions", () => {
 
       expect(await screen.findByText("התשובה הראשונה.")).toBeInTheDocument();
       expect(screen.getByText("התשובה השנייה.")).toBeInTheDocument();
-      expect(screen.getByText("מה קרה עם השינויים?")).toBeInTheDocument();
+      expect(screen.getByText("מה קרה עם הפעילויות?")).toBeInTheDocument();
     });
 
     it("replaces the hero once there is a conversation on screen", async () => {

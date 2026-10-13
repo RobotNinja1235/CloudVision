@@ -1,0 +1,219 @@
+import { vi } from "vitest";
+
+import { jsonResponse } from "./testUtils";
+
+/**
+ * What the three dashboards' tests share: response builders in the shape the API sends, and a
+ * `fetch` stub that answers by path and records every URL it was asked for.
+ *
+ * The builders produce *valid* payloads and nothing else; a test for a malformed one writes it by
+ * hand, because the point of that test is the one field that is wrong.
+ */
+
+export const RANGE = {
+  start: "2026-09-13T00:00:00+03:00",
+  end: "2026-10-13T00:00:00+03:00",
+  timezone: "Asia/Jerusalem",
+};
+
+export const UI_CONFIG = {
+  timezone: "Asia/Jerusalem",
+  servicenow_base_url: "https://example.service-now.com",
+};
+
+export type Team = {
+  team_id: string | null;
+  team_name: string | null;
+  mapping_status: "mapped" | "unmapped" | "ambiguous" | "none";
+};
+
+export const team = (name: string, id = name.toLowerCase().padEnd(32, "0").slice(0, 32)): Team => ({
+  team_id: id,
+  team_name: name,
+  mapping_status: "mapped",
+});
+
+export const TEAM_OPTIONS = {
+  teams: [team("Help Desk"), team("Network"), team("Data")],
+};
+
+export function board(
+  stages: [string, string, number][],
+  extra: { unclassified?: number; unsupported?: number; impacts?: string[] } = {},
+) {
+  const total = stages.reduce((sum, [, , count]) => sum + count, 0);
+  return {
+    applied_range: RANGE,
+    impacts: extra.impacts ?? [],
+    stages: stages.map(([key, label, count]) => ({
+      key,
+      label,
+      count,
+      share: total === 0 ? null : count / total,
+    })),
+    total,
+    unclassified_count: extra.unclassified ?? 0,
+    unsupported_count: extra.unsupported ?? 0,
+  };
+}
+
+export const TICKET_BOARD = board([
+  ["new", "חדש", 3],
+  ["awaiting_caller", "ממתין לפונה", 5],
+  ["in_progress", "בטיפול", 8],
+  ["closed", "נסגר", 4],
+]);
+
+export const REQUEST_BOARD = board([
+  ["open", "נפתחה", 4],
+  ["awaiting_caller", "ממתין לפונה", 6],
+  ["in_progress", "בטיפול", 7],
+  ["closed", "נסגרה", 3],
+]);
+
+export const PROBLEM_BOARD = board([
+  ["investigating", "בתחקור", 7],
+  ["resolved", "נפתר", 13],
+]);
+
+export function duration(
+  overrides: Partial<{
+    teams: unknown[];
+    records: unknown[];
+    measured_count: number;
+    population_count: number;
+  }> = {},
+) {
+  return {
+    applied_range: RANGE,
+    impacts: [],
+    teams: [{ ...team("Help Desk"), average_seconds: 110 * 60, count: 4 }],
+    records: [
+      {
+        ...team("Network"),
+        sys_id: "r1",
+        number: "INC0010186",
+        short_description: "שגיאות גישה לשירות API Gateway",
+        impact: "high",
+        impact_label: "High",
+        opened_at: "2026-10-04T10:13:39Z",
+        ended_at: "2026-10-04T16:13:39Z",
+        duration_seconds: 4 * 3600 + 32 * 60,
+      },
+      {
+        ...team("Data"),
+        sys_id: "r2",
+        number: "INC0010189",
+        short_description: null,
+        impact: null,
+        impact_label: null,
+        opened_at: "2026-10-08T08:04:40Z",
+        ended_at: null,
+        duration_seconds: 30 * 60,
+      },
+    ],
+    measured_count: 2,
+    population_count: 4,
+    ...overrides,
+  };
+}
+
+export function resource(
+  kind: string,
+  unit: string,
+  overrides: Partial<{ projects: unknown[]; requests: unknown[]; measured_count: number }> = {},
+) {
+  return {
+    applied_range: RANGE,
+    impacts: [],
+    resource: kind,
+    unit,
+    projects: [
+      { project: "Data Lake", total: 20, request_count: 2 },
+      { project: null, total: 5, request_count: 1 },
+    ],
+    requests: [
+      {
+        ...team("Help Desk"),
+        sys_id: "q1",
+        number: "RITM0010081",
+        short_description: "הגדלת Object Storage לפרויקט Data Lake",
+        project: "Data Lake",
+        quantity: 10,
+        planned_date: "2026-06-12",
+        status_key: "in_progress",
+        status_label: "בטיפול",
+        status_value: "in_progress",
+      },
+      {
+        ...team("Network"),
+        sys_id: "q2",
+        number: "RITM0010082",
+        short_description: "בקשה",
+        project: null,
+        quantity: 5,
+        planned_date: null,
+        status_key: null,
+        status_label: null,
+        status_value: "mystery",
+      },
+    ],
+    measured_count: 2,
+    population_count: 6,
+    ...overrides,
+  };
+}
+
+export const NATURE = {
+  applied_range: RANGE,
+  natures: [
+    { key: "availability", label: "זמינות שירות", count: 3 },
+    { key: "network", label: "רשת ותקשורת", count: 2 },
+  ],
+  teams: [
+    {
+      ...team("Network"),
+      total: 3,
+      natures: [
+        { key: "availability", label: "זמינות שירות", count: 2 },
+        { key: "network", label: "רשת ותקשורת", count: 1 },
+      ],
+    },
+    {
+      ...team("Data"),
+      total: 2,
+      natures: [
+        { key: "availability", label: "זמינות שירות", count: 1 },
+        { key: "network", label: "רשת ותקשורת", count: 1 },
+      ],
+    },
+  ],
+  classified_count: 5,
+  unclassified_count: 2,
+};
+
+/**
+ * A `fetch` stub that answers by the end of the path. Every URL asked for is recorded, so a test
+ * can say which request carried which filter.
+ */
+export function stubApi(routes: Record<string, unknown | (() => Response)>) {
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn());
+  vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+    const url = String(input);
+    asked.push(url);
+    const path = new URL(url).pathname;
+    for (const [suffix, body] of Object.entries(routes)) {
+      if (path.endsWith(suffix)) {
+        return typeof body === "function" ? (body as () => Response)() : jsonResponse(body);
+      }
+    }
+    return jsonResponse({});
+  });
+  return {
+    asked,
+    to: (suffix: string) => asked.filter((url) => new URL(url).pathname.endsWith(suffix)),
+  };
+}
+
+export const params = (url: string) => new URL(url).searchParams;

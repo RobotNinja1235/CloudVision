@@ -25,6 +25,8 @@ os.environ.setdefault(
 )
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("FRONTEND_ORIGIN", "http://localhost:5173")
+# The scheduler tests run interval jobs with nobody looking; the browser gate has its own tests.
+os.environ.setdefault("SERVICENOW_SYNC_REQUIRES_BROWSER", "false")
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -33,6 +35,7 @@ from app.api.deps import get_database_status  # noqa: E402
 from app.core.config import Settings, get_settings, reset_settings_cache  # noqa: E402
 from app.db.health import DatabaseStatus  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.services.servicenow import access  # noqa: E402
 
 
 def pytest_configure() -> None:
@@ -54,6 +57,21 @@ def _clear_settings_cache() -> Iterator[None]:
     reset_settings_cache()
     yield
     reset_settings_cache()
+
+
+@pytest.fixture(autouse=True)
+def _servicenow_manual_context() -> Iterator[None]:
+    """Run every test as an operator's manual command, the one authorized context a test can be.
+
+    ServiceNow access is default-deny (``app.services.servicenow.access``): a request leaves
+    only from code that entered a synchronisation context. Tests that exercise a client
+    against a fake transport are not the thing under test there, so they enter ``manual``,
+    exactly as a command-line tool does. The boundary's own tests override this fixture to
+    run with no context, and the HTTP layer clears it for every request a ``TestClient``
+    makes - so API tests still prove that serving a page reaches nothing.
+    """
+    with access.synchronization(access.CONTEXT_MANUAL):
+        yield
 
 
 @pytest.fixture

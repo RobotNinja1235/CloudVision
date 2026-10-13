@@ -136,42 +136,41 @@ cycle_sync_to = now()                      one boundary for every table
                 → commit
 ```
 
-### The two query shapes
+### One query per page
 
 Paging is **keyset**, not offset. `sysparm_offset` counts from the start of a
 result set that is still changing underneath the walk: a record updated while
 paging moves within the ordering, every row behind it shifts by one, and the
 next offset steps straight over whichever row moved into the gap. Nothing
-detects it — the page looks full and correctly ordered.
+detects it - the page looks full and correctly ordered.
 
 Asking for "everything after the row I last committed" cannot skip, because the
-boundary travels with the data.
-
-**forward** — everything after the cursor's second, up to the cycle boundary:
-
-```
-sys_updated_on><cursor_ts>^sys_updated_on<=<sync_to>^ORDERBYsys_updated_on^ORDERBYsys_id
-```
-
-`>=` instead of `>` when the cursor is inexact, because that second has not
-been drained.
-
-**boundary** — the rest of the second the cursor sits inside:
+boundary travels with the data. "After the row" is
+`sys_updated_on > T OR (sys_updated_on = T AND sys_id > S)`, bounded above by the
+cycle's moment, and it is **one request**: the two halves are two branches of one
+query, joined by ServiceNow's `^NQ` (new query) separator, and the result is their union:
 
 ```
-sys_updated_on=<cursor_ts>^sys_id><cursor_sys_id>^ORDERBYsys_id
+sys_updated_on><cursor_ts>^sys_updated_on<=<sync_to>[^<scope>]
+^NQsys_updated_on=<cursor_ts>^sys_id><cursor_sys_id>^sys_updated_on<=<sync_to>[^<scope>]
+^ORDERBYsys_updated_on^ORDERBYsys_id
 ```
 
-They alternate. A **full** forward page may have stopped in the middle of a
-shared second, so the next request is a boundary query. A **short** boundary
-page is the instance saying that second is drained, so the walk returns to
-forward. A short forward page ends the walk.
-
-The same boundary is expressible as a single query using ServiceNow's `^NQ`
-OR-group separator. It is deliberately not used: that syntax has never been
-exercised against this instance, and a misparse in the narrowing direction is a
-silent skip — the one failure this design exists to remove. Two plainly
-correct queries cost one extra request per shared second and nothing else.
+* **The upper bound and the scope are on both branches.** `^NQ` starts a new query:
+  a condition written on one side does not apply to the other. (The scope is a table filter,
+  e.g. the attachment stream's `table_nameIN...`.)
+* **The ordering is global**, `sys_updated_on` then `sys_id`, so a page that ends full - possibly
+  in the middle of a shared second - ends on an exact row, and the next page is the same query
+  from that row. A short page ends the walk.
+* **A cursor that names only a second** (migrated, or sealed because the second was still
+  open) needs no `OR`: it is one branch, `sys_updated_on>=<ts>`, as it always was.
+* **Before, this was two requests** - `sys_updated_on=<ts>^sys_id><id>` (the rest of the second),
+  then `sys_updated_on><ts>` (everything later) - so every idle cycle paid two for each table
+  whose cursor was exact. They are now one. The union form was **verified against the
+  development instance before it replaced the pair**: for `incident`, `change_request` and
+  `sys_attachment` (with its table filter on both branches), from a cursor on the first row of a
+  second that holds several, it returned exactly the rows of the pair in the same order, and its
+  first page for small limits was the first rows of the pair.
 
 Every page is re-filtered in memory against the cursor after it arrives, so a
 page that comes back broader than asked for — an inclusive first query, a
@@ -224,6 +223,40 @@ change_sys_id, previous_state, new_state, source_sys_updated_on, sync_run_id, ob
 - Replays cannot duplicate. The classification skips records whose stored
   version has not advanced, and the insert additionally defers to
   `uq_change_state_history_transition` (`NULLS NOT DISTINCT`).
+
+### Record facts
+
+After a cycle, a second scheduled job (`record_facts`, on its own offset so it never overlaps the
+mirror cycle) fills the three tables the Tickets, Requests and Problems dashboards read that
+ServiceNow does not hold (`DATABASE_MODEL.md` 4.6). Each step reads only what is missing or whose
+`sys_updated_on` moved since it was read, so a quiet cycle asks ServiceNow, and the model, for
+nothing.
+
+| Step | Reads from ServiceNow | Writes locally |
+|---|---|---|
+| `first_response` | the customer-visible journal (`sys_journal_field`) of tickets opened in the lookback, one batched query per page | `incident_first_responses` |
+| `request_variables` | `sc_item_option_mtom`, `sc_item_option`, `item_option_new` for a page of request items at once | `request_item_variables` |
+| `problem_nature` | nothing - it reads the mirrored problem and asks the classifier model | `record_classifications` |
+
+Every request is a GET inside the access policy's `scheduled` context under its own purpose
+(`first_response`, `request_variables`), so ServiceNow's log can attribute it; nothing is written to
+ServiceNow, not a ticket, not `u_new_status`, not `state`, and no business rule is installed. The
+model's choice of a problem's nature never leaves CloudVision.
+
+```dotenv
+RECORD_FACTS_ENABLED=true
+RECORD_FACTS_LOOKBACK_DAYS=400
+RECORD_FACTS_BATCH_SIZE=50
+RECORD_FACTS_CLASSIFIER_CONCURRENCY=4
+PROBLEM_NATURE_MIN_CONFIDENCE=0.70
+```
+
+`config/request_form_variables.toml` says what this instance calls the catalogue variables a
+request's facts come from; `is_an_urgent_production_issue` is the product's definition of an urgent
+request. By hand: `python -m app.jobs.refresh_record_facts [--only first_response|
+request_variables|problem_nature]` (exit 0 every step finished, 1 one failed, 2 nothing can run
+here). With the classifier unreachable, `problem_nature` records `model_unavailable` and the
+dashboard says how many problems it could not place; nothing is guessed.
 
 ## 4. Failure isolation
 
@@ -518,7 +551,7 @@ and review the differences before syncing that table again.
 |---|---|
 | ServiceNow is never modified | Every request is a GET; the Phase 02 transport refuses any other method before network I/O |
 | No window is ever skipped | The window starts at the persisted cursor, never at the clock |
-| Rows sharing one `sys_updated_on` cannot be skipped | The cursor is `(sys_updated_on, sys_id)`, a total order, and the second is drained by an explicit boundary query before the walk moves on |
+| Rows sharing one `sys_updated_on` cannot be skipped | The cursor is `(sys_updated_on, sys_id)`, a total order, and every query asks for the rest of the cursor's second *and* everything after it (the two branches of one `^NQ` query), so a page that ends inside a shared second resumes from the exact row |
 | Committed work and the cursor cannot disagree | Both are written in the same page transaction; no crash can land one without the other |
 | A failed page never advances the cursor | The transaction that would have advanced it is the one that rolled back |
 | Two cycles never overlap | `max_instances=1` in-process, `pg_try_advisory_lock` cross-process |
@@ -527,3 +560,5 @@ and review the differences before syncing that table again.
 | The mirror never moves backwards | Older incoming versions are counted as `stale` and ignored |
 | No unauthenticated trigger exists | The API exposes status only; sync is started by the scheduler or by hand |
 | Credentials never reach a log or the API | Every message passes through the Phase 02 sanitiser |
+| ServiceNow is read only by the three authorized executions | Default deny at the transport: a request leaves only from code that entered the `startup`, `scheduled`, `nightly` or `manual` context (this scheduled cycle, the 03:00 comparison, an operator's command); an HTTP request, a background task or any other thread is refused with `ServiceNowPolicyViolation` before any I/O. Nothing a person does on the coordination page - not even its filters - makes a request: the files of the activities from last week to next month are listed by this cycle, in one request (`ACTIVITY_RECORD_SYNC.md` "The rule: who may read ServiceNow" and "The files window") |
+| A request can be attributed in ServiceNow's own log | Each carries `User-Agent: CloudVision-sync/1 (context=...; run=...; purpose=...)`; CloudVision's request log carries the same fields |

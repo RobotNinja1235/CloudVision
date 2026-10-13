@@ -34,6 +34,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_session_factory
 from app.jobs.dataset_selection import resolve_datasets
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import (
@@ -93,6 +94,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Proceed even though a successful initial import already exists. "
         "Records are upserted by sys_id, so a rerun cannot duplicate them.",
+    )
+    parser.add_argument(
+        "--refresh-existing",
+        action="store_true",
+        help="Also rewrite rows the source has not changed since they were stored. Needed once "
+        "after a column is added to the mirror (e.g. `u_new_status`): those rows lack a value the "
+        "source already has, and their source version has not moved. A row that is older than the "
+        "stored one is still never written. Implies --allow-rerun.",
     )
     parser.add_argument(
         "--table",
@@ -164,7 +173,7 @@ def print_summary(result: ImportRunResult) -> None:
         print("  python -m app.jobs.initial_servicenow_import --confirm --allow-rerun")
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = get_settings()
     configure_logging(settings)
@@ -213,10 +222,14 @@ def main(argv: list[str] | None = None) -> int:
             get_session_factory(),
             schema,
             page_size=page_size,
+            refresh_existing=args.refresh_existing,
         )
 
         try:
-            importer.preflight(datasets=datasets, allow_rerun=args.allow_rerun or args.dry_run)
+            importer.preflight(
+                datasets=datasets,
+                allow_rerun=args.allow_rerun or args.refresh_existing or args.dry_run,
+            )
         except InitialImportAlreadyCompletedError as exc:
             print(str(exc), file=sys.stderr)
             return EXIT_ALREADY_COMPLETED
@@ -252,6 +265,12 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
     return EXIT_OK if result.succeeded else EXIT_FAILED
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
+    with access.synchronization(access.CONTEXT_MANUAL):
+        return _main(argv)
 
 
 if __name__ == "__main__":

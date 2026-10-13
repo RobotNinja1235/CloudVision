@@ -49,6 +49,7 @@ export function ChartPanel({
   subtitle,
   icon,
   scope,
+  titleMark,
   action,
   note,
   isLoading,
@@ -63,6 +64,8 @@ export function ChartPanel({
   subtitle?: string;
   icon?: ReactNode;
   scope?: CardScope;
+  /** A small mark beside the title, such as the one that says a model made the figures. */
+  titleMark?: ReactNode;
   /** Something the card offers beside its title - closing it, for a drill-down. */
   action?: ReactNode;
   /** A sentence of context under the header - what the numbers are not. */
@@ -82,6 +85,7 @@ export function ChartPanel({
             heading line as it does in the reference. */}
         {icon}
         <h2 className="panel__title">{title}</h2>
+        {titleMark}
         {scope ? <ScopeBadge scope={scope} /> : null}
         {action ? <div className="panel__action">{action}</div> : null}
         {subtitle ? <p className="panel__subtitle">{subtitle}</p> : null}
@@ -92,7 +96,7 @@ export function ChartPanel({
         // different: turning one into the other hides an outage as a quiet
         // zero.
         <div className="panel__state panel__state--error" role="alert">
-          <p>לא הצלחתי לטעון את הנתונים.</p>
+          <p>לא ניתן לטעון את הנתונים.</p>
           {onRetry ? (
             <button type="button" className="panel__retry" onClick={onRetry}>
               נסה שוב

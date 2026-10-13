@@ -15,10 +15,19 @@ export function Value({ text, ltr = false }: { text: string | null; ltr?: boolea
   );
 }
 
-/** A ServiceNow technical name, shown beside a label when the reader asked for it. */
-export function TechName({ name }: { name: string }) {
+/**
+ * A technical name, beside a label when the reader asked for it. A ServiceNow field
+ * is shown in blue; a field CloudVision makes itself - the nature, the check for
+ * similar activities - is shown in violet and says so, so it is never mistaken for
+ * something a ServiceNow administrator could find on the form.
+ */
+export function TechName({ name, own = false }: { name: string; own?: boolean }) {
   return (
-    <code className="coord-tech" dir="ltr">
+    <code
+      className={`coord-tech${own ? " coord-tech--own" : ""}`}
+      dir="ltr"
+      title={own ? "שדה של CloudVision, לא של ServiceNow" : undefined}
+    >
       {name}
     </code>
   );

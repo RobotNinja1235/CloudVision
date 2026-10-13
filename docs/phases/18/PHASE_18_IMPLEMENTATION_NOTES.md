@@ -285,3 +285,242 @@ run shows the new record.
 coordination endpoints; the record route now also serves files and the first rows of
 the six tables, and two routes were added: `/records` and `/attachments/{id}/file`.
 The specification was not edited, at the owner's instruction.
+
+## 10. Addendum, 2026-10-02: the nature, similar activities, and a redesigned record
+
+**Nature and type are two different things.** `u_type` ("סוג פעילות") is ServiceNow's
+activity type: תיאום פעילות יחידתי, נוהל תקלה, פעילות מתפרצת. The **nature** ("מהות
+הפעילות") is what the activity is in essence - תחזוקה, שדרוג, גיבוי ושחזור, מיגרציה,
+גריטה, חידוש תעודות, טיפול בתקלה - and it is not a ServiceNow field: ChangeForge's
+classifier chooses it and it is stored as `change_request.db_change_type`. The record
+now shows both, and the Big Project activity table's "סוג" column is "מהות" (its sort
+key is `nature`, not `type`).
+
+**One rule for "the nature of an activity"**, shared by the record, the check for
+similar activities, the dashboards and the Big Project page: the effective category -
+`db_change_type`, and תחזוקה when it is empty or unknown (`effective_change_type`).
+
+| Piece | Where |
+| --- | --- |
+| Nature with provenance | `app/services/activity_coordination/nature.py`: `Nature(value, source, confidence, classified_at, model)`. `source` is `ai` only when an accepted, current row of `change_classifications` backs the value that is shown; `default` when the activity has never been classified (or only has a pending default); `unknown` when the stored value has no current classification that agrees with it. A default is never presented as the model's decision |
+| Similar activities | `app/services/activity_coordination/similar.py`. Computed per request from the mirror, **not stored**: one SQL statement per batch (a `VALUES` join with `count() over` and `row_number() over`), so the twenty records of a background batch cost one query, about 2 ms with `ix_change_request_planned_window` on 50 000 synthetic rows |
+
+**Similar means** the same business service (compared after trimming) **and** the same
+effective nature, planned in the two calendar months before the activity's own planned
+start - or the last two months counted from now, when the activity has not started
+yet. The activity itself and cancelled activities are excluded. When the activity has
+no service or no planned start the answer is `unknown` with a reason (`no_service`,
+`no_planned_start`) rather than "no". At most 25 are returned, newest first, with the
+true `total`; the record says how many are shown of how many.
+
+**The record's API.** `ActivityRecordResponse` gained `nature` and `similar`; both are
+computed in the single route and in `/records`, so they ride the background load that
+already fetches the records, and the record's own fields are ten (the configuration
+item, `cmdb_ci`, is no longer read). The layouts of the related tables changed
+(`rollback` wide, `rollback_total` narrow, `risk` full) so that "סהכ זמן חזרה לאחור"
+sits beside "שלבי חזרה לאחור" and "ניהול סיכונים" has a row to itself.
+
+**The record's design** (`frontend/src/features/coordination/`):
+
+- **Hero**: the number, the short description and the description, in larger type -
+  the description is the thing the meeting reads. The header title is centred.
+- **The schedule is one thing** (`ScheduleRibbon`, `schedule.ts`): start on the reading
+  side, end opposite, the planned duration between them in a pill, and under it a ruler
+  of the days the activity touches, positioned by elapsed time (a 25-hour day is drawn
+  at its length), with the activity marked on it, a line for the clock when it falls
+  inside, and a sentence for where the clock stands (starts in N, running now, ended N
+  ago). The duration is always the gap between the dates; if the stated duration
+  disagrees by more than a minute the record says so quietly and shows both.
+- **Facts**: team, service, status, type, nature and the check for similar activities,
+  each in a card with an icon. The nature carries an "AI" badge (a gradient-bordered
+  sparkle that shimmers; a card on hover or focus says it was set automatically by a
+  model, how sure it was, when, by which model, and that ServiceNow does not hold it).
+  The two fields CloudVision makes itself are shown in violet with "show field names"
+  and say they are not ServiceNow's.
+- **"האם היו פעילויות דומות לאחרונה?"** answers כן with a count, לא, or "לא ניתן לבדוק"
+  with the reason; when there are some, the record lists them (number linked to
+  ServiceNow, name opening that activity's record in the same window, team, planned
+  start, state).
+- **Files** take no row when there are none: a small chip in the top bar says
+  "אין קבצים מצורפים" (or why the files could not be read, with a retry for a failure).
+  The panel appears only when there are files.
+- **Today** is tinted softly on the board: its column in the team timeline, its cell in
+  the month, and the day view when the day shown is today, whatever the filter. The
+  window that does not contain today is not tinted.
+
+The motion (the badge's shimmer and sparkle) always runs; there is no switch for it, at
+the owner's instruction.
+
+**Checked in a real browser** at 1912 px and at 1344x752 (the body scrolls, nothing
+collapses) and at 800 px (the schedule stacks). `coordinationDialogLayout.test.ts` still
+pins the rule that keeps the body's parts at their height.
+
+**Tests.** Backend: `tests/schema/test_activity_similar.py`,
+`tests/api/test_activity_coordination_api.py`, `test_source_reads.py`,
+`test_record_metadata_and_files.py`, `tests/services/assistant/test_nature_vocabulary.py`.
+Frontend: `ActivityCoordinationPage.test.tsx` (the ten fields and the two CloudVision
+makes, the schedule, the nature and its mark, the similar activities, the files chip,
+today's tint), `coordinationSchedule.test.ts`, `coordinationRecordHelpers.test.ts`,
+`coordinationRecordParsing.test.ts`.
+
+**Carry-forward for the specification pass.** `PROJECT_SPEC.md` should say that the
+record carries a nature and a similar-activities check that are CloudVision's own and
+not stored, and that "סוג" on the Big Project table is now "מהות". Not edited, at the
+owner's instruction.
+
+## 11. Addendum, 2026-10-06: the record reads PostgreSQL, not ServiceNow
+
+> **Amended the same day - §11.2 supersedes two statements below.** There is no `live` or
+> `shadow` mode any more (`ACTIVITY_RECORD_SOURCE` has one value, `db`), and a file is no
+> longer read from ServiceNow when opened: its bytes are stored in PostgreSQL.
+
+Opening a record - and, because the page loads a board's records in the background as
+soon as a filter is chosen, filtering the board - read the form fields, the files and the
+six related tables live from ServiceNow: about eight requests per twenty activities, for
+every user and every filter. The Change mirror already holds all ten form fields (the
+synchronisation runs every ten minutes by `sys_updated_on`), so the live form read was
+redundant; the six tables and the files are not in the mirror.
+
+**The change.** A background synchronisation collects the related tables and the files'
+metadata into four tables (migration `0032`) and the record is built from PostgreSQL.
+(At the time of this addendum `ACTIVITY_RECORD_SOURCE` was `live`, `shadow` or `db`; see §11.2.)
+Details, operation and rollout are in `docs/operations/ACTIVITY_RECORD_SYNC.md`; what matters
+for the design:
+
+- **Detect, then refresh.** Each related table and the attachments have a cursor of their
+  own (`(sys_updated_on, sys_id)`, the Change mirror's keyset walk). A changed row only
+  *marks its activity waiting*; the refresh reads that activity whole. A child changing
+  does not touch its Change, which is why the Change's watermark cannot find it.
+- **One activity, one moment.** A batch of up to twenty activities reads every stream and
+  publishes only if all were read, in one transaction; a failure leaves the previous
+  version, and the activity backs off. A capped read splits the batch.
+- **A verified mapping, not a guess.** `activity_child_sources` stores the parent column
+  and the kept columns per section; the synchronisation reads only that. A moved mapping
+  stops that section's publication (`changed`) until `--accept`.
+- **Deletions need the nightly comparison**, at 03:00 `Asia/Jerusalem` (cron trigger with
+  that zone, DST included), once per local date, never at start-up, never run late, and
+  never concluding anything from an incomplete or implausible read.
+- **Honest states.** `not_synced` is not "empty"; `freshness` separates published,
+  checked and reconciled, and the page warns when no cycle has completed for 15 minutes.
+- **A file** was still read from ServiceNow when opened (25 MB cap), and in `db` mode only
+  if the copy listed it. (Superseded: §11.2.)
+
+**Tests.** `tests/schema/test_activity_children_sync.py` and `test_activity_children_runtime.py`
+(real PostgreSQL, an in-memory instance that honours the queries sent),
+`tests/sync/test_activity_children_scheduling.py`, `tests/api/test_activity_record_source.py`,
+`tests/services/activity_children/test_compare.py`, and on the page
+`ActivityCoordinationPage.test.tsx`, `coordinationRecordParsing.test.ts`.
+
+**Not verified.** The development instance has none of the six tables and no attachment of
+a Change. The related-table streams, the file-column mapping and the deletion comparison
+are exercised against a double only; the company instance has to be checked (shadow mode,
+`--compare`) before `db` is used there.
+
+**Carry-forward for the specification pass.** `PROJECT_SPEC.md` should say that the record
+is served from synchronised PostgreSQL tables, add the four tables and the nightly job, and
+note the `ACTIVITY_RECORD_SOURCE` switch. Not edited, at the owner's instruction.
+
+### 11.1 Review and development-demo verification, 2026-10-06
+
+The owner created and populated the six tables in the development instance (CHG0030071).
+What was checked and what changed:
+
+- **Source and mapping.** Read through the production client: every table exists, the
+  parent is `u_change` (a reference to `change_request`, from the form's related list),
+  17 rows for CHG0030071 and no rows for any other Change, rollback 5 + 10 + 10 = 25 minutes
+  and the total row 25 minutes. The six mappings are stored with the owner's column lists;
+  legacy columns are not kept. The parent override is now **checked** against the metadata:
+  one that names a different column than the metadata resolves leaves the section
+  `unmapped` instead of being believed.
+- **Source/API comparison.** CHG0030071, CHG0030086 and CHG0030089 compared field by
+  field (state, columns, row ids in order, totals, kind, raw value and display of every
+  cell, file metadata): no difference. The comparison found that the copy gave an integer
+  state the kind `choice` where the live record gives `number`; fixed, and the CLI
+  comparison now compares kind and label as well as value.
+- **Deletions.** The refresh used to retire whatever a read did not return, so an empty page
+  (an ACL change) emptied sections. Removals that look like a read problem are now held back
+  (migration `0033`, `pending_removals`) until a later complete read, a confirmation time
+  later, still reports them; the comparison marks, the refresh decides. Incomplete reads
+  (failed, 403, a failed second page, a page cap) conclude nothing.
+- **Interrupted runs** are closed as failed after two hours and do not block a retry.
+- **Freshness** now says whether this record's refresh failed (and when it was published),
+  whether a change is waiting, and which streams failed in the latest cycle.
+- **Files.** The 25 MB limit is enforced on the streamed bytes, not on the metadata.
+- **Not verifiable.** No attachment of CHG0030071 is visible to the service account; the
+  attachment path was verified on the real files of CHG0030086 and CHG0030089, and the demo
+  stays on `live` until a file attached to CHG0030071 can be read.
+
+### 11.2 DB-only operation and the files' bytes, 2026-10-06 (later)
+
+The owner changed an earlier decision: **a file's metadata alone is not enough - its bytes
+are stored in PostgreSQL, and nothing a person does in the application may cause a request to
+ServiceNow.** Until then opening a file still asked ServiceNow twice (the attachment's record,
+then its bytes), `ACTIVITY_RECORD_SOURCE` was still `live` on the running development
+application (the old process logged 1,755 `servicenow_request` lines, including the two per
+file opened), and the DB-only record had been tried only in a temporary instance.
+
+**What changed.**
+
+- **Storage.** Migration `0034_attachment_content`: `activity_attachment_content` (one row per
+  file, `BYTEA`, its length, SHA-256, the source version it belongs to, name, type, size, publication
+  time - the database checks that length and digest describe the bytes) and, on
+  `activity_attachment_files`, the instance (`source_instance`; the identity is now
+  `(source_instance, sys_id)`), the version as the source wrote it, and the durable state of the download
+  work (`content_status`, failure classification, attempt, count, back-off). Existing files stay
+  metadata-only and `pending`: that is the backfill, no watermark is reset.
+- **Work is data.** A file is work when its stored version is absent or older than the observed one
+  (`sys_updated_on`), and its back-off has passed - so a failed download survives a cursor that moved on,
+  a crash and a restart, and an unchanged file is never fetched again. The content step runs at the end of
+  the cycle and of the nightly comparison; there is no second scheduler.
+- **Replacement.** Stream into a temporary file (counted, hashed, 25 MiB enforced on the bytes received),
+  revalidate a whole round against the source in one batched read, then publish in a short transaction that
+  locks the row and refuses to put an older version over a newer one. Identical bytes under a newer version
+  advance the version without a rewrite. A failed or mismatched download leaves the previous valid version
+  served, and the record names it as such (`outdated`).
+- **Deletions.** The existing `pending_removals` protection extends to the bytes: a confirmed removal sets
+  the tombstone and deletes the bytes in one transaction; a disappearance that reverses cancels it.
+- **The request boundary is code.** The HTTP middleware marks each request; the ServiceNow client (both its
+  methods and its transport) refuses while it is marked, with an error that is not a `ServiceNowError`.
+  `ACTIVITY_RECORD_SOURCE` accepts only `db`; `live` and `shadow` fail at start-up. The record, the batch the
+  page loads in the background, a section and a file are served from PostgreSQL; a file whose bytes are not
+  stored is a deliberate local 409, never a fetch or a redirect.
+- **The page** says what is stored for each file (current, an earlier version with the reason the newer
+  one is not here, waiting, failed, above 25 MB), puts the stored version in the file's address, shows no link
+  for a file it cannot deliver and no address of ServiceNow anywhere.
+- **Operator tools.** `--attachments` (backfill / repair), `--status` (files, bytes, oldest outstanding work,
+  removals awaiting confirmation) and `--compare N --content` (size and SHA-256 of every file against the
+  source). A mapping verified against another instance stops the cycle until it is accepted.
+
+**Tests.** Backend, against real PostgreSQL and an in-memory instance that honours the queries and streams the
+bytes: `tests/schema/test_attachment_content_versions.py` (versions, replacement, races),
+`test_attachment_content_integrity.py` (bytes, limit, failures, concurrency), `test_attachment_content_removal.py`
+(deletions), `test_attachment_content_lifecycle.py` (backfill, start-up, locks, the night),
+`test_attachment_content_migration.py` (0034 on populated data, both ways), `test_activity_record_db_only_api.py`
+(the real application with the network rigged to fail), `tests/servicenow/test_request_boundary.py`,
+`tests/api/test_activity_record_source.py`, `tests/sync/test_activity_children_scheduling.py`. Frontend:
+`coordinationRecordFiles.test.tsx`, `coordinationRecordParsing.test.ts`, `ActivityCoordinationPage.test.tsx`,
+`useRecordPrefetch.test.tsx`. Measured at scale on the test database: `tests/perf/measure_activity_record_sync.py`.
+
+**Verified on the running development application.** Migration `0034` was applied by the start script
+(`start-cloudvision.cmd -Restart`), `ACTIVITY_RECORD_SOURCE=db` set in `.env` (it was unset, which meant `live`), and
+the start-up cycle fetched the six files that had been metadata only: 159,477 bytes, none failed. Then, against
+ServiceNow with the manual tool: `--compare 0 --activity CHG0030071 ... --content` - **6 of 6 files identical in size and
+SHA-256**, and no difference in the records of CHG0030071 (participants 3, preparations 3, execution 4, rollback 3, rollback
+total 1, risk 3), CHG0030086, CHG0030089 and CHG0030093. The service account now sees two files on CHG0030071 (the owner added
+them). Through the running API the three records and five files were served in 0.22 s, each file in 5-16 ms against 1,162 ms
+(and two ServiceNow requests) for the same file on the previous `live` process, and **the API process logged no
+`servicenow_request`** at all. At scale on the test database: 2,000 activities, 48,000 related rows, 200 files - the first fill and
+backfill 24 s in one cycle (198 files and 246 MB stored, 2 above the limit left alone), an unchanged cycle 0.1 s and no binary
+request, 10 changed files 10 downloads and 188 skipped, a batch of 20 records 35 ms and 15 SQL statements with no file bytes
+(`docs/operations/ACTIVITY_RECORD_SYNC.md`, "Measured"). **Negative control:** with the file route temporarily given
+back its old call to ServiceNow, 13 of the application tests fail - with the in-code boundary on (the handler is refused) and,
+with the boundary switched off, because the rigged transport trips; the route was then restored byte for byte.
+
+**Not verified.** That replacing a file's content changes its `sys_attachment.sys_updated_on` (fixtures only; the
+development instance was read-only for this work); the field-attachment (`ZZ_YY<table>`) representation of a file
+(the development instance has no file column); anything on the company instance (ACLs, the real size distribution).
+
+**Carry-forward for the specification pass.** `PROJECT_SPEC.md` should say that the files' bytes are stored in
+PostgreSQL (one table, the current version), that ServiceNow is read only by the scheduled synchronisation, the
+nightly comparison and manual tools, and that there is no per-request source read. Not edited, at the owner's
+instruction.

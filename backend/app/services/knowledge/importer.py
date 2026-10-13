@@ -3,9 +3,11 @@
 Four outcomes per document, and the whole design is about telling them apart:
 
 ``added``       a key nobody has imported before.
-``unchanged``   the same content hash as the current version. Nothing written.
-``superseded``  different content. A new version becomes current; the old one
-                keeps its row and stops being current.
+``unchanged``   the same content hash and the same editorial hash (title, topic,
+                technology, sources, licence, aliases, role) as the current
+                version. Nothing written.
+``superseded``  different content, or different editorial metadata. A new version
+                becomes current; the old one keeps its row and stops being current.
 ``retired``     the pack withdrew the key explicitly. No version is current.
 
 The distinction between *unchanged* and *superseded* is the reason content
@@ -40,7 +42,7 @@ from app.models.offline_knowledge import (
     KnowledgeDocument,
     KnowledgeImport,
 )
-from app.services.knowledge.pack import KnowledgePack, PackDocument
+from app.services.knowledge.pack import KnowledgePack, PackDocument, editorial_hash
 
 
 @dataclass
@@ -120,6 +122,42 @@ def _row_for(
         prepared_at=prepared_at,  # type: ignore[arg-type]
         is_current=True,
         import_id=import_id,
+        extra={
+            "aliases": list(document.aliases),
+            "technology_aliases": list(document.technology_aliases),
+            "definition_aliases": list(document.definition_aliases),
+            "role": document.role,
+            "editorial_hash": document.editorial_hash,
+        },
+    )
+
+
+def stored_editorial_hash(row: KnowledgeDocument) -> str:
+    """The editorial hash of what is stored, recomputed when it was never recorded.
+
+    Rows imported before aliases and roles existed carry no hash. Recomputing it
+    from their columns - with no aliases and the default role - is exactly what the
+    hash of an unannotated document would have been, so a pack that adds nothing to
+    such a row still reads as unchanged.
+    """
+    recorded = (row.extra or {}).get("editorial_hash")
+    if isinstance(recorded, str) and recorded:
+        return recorded
+    extra = row.extra or {}
+    return editorial_hash(
+        title=row.title,
+        topic=row.topic,
+        technology=row.technology,
+        source_title=row.source_title,
+        source_reference=row.source_reference,
+        author=row.author,
+        organization=row.organization,
+        license=row.license,
+        license_note=row.license_note,
+        aliases=list(extra.get("aliases") or ()),
+        technology_aliases=list(extra.get("technology_aliases") or ()),
+        definition_aliases=list(extra.get("definition_aliases") or ()),
+        role=extra.get("role"),
     )
 
 
@@ -172,7 +210,10 @@ def import_pack(session: Session, pack: KnowledgePack) -> ImportOutcome:
             outcome.added += 1
             continue
 
-        if live.content_hash == document.content_hash:
+        if (
+            live.content_hash == document.content_hash
+            and stored_editorial_hash(live) == document.editorial_hash
+        ):
             outcome.unchanged += 1
             continue
 

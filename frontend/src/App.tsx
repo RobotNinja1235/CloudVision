@@ -9,7 +9,6 @@ import { BigProjectPage } from "@/pages/BigProjectPage";
 import { IncidentsPage } from "@/pages/IncidentsPage";
 import { RequestsPage } from "@/pages/RequestsPage";
 import { ChangeActivityPage } from "@/pages/ChangeActivityPage";
-import { CloudTeamsPage } from "@/pages/CloudTeamsPage";
 import { ComingSoonPage } from "@/pages/ComingSoonPage";
 import { DciPage } from "@/pages/DciPage";
 import { HomePage } from "@/pages/HomePage";
@@ -33,7 +32,6 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/big-project": <BigProjectPage />,
   "/coordination": <ActivityCoordinationPage />,
   "/dci": <DciPage />,
-  "/teams": <CloudTeamsPage />,
 };
 
 export function App() {
@@ -43,6 +41,7 @@ export function App() {
         {/* AI/Home is the product home: it is the first navigation item, and
             it is the page a person opening CloudVision wants. */}
         <Route path="/" element={<Navigate to="/ai" replace />} />
+        <Route path="/teams" element={<Navigate to="/ai" replace />} />
 
         {routableRoutes().map((route) => (
           <Route

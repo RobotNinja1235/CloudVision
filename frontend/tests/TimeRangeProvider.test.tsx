@@ -349,12 +349,14 @@ describe("the resolved window between renders", () => {
     // however long the tab had been sitting there.
     const user = userEvent.setup();
     renderWindow();
-    const before = screen.getByTestId("to").textContent;
+    const clickedAt = Date.now();
 
     await user.click(screen.getByRole("button", { name: "switch" }));
 
+    // The default is a day-aligned window; the rolling one it is switched to ends at
+    // the reading taken for the new question, which cannot be older than the click.
     const after = screen.getByTestId("to").textContent;
-    expect(Date.parse(after as string)).toBeGreaterThanOrEqual(Date.parse(before as string));
+    expect(Date.parse(after as string)).toBeGreaterThanOrEqual(clickedAt);
     // And the new window is the rolling thirty days, ending at that reading.
     const from = Date.parse(screen.getByTestId("from").textContent as string);
     expect(Date.parse(after as string) - from).toBe(30 * 24 * 60 * 60 * 1000);

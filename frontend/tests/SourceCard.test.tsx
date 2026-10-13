@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { SourceCard } from "@/features/ai/SourceCard";
@@ -150,6 +151,22 @@ describe("the origin of a source", () => {
     expect(screen.getByText("INC0012345")).toHaveAttribute("dir", "ltr");
   });
 
+  it("reads a Hebrew reference - an article's title - like the rest of the line", () => {
+    /**
+     * A library article is cited by its title, which is a phrase and not an identifier. Forced
+     * left to right in a monospace face it came out as its words in the wrong order.
+     */
+    renderCard({
+      source_kind: "general_knowledge",
+      source_table: "knowledge_document",
+      source_reference: "Kubernetes: עומסי עבודה ו־probes",
+    });
+
+    const title = screen.getByText("Kubernetes: עומסי עבודה ו־probes");
+    expect(title).not.toHaveAttribute("dir", "ltr");
+    expect(title).not.toHaveClass("technical");
+  });
+
   it("falls back to the backend's label when there are no parts to build from", () => {
     /**
      * A structured fact has no origin and no record number - its evidence is a
@@ -225,16 +242,42 @@ describe("the origin of a source", () => {
     expect(screen.queryByText("customer_system_profile")).not.toBeInTheDocument();
   });
 
-  it("calls an incident a תקלה and a problem a בעיה", () => {
-    /**
-     * The words the assistant routes on. They were the other way round, so a
-     * card answering a question about תקלות announced itself as a טיקט.
-     */
+  it("uses the dashboard nouns for incident and problem", () => {
     renderCard({ source_table: "incident" });
-    expect(screen.getByText("תקלה")).toBeInTheDocument();
+    expect(screen.getByText("טיקט")).toBeInTheDocument();
 
     renderCard({ source_table: "problem" });
-    expect(screen.getAllByText("בעיה").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("תקלה").length).toBeGreaterThan(0);
+  });
+
+  it("calls a change request a פעילות", () => {
+    /**
+     * The product's word for a Change is `פעילות`. The card names the kind of
+     * record behind a citation, so it is the one place a reader sees the noun
+     * next to a CHG number; the retired `שינוי` here would contradict every
+     * answer on the page.
+     */
+    renderCard({ source_table: "change_request", source_reference: "CHG0012345" });
+
+    expect(screen.getByText("פעילות")).toBeInTheDocument();
+    expect(screen.queryByText(/שינוי/)).not.toBeInTheDocument();
+    expect(heading()).toHaveTextContent("CHG0012345");
+  });
+
+  it("links a curated general reference but not an arbitrary company URL", async () => {
+    const user = userEvent.setup();
+    renderCard({
+      source_kind: "general_knowledge",
+      metadata: {
+        reference_title: "Redis documentation",
+        reference_url: "https://redis.io/docs/latest/develop/data-types/",
+      },
+    });
+    await user.click(heading());
+    expect(screen.getByRole("link", { name: "Redis documentation" })).toHaveAttribute(
+      "href",
+      "https://redis.io/docs/latest/develop/data-types/",
+    );
   });
 
   it("falls back to the record alone rather than inventing an origin", () => {

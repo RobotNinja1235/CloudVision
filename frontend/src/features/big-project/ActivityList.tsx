@@ -55,7 +55,10 @@ import { HighlightedText } from "./highlight";
 
 /**
  * The columns, in reading order, with the header the owner named for each.
- * "מצב" is "סטטוס" and "סוג פעילות" is "סוג"; the two dates say what they are.
+ * "מצב" is "סטטוס"; the two dates say what they are; and the last is "מהות" - the
+ * activity's nature (maintenance, upgrade, ...), which ChangeForge classifies. It is
+ * not "סוג פעילות", ServiceNow's own `u_type` (a single coordination activity, an
+ * incident procedure, a burst), which this table does not show.
  */
 const ACTIVITY_COLUMNS: readonly {
   key: ActivitySortKey;
@@ -69,7 +72,7 @@ const ACTIVITY_COLUMNS: readonly {
   { key: "planned_start", label: "תאריך התחלה" },
   { key: "planned_end", label: "תאריך סיום" },
   { key: "state", label: "סטטוס" },
-  { key: "type", label: "סוג" },
+  { key: "nature", label: "מהות" },
 ];
 
 /** What a header announces. `none` for a column the list is not sorted by. */
@@ -171,7 +174,7 @@ export function ActivityList({
                 <td className="bp-table__when">{formatDate(activity.planned_end, timeZone)}</td>
                 <td>{activity.state_label}</td>
                 <td>
-                  <span className="bp-table__type">
+                  <span className="bp-table__nature">
                     <span
                       className="bp-table__swatch"
                       style={{ backgroundColor: colourForType(activity.change_type) }}

@@ -57,7 +57,7 @@ export function ServiceSelector({
 
       {services.isError ? (
         <p className="knowledge-note knowledge-note--error" role="status">
-          לא הצלחתי לטעון את קטלוג השירותים.
+          לא ניתן לטעון את קטלוג השירותים.
         </p>
       ) : null}
 

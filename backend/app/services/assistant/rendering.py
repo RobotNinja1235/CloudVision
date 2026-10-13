@@ -11,9 +11,12 @@ it never computes. Every number here was produced by
 which is why nothing in this file touches a session, re-derives a value or
 knows what a query looks like.
 
-The wording is deliberately plain. Correctness matters and fluency does not:
-this text appears when the model could not phrase the answer, and a reader
-needs the number and its units far more than they need a well-turned sentence.
+**For a question that asks for records, this *is* the answer.** A model asked to
+rephrase a count added nothing the sentence below does not say, and on a measured
+set of questions it sometimes contradicted the number it was handed, printed a
+state code, or drifted into another script. The renderer therefore states what was
+counted, over which population, in which window and on which clock - the things a
+reader needs in order to trust a number - and the model is reserved for narrative.
 
 Labels come from the definitions that already exist - the Phase 07 change-type
 seed, the Phase 02 change-state constants - so a rendered grouping cannot
@@ -22,7 +25,11 @@ disagree with the vocabulary the planner accepted.
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.models.change_analysis import CHANGE_TYPE_SEED
 from app.models.servicenow import (
@@ -32,20 +39,26 @@ from app.models.servicenow import (
     INCIDENT_TABLE,
     PROBLEM_STATE_HEBREW,
     PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
 )
 from app.services.assistant.domain import ENTITY_NOUNS, ENTITY_SINGULARS
-from app.services.assistant.plans import AverageField, GroupDimension, StructuredOperation
+from app.services.assistant.plans import (
+    AverageField,
+    GroupDimension,
+    Lifecycle,
+    NameMatch,
+    NameMode,
+    StructuredOperation,
+    TimeAxis,
+)
 from app.services.assistant.structured_queries import StructuredFact
 from app.services.search.knowledge_builders import OPERATIONAL_STATUS_LABELS
 
 #: What each dataset is called back to the user, read from the domain handbook.
 #:
-#: ``תקלות`` names **incidents** and ``בעיות`` names problems, matching the
-#: words the planner routes on - because they are now the same list. When they
-#: were two, they disagreed: a question the planner sent to ``incident`` came
-#: back labelled "טיקטים" while a count over ``problem`` announced itself as
-#: "תקלות", so the answer contradicted the question on its face, in the label
-#: rather than in the number.
+#: The shared domain mapping matches dashboard language: Change is "פעילות",
+#: incidents are "טיקטים" and problems are "תקלות". Planning and rendering use one
+#: mapping.
 TABLE_NOUNS: dict[str, str] = ENTITY_NOUNS
 
 #: What each metric is called, in the words that match what it measures.
@@ -77,7 +90,7 @@ _DURATION_FIELDS = frozenset(
 
 DIMENSION_NOUNS: dict[str, str] = {
     GroupDimension.TEAM: "צוות",
-    GroupDimension.CHANGE_TYPE: "סוג שינוי",
+    GroupDimension.CHANGE_TYPE: "מהות הפעילות",
     GroupDimension.STATE: "סטטוס",
     GroupDimension.SERVICE: "שירות",
     GroupDimension.CUSTOMER: "לקוח",
@@ -93,6 +106,67 @@ _CHANGE_TYPE_HEBREW: dict[str, str] = {key: hebrew for key, _, hebrew, _ in CHAN
 #: How many groups a rendered breakdown shows before it stops. A grouping over
 #: a high-cardinality dimension is a report, not a chat answer.
 MAX_GROUP_ROWS = 15
+
+#: The zone dates are shown in when the caller does not name one.
+DEFAULT_DISPLAY_TIMEZONE = "Asia/Jerusalem"
+
+#: Grammatical gender of each dataset's noun, for "נמצאה" / "נמצא" and for the
+#: adjectives that follow it ("פתוחות" / "פתוחים").
+_FEMININE = {CHANGE_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE}
+
+_MENTION_NOTE = (
+    "שימו לב: זו התאמה לפי אזכור בשדות התוכן, לא הוכחה לשיוך מובנה לשירות; "
+    "ייתכנו רשומות רלוונטיות שאינן מזכירות אותו."
+)
+
+#: Change states in which an activity has begun: in execution, finished.
+_STARTED_STATES = frozenset({-1, 3})
+
+_SYNCED_NOTE = (
+    "הנתונים משקפים את ServiceNow נכון לסנכרון האחרון ל־CloudVision, ואינם ניטור בזמן אמת."
+)
+
+_STATE_LABELS_BY_TABLE: dict[str, dict[int, str]] = {
+    CHANGE_TABLE: CHANGE_U_STATE_LABELS,
+    INCIDENT_TABLE: INCIDENT_STATE_HEBREW,
+    PROBLEM_TABLE: PROBLEM_STATE_HEBREW,
+}
+
+#: What was done to the records in a window, where the clock has a plain word for it. An
+#: activity's clock has none ("התחלה בפועל, ובהיעדרה מתוכננת"), so it is left out of the sentence.
+_AXIS_VERBS: dict[str, str] = {
+    TimeAxis.CREATED: "שנפתחו",
+    TimeAxis.UPDATED: "שעודכנו",
+}
+
+#: A time window in the words people use for it, keyed by the label the planner gave it.
+_WINDOW_PHRASES: dict[str, str] = {
+    "7 הימים האחרונים": "בשבוע האחרון",
+    "30 הימים האחרונים": "בחודש האחרון",
+    "365 הימים האחרונים": "בשנה האחרונה",
+    "היום": "היום",
+    "אתמול": "אתמול",
+    "השבוע": "השבוע",
+    "החודש": "החודש",
+    "מתחילת השבוע": "מתחילת השבוע",
+    "מתחילת החודש": "מתחילת החודש",
+    "השבוע הקודם": "בשבוע הקודם",
+    "החודש הקודם": "בחודש הקודם",
+    "השבוע הבא": "בשבוע הבא",
+    "החודש הבא": "בחודש הבא",
+    "מחר": "מחר",
+    "מחרתיים": "מחרתיים",
+    "שעתיים האחרונות": "בשעתיים האחרונות",
+}
+
+_COUNTED_WINDOW = re.compile(r"^(\d+) (\S+) (האחרונים|האחרונות|הקרובים|הקרובות)$")
+_NAMED_MONTH_WINDOW = re.compile(r"^חודש (\S+)(?: (\d{4}))?$")
+_RECENT_WINDOW = re.compile(r"^לאחרונה \((\d+) ימים אחרונים\)$")
+_MONTH_SPAN_WINDOW = re.compile(r"^(.+) עד (.+)$")
+_ISO_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ISO_RANGE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
+
+_HEX_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 def _table_noun(table: str) -> str:
@@ -112,29 +186,17 @@ def _duration(seconds: float) -> str:
     minutes = rest // 60
     parts: list[str] = []
     if days:
-        parts.append(f"{days} ימים")
+        parts.append("יום אחד" if days == 1 else f"{days} ימים")
     if hours:
-        parts.append(f"{hours} שעות")
+        parts.append("שעה אחת" if hours == 1 else f"{hours} שעות")
     if minutes or not parts:
-        parts.append(f"{minutes} דקות")
-    return sign + " ו-".join(parts)
-
-
-#: The state ladder each table's grouping keys belong to.
-#:
-#: One map per table, because the same column name means a different
-#: enumeration on each: 3 is "הסתיים" on a change and "בהמתנה" on an incident.
-#: Rendering every grouping through Change's labels put the wrong word beside
-#: the right number - the count was correct and the row was mislabelled, which
-#: nothing downstream could catch.
-#:
-#: ``sc_req_item`` is absent on purpose. Its choices were never captured from
-#: the instance's dictionary, so its keys are shown as the numbers they are.
-_STATE_LABELS_BY_TABLE: dict[str, dict[int, str]] = {
-    CHANGE_TABLE: CHANGE_U_STATE_LABELS,
-    INCIDENT_TABLE: INCIDENT_STATE_HEBREW,
-    PROBLEM_TABLE: PROBLEM_STATE_HEBREW,
-}
+        parts.append("דקה אחת" if minutes == 1 else f"{minutes} דקות")
+    if len(parts) == 1:
+        return sign + parts[0]
+    # "ו-25 דקות" with a numeral, "ודקה אחת" with a word.
+    last = parts[-1]
+    joiner = "ו-" if last[0].isdigit() else "ו"
+    return f"{sign}{', '.join(parts[:-1])} {joiner}{last}"
 
 
 def _group_key(dimension: GroupDimension | None, key: str, table: str) -> str:
@@ -142,18 +204,11 @@ def _group_key(dimension: GroupDimension | None, key: str, table: str) -> str:
 
     ``TEAM`` and ``CUSTOMER`` group by ServiceNow reference sys_ids on three of
     the four tables, and CloudVision holds no mapping for a customer at all, so
-    those identities are shown as themselves rather than guessed at. ``SERVICE``
-    is the one that changed: ``cmdb_ci_service`` is a real local catalogue now,
-    but the label still comes from the stored value here because this module
-    formats and never queries - resolving a sys_id would mean a session.
+    those identities are shown as themselves rather than guessed at.
     """
     if not key:
         return "(ללא ערך)"
     if dimension is GroupDimension.STATE:
-        # The grouping key arrives as text; the state codes are integers,
-        # because these are Integer columns. A non-numeric value is shown as
-        # itself rather than dropped - a state the instance added later is still
-        # a real answer.
         try:
             return _STATE_LABELS_BY_TABLE.get(table, {}).get(int(key), key)
         except ValueError:
@@ -163,12 +218,17 @@ def _group_key(dimension: GroupDimension | None, key: str, table: str) -> str:
     return key
 
 
-def _dimension_of(fact: StructuredFact) -> GroupDimension | None:
-    """The dimension a grouping used, recovered from the fact's own unit.
+def state_label(table: str, state: Any) -> str:
+    """The word the product uses for a state code, or nothing when there is no ladder."""
+    if state is None or state == "":
+        return ""
+    try:
+        return _STATE_LABELS_BY_TABLE.get(table, {}).get(int(state), "")
+    except (TypeError, ValueError):
+        return ""
 
-    ``unit`` carries ``str(GroupDimension)`` for a grouping. Reading it back is
-    a lookup in a closed enum, not an interpretation of prose.
-    """
+
+def _dimension_of(fact: StructuredFact) -> GroupDimension | None:
     try:
         return GroupDimension(fact.unit) if fact.unit else None
     except ValueError:
@@ -182,7 +242,177 @@ def _average_field_of(fact: StructuredFact) -> AverageField | None:
         return None
 
 
-def _freshness_note(fact: StructuredFact) -> str:
+# -- dates --------------------------------------------------------------------------------------
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 - an unknown zone must not break an answer
+        return ZoneInfo(DEFAULT_DISPLAY_TIMEZONE)
+
+
+def _local(value: Any, timezone: str) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(_zone(timezone))
+
+
+def format_moment(value: Any, timezone: str = DEFAULT_DISPLAY_TIMEZONE) -> str:
+    """``dd/mm/yyyy HH:MM`` in the product's zone, or empty when there is no date."""
+    moment = _local(value, timezone)
+    return moment.strftime("%d/%m/%Y %H:%M") if moment else ""
+
+
+def format_day(value: Any, timezone: str = DEFAULT_DISPLAY_TIMEZONE) -> str:
+    moment = _local(value, timezone)
+    return moment.strftime("%d/%m/%Y") if moment else ""
+
+
+def _day_label(iso: str) -> str:
+    year, month, day = iso.split("-")
+    return f"{day}/{month}/{year}"
+
+
+def _labelled_window(label: str) -> str:
+    """The planner's label for a window, said the way a person says it ("בשבוע האחרון")."""
+    if label in _WINDOW_PHRASES:
+        return _WINDOW_PHRASES[label]
+    if counted := _COUNTED_WINDOW.match(label):
+        count, unit, adjective = counted.groups()
+        return f"ב-{count} {unit} {adjective}"
+    if month := _NAMED_MONTH_WINDOW.match(label):
+        name, year = month.groups()
+        return f"ב{name} {year}" if year else f"ב{name}"
+    if recent := _RECENT_WINDOW.match(label):
+        return f"ב-{recent.group(1)} הימים האחרונים"
+    if _ISO_DAY.match(label):
+        return f"ב-{_day_label(label)}"
+    if (days := _ISO_RANGE.match(label)) is not None:
+        first, last = days.groups()
+        return f"בין {_day_label(first)} ל-{_day_label(last)}"
+    for prefix in ("מאז ", "עד "):
+        if label.startswith(prefix) and _ISO_DAY.match(label[len(prefix) :]):
+            return f"{prefix}{_day_label(label[len(prefix) :])}"
+    if span := _MONTH_SPAN_WINDOW.match(label):
+        return f"מ{span.group(1)} עד {span.group(2)}"
+    return f"בטווח {label}"
+
+
+def _window_text(fact: StructuredFact, timezone: str) -> str:
+    """The window that was applied, as a phrase with no leading space ("בשבוע האחרון")."""
+    window = fact.time_range
+    if window is None:
+        return ""
+    if window.label:
+        return _labelled_window(window.label)
+    start = _local(window.start, timezone)
+    end = _local(window.end, timezone)
+    if start is None or end is None:
+        return ""
+    # Ends are exclusive. A window that ends at local midnight is shown through the
+    # previous day, which is how a person would write it.
+    shown_end = (
+        end - timedelta(minutes=1) if end > start and end.hour == 0 and end.minute == 0 else end
+    )
+    first, last = start.strftime("%d/%m/%Y"), shown_end.strftime("%d/%m/%Y")
+    return f"ב-{first}" if first == last else f"בין {first} ל-{last}"
+
+
+def _window_phrase(fact: StructuredFact, timezone: str) -> str:
+    """The window that was applied, in the words people use, led by a space."""
+    text = _window_text(fact, timezone)
+    return f" {text}" if text else ""
+
+
+# -- the population a number describes -------------------------------------------------------
+
+
+def display_names(values: tuple[str, ...]) -> list[str]:
+    """The readable names among a filter's identities (a sys_id is not one)."""
+    return [value for value in values if value and not _HEX_ID.match(value)]
+
+
+def _adjective(table: str, plural: bool, *, closed: bool) -> str:
+    feminine = table in _FEMININE
+    base = "סגור" if closed else "פתוח"
+    if plural:
+        return base + ("ות" if feminine else "ים")
+    return base + ("ה" if feminine else "")
+
+
+def _names_phrase(table: str, names: tuple[NameMatch, ...], *, plural: bool) -> str:
+    """What a question said about the records' names, as it is said back.
+
+    For example "ששמן מתחיל ב'החלפת צומת'".
+
+    The name is the subject, so "שמן" agrees with the records (שמה, שמו, שמן, שמם) and the verb with
+    the name, which is masculine singular whatever the records are.
+    """
+    feminine = table in _FEMININE
+    owner = ("ששמן" if feminine else "ששמם") if plural else ("ששמה" if feminine else "ששמו")
+    predicates: list[str] = []
+    for match in names:
+        quoted = f"'{match.term}'"
+        if match.mode is NameMode.STARTS:
+            core = f"מתחיל ב{quoted}"
+        elif match.mode is NameMode.ENDS:
+            core = f"נגמר ב{quoted}"
+        elif match.mode is NameMode.CONTAINS:
+            core = f"מכיל את {quoted}"
+        else:
+            core = quoted if match.negate else f"הוא {quoted}"
+        predicates.append(f"אינו {core}" if match.negate else core)
+    return f"{owner} {' ו'.join(predicates)}"
+
+
+def _scope(fact: StructuredFact, *, plural: bool = True, definite: bool = False) -> str:
+    """Who and what a count is about, beyond the dataset: service, team, state, openness.
+
+    ``definite`` is for a noun that already has its article ("הטיקטים"): the adjective that
+    follows it takes one too ("הפתוחים").
+    """
+    filters = fact.filters
+    parts: list[str] = []
+    services = display_names(filters.services)
+    if services:
+        parts.append(f"בשירות {services[0]}")
+    teams = display_names(filters.teams)
+    if teams:
+        parts.append(f"של צוות {teams[0]}")
+    if filters.states:
+        ladder = _STATE_LABELS_BY_TABLE.get(fact.table, {})
+        labels = [ladder.get(code, str(code)) for code in filters.states]
+        parts.append("במצב " + " או ".join(f"'{label}'" for label in labels))
+    if filters.change_types:
+        parts.append("מסוג " + " או ".join(f"'{kind}'" for kind in filters.change_types))
+    if filters.text_terms:
+        feminine = fact.table in _FEMININE
+        if plural:
+            verb = "שמזכירות" if feminine else "שמזכירים"
+        else:
+            verb = "שמזכירה" if feminine else "שמזכיר"
+        terms = " או ".join(f"'{term}'" for term in filters.text_terms)
+        parts.append(f"{verb} את {terms} בשדות התוכן")
+    if filters.names:
+        parts.append(_names_phrase(fact.table, filters.names, plural=plural))
+    scope = " ".join(parts)
+    if filters.lifecycle is not None:
+        adjective = _adjective(fact.table, plural, closed=filters.lifecycle is Lifecycle.CLOSED)
+        if definite:
+            adjective = f"ה{adjective}"
+        return f" {adjective}" + (f" {scope}" if scope else "")
+    return f" {scope}" if scope else ""
+
+
+def _freshness_note(fact: StructuredFact, timezone: str) -> str:
     """Why an empty answer is empty, when the source can say.
 
     "אין תקלות" and "אין ל-CloudVision מידע" are different statements and a bare
@@ -192,20 +422,182 @@ def _freshness_note(fact: StructuredFact) -> str:
     """
     if fact.source_newest is None:
         return ""
-    return f" הרשומה העדכנית ביותר במקור היא מ-{fact.source_newest.date().strftime('%d/%m/%Y')}."
+    # A search by name that finds nothing says nothing about how fresh the source is: the words
+    # are what matched nothing, and a date beside them reads as an excuse.
+    if fact.filters.names:
+        return ""
+    return f" הרשומה העדכנית ביותר ב-ServiceNow היא מ-{format_day(fact.source_newest, timezone)}."
 
 
-def render_fact(fact: StructuredFact) -> str:
-    """One structured fact as a sentence. Formatting only."""
+def _found(table: str, count: int) -> str:
+    noun = _table_noun(table)
+    singular = ENTITY_SINGULARS.get(table, noun)
+    feminine = table in _FEMININE
+    if count == 1:
+        return f"נמצאה {singular} אחת" if feminine else f"נמצא {singular} אחד"
+    return f"נמצאו {count} {noun}"
+
+
+def _there_are(table: str, count: int) -> str:
+    """The opening of a one-group breakdown: "ישנם 2 טיקטים", "ישנן 2 פעילויות", "יש טיקט אחד"."""
+    noun = _table_noun(table)
+    singular = ENTITY_SINGULARS.get(table, noun)
+    feminine = table in _FEMININE
+    if count == 1:
+        return f"יש {singular} אחת" if feminine else f"יש {singular} אחד"
+    return f"{'ישנן' if feminine else 'ישנם'} {count} {noun}"
+
+
+def _group_clause(dimension: GroupDimension | None, key: str, table: str) -> str:
+    """What a one-group breakdown says about its group: "על סטטוס 'חדש'", "של צוות Data"."""
+    label = DIMENSION_NOUNS.get(dimension, "") if dimension is not None else ""  # type: ignore[arg-type]
+    if not key:
+        return f"ללא {label}" if label else "ללא ערך"
+    shown = _group_key(dimension, key, table)
+    if dimension is GroupDimension.STATE:
+        return f"על סטטוס '{shown}'"
+    if dimension is GroupDimension.TEAM:
+        return f"של צוות {shown}"
+    if dimension is GroupDimension.SERVICE:
+        return f"בשירות {shown}"
+    if dimension is GroupDimension.CUSTOMER:
+        return f"של לקוח {shown}"
+    if dimension is GroupDimension.PRIORITY:
+        return f"בעדיפות {shown}"
+    if dimension is GroupDimension.CHANGE_TYPE:
+        return f"מסוג '{shown}'"
+    return f"{label} {shown}".strip()
+
+
+# -- one row of a listing ----------------------------------------------------------------------
+
+
+def _row_line(
+    row: dict[str, Any], fact: StructuredFact, timezone: str, *, with_text: bool = False
+) -> str:
+    number = row.get("number") or row.get("sys_id") or ""
+    description = row.get("short_description") or ""
+    pieces = [f"{number}: {description}".rstrip(": ")]
+    label = state_label(fact.table, row.get("state"))
+    if label:
+        pieces.append(f"סטטוס: {label}")
+    if fact.table == CHANGE_TABLE:
+        # A started activity is placed by when it started; one that has not started by
+        # its own status - waiting for approval, waiting to run, cancelled - is placed by
+        # its plan, whatever a stray "actual start" field says.
+        started = row.get("state") in _STARTED_STATES
+        actual = format_moment(row.get("actual_start"), timezone) if started else ""
+        planned = format_moment(row.get("planned_start"), timezone)
+        if actual:
+            pieces.append(f"התחילה בפועל: {actual}")
+        elif planned:
+            pieces.append(f"תחילה מתוכננת: {planned}")
+        if row.get("service") and not display_names(fact.filters.services):
+            pieces.append(f"שירות: {row['service']}")
+    else:
+        opened = format_moment(row.get("opened_at"), timezone)
+        if opened:
+            pieces.append(f"נפתח: {opened}" if fact.table == INCIDENT_TABLE else f"נפתחה: {opened}")
+        if row.get("service") and not display_names(fact.filters.services):
+            pieces.append(f"שירות: {row['service']}")
+    # What the record says, for the questions that ask what was reported or requested: the
+    # title often names the thing and the body names who and why.
+    body = str(row.get("description") or "").strip() if with_text else ""
+    if body and body != description.strip():
+        pieces.append(f"פירוט: {body}")
+    return "- " + " · ".join(pieces)
+
+
+# -- the service catalogue ---------------------------------------------------------------------
+
+
+def _owner_phrase(fact: StructuredFact) -> str:
+    teams = display_names(fact.filters.teams)
+    return f" בבעלות צוות {' ו־'.join(teams)}" if teams else ""
+
+
+def _render_service_count(fact: StructuredFact) -> str:
+    count = int(fact.value)
+    owner = _owner_phrase(fact)
+    if count == 0:
+        return f"לא נמצאו שירותים{owner} בקטלוג השירותים של CloudVision."
+    noun = "שירות אחד" if count == 1 else f"{count} שירותים"
+    verb = "מופיע" if count == 1 else "מופיעים"
+    return f"בקטלוג השירותים של CloudVision {verb} {noun}{owner}."
+
+
+def _render_service_list(fact: StructuredFact) -> str:
+    services = list(fact.value or [])
+    owner = _owner_phrase(fact)
+    if not services:
+        return f"לא נמצאו שירותים{owner} בקטלוג השירותים של CloudVision."
+    total = max(fact.contributing_count, len(services))
+    noun = "שירות אחד" if total == 1 else f"{total} שירותים"
+    verb = "נמצא" if total == 1 else "נמצאו"
+    lines = [f"בקטלוג השירותים של CloudVision {verb} {noun}{owner}:"]
+    for service in services:
+        label = f"{service.get('name') or ''}".strip()
+        if service.get("number"):
+            label += f" ({service['number']})"
+        parts = [label]
+        if service.get("assignment_group") and not owner:
+            parts.append(f"צוות אחראי: {service['assignment_group']}")
+        status = OPERATIONAL_STATUS_LABELS.get(service.get("operational_status"))
+        if status:
+            parts.append(f"סטטוס תפעולי בקטלוג: {status}")
+        lines.append("- " + " · ".join(part for part in parts if part))
+    if total > len(services):
+        lines.append(f"מוצגים {len(services)} מתוך {total}.")
+    return "\n".join(lines)
+
+
+# -- one fact ---------------------------------------------------------------------------------
+
+
+#: Said when the question asked who reported or requested something. The mirror keeps a
+#: user reference for it and no table of users, so a name appears only if it was written in
+#: the record's text.
+_REQUESTER_NOTE = (
+    "שימו לב: במראה של CloudVision נשמר למבקש רק מזהה משתמש ולא שמו, "
+    "ולכן שם מופיע כאן רק אם נכתב בטקסט הרשומה."
+)
+
+
+def render_fact(
+    fact: StructuredFact,
+    *,
+    timezone: str = DEFAULT_DISPLAY_TIMEZONE,
+    status_question: bool = False,
+    owner_question: bool = False,
+    content_question: bool = False,
+    requester_question: bool = False,
+) -> str:
+    """One structured fact as a sentence. Formatting only.
+
+    ``content_question`` asks for what the records say and not only which ones there are, so
+    each row carries the body of the record beside its title; ``requester_question`` adds the
+    one fact about who asked that the mirror cannot give.
+    """
     noun = _table_noun(fact.table)
 
     if fact.operation is StructuredOperation.COUNT_RECORDS:
-        return f"כמות ה{noun}: {int(fact.value)}.{_freshness_note(fact)}".rstrip()
+        count = int(fact.value)
+        # Zero is a number the reader is told, not an absence they must infer.
+        found = f"נמצאו 0 {noun}" if count == 0 else _found(fact.table, count)
+        sentence = f"{found}{_scope(fact, plural=count != 1)}{_window_phrase(fact, timezone)}."
+        note = f"\n{_MENTION_NOTE}" if fact.filters.text_terms else ""
+        return f"{sentence}{_freshness_note(fact, timezone)}{note}".rstrip()
+
+    if fact.operation is StructuredOperation.SERVICE_COUNT:
+        return _render_service_count(fact)
+
+    if fact.operation is StructuredOperation.SERVICE_LIST:
+        return _render_service_list(fact)
 
     if fact.operation is StructuredOperation.SERVICE_LOOKUP:
         services = list(fact.value or [])
         if not services:
-            return "לא מצאתי את השירות בקטלוג השירותים של CloudVision."
+            return "השירות לא נמצא בקטלוג השירותים של CloudVision."
         lines: list[str] = []
         for service in services:
             # Only what the catalogue holds. A field it left empty is left out
@@ -217,12 +609,17 @@ def render_fact(fact: StructuredFact) -> str:
                 parts.append(f"מספר בקטלוג: {service['number']}")
             if service.get("assignment_group"):
                 parts.append(f"צוות אחראי: {service['assignment_group']}")
+            elif owner_question:
+                # Asked who owns it, the catalogue's silence is the answer - said, not implied.
+                parts.append("צוות אחראי: לא מוגדר בקטלוג")
             status = OPERATIONAL_STATUS_LABELS.get(service.get("operational_status"))
             if status:
-                parts.append(f"סטטוס תפעולי: {status}")
+                parts.append(f"סטטוס תפעולי בקטלוג: {status}")
             if service.get("short_description"):
-                parts.append(str(service["short_description"]))
+                parts.append(f"תיאור בקטלוג: {service['short_description']}")
             lines.append(" · ".join(part for part in parts if part))
+        if status_question:
+            lines.append(_SYNCED_NOTE)
         return "\n".join(lines)
 
     if fact.operation is StructuredOperation.AVERAGE_FIELD:
@@ -237,16 +634,36 @@ def render_fact(fact: StructuredFact) -> str:
             value = _duration(float(fact.value))
         else:
             value = f"{float(fact.value):.2f}%"
-        return f"ממוצע {metric}: {value} (מתוך {fact.contributing_count} {noun})"
+        return (
+            f"ממוצע {metric}: {value} (מתוך {fact.contributing_count} {noun}"
+            f"{_scope(fact)}{_window_phrase(fact, timezone)})."
+        )
 
     if fact.operation is StructuredOperation.GROUP_COUNT:
         dimension = _dimension_of(fact)
         label = DIMENSION_NOUNS.get(dimension, str(fact.unit or ""))  # type: ignore[arg-type]
         groups: dict[str, Any] = dict(fact.value or {})
         if not groups:
-            return f"אין {noun} שתואמים את השאלה.{_freshness_note(fact)}"
+            return (
+                f"לא נמצאו {noun}{_scope(fact)}{_window_phrase(fact, timezone)}."
+                f"{_freshness_note(fact, timezone)}"
+            )
         ordered = sorted(groups.items(), key=lambda item: (-int(item[1]), str(item[0])))
-        lines = [f'פילוח {noun} לפי {label} (סה"כ {fact.contributing_count}):']
+        if len(ordered) == 1:
+            # One group is not a breakdown: "ישנם 2 טיקטים על סטטוס 'חדש' בשבוע האחרון."
+            key, count = ordered[0]
+            return (
+                f"{_there_are(fact.table, int(count))}{_scope(fact, plural=int(count) != 1)} "
+                f"{_group_clause(dimension, str(key), fact.table)}{_window_phrase(fact, timezone)}."
+            )
+        window = fact.time_range
+        verb = _AXIS_VERBS.get(str(window.axis), "") if window is not None else ""
+        relative = f" {verb}" if verb else ""
+        heading = (
+            f"נציג את ה{noun}{_scope(fact, definite=True)}{relative}"
+            f"{_window_phrase(fact, timezone)} לפי {label}:"
+        )
+        lines = [heading]
         for key, count in ordered[:MAX_GROUP_ROWS]:
             lines.append(f"- {_group_key(dimension, str(key), fact.table)}: {int(count)}")
         remaining = len(ordered) - MAX_GROUP_ROWS
@@ -257,71 +674,315 @@ def render_fact(fact: StructuredFact) -> str:
     if fact.operation is StructuredOperation.RECORD_LOOKUP:
         rows = list(fact.value or [])
         if not rows:
-            return "לא מצאתי את הרשומה בנתונים הקיימים של CloudVision."
-        # The singular from the handbook rather than the plural with a letter
-        # removed: "שינויים" minus its ending is "שינויי", which is a different
-        # word and not a noun anybody would write.
-        singular = ENTITY_SINGULARS.get(fact.table, noun)
-        lines = []
-        for row in rows:
-            number = row.get("number") or row.get("sys_id") or ""
-            description = row.get("short_description") or ""
-            state = _group_key(GroupDimension.STATE, str(row.get("state") or ""), fact.table)
-            parts = [f"{singular} {number}".strip(), description]
-            if state and state != "(ללא ערך)":
-                parts.append(f"סטטוס: {state}")
-            lines.append(" · ".join(part for part in parts if part))
-        return "\n".join(lines)
+            return "הרשומה לא נמצאה בנתונים הקיימים של CloudVision."
+        return "\n\n".join(render_record(row, fact.table, timezone) for row in rows)
 
     # Record lists. The summaries were built by the structured layer; this only
     # lays them out.
     rows = list(fact.value or [])
     if not rows:
-        return f"אין {noun} שתואמים את השאלה.{_freshness_note(fact)}"
+        note = f"\n{_MENTION_NOTE}" if fact.filters.text_terms else ""
+        return (
+            f"לא נמצאו {noun}{_scope(fact)}{_window_phrase(fact, timezone)}."
+            f"{_freshness_note(fact, timezone)}{note}"
+        )
 
-    # **The total, not the length of the page.** A listing answers "which ones",
-    # and a reader shown ten rows cannot tell a complete answer from a truncated
-    # one. When it is truncated the answer says so and says what would narrow
-    # it, instead of leaving the reader to assume ten is all there is.
-    total = max(fact.contributing_count, fact.offset + len(rows))
-    truncated = total > fact.offset + len(rows) or fact.offset > 0
-    heading = f"{noun} שנמצאו: {total}" if truncated else f"{noun} שנמצאו ({total}):"
-    # Which rows these are, not just how many. "להלן 10 האחרונים" is true of the
-    # first page and false of every one after it.
-    span = (
-        f"להלן {len(rows)} האחרונים"
-        if fact.offset == 0
-        else f"להלן רשומות {fact.offset + 1}-{fact.offset + len(rows)}"
+    return "\n".join(
+        [
+            f"{_list_opener(fact, timezone)}:",
+            *_list_body(
+                fact,
+                timezone,
+                content_question=content_question,
+                requester_question=requester_question,
+            ),
+        ]
     )
-    lines = [f"{heading}. {span}:" if truncated else heading]
-    for row in rows:
-        number = row.get("number") or row.get("sys_id") or ""
-        description = row.get("short_description") or ""
-        lines.append(f"- {number}: {description}".rstrip(": "))
-    if truncated:
-        lines.append("אפשר לצמצם לפי צוות, שירות, סטטוס או טווח זמן, או לבקש לראות את כולם.")
+
+
+def _list_opener(fact: StructuredFact, timezone: str) -> str:
+    """The line that presents a table of records, without its colon: "נמצאו 21 בקשות פתוחות".
+
+    **The total, not the length of the page.** A reader shown ten rows cannot tell a complete
+    answer from a truncated one, so the sentence says how many there are; the table says which
+    page of them it is showing.
+    """
+    rows = list(fact.value or [])
+    total = max(fact.contributing_count, fact.offset + len(rows))
+    opener = (
+        f"{_found(fact.table, total)}{_scope(fact, plural=total != 1)}"
+        f"{_window_phrase(fact, timezone)}"
+    )
+    if fact.offset > 0:
+        opener += f". להלן רשומות {fact.offset + 1}-{fact.offset + len(rows)}"
+    return opener
+
+
+def _list_body(
+    fact: StructuredFact,
+    timezone: str,
+    *,
+    content_question: bool = False,
+    requester_question: bool = False,
+) -> list[str]:
+    """The rows of a listing, and the notes that qualify them."""
+    lines = [
+        _row_line(row, fact, timezone, with_text=content_question) for row in (fact.value or [])
+    ]
+    if fact.filters.text_terms:
+        lines.append(_MENTION_NOTE)
+    if requester_question:
+        lines.append(_REQUESTER_NOTE)
+    return lines
+
+
+#: "מה מצב הטיקטים של הלקוחות?" - a question that asks for the state of a dataset.
+_STATUS_ASKED = re.compile(r"^\s*ו?(?:מה|מהו)\s+(ה?מצב\b.*?)[\s?!.]*$")
+
+
+def status_lead(question: str) -> str:
+    """The line that presents the table for a question about status, in the question's words.
+
+    "מה מצב הטיקטים של הלקוחות?" becomes "מצב הטיקטים של הלקוחות:". Empty when the question is not
+    shaped that way, and the table is then presented by the sentence that says how many there are.
+    """
+    found = _STATUS_ASKED.match(question)
+    return f"{found.group(1).strip()}:" if found else ""
+
+
+def _status_name(table: str, key: str) -> str:
+    """A status as the dashboards say it, or as its ServiceNow number where they have no word."""
+    if not key:
+        return "ללא סטטוס"
+    return state_label(table, key) or f"מצב {key}"
+
+
+def _status_summary(fact: StructuredFact) -> str:
+    """The sentence after a table of records: how all of them divide by status.
+
+    Not "ten of them". The breakdown is over the whole population, which is what a page of ten
+    cannot show. Empty when the fact is not a breakdown by status.
+    """
+    if _dimension_of(fact) is not GroupDimension.STATE:
+        return ""
+    groups: dict[str, Any] = dict(fact.value or {})
+    if not groups:
+        return ""
+    noun = _table_noun(fact.table)
+    ordered = sorted(groups.items(), key=lambda item: (-int(item[1]), str(item[0])))
+    if len(ordered) == 1:
+        key = str(ordered[0][0])
+        if not key:
+            return f"כל ה{noun} ללא סטטוס."
+        label = state_label(fact.table, key)
+        return f"כל ה{noun} בסטטוס '{label}'." if label else f"כל ה{noun} במצב {key}."
+    items = [
+        f"{_status_name(fact.table, str(key))} ({int(count)})"
+        for key, count in ordered[:MAX_GROUP_ROWS]
+    ]
+    remaining = len(ordered) - MAX_GROUP_ROWS
+    if remaining > 0:
+        items.append(f"ועוד {remaining} סטטוסים")
+    return f"לפי סטטוס: {', '.join(items[:-1])} ו{items[-1]}."
+
+
+def _records_page(
+    listing: StructuredFact,
+    breakdown: StructuredFact,
+    *,
+    breakdown_asked: bool,
+    lead: str,
+    timezone: str,
+    content_question: bool,
+    requester_question: bool,
+) -> str:
+    """A table of records the way it is read: the line that presents it, the rows, the summary.
+
+    The rows are the table's own lines: the interface draws them as a table and keeps the
+    sentences around it, so the page reads the same with or without one. ``breakdown_asked`` is
+    a question about the status of the records, which is answered with the breakdown itself and
+    not with a sentence about it.
+    """
+    if not listing.value:
+        return render_fact(listing, timezone=timezone)
+    opening = lead if breakdown_asked and lead else f"{_list_opener(listing, timezone)}:"
+    lines = [
+        opening,
+        *_list_body(
+            listing,
+            timezone,
+            content_question=content_question,
+            requester_question=requester_question,
+        ),
+    ]
+    summary = (
+        render_fact(breakdown, timezone=timezone)
+        if breakdown_asked and breakdown.value
+        else _status_summary(breakdown)
+    )
+    text = "\n".join(lines)
+    return f"{text}\n\n{summary}" if summary else text
+
+
+def render_record(row: dict[str, Any], table: str, timezone: str = DEFAULT_DISPLAY_TIMEZONE) -> str:
+    """One record as a short card: identity, state, and the dates with the clock named."""
+    singular = ENTITY_SINGULARS.get(table, _table_noun(table))
+    number = row.get("number") or row.get("sys_id") or ""
+    description = row.get("short_description") or ""
+    head = f"{singular} {number}".strip()
+    lines = [f"{head} · {description}" if description else head]
+    label = state_label(table, row.get("state"))
+    first = [f"סטטוס: {label}"] if label else []
+    if row.get("service"):
+        first.append(f"שירות: {row['service']}")
+    if row.get("team"):
+        first.append(f"צוות: {row['team']}")
+    if row.get("change_type"):
+        first.append(f"מהות: {row['change_type']}")
+    if first:
+        lines.append(" · ".join(first))
+    if table == CHANGE_TABLE:
+        start, end = row.get("planned_start"), row.get("planned_end")
+        if start or end:
+            planned = format_moment(start, timezone)
+            if end:
+                planned += f" – {format_moment(end, timezone)}"
+            lines.append(f"חלון מתוכנן: {planned}")
+        actual_start = format_moment(row.get("actual_start"), timezone)
+        actual_end = format_moment(row.get("actual_end"), timezone)
+        lines.append(
+            "ביצוע בפועל: "
+            + (
+                " – ".join(part for part in (actual_start, actual_end) if part)
+                if actual_start or actual_end
+                else "לא תועדה התחלה בפועל"
+            )
+        )
+    else:
+        opened = format_moment(row.get("opened_at"), timezone)
+        if opened:
+            lines.append(f"נפתחה: {opened}" if table != INCIDENT_TABLE else f"נפתח: {opened}")
+        resolved = format_moment(row.get("resolved_at"), timezone)
+        if resolved:
+            lines.append(f"נפתרה: {resolved}" if table != INCIDENT_TABLE else f"נפתר: {resolved}")
+        if table == PROBLEM_TABLE and row.get("cause"):
+            lines.append(f"סיבה שנרשמה: {row['cause']}")
+    updated = format_moment(row.get("sys_updated_on"), timezone)
+    if updated:
+        lines.append(
+            f"עודכן לאחרונה ב-ServiceNow: {updated}"
+            if table == INCIDENT_TABLE
+            else f"עודכנה לאחרונה ב-ServiceNow: {updated}"
+        )
     return "\n".join(lines)
 
 
-def render_facts(facts: list[StructuredFact], *, window_label: str = "") -> str:
+@dataclass(frozen=True)
+class _RecordsPage:
+    """The positions of a listing and the breakdown by status of the same records."""
+
+    listing: int
+    breakdown: int
+
+    @property
+    def first(self) -> int:
+        return min(self.listing, self.breakdown)
+
+
+def _record_pages(facts: list[StructuredFact]) -> dict[int, _RecordsPage]:
+    """Which facts are the two halves of one page of records, by position."""
+    pages: dict[int, _RecordsPage] = {}
+    taken: set[int] = set()
+    for position, fact in enumerate(facts):
+        if fact.operation is not StructuredOperation.LIST_RECORDS:
+            continue
+        partner = next(
+            (
+                other
+                for other, candidate in enumerate(facts)
+                if other not in taken
+                and candidate.operation is StructuredOperation.GROUP_COUNT
+                and candidate.table == fact.table
+            ),
+            None,
+        )
+        if partner is None:
+            continue
+        taken.add(partner)
+        page = _RecordsPage(listing=position, breakdown=partner)
+        pages[position] = page
+        pages[partner] = page
+    return pages
+
+
+def render_facts(
+    facts: list[StructuredFact],
+    *,
+    window_label: str = "",
+    timezone: str = DEFAULT_DISPLAY_TIMEZONE,
+    status_question: bool = False,
+    owner_question: bool = False,
+    content_question: bool = False,
+    requester_question: bool = False,
+    question: str = "",
+) -> str:
     """Every fact this turn computed, as a deterministic answer.
 
-    The applied window is stated when there was one, for the same reason the
-    prompt states it: a range the user did not ask for must never be silent.
+    The window is stated inside each fact's own sentence, in the words people use for it.
+    ``window_label`` is kept for callers that have a window and no fact that carries it.
+
+    A listing and a breakdown by status of the same records are one answer, a page of records:
+    the line that presents the table, its rows, and the summary after it. ``question`` is the
+    user's own text, which a question about status echoes in that line.
     """
     if not facts:
         return ""
-    body = "\n\n".join(render_fact(fact) for fact in facts)
-    if window_label:
+    pages = _record_pages(facts)
+    rendered: list[str] = []
+    for index, fact in enumerate(facts):
+        page = pages.get(index)
+        if page is None:
+            rendered.append(
+                render_fact(
+                    fact,
+                    timezone=timezone,
+                    status_question=status_question,
+                    owner_question=owner_question,
+                    content_question=content_question,
+                    requester_question=requester_question,
+                )
+            )
+        elif page.first == index:
+            listing, breakdown = facts[page.listing], facts[page.breakdown]
+            rendered.append(
+                _records_page(
+                    listing,
+                    breakdown,
+                    breakdown_asked=page.breakdown < page.listing,
+                    lead=status_lead(question),
+                    timezone=timezone,
+                    content_question=content_question,
+                    requester_question=requester_question,
+                )
+            )
+    body = "\n\n".join(rendered)
+    if window_label and not any(fact.time_range for fact in facts):
         return f"{body}\n\n(טווח זמן שהוחל: {window_label})"
     return body
 
 
 __all__ = [
     "AVERAGE_NOUNS",
+    "DEFAULT_DISPLAY_TIMEZONE",
     "DIMENSION_NOUNS",
     "MAX_GROUP_ROWS",
     "TABLE_NOUNS",
+    "display_names",
+    "format_day",
+    "format_moment",
     "render_fact",
     "render_facts",
+    "render_record",
+    "state_label",
+    "status_lead",
 ]

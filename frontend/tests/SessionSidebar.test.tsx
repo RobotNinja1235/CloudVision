@@ -58,9 +58,7 @@ function stub(sessions: SessionSummary[], onRequest?: (url: string, init?: Reque
       if (url.includes("/ai/sessions")) {
         const parsed = new URL(url, "http://localhost");
         const query = parsed.searchParams.get("q");
-        const matching = query
-          ? sessions.filter((item) => item.title.includes(query))
-          : sessions;
+        const matching = query ? sessions.filter((item) => item.title.includes(query)) : sessions;
         return jsonResponse(listOf(matching));
       }
       return jsonResponse({});
@@ -271,9 +269,7 @@ describe("chat history sidebar", () => {
 
     it("does not create anything when history is opened", async () => {
       const methods: (string | undefined)[] = [];
-      stub([session({ id: 42, title: "שיחה קודמת" })], (_url, init) =>
-        methods.push(init?.method),
-      );
+      stub([session({ id: 42, title: "שיחה קודמת" })], (_url, init) => methods.push(init?.method));
       renderSidebar();
 
       await userEvent.click(await openButton("שיחה קודמת"));
@@ -283,6 +279,16 @@ describe("chat history sidebar", () => {
   });
 
   describe("renaming", () => {
+    it("closes the actions menu after a click elsewhere on the page", async () => {
+      stub([session({ id: 3, title: "שם ישן" })]);
+      renderSidebar();
+
+      await userEvent.click(await screen.findByRole("button", { name: /פעולות לשיחה שם ישן/ }));
+      expect(screen.getByRole("button", { name: "שינוי שם" })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("heading", { name: "היסטוריית שיחות" }));
+      expect(screen.queryByRole("button", { name: "שינוי שם" })).toBeNull();
+    });
+
     it("sends the new title", async () => {
       const requests: { url: string; init?: RequestInit }[] = [];
       stub([session({ id: 3, title: "שם ישן" })], (url, init) => requests.push({ url, init }));

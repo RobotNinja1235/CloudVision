@@ -4,7 +4,7 @@ import type { CoordinationActivity } from "@/types/coordination";
 
 import { ApprovalMark } from "./ApprovalStamp";
 import { intervalLabel } from "./calendar";
-import { paletteFor } from "./teamPalette";
+import { usePaletteFor } from "./teamPaletteContext";
 import { accessibleName } from "./text";
 
 /**
@@ -49,7 +49,7 @@ export function ActivityCard({
   selected = false,
   trueHeightPx,
 }: ActivityCardProps) {
-  const palette = paletteFor(activity.team);
+  const palette = usePaletteFor()(activity.team);
   const start = Date.parse(activity.planned_start);
   const end = Date.parse(activity.planned_end);
   const short = trueHeightPx !== undefined;
@@ -87,7 +87,7 @@ export function ActivityCard({
       }
     >
       <span className="coord-card__title" dir="auto" lang={rtlTitle ? "he" : "en"}>
-        {activity.approval ? <ApprovalMark approval={activity.approval} /> : null}
+        {activity.approval ? <ApprovalMark /> : null}
         {activity.title ?? activity.number ?? "פעילות"}
       </span>
       <span className="coord-card__time" dir="ltr">

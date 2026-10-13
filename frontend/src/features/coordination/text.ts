@@ -3,7 +3,7 @@
  * component files so the components stay components.
  */
 
-import type { Approval, CoordinationActivity, FieldValue } from "@/types/coordination";
+import type { CoordinationActivity, FieldValue } from "@/types/coordination";
 
 import { fullDateTime } from "./calendar";
 import { NO_TEAM_LABEL } from "./teamPalette";
@@ -12,16 +12,15 @@ import { NO_TEAM_LABEL } from "./teamPalette";
  * What an approval is called, wherever it is shown - the card's name, the
  * stamp's tooltip, the record's chip and bar. One word for one state, so the
  * same approval is never "approved" in one place and something else in another.
+ * An approval has only that one state: it does not depend on the schedule.
  */
-export function approvalLabel(approval: Approval): string {
-  return approval.plan_changed ? "אושרה לתזמון קודם" : "מאושר";
-}
+export const APPROVED_LABEL = "מאושר";
 
 /**
  * What a card says to a screen reader: what the colour and the position say to
  * a sighted reader - the team, the full interval, and whether it runs past the
  * edge of what is shown - and what its stamp says: that the coordination
- * meeting approved it, or approved it for a schedule it no longer has.
+ * meeting approved it.
  */
 export function accessibleName(
   activity: CoordinationActivity,
@@ -38,7 +37,7 @@ export function accessibleName(
   ];
   if (continuesBefore) parts.push("התחילה לפני הטווח המוצג");
   if (continuesAfter) parts.push("נמשכת אחרי הטווח המוצג");
-  if (activity.approval) parts.push(approvalLabel(activity.approval));
+  if (activity.approval) parts.push(APPROVED_LABEL);
   return parts.join(", ");
 }
 
@@ -59,6 +58,44 @@ export function formatInstant(value: string | null, timeZone: string): string | 
   if (!value) return null;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? value : fullDateTime(parsed, timeZone);
+}
+
+const plural = (count: number, one: string, two: string, many: string): string =>
+  count === 1 ? one : count === 2 ? two : `${count} ${many}`;
+
+/**
+ * A length of time in words, for the places there is room for them: "3 שעות",
+ * "5 ימים ו-10 שעות". Zero is "0 דקות" - a measured zero, never blank.
+ */
+export function formatDurationLong(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds / 60));
+  const days = Math.floor(total / 1_440);
+  const hours = Math.floor((total % 1_440) / 60);
+  const minutes = total % 60;
+  const parts: string[] = [];
+  if (days) parts.push(plural(days, "יום אחד", "יומיים", "ימים"));
+  // Whole hours and thirty minutes are said as Hebrew says them: "שעה וחצי",
+  // "שעתיים וחצי", "3 וחצי שעות".
+  const andAHalf = hours > 0 && minutes === 30;
+  if (andAHalf) {
+    parts.push(hours === 1 ? "שעה וחצי" : hours === 2 ? "שעתיים וחצי" : `${hours} וחצי שעות`);
+  } else if (hours) {
+    parts.push(plural(hours, "שעה אחת", "שעתיים", "שעות"));
+  }
+  if (!andAHalf && (minutes || parts.length === 0)) {
+    parts.push(plural(minutes, "דקה אחת", "שתי דקות", "דקות"));
+  }
+  return parts.length > 2
+    ? `${parts.slice(0, -1).join(", ")} ו-${parts[parts.length - 1]}`
+    : parts.join(" ו-");
+}
+
+/** The biggest whole unit of a gap, in words: "3 ימים", "5 שעות", "12 דקות". */
+export function formatGap(milliseconds: number): string {
+  const minutes = Math.max(1, Math.round(Math.abs(milliseconds) / 60_000));
+  if (minutes >= 2 * 1_440) return plural(Math.floor(minutes / 1_440), "יום", "יומיים", "ימים");
+  if (minutes >= 60) return plural(Math.floor(minutes / 60), "שעה", "שעתיים", "שעות");
+  return plural(minutes, "דקה", "שתי דקות", "דקות");
 }
 
 /** A file's size as a person reads it: "850 B", "1.5 KB", "12 MB". */

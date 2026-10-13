@@ -1,7 +1,7 @@
 {
   "discovery_schema_version": 1,
   "source_mapping_version": 1,
-  "generated_at": "2026-09-14T07:33:46.917826Z",
+  "generated_at": "2026-10-13T19:43:52.110218Z",
   "instance_host": "dev285329.service-now.com",
   "connection_ok": true,
   "tables": {
@@ -292,7 +292,7 @@
           "notes": [
             "Resolution time"
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
         },
         "cause_notes": {
           "logical_name": "cause_notes",
@@ -341,7 +341,30 @@
           "notes": [
             "Affected service"
           ],
-          "raw_shape": "link_object"
+          "raw_shape": null
+        },
+        "new_status": {
+          "logical_name": "new_status",
+          "internal_name": "u_new_status",
+          "label": "סטטוס חדש",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_new_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Dashboard status: the instance's custom new-status choice, raw value"
+          ],
+          "raw_shape": "display_string"
         }
       },
       "state_field": "state",
@@ -1117,7 +1140,30 @@
           "notes": [
             "Resolution time"
           ],
-          "raw_shape": null
+          "raw_shape": "display_string"
+        },
+        "closed_at": {
+          "logical_name": "closed_at",
+          "internal_name": "closed_at",
+          "label": "Closed",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "closed_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Closure time"
+          ],
+          "raw_shape": "display_string"
         },
         "caller": {
           "logical_name": "caller",
@@ -1236,6 +1282,29 @@
           ],
           "notes": [
             "Internal dialogue; availability only"
+          ],
+          "raw_shape": null
+        },
+        "new_status": {
+          "logical_name": "new_status",
+          "internal_name": "u_new_status",
+          "label": "סטטוס חדש",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_new_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Dashboard status: the instance's custom new-status choice, raw value"
           ],
           "raw_shape": null
         }
@@ -1722,6 +1791,29 @@
             "Parent request, when modelled"
           ],
           "raw_shape": "link_object"
+        },
+        "new_status": {
+          "logical_name": "new_status",
+          "internal_name": "u_new_status",
+          "label": "סטטוס חדש",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_new_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Dashboard status: the instance's custom new-status choice, raw value"
+          ],
+          "raw_shape": "display_string"
         }
       },
       "state_field": "state",

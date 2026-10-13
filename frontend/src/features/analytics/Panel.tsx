@@ -57,7 +57,7 @@ export function Panel({
         </div>
       ) : error ? (
         <div className="panel__state panel__state--error" role="alert">
-          <p>לא הצלחתי לטעון את הנתונים.</p>
+          <p>לא ניתן לטעון את הנתונים.</p>
           <button type="button" className="panel__retry" onClick={onRetry}>
             נסה שוב
           </button>

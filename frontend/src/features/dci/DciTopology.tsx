@@ -554,7 +554,7 @@ export function DciTopologyPanel({
           <p>
             {error instanceof DciInconsistencyError
               ? "נתוני הטופולוגיה שהתקבלו סותרים את עצמם, ולכן אינם מוצגים."
-              : "לא הצלחתי לטעון את טופולוגיית ה-DCI."}
+              : "לא ניתן לטעון את טופולוגיית ה-DCI."}
           </p>
           <button type="button" className="panel__retry" onClick={onRetry}>
             נסה שוב

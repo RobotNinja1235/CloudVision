@@ -45,6 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 OPERATOR_DOCS: tuple[str, ...] = (
     "README.md",
     "docs/DATABASE_MODEL.md",
+    "docs/operations/ACTIVITY_RECORD_SYNC.md",
     "docs/operations/CHANGE_TIMING_METRICS.md",
     "docs/operations/CHANGE_TYPE_CLASSIFICATION.md",
     "docs/operations/SERVICENOW_INCREMENTAL_SYNC.md",
@@ -53,6 +54,7 @@ OPERATOR_DOCS: tuple[str, ...] = (
     "docs/operations/DEVELOPMENT_PROCESSES.md",
     "docs/operations/AI_ASSISTANT.md",
     "docs/operations/OFFLINE_KNOWLEDGE.md",
+    "docs/operations/AI_EVALUATION.md",
 )
 
 #: Retired Change identifier -> the name that replaced it.

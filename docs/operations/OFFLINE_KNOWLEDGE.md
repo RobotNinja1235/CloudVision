@@ -28,10 +28,15 @@ A directory containing `manifest.json` and Markdown or plain-text documents:
 ```text
 knowledge-packs/cloud-technologies/
     manifest.json
-    postgresql.md
-    kafka.md
+    redis/overview.md
+    redis/persistence.md
+    kubernetes/overview.md
     ...
 ```
+
+Files may sit in sub-folders: a `path` is relative to the pack directory and
+may not climb out of it. The folder is the author's grouping of articles by
+technology; the identity of an article is its `key`, never its location.
 
 Nothing else is a pack. There is no archive format, no database dump and no
 installer — the format is a directory precisely so that what is about to be
@@ -63,6 +68,15 @@ Each entry in `documents`:
 | `organization` | no | Who published it. |
 | `license` | no | The licence. Record it. |
 | `license_note` | no | Anything the licence field alone would misrepresent. |
+| `role` | no | `overview` or `detail` (the default). The overview is the one article a bare "what is X?" is answered from; a technology has at most one. |
+| `aliases` | no | Names of a **term** whose home is this article: `TTL`, `PKCE`, a transliteration people type. At most 60, each at most 64 characters. |
+| `technology_aliases` | no | Other names of the **technology itself** (`רדיס`, `k8s`). Overview only. |
+| `definition_aliases` | no | Words that identify this overview only as the whole subject of a bare definition question (`מה זה פעילות?`). Overview only. |
+
+A name that two *different* technologies claim is **refused** at read time: it
+would send a question to whichever article was read last. The same name on two
+articles of one technology is normal ("Redis" names the whole family) and is
+allowed.
 
 An unknown key anywhere in the manifest is **refused**, not ignored. A typo in
 `licence` should not silently drop the licence, and a field nobody implemented
@@ -176,22 +190,27 @@ to state a withdrawal without knowing which environments ever had it.
 
 ---
 
-## 6. After an import: rebuild the index
+## 6. After an import: refresh the active index
 
 The importer writes documents. It does not touch the search index, because
 embedding is expensive and an operator importing three packs in a row should
-pay for it once.
+pay only for changed representations. For an ordinary revision of a current
+article, use the incremental refresh rather than building a new generation:
 
 ```bash
 cd backend
-python -m app.jobs.build_search_index --confirm
+python -m app.jobs.refresh_search_index --dry-run
+python -m app.jobs.refresh_search_index --confirm
 ```
 
-Only the **current** version of each canonical key is indexed. Superseded and
-retired versions stay in the database and stay out of the corpus, so a rebuild
-after an import changes the corpus rather than accumulating into it.
+Only the **current** version of each canonical key may answer. The refresh
+embeds a document only when its searchable content changed. If an import
+**retires** a key, also run the documented reverse-reconciliation procedure in
+[`SEARCH_INDEX.md`](SEARCH_INDEX.md) so the prior representation is retired.
+Use a full `build_search_index --confirm` when changing the embedding model or
+building a generation from scratch, not for one article edit.
 
-The build follows the usual fail-closed lifecycle: a new generation is built,
+The full build follows the fail-closed lifecycle: a new generation is built,
 proven complete, and published atomically; the previous one keeps answering
 until then and is preserved for rollback. See
 [`SEARCH_INDEX.md`](SEARCH_INDEX.md).
@@ -251,6 +270,88 @@ attempted and rolled back. No row at all means nobody ran the job here.
 That is a prompt or ordering issue, not a data one — report it. The corpus is
 allowed to contain the reference page; presenting it as a local fact is what
 must not happen.
+
+---
+
+## 9. נוהל עריכה: להוסיף, לשנות ולבדוק מאמר
+
+הסעיף הזה בעברית. הוא הנוהל שמחבר מאמרים עובר, מהקובץ הראשון ועד לתשובה שמצטטת אותו. אין בו
+שלב שפונה לאינטרנט; ההכנה על מכונה מחוברת היא עניין של המחבר, והייצור נשאר סגור.
+
+### 9.1 כתיבה
+
+- **עברית מקורית, מונחים באנגלית.** הפרוזה בעברית. שמות מוצרים, פקודות, פרמטרים ומונחים טכניים
+  נשארים באנגלית. טקסט של אחרים לא מועתק; מקור נרשם ב-`source_reference` ומסוכם במילים של המחבר.
+- **מבנה קבוע.** כותרת ראשית; `## תשובה קצרה בעברית` (פסקה אחת שאפשר לצטט כהגדרה); סעיפי תוכן;
+  `## אמירות נפוצות – מתי נכון ומתי לא` לאי־הבנות שכיחות; `## מונחים באנגלית וכינויים`; `## מקורות לבדיקה`.
+  שני הסעיפים האחרונים אינם תוכן: משפט מהם לא מוצע כתשובה.
+- **משפט שעומד לבד.** התשובה מורכבת ממשפטי המאמר כלשונם. משפט שפותח ב"היא…" או ב"לכן…" מצוטט עם
+  המשפט שלפניו, אבל עדיף משפט שאומר מה הוא מדבר עליו. משפט אחד, טענה אחת, עד כ-300 תווים.
+  נימוק שלם נכתב כפסקה קצרה (עד חמישה משפטים): בשאלות "למה" ו"איך עובד" התשובה כוללת את כולה.
+- **כינויים שמקלידים.** תעתיק עברי ("סנאפשוט"), קיצור או שם ישן יופיעו פעם אחת בפרוזה ובשדה
+  `aliases`. בלי זה שאלה בתעתיק לא תיפגש עם המשפט שמסביר את המושג.
+- **הפרדה בין ידע כללי לידע ארגוני.** מאמר מסביר איך טכנולוגיה עובדת בכל מקום. מי אחראי עליה אצלנו,
+  איך היא מוגדרת וכמה פעילויות היו - לא נכתב במאמר, ולא ייענה ממנו.
+
+### 9.2 אימות לפני ייבוא
+
+```bash
+cd backend
+python -m app.jobs.knowledge_import ../knowledge-packs/cloud-technologies --dry-run
+```
+
+הפלט מציג כמה מסמכים יתווספו (`added`), יוחלפו (`superseded`), יישארו (`unchanged`) או יופסלו
+(`retired`). מאמר אחד ששונה צריך להופיע כ-`superseded: 1` ו-`unchanged: <כל השאר>`. אם הרבה מסמכים
+מופיעים כמוחלפים - משהו שינה את כולם (כותרת, `topic`, כינוי) ויש לבדוק מה. אותו כינוי שנתבע בידי שתי
+טכנולוגיות שונות, שתי סקירות (`overview`) לאותה טכנולוגיה, כינוי ארוך מ-64 תווים או נתיב שיוצא מהתיקייה -
+כולם נעצרים כאן, לפני כתיבה.
+
+### 9.3 ייבוא ורענון
+
+```bash
+python -m app.jobs.knowledge_import ../knowledge-packs/cloud-technologies --confirm
+python -m app.jobs.refresh_search_index --dry-run
+python -m app.jobs.refresh_search_index --confirm
+```
+
+הרענון מוסיף לאינדקס הפעיל רק מה ששונה. בפלט הצפוי למאמר ששונה: `replaced: 1`, `embedded: 1`,
+`skipped_unchanged` = כל השאר, `failed: 0`. `touched` פירושו שינוי שאינו גוף המאמר שלא דרש וקטורים
+חדשים. אם `embedded` שווה כמעט ל-`scanned`, הגיבוב חדל לעבוד, ויש לברר למה לפני שממשיכים.
+
+### 9.4 בדיקה שהמאמר עונה ומצוטט
+
+1. **גרסה.** `SELECT canonical_key, version, is_current, left(content_hash, 12) FROM knowledge_documents WHERE canonical_key = '<key>' ORDER BY version;`
+   - שורה אחת עם `is_current = true`, והגיבוב החדש.
+2. **אינדקס.** `SELECT status, left(document_hash, 12), generation_id FROM search_documents WHERE source_kind = 'general_knowledge' AND source_identity = '<key>';`
+   - `status = 'current'` ב-generation הפעיל.
+3. **שליפה וציטוט.** שואלים בעוזר שאלה שהמאמר אמור לענות עליה, ובודקים שהמאמר מופיע בכרטיסי המקורות
+   ושכל משפט בתשובה מסומן ב-`[S#]` ונמצא בו כלשונו. שאלה בכינוי חדש (תעתיק) נבדקת בנפרד.
+4. **מערך הבדיקות.** מוסיפים לשאלה מקרה ב-`backend/tests/ai_eval/dataset/` (ראו
+   [`AI_EVALUATION.md`](AI_EVALUATION.md)) ומריצים `python -m app.jobs.ai_evaluate --case <id>`.
+
+### 9.5 איתור מאמר שאינו עדכני
+
+מאמר שיובא ולא נכנס לאינדקס לא מוצג כאילו הוא הספרייה של היום:
+
+- שאלה על טכנולוגיה בשמה מקבלת "המסמך הטכני קיים בספריית הידע, אך עדיין אינו עדכני באינדקס החיפוש
+  הפעיל" (`retrieval_unavailable`).
+- בשאלה מושגית בלי שם, מאמר כזה פשוט אינו מועמד.
+- `python -m app.jobs.refresh_search_index --dry-run` מציג כמה רשומות ממתינות. מספר חיובי אחרי ייבוא
+  הוא המצב התקין עד שמריצים `--confirm`; מספר חיובי אחרי רענון הוא תקלה.
+
+### 9.6 החזרת מהדורה פגומה
+
+גרסאות אינן נמחקות, אבל ה"נוכחית" נקבעת לפי הייבוא האחרון. לכן החזרה היא ייבוא קדימה:
+
+1. משחזרים מבקרת הגרסאות (או מהעותק של המהדורה הקודמת) את תיקיית החבילה כפי שהייתה.
+2. מעלים את `pack_version` (מספר חדש). גיבוב החבילה כולל אותו: חבילה זהה בכל בייט לייבוא שכבר
+   בוצע מזוהה כ"כבר יובא" ואינה משנה דבר, גם כשהמאגר מחזיק היום טקסט אחר.
+3. `--dry-run`, ואז `--confirm`: המאמרים הפגומים יופיעו כ-`superseded` וייווצרו להם גרסאות חדשות עם הטקסט הטוב.
+4. מרעננים את האינדקס (§9.3).
+
+מאמר שצריך להיעלם מיד, בלי תחליף, נרשם ב-`retired` של המניפסט; עד שיש תחליף התשובה אומרת שאין עליו מסמך.
+שינוי מודל הווקטורים או גרסת המסמך באינדקס אינו עניין של מאמר: זה `build_search_index` מלא וחילופי
+generation אטומיים, וה-generation הקודם נשמר להחזרה (ראו [`SEARCH_INDEX.md`](SEARCH_INDEX.md)).
 
 ---
 

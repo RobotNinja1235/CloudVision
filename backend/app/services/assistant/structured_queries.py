@@ -32,7 +32,9 @@ an allow-listed table, and the plan chooses between them by enum.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import html
+import re
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -44,13 +46,17 @@ from app.models.servicenow import (
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
+    STATE_LABELS_BY_TABLE,
     CmdbCiService,
+    SysUserGroup,
 )
 from app.services.assistant.plans import (
-    FULL_LIST_THRESHOLD,
+    CATALOGUE_OPERATIONS,
     MAX_RESULT_LIMIT,
     GroupDimension,
     Lifecycle,
+    NameMatch,
+    NameMode,
     PlanFilters,
     StructuredOperation,
     StructuredRequest,
@@ -285,6 +291,38 @@ def supports_dimension(table: str, dimension: GroupDimension) -> bool:
     return getattr(SERVICENOW_MODELS[table], name, None) is not None
 
 
+# Search authored/meaningful text, not opaque sys_ids, state codes or timestamps.
+# Those remain authoritative typed filters. At this scale PostgreSQL can first
+# constrain table, service, team and time; only then evaluate these text fields.
+_SEARCH_TEXT_FIELDS = {
+    CHANGE_TABLE: ("number", "short_description", "description", "business_service"),
+    INCIDENT_TABLE: ("number", "short_description", "description", "comments", "work_notes"),
+    PROBLEM_TABLE: ("number", "short_description", "description", "cause_notes"),
+    REQUEST_ITEM_TABLE: ("number", "short_description", "description"),
+}
+
+
+def _name_clause(table: str, match: NameMatch) -> Any:
+    """Whether a record's name starts with, ends with, contains or is the words a question gave.
+
+    The name is the short description: the line the table shows. Case-insensitive, and the words
+    are matched as written - a ``%`` or ``_`` in them is a character, not a wildcard. A negated
+    match keeps a record with no name at all, which is certainly one that does not contain the
+    words.
+    """
+    column = getattr(SERVICENOW_MODELS[table], "short_description")  # noqa: B009
+    term = match.term
+    if match.mode is NameMode.STARTS:
+        found = column.istartswith(term, autoescape=True)
+    elif match.mode is NameMode.ENDS:
+        found = column.iendswith(term, autoescape=True)
+    elif match.mode is NameMode.CONTAINS:
+        found = column.icontains(term, autoescape=True)
+    else:
+        found = func.lower(func.btrim(column)) == term.strip().casefold()
+    return or_(column.is_(None), ~found) if match.negate else found
+
+
 def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | None) -> list[Any]:
     """Every WHERE clause the question implies, for this table.
 
@@ -312,6 +350,18 @@ def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | Non
         # the search document. An activity nothing has classified counts as
         # `תחזוקה`, which is the answer the product gives everywhere else.
         clauses.append(effective_change_type().in_(list(filters.change_types)))
+    if filters.text_terms:
+        model = SERVICENOW_MODELS[table]
+        mentions = [
+            getattr(model, field).icontains(term, autoescape=True)
+            for term in filters.text_terms
+            for field in _SEARCH_TEXT_FIELDS[table]
+            if getattr(model, field, None) is not None
+        ]
+        if mentions:
+            clauses.append(or_(*mentions))
+    for match in filters.names:
+        clauses.append(_name_clause(table, match))
     if time_range is not None:
         column = _time_column(table, time_range.axis)
         clauses.append(column >= time_range.start)
@@ -454,17 +504,7 @@ def _service_lookup(
         if wanted
         else []
     )
-    services = tuple(
-        {
-            "sys_id": row.sys_id,
-            "name": row.name,
-            "number": row.number,
-            "short_description": row.short_description,
-            "operational_status": row.operational_status,
-            "assignment_group": row.assignment_group,
-        }
-        for row in rows
-    )
+    services = _service_summaries(session, list(rows))
     return StructuredFact(
         evidence_id=evidence_id,
         operation=request.operation,
@@ -477,27 +517,293 @@ def _service_lookup(
     )
 
 
-def _record_summary(row: Any) -> dict[str, Any]:
-    """The handful of fields a source card needs. Never the whole record.
+_HEX_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _service_summaries(session: Session, rows: list[Any]) -> tuple[dict[str, Any], ...]:
+    """The catalogue fields an answer and a source card need, with the owning team as a name.
+
+    The mirror stores the owner as the team's *name* on this table, and a reference sys_id
+    on others; the answer is never allowed to print the second form, so a stored sys_id is
+    looked up and anything else is shown as it is.
+    """
+    ids = {
+        row.assignment_group
+        for row in rows
+        if row.assignment_group and _HEX_ID.fullmatch(str(row.assignment_group))
+    }
+    names: dict[str, str] = {}
+    if ids:
+        names = {
+            sys_id: name
+            for sys_id, name in session.execute(
+                select(SysUserGroup.sys_id, SysUserGroup.name).where(SysUserGroup.sys_id.in_(ids))
+            ).all()
+            if name
+        }
+    return tuple(
+        {
+            "sys_id": row.sys_id,
+            "name": row.name,
+            "number": row.number,
+            "short_description": row.short_description,
+            "operational_status": row.operational_status,
+            "assignment_group": names.get(row.assignment_group, row.assignment_group),
+        }
+        for row in rows
+    )
+
+
+def _owner_names(session: Session, teams: tuple[str, ...]) -> tuple[str, ...]:
+    """Every form of the named teams the catalogue could store them in.
+
+    The catalogue keeps the owner's *name*; the resolver hands over the group's sys_id as well
+    as, when some change was assigned to the team, its name. A team that owns services and has
+    no changes would arrive as a sys_id alone and match nothing, so the name is looked up here.
+    """
+    if not teams:
+        return ()
+    wanted = set(teams)
+    ids = {team for team in teams if _HEX_ID.fullmatch(team)}
+    if ids:
+        wanted.update(
+            name
+            for (name,) in session.execute(
+                select(SysUserGroup.name).where(SysUserGroup.sys_id.in_(ids))
+            ).all()
+            if name
+        )
+    return tuple(sorted(wanted))
+
+
+def _service_catalogue(
+    session: Session,
+    request: StructuredRequest,
+    *,
+    filters: PlanFilters,
+    evidence_id: str,
+) -> StructuredFact:
+    """The catalogue as a population: how many services there are, or which ones.
+
+    Optionally narrowed to the services one team owns - the catalogue's only dimension, and
+    the one such a question asks by. There is no window and no state: a service is not an
+    event, so "how many services" has one answer at a time, and it is this table's row count.
+
+    The team identities the planner resolved carry both stored forms (the name and the
+    sys_id), because the mirror is asymmetric between tables; ``IN`` matches whichever this
+    table holds.
+    """
+    conditions = []
+    owners = _owner_names(session, filters.teams)
+    if owners:
+        conditions.append(CmdbCiService.assignment_group.in_(list(owners)))
+        # The fact carries the names too, so the answer can say whose services these are.
+        filters = replace(filters, teams=owners)
+    total = int(
+        session.execute(
+            select(func.count()).select_from(CmdbCiService).where(*conditions)
+        ).scalar_one()
+    )
+    if request.operation is StructuredOperation.SERVICE_COUNT:
+        return StructuredFact(
+            evidence_id=evidence_id,
+            operation=request.operation,
+            table=request.table,
+            value=total,
+            unit="services",
+            filters=filters,
+            contributing_count=total,
+        )
+    rows = (
+        session.execute(
+            select(CmdbCiService)
+            .where(*conditions)
+            .order_by(CmdbCiService.name.asc(), CmdbCiService.sys_id.asc())
+            .limit(min(max(request.limit, 1), MAX_RESULT_LIMIT))
+        )
+        .scalars()
+        .all()
+    )
+    services = _service_summaries(session, list(rows))
+    return StructuredFact(
+        evidence_id=evidence_id,
+        operation=request.operation,
+        table=request.table,
+        value=list(services),
+        unit="services",
+        filters=filters,
+        contributing_count=total,
+        representative=services,
+    )
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def _state_label(row: Any, state: Any) -> str | None:
+    """The Hebrew status the dashboards show for this row's table and state, or nothing."""
+    ladder = STATE_LABELS_BY_TABLE.get(getattr(type(row), "__tablename__", ""), {})
+    try:
+        return ladder.get(int(state)) if state is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_summary(
+    row: Any,
+    *,
+    service_names: dict[str, str] | None = None,
+    team_names: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The fields a source card and a deterministic answer need. Never the whole record.
 
     ``state`` here is the *concept* - the lifecycle value of whichever dataset
     the row came from - not a ServiceNow column name. Change keeps that value
     in ``u_state`` and the other three in the built-in ``state``, and the two
     are read in that order because a row has exactly one of them: the ORM split
     the attribute so that a Change cannot answer to ``state`` at all.
+
+    The dates are carried with the kind of clock they are. A Change has a *planned*
+    window and, once it has started, an *actual* start; an answer that says "when"
+    without saying which one is the source of the commonest confusion about a
+    planned activity, and the summary keeps them apart so nothing downstream has to
+    guess.
     """
     lifecycle = getattr(row, "u_state", None)
     if lifecycle is None:
         lifecycle = getattr(row, "state", None)
-    return {
+    summary: dict[str, Any] = {
         "sys_id": row.sys_id,
         "number": getattr(row, "number", None),
         "short_description": getattr(row, "short_description", None),
         "state": lifecycle,
-        "sys_updated_on": (
-            row.sys_updated_on.isoformat() if getattr(row, "sys_updated_on", None) else None
-        ),
+        # The word the dashboards use for it. None for a request, which has no verified names:
+        # its status is shown as the number it is.
+        "state_label": _state_label(row, lifecycle),
+        "sys_updated_on": _iso(getattr(row, "sys_updated_on", None)),
     }
+    if hasattr(row, "u_state"):
+        summary.update(
+            description=_plain_text(getattr(row, "description", None), limit=220),
+            planned_start=_iso(getattr(row, "start_date", None)),
+            planned_end=_iso(getattr(row, "end_date", None)),
+            actual_start=_iso(getattr(row, "db_actual_start_date", None)),
+            actual_end=_iso(getattr(row, "db_actual_end_date", None)),
+            service=getattr(row, "business_service", None),
+            team=getattr(row, "assignment_group", None),
+            change_type=getattr(row, "db_change_type", None),
+        )
+    else:
+        service = getattr(row, "business_service", None)
+        group = getattr(row, "assignment_group", None)
+        summary.update(
+            opened_at=_iso(getattr(row, "opened_at", None)),
+            resolved_at=_iso(getattr(row, "resolved_at", None)),
+            active=getattr(row, "active", None),
+            service=(service_names or {}).get(service) if service else None,
+            # The group is stored as a sys_id on these three tables; the name is a lookup.
+            team=(team_names or {}).get(group) if group else None,
+            # What somebody wrote, for the questions that ask what was reported or requested.
+            description=_plain_text(getattr(row, "description", None), limit=220),
+        )
+        if hasattr(row, "cause_notes"):
+            # The Problem's root-cause field. Empty on most records, and a question about the
+            # cause is answered from this field or not at all - never from the title.
+            summary["cause"] = _plain_text(getattr(row, "cause_notes", None), limit=400)
+    return summary
+
+
+def _named_groups(
+    session: Session, table: str, dimension: GroupDimension | None, grouped: dict[str, int]
+) -> dict[str, int]:
+    """Group keys as names, where the mirror stored a reference to one.
+
+    A change stores the service's and the team's *names*; the other three store sys_ids.
+    A breakdown that printed those would be a column of hexadecimal ids - a correct count
+    next to a label nobody can read - so the names are looked up in the local catalogue and
+    teams table. A key with no name stays as it is, and keys that turn out to be one name
+    are added together.
+    """
+    if table == CHANGE_TABLE or dimension not in (GroupDimension.SERVICE, GroupDimension.TEAM):
+        return grouped
+    ids = {key for key in grouped if _HEX_ID.fullmatch(key)}
+    if not ids:
+        return grouped
+    if dimension is GroupDimension.SERVICE:
+        found = session.execute(
+            select(CmdbCiService.sys_id, CmdbCiService.name).where(CmdbCiService.sys_id.in_(ids))
+        ).all()
+    else:
+        found = session.execute(
+            select(SysUserGroup.sys_id, SysUserGroup.name).where(SysUserGroup.sys_id.in_(ids))
+        ).all()
+    names = {sys_id: name for sys_id, name in found if name}
+    renamed: dict[str, int] = {}
+    for key, count in grouped.items():
+        label = names.get(key, key)
+        renamed[label] = renamed.get(label, 0) + count
+    return renamed
+
+
+_TAGS = re.compile(r"<[^>]+>")
+
+
+def _plain_text(value: Any, *, limit: int) -> str:
+    """Text a person typed into ServiceNow, without its markup, on one line, bounded."""
+    if not value:
+        return ""
+    text = html.unescape(_TAGS.sub(" ", str(value)))
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    return cut[: cut.rfind(" ")].rstrip(" ,;:") + " …" if " " in cut else cut
+
+
+def _service_names(session: Session, rows: list[Any]) -> dict[str, str]:
+    """Display names for the service sys_ids a page of rows refers to.
+
+    One query for the page. Incident and Problem keep the referenced sys_id, which is
+    unreadable in an answer; the catalogue is a local table, so the name is a lookup
+    and not a request.
+    """
+    wanted = {
+        row.business_service
+        for row in rows
+        if not hasattr(row, "u_state") and getattr(row, "business_service", None)
+    }
+    if not wanted:
+        return {}
+    found = session.execute(
+        select(CmdbCiService.sys_id, CmdbCiService.name).where(CmdbCiService.sys_id.in_(wanted))
+    ).all()
+    return {sys_id: name for sys_id, name in found if name}
+
+
+def _team_names(session: Session, rows: list[Any]) -> dict[str, str]:
+    """Display names for the group sys_ids a page of rows is assigned to.
+
+    The same lookup as for services, for the same reason: an incident, a problem and a
+    request keep the referenced group's sys_id, which a reader cannot use, and
+    ``sys_user_group`` is a local table.
+    """
+    wanted = {
+        row.assignment_group
+        for row in rows
+        if not hasattr(row, "u_state") and getattr(row, "assignment_group", None)
+    }
+    if not wanted:
+        return {}
+    found = session.execute(
+        select(SysUserGroup.sys_id, SysUserGroup.name).where(SysUserGroup.sys_id.in_(wanted))
+    ).all()
+    return {sys_id: name for sys_id, name in found if name}
+
+
+record_summary = _record_summary
+service_names = _service_names
+team_names = _team_names
 
 
 def execute(
@@ -514,6 +820,8 @@ def execute(
 
     if request.operation is StructuredOperation.SERVICE_LOOKUP:
         return _service_lookup(session, request, filters=filters, evidence_id=evidence_id)
+    if request.operation in CATALOGUE_OPERATIONS:
+        return _service_catalogue(session, request, filters=filters, evidence_id=evidence_id)
 
     model = SERVICENOW_MODELS[table]
     where = constraints(table, filters=filters, time_range=time_range)
@@ -556,7 +864,12 @@ def execute(
         rows = session.execute(
             _apply(select(column, func.count()).group_by(column).order_by(func.count().desc()))
         ).all()
-        grouped = {str(key) if key is not None else "": int(count) for key, count in rows}
+        grouped = _named_groups(
+            session,
+            table,
+            request.group_by,
+            {str(key) if key is not None else "": int(count) for key, count in rows},
+        )
         return StructuredFact(
             evidence_id=evidence_id,
             operation=request.operation,
@@ -589,14 +902,14 @@ def execute(
     if request.operation is StructuredOperation.LIST_RECORDS:
         # **The total first, and it is not the length of the page.** A listing
         # answers "which ones", and a reader shown ten rows has no way to tell a
-        # complete answer from a truncated one. The count decides how many rows
-        # to fetch and travels with them either way, so the renderer can say
-        # "eight" or "ten of sixty-five" rather than leaving it to be inferred.
+        # complete answer from a truncated one. The count travels with the rows
+        # either way, so the renderer can say "eight" or "ten of sixty-five"
+        # rather than leaving it to be inferred.
         total = int(
             session.execute(_apply(select(func.count()).select_from(model.__table__))).scalar_one()
         )
-        wanted = total if total <= FULL_LIST_THRESHOLD else request.limit
-        page = min(max(wanted, 1), MAX_RESULT_LIMIT)
+        # One page, always the size that was asked for: the reader pages through the rest.
+        page = min(max(request.limit, 1), MAX_RESULT_LIMIT)
         # **Total order, or pagination is a lie.**
         #
         # Newest first on the clock this table is read by - but a timestamp is
@@ -620,7 +933,11 @@ def execute(
             .scalars()
             .all()
         )
-        summaries = tuple(_record_summary(row) for row in rows)
+        names = _service_names(session, list(rows))
+        groups = _team_names(session, list(rows))
+        summaries = tuple(
+            _record_summary(row, service_names=names, team_names=groups) for row in rows
+        )
         return StructuredFact(
             evidence_id=evidence_id,
             operation=request.operation,
@@ -661,7 +978,9 @@ def execute(
         .scalars()
         .all()
     )
-    summaries = tuple(_record_summary(row) for row in rows)
+    names = _service_names(session, list(rows))
+    groups = _team_names(session, list(rows))
+    summaries = tuple(_record_summary(row, service_names=names, team_names=groups) for row in rows)
     return StructuredFact(
         evidence_id=evidence_id,
         operation=request.operation,
@@ -700,6 +1019,8 @@ __all__ = [
     "eligible_identities",
     "execute",
     "newest_record",
+    "record_summary",
+    "service_names",
     "supports_axis",
     "supports_dimension",
     "supports_lifecycle",

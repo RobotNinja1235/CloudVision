@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 from app.models.servicenow import Incident, RequestItem
 from app.services.assistant.plans import (
     MAX_RESULT_LIMIT,
+    NameMatch,
+    NameMode,
     PlanFilters,
     StructuredOperation,
     StructuredRequest,
@@ -33,6 +35,119 @@ def _list(table: str, *, offset: int, limit: int = 10) -> StructuredRequest:
     return StructuredRequest(
         operation=StructuredOperation.LIST_RECORDS, table=table, limit=limit, offset=offset
     )
+
+
+class TestSearchByName:
+    """ "שמתחילות ב", "שנגמרות ב", "שמכילות": the name is compared as written, not as a pattern."""
+
+    NAMES = (
+        "החלפת צומת A",
+        "החלפת צומת B",
+        "ביצוע החלפת צומת",
+        "Redis timeout",
+        "redis TIMEOUT",
+        "100% done",
+        "a_b",
+        "a.b",
+        None,
+    )
+
+    @pytest.fixture
+    def named(self, db: Session) -> None:
+        for index, name in enumerate(self.NAMES):
+            db.add(
+                Incident(
+                    sys_id=f"{index:032d}",
+                    number=f"INC{index:07d}",
+                    short_description=name,
+                    sys_updated_on=NOW,
+                    sys_created_on=NOW,
+                    opened_at=NOW,
+                    state=2,
+                )
+            )
+        db.commit()
+
+    def _names(self, db: Session, *matches: NameMatch) -> set[str | None]:
+        fact = execute(
+            db,
+            StructuredRequest(
+                operation=StructuredOperation.LIST_RECORDS, table="incident", limit=MAX_RESULT_LIMIT
+            ),
+            filters=PlanFilters(names=matches),
+            time_range=None,
+        )
+        return {row["short_description"] for row in fact.value}
+
+    def test_starts_with(self, db: Session, named: None) -> None:
+        assert self._names(db, NameMatch(NameMode.STARTS, "החלפת צומת")) == {
+            "החלפת צומת A",
+            "החלפת צומת B",
+        }
+
+    def test_ends_with(self, db: Session, named: None) -> None:
+        assert self._names(db, NameMatch(NameMode.ENDS, "החלפת צומת")) == {"ביצוע החלפת צומת"}
+
+    def test_contains(self, db: Session, named: None) -> None:
+        assert self._names(db, NameMatch(NameMode.CONTAINS, "החלפת צומת")) == {
+            "החלפת צומת A",
+            "החלפת צומת B",
+            "ביצוע החלפת צומת",
+        }
+
+    def test_case_does_not_matter(self, db: Session, named: None) -> None:
+        assert self._names(db, NameMatch(NameMode.CONTAINS, "REDIS")) == {
+            "Redis timeout",
+            "redis TIMEOUT",
+        }
+
+    def test_is_exactly(self, db: Session, named: None) -> None:
+        assert self._names(db, NameMatch(NameMode.EQUALS, "REDIS timeout")) == {
+            "Redis timeout",
+            "redis TIMEOUT",
+        }
+        assert self._names(db, NameMatch(NameMode.EQUALS, "Redis")) == set()
+
+    def test_not_containing_keeps_a_record_with_no_name(self, db: Session, named: None) -> None:
+        kept = self._names(db, NameMatch(NameMode.CONTAINS, "החלפת צומת", negate=True))
+        assert kept == {"Redis timeout", "redis TIMEOUT", "100% done", "a_b", "a.b", None}
+
+    def test_two_phrases_are_both_required(self, db: Session, named: None) -> None:
+        assert self._names(
+            db,
+            NameMatch(NameMode.STARTS, "החלפת צומת"),
+            NameMatch(NameMode.ENDS, "B"),
+        ) == {"החלפת צומת B"}
+
+    def test_a_percent_sign_is_a_character_and_not_a_wildcard(
+        self, db: Session, named: None
+    ) -> None:
+        assert self._names(db, NameMatch(NameMode.CONTAINS, "100%")) == {"100% done"}
+        assert self._names(db, NameMatch(NameMode.CONTAINS, "%")) == {"100% done"}
+
+    def test_an_underscore_is_a_character_and_not_a_wildcard(
+        self, db: Session, named: None
+    ) -> None:
+        assert self._names(db, NameMatch(NameMode.CONTAINS, "a_b")) == {"a_b"}
+
+    def test_the_count_agrees_with_the_listing(self, db: Session, named: None) -> None:
+        counted = execute(
+            db,
+            StructuredRequest(operation=StructuredOperation.COUNT_RECORDS, table="incident"),
+            filters=PlanFilters(names=(NameMatch(NameMode.CONTAINS, "החלפת צומת"),)),
+            time_range=None,
+        )
+        assert counted.value == 3
+
+    def test_every_table_has_a_name_to_search(self, db: Session) -> None:
+        for table in ("change_request", "incident", "problem", "sc_req_item"):
+            fact = execute(
+                db,
+                StructuredRequest(operation=StructuredOperation.COUNT_RECORDS, table=table),
+                filters=PlanFilters(names=(NameMatch(NameMode.CONTAINS, "x"),)),
+                time_range=None,
+            )
+            assert fact.value == 0, table
 
 
 class TestPaginationIsStable:
@@ -200,9 +315,9 @@ class TestTheRequestClock:
 
 class TestBoundedMaterialisation:
     @pytest.mark.parametrize("total", [0, 1, 30, 31, 300])
-    def test_no_listing_ever_returns_more_than_the_cap(self, db: Session, total: int) -> None:
-        """0-30 shows everything; above that the page is bounded whatever the
-        population is. An unbounded listing is an unbounded prompt."""
+    def test_no_listing_ever_returns_more_than_the_page(self, db: Session, total: int) -> None:
+        """A listing is one page of ten however large the population is, and the total is
+        the real one. An unbounded listing is an unbounded prompt, and the reader pages."""
         for index in range(total):
             db.add(
                 Incident(
@@ -221,7 +336,4 @@ class TestBoundedMaterialisation:
 
         assert fact.contributing_count == total, "the total must be the real one"
         assert len(fact.value) <= MAX_RESULT_LIMIT
-        if total <= 30:
-            assert len(fact.value) == total
-        else:
-            assert len(fact.value) == 10
+        assert len(fact.value) == min(total, 10)

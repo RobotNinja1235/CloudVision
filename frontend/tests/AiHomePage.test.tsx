@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiHomePage } from "@/pages/AiHomePage";
 import type { AIReadiness, ChatResponse } from "@/types/assistant";
 
-import { jsonResponse, renderWithProviders } from "./testUtils";
+import { jsonResponse, readsAs, renderWithProviders } from "./testUtils";
 
 function chatResponse(overrides: Partial<ChatResponse> = {}): ChatResponse {
   return {
     conversation_id: 11,
     message_id: 22,
-    answer: "היו ארבעה שינויים החודש.",
+    answer: "היו ארבע פעילויות החודש.",
     route: "structured",
     status: "answered",
     sources: [],
@@ -139,9 +139,7 @@ describe("AI/Home", () => {
     it("invites a question before anything has been asked", () => {
       renderWithProviders(<AiHomePage />);
 
-      expect(
-        screen.getByText(/העוזר החכם שלכם, מבוסס על נתוני החברה/),
-      ).toBeInTheDocument();
+      expect(screen.getByText(/העוזר החכם שלכם, מבוסס על נתוני החברה/)).toBeInTheDocument();
       // No *question* is sent. The page does ask for readiness on open, which
       // is what lets it explain itself before anyone types anything.
       expect(chatCalls()).toHaveLength(0);
@@ -153,24 +151,24 @@ describe("AI/Home", () => {
       stubChat([jsonResponse(chatResponse())]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
-      expect(await screen.findByText("היו ארבעה שינויים החודש.")).toBeInTheDocument();
-      expect(screen.getByText("כמה שינויים היו החודש?")).toBeInTheDocument();
+      expect(await screen.findByText("היו ארבע פעילויות החודש.")).toBeInTheDocument();
+      expect(screen.getByText("כמה פעילויות היו החודש?")).toBeInTheDocument();
     });
 
     it("posts the question to the chat endpoint", async () => {
       stubChat([jsonResponse(chatResponse())]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
       await waitFor(() => expect(chatCalls()).toHaveLength(1));
       const [url, init] = chatCalls()[0]!;
       expect(String(url)).toMatch(/\/api\/ai\/chat$/);
       expect(init?.method).toBe("POST");
       expect(JSON.parse(String(init?.body))).toMatchObject({
-        message: "כמה שינויים היו החודש?",
+        message: "כמה פעילויות היו החודש?",
       });
     });
 
@@ -178,7 +176,7 @@ describe("AI/Home", () => {
       vi.mocked(fetch).mockReturnValue(new Promise(() => {}));
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
       expect(await screen.findByRole("status")).toHaveTextContent("מחפש תשובה מבוססת…");
     });
@@ -187,9 +185,9 @@ describe("AI/Home", () => {
       stubChat([jsonResponse(chatResponse())]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
-      await screen.findByText("היו ארבעה שינויים החודש.");
+      await screen.findByText("היו ארבע פעילויות החודש.");
       expect(screen.getByLabelText("שאלה לעוזר")).toHaveValue("");
     });
 
@@ -222,7 +220,7 @@ describe("AI/Home", () => {
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0012345?");
 
-      expect(await screen.findByText("מקורות (1)")).toBeInTheDocument();
+      expect(await screen.findByText("פירוט מקורות לבדיקה: 1 רשומה תפעולית")).toBeInTheDocument();
       // The origin and the record, not the citation token. "S1" is what the
       // answer text points at; as a card heading it names nothing.
       expect(screen.getByText("ServiceNow", { exact: false })).toBeInTheDocument();
@@ -249,9 +247,11 @@ describe("AI/Home", () => {
       renderWithProviders(<AiHomePage />);
       const user = await ask("מה קרה ב-CHG0012345?");
 
-      const toggle = await screen.findByRole("button", { expanded: false });
+      const sourcesSummary = await screen.findByText("פירוט מקורות לבדיקה: 1 רשומה תפעולית");
       expect(screen.queryByText("דור אינדקס")).not.toBeVisible();
 
+      await user.click(sourcesSummary);
+      const toggle = await screen.findByRole("button", { expanded: false });
       await user.click(toggle);
       expect(await screen.findByText("דור אינדקס")).toBeVisible();
       expect(screen.getByText("7")).toBeInTheDocument();
@@ -261,7 +261,7 @@ describe("AI/Home", () => {
       stubChat([jsonResponse(chatResponse({ route: "structured", sources: [structuredSource] }))]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
       expect(await screen.findByText("תוצאת מסד נתונים")).toBeInTheDocument();
       // A computed number has no record number to show, so its heading names
@@ -270,13 +270,17 @@ describe("AI/Home", () => {
       expect(screen.queryByText("Q1")).not.toBeInTheDocument();
     });
 
-    it("labels which subsystem answered", async () => {
+    it("does not write the internal route beside the answer's name", async () => {
+      // The reader asked a question and gets an answer from CloudVision AI. How it was produced
+      // is in the sources underneath, not in a label next to the signature.
       stubChat([jsonResponse(chatResponse({ route: "structured" }))]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
-      expect(await screen.findByText("חישוב מהמסד")).toBeInTheDocument();
+      await screen.findByText("היו ארבע פעילויות החודש.");
+      expect(screen.queryByText("חישוב מהמסד")).not.toBeInTheDocument();
+      expect(document.querySelector(".chat-message__route")).toBeNull();
     });
   });
 
@@ -321,7 +325,7 @@ describe("AI/Home", () => {
       ]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("מה קרה בשינויים האחרונים?");
+      await ask("מה קרה בפעילויות האחרונות?");
 
       const note = await screen.findByRole("note");
       expect(note).toHaveTextContent("החיפוש הסמנטי אינו זמין כרגע");
@@ -333,7 +337,7 @@ describe("AI/Home", () => {
       stubChat([
         jsonResponse(
           chatResponse({
-            answer: "שלושה שינויים.",
+            answer: "שלוש פעילויות.",
             route: "hybrid",
             status: "partial",
             sources: [structuredSource],
@@ -343,7 +347,7 @@ describe("AI/Home", () => {
       ]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים עשה צוות פלטפורמה ומה קרה בהם?");
+      await ask("כמה פעילויות ביצע צוות פלטפורמה ומה קרה בהן?");
 
       const note = await screen.findByRole("note");
       expect(note).toHaveTextContent("תשובה חלקית");
@@ -385,7 +389,7 @@ describe("AI/Home", () => {
       ]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("מה קרה בשינויים האחרונים?");
+      await ask("מה קרה בפעילויות האחרונות?");
 
       expect(await screen.findByRole("note")).toHaveTextContent("תשובה לא תקינה");
     });
@@ -399,7 +403,7 @@ describe("AI/Home", () => {
       stubChat([
         jsonResponse(
           chatResponse({
-            answer: "כמות השינויים: 17",
+            answer: "כמות הפעילויות: 17",
             route: "structured",
             status: "answered",
             sources: [structuredSource],
@@ -409,9 +413,11 @@ describe("AI/Home", () => {
       ]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו היום?");
+      await ask("כמה פעילויות היו היום?");
 
-      expect(await screen.findByText("כמות השינויים: 17")).toBeInTheDocument();
+      expect(await screen.findByText(readsAs("כמות הפעילויות: 17"))).toBeInTheDocument();
+      // The number is the answer, so it is set apart.
+      expect(screen.getByText("17")).toHaveClass("answer-text__figure");
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
       expect(screen.getByText("תוצאת מסד נתונים")).toBeInTheDocument();
     });
@@ -422,7 +428,7 @@ describe("AI/Home", () => {
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0012345?");
 
-      await screen.findByText("היו ארבעה שינויים החודש.");
+      await screen.findByText("היו ארבע פעילויות החודש.");
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
     });
   });
@@ -432,10 +438,10 @@ describe("AI/Home", () => {
       stubChat([new TypeError("Failed to fetch")]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("לא הצלחתי לשלוח את השאלה");
+      expect(alert).toHaveTextContent("השאלה לא נשלחה");
       expect(within(alert).getByRole("button", { name: "נסה שוב" })).toBeInTheDocument();
     });
 
@@ -450,22 +456,22 @@ describe("AI/Home", () => {
       ]);
 
       renderWithProviders(<AiHomePage />);
-      await ask("כמה שינויים היו החודש?");
+      await ask("כמה פעילויות היו החודש?");
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("לא הצלחתי לשלוח את השאלה");
+      expect(await screen.findByRole("alert")).toHaveTextContent("השאלה לא נשלחה");
     });
 
     it("answers the retried question without duplicating it", async () => {
       stubChat([new TypeError("Failed to fetch")]);
 
       renderWithProviders(<AiHomePage />);
-      const user = await ask("כמה שינויים היו החודש?");
+      const user = await ask("כמה פעילויות היו החודש?");
 
       stubChat([jsonResponse(chatResponse())]);
       await user.click(await screen.findByRole("button", { name: "נסה שוב" }));
 
-      expect(await screen.findByText("היו ארבעה שינויים החודש.")).toBeInTheDocument();
-      expect(screen.getAllByText("כמה שינויים היו החודש?")).toHaveLength(1);
+      expect(await screen.findByText("היו ארבע פעילויות החודש.")).toBeInTheDocument();
+      expect(screen.getAllByText("כמה פעילויות היו החודש?")).toHaveLength(1);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
   });
@@ -584,7 +590,7 @@ describe("AI/Home", () => {
       const input = screen.getByLabelText("שאלה לעוזר");
       expect(input).toBeEnabled();
 
-      await userEvent.setup().type(input, "כמה שינויים היו החודש?");
+      await userEvent.setup().type(input, "כמה פעילויות היו החודש?");
 
       // Send is gated on there being something to send, and on nothing else.
       expect(screen.getByRole("button", { name: "שלח" })).toBeEnabled();

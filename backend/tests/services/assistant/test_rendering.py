@@ -11,15 +11,23 @@ answer just as effectively as the gateway outage did.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime
+
 import pytest
 
 from app.services.assistant.plans import (
     AverageField,
     GroupDimension,
+    Lifecycle,
+    NameMatch,
+    NameMode,
     PlanFilters,
     StructuredOperation,
+    TimeAxis,
+    TimeRange,
 )
-from app.services.assistant.rendering import render_fact, render_facts
+from app.services.assistant.rendering import render_fact, render_facts, status_lead
 from app.services.assistant.structured_queries import StructuredFact
 
 
@@ -53,23 +61,439 @@ class TestCount:
         assert "0" in render_fact(_fact(StructuredOperation.COUNT_RECORDS, 0))
 
     def test_the_table_is_named_in_the_words_the_question_used(self) -> None:
-        """`incident` is a תקלה here and `problem` is a בעיה.
-
-        These are the words the planner routes on, by the product owner's
-        ruling: asked "אילו תקלות פתוחות כרגע", they expect the incident
-        dataset. The renderer said the opposite - a count the planner took over
-        `incident` came back announced as "טיקטים" while a count over `problem`
-        called itself "תקלות" - so the answer contradicted the question on its
-        face, in the label rather than in the number.
-        """
+        """The result label agrees with the current dashboard vocabulary."""
         ticket = _fact(StructuredOperation.COUNT_RECORDS, 3, table="incident")
         internal = _fact(StructuredOperation.COUNT_RECORDS, 3, table="problem")
 
-        assert "תקלות" in render_fact(ticket)
-        assert "בעיות" in render_fact(internal)
+        assert "טיקטים" in render_fact(ticket)
+        assert "תקלות" in render_fact(internal)
+
+    def test_a_mention_search_says_it_is_not_the_services_own_count(self) -> None:
+        """Request items carry no service. The count of those that name one is a different
+        population, and the sentence has to say so - with the name, where they were looked
+        for, and that others may exist."""
+        fact = StructuredFact(
+            evidence_id="Q1",
+            operation=StructuredOperation.COUNT_RECORDS,
+            table="sc_req_item",
+            value=4,
+            unit="records",
+            filters=PlanFilters(text_terms=("MongoDB",)),
+            contributing_count=4,
+        )
+        rendered = render_fact(fact)
+        assert "4" in rendered
+        assert "'MongoDB'" in rendered
+        assert "בשדות התוכן" in rendered
+        assert "לא הוכחה לשיוך מובנה לשירות" in rendered
+        assert "ייתכנו רשומות רלוונטיות שאינן מזכירות אותו" in rendered
+
+
+def _in_window(
+    operation: StructuredOperation,
+    value: object,
+    *,
+    label: str = "7 הימים האחרונים",
+    axis: TimeAxis = TimeAxis.CREATED,
+    table: str = "incident",
+    unit: str | None = None,
+    contributing: int = 0,
+    filters: PlanFilters | None = None,
+) -> StructuredFact:
+    return StructuredFact(
+        evidence_id="Q1",
+        operation=operation,
+        table=table,
+        value=value,
+        unit=unit,
+        time_range=TimeRange(
+            datetime(2026, 10, 5, tzinfo=UTC), datetime(2026, 10, 12, tzinfo=UTC), axis, label
+        ),
+        filters=filters or PlanFilters(),
+        contributing_count=contributing,
+    )
+
+
+class TestPlainSentences:
+    """The short, everyday sentences. No dates, no clock, no parentheses."""
+
+    def test_a_count_says_the_window_the_way_it_was_asked(self) -> None:
+        fact = _in_window(
+            StructuredOperation.COUNT_RECORDS,
+            2,
+            table="change_request",
+            axis=TimeAxis.ACTIVITY_START,
+            filters=PlanFilters(teams=("Software",)),
+            contributing=2,
+        )
+        assert render_fact(fact) == "נמצאו 2 פעילויות של צוות Software בשבוע האחרון."
+
+    def test_a_breakdown_by_status_is_introduced_in_plain_words(self) -> None:
+        fact = _in_window(
+            StructuredOperation.GROUP_COUNT,
+            {"1": 2, "6": 1},
+            unit=str(GroupDimension.STATE),
+            contributing=3,
+        )
+        assert render_fact(fact) == (
+            "נציג את הטיקטים שנפתחו בשבוע האחרון לפי סטטוס:\n- חדש: 2\n- נפתר: 1"
+        )
+
+    def test_one_status_is_a_sentence_and_not_a_breakdown(self) -> None:
+        fact = _in_window(
+            StructuredOperation.GROUP_COUNT,
+            {"1": 2},
+            unit=str(GroupDimension.STATE),
+            contributing=2,
+        )
+        assert render_fact(fact) == "ישנם 2 טיקטים על סטטוס 'חדש' בשבוע האחרון."
+
+    def test_one_status_agrees_with_the_noun(self) -> None:
+        feminine = _in_window(
+            StructuredOperation.GROUP_COUNT,
+            {"101": 3},
+            table="problem",
+            unit=str(GroupDimension.STATE),
+            contributing=3,
+        )
+        single = _in_window(
+            StructuredOperation.GROUP_COUNT,
+            {"1": 1},
+            unit=str(GroupDimension.STATE),
+            contributing=1,
+        )
+        assert render_fact(feminine) == "ישנן 3 תקלות על סטטוס 'חדש' בשבוע האחרון."
+        assert render_fact(single) == "יש טיקט אחד על סטטוס 'חדש' בשבוע האחרון."
+
+    def test_no_window_means_no_window_words(self) -> None:
+        fact = _fact(
+            StructuredOperation.GROUP_COUNT,
+            {"1": 2, "6": 1},
+            table="incident",
+            unit=str(GroupDimension.STATE),
+            contributing=3,
+        )
+        assert render_fact(fact) == "נציג את הטיקטים לפי סטטוס:\n- חדש: 2\n- נפתר: 1"
+
+    @pytest.mark.parametrize(
+        ("label", "said"),
+        [
+            ("7 הימים האחרונים", "בשבוע האחרון"),
+            ("30 הימים האחרונים", "בחודש האחרון"),
+            ("היום", "היום"),
+            ("אתמול", "אתמול"),
+            ("השבוע", "השבוע"),
+            ("החודש הקודם", "בחודש הקודם"),
+            ("14 הימים האחרונים", "ב-14 הימים האחרונים"),
+            ("3 החודשים האחרונים", "ב-3 החודשים האחרונים"),
+            ("חודש ספטמבר 2026", "בספטמבר 2026"),
+            ("לאחרונה (30 ימים אחרונים)", "ב-30 הימים האחרונים"),
+            ("2026-10-05", "ב-05/10/2026"),
+            ("2026-10-01..2026-10-10", "בין 01/10/2026 ל-10/10/2026"),
+            ("מאז 2026-10-01", "מאז 01/10/2026"),
+        ],
+    )
+    def test_a_window_is_said_the_way_a_person_says_it(self, label: str, said: str) -> None:
+        fact = _in_window(StructuredOperation.COUNT_RECORDS, 1, label=label, contributing=1)
+        assert render_fact(fact).endswith(f" {said}.")
+
+    def test_the_dates_and_the_clock_are_not_in_the_sentence(self) -> None:
+        fact = _in_window(
+            StructuredOperation.COUNT_RECORDS,
+            2,
+            table="change_request",
+            axis=TimeAxis.ACTIVITY_START,
+            contributing=2,
+        )
+        rendered = render_fact(fact)
+        assert "05/10/2026" not in rendered
+        assert "לפי מועד" not in rendered
+        assert "התחלה בפועל" not in rendered
+
+    def test_a_breakdown_of_open_records_keeps_the_article_on_the_adjective(self) -> None:
+        fact = _in_window(
+            StructuredOperation.GROUP_COUNT,
+            {"101": 3, "102": 1},
+            table="problem",
+            unit=str(GroupDimension.STATE),
+            contributing=4,
+            filters=PlanFilters(lifecycle=Lifecycle.OPEN),
+        )
+        assert render_fact(fact).startswith("נציג את התקלות הפתוחות שנפתחו בשבוע האחרון לפי סטטוס:")
+
+    def test_an_empty_breakdown_and_its_empty_listing_say_so_once(self) -> None:
+        breakdown = _in_window(
+            StructuredOperation.GROUP_COUNT, {}, unit=str(GroupDimension.STATE), contributing=0
+        )
+        listing = replace(
+            _in_window(StructuredOperation.LIST_RECORDS, [], unit="records", contributing=0),
+            evidence_id="Q2",
+        )
+        assert render_facts([breakdown, listing]) == "לא נמצאו טיקטים בשבוע האחרון."
+
+    def test_the_word_for_dividing_never_appears(self) -> None:
+        """The owner does not want to read "פילוח" in any answer, whatever the shape."""
+        for operation, value, unit in (
+            (StructuredOperation.GROUP_COUNT, {"1": 2, "6": 1}, str(GroupDimension.STATE)),
+            (StructuredOperation.GROUP_COUNT, {"1": 2}, str(GroupDimension.STATE)),
+            (StructuredOperation.GROUP_COUNT, {}, str(GroupDimension.TEAM)),
+        ):
+            rendered = render_fact(_in_window(operation, value, unit=unit, contributing=3))
+            assert "פילוח" not in rendered
+            assert "נחלק" not in rendered
+
+
+def _page(
+    *, rows: int = 2, groups: dict[str, int], table: str = "incident"
+) -> tuple[StructuredFact, StructuredFact]:
+    """A listing and the breakdown by status of the records it lists."""
+    prefix = {"incident": "INC", "problem": "PRB", "sc_req_item": "RITM"}.get(table, "CHG")
+    listing = replace(
+        _in_window(
+            StructuredOperation.LIST_RECORDS,
+            [
+                {
+                    "number": f"{prefix}00100{index:02d}",
+                    "short_description": f"d{index}",
+                    "state": int(next(iter(groups), 1) or 1),
+                }
+                for index in range(1, rows + 1)
+            ],
+            table=table,
+            unit="records",
+            contributing=sum(groups.values()) or rows,
+        ),
+        evidence_id="Q1",
+    )
+    breakdown = replace(
+        _in_window(
+            StructuredOperation.GROUP_COUNT,
+            groups,
+            table=table,
+            unit=str(GroupDimension.STATE),
+            contributing=sum(groups.values()),
+        ),
+        evidence_id="Q2",
+    )
+    return listing, breakdown
+
+
+class TestAPageOfRecords:
+    """The line that presents the table, the rows, and the summary after them."""
+
+    def test_a_listing_is_a_line_the_rows_and_a_summary(self) -> None:
+        listing, breakdown = _page(groups={"1": 1, "6": 1})
+        rendered = render_facts([listing, breakdown])
+        assert rendered.split("\n") == [
+            "נמצאו 2 טיקטים בשבוע האחרון:",
+            "- INC0010001: d1 · סטטוס: חדש",
+            "- INC0010002: d2 · סטטוס: חדש",
+            "",
+            "לפי סטטוס: חדש (1) ונפתר (1).",
+        ]
+
+    def test_the_summary_says_when_every_record_has_one_status(self) -> None:
+        listing, breakdown = _page(rows=2, groups={"101": 21}, table="problem")
+        assert render_facts([listing, breakdown]).endswith("\n\nכל התקלות בסטטוס 'חדש'.")
+
+    def test_a_question_about_status_is_answered_in_its_own_words(self) -> None:
+        listing, breakdown = _page(groups={"1": 1, "6": 1})
+        rendered = render_facts([breakdown, listing], question="מה מצב הטיקטים של הלקוחות?")
+        assert rendered.split("\n") == [
+            "מצב הטיקטים של הלקוחות:",
+            "- INC0010001: d1 · סטטוס: חדש",
+            "- INC0010002: d2 · סטטוס: חדש",
+            "",
+            "נציג את הטיקטים שנפתחו בשבוע האחרון לפי סטטוס:",
+            "- חדש: 1",
+            "- נפתר: 1",
+        ]
+
+    def test_a_status_question_without_the_usual_shape_falls_back_to_the_count_line(self) -> None:
+        listing, breakdown = _page(groups={"1": 2})
+        rendered = render_facts([breakdown, listing], question="תמונת מצב של הטיקטים")
+        assert rendered.startswith("נמצאו 2 טיקטים בשבוע האחרון:\n")
+        assert rendered.endswith("\n\nישנם 2 טיקטים על סטטוס 'חדש' בשבוע האחרון.")
+
+    def test_a_request_has_no_status_names_and_is_shown_by_its_number(self) -> None:
+        listing, breakdown = _page(rows=2, groups={"1": 21}, table="sc_req_item")
+        rendered = render_facts([listing, breakdown])
+        assert "סטטוס:" not in rendered.split("\n\n")[0]
+        assert rendered.endswith("\n\nכל הבקשות במצב 1.")
+
+    def test_a_longer_listing_does_not_say_it_is_truncated(self) -> None:
+        """The table has arrows, so the sentences neither count the page nor offer to narrow it."""
+        listing, breakdown = _page(rows=10, groups={"1": 31})
+        rendered = render_facts([listing, breakdown])
+        assert "להלן" not in rendered
+        assert "לצמצם" not in rendered
+        assert rendered.startswith("נמצאו 31 טיקטים בשבוע האחרון:\n")
+
+    def test_the_older_pages_say_which_records_they_are(self) -> None:
+        listing, breakdown = _page(rows=2, groups={"1": 31})
+        later = replace(listing, offset=10)
+        assert "נמצאו 31 טיקטים בשבוע האחרון. להלן רשומות 11-12:" in render_facts([later])
+
+    def test_an_empty_page_says_so_once(self) -> None:
+        listing, breakdown = _page(rows=0, groups={})
+        assert render_facts([listing, breakdown]) == "לא נמצאו טיקטים בשבוע האחרון."
+
+
+class TestTheLineForAStatusQuestion:
+    @pytest.mark.parametrize(
+        ("question", "line"),
+        [
+            ("מה מצב הטיקטים של הלקוחות?", "מצב הטיקטים של הלקוחות:"),
+            ("מה המצב של התקלות?", "המצב של התקלות:"),
+            ("ומה מצב הבקשות בשבוע האחרון?", "מצב הבקשות בשבוע האחרון:"),
+            ("מהו מצב הפעילויות של צוות Software", "מצב הפעילויות של צוות Software:"),
+            ("אילו תקלות פתוחות כרגע?", ""),
+            ("תמונת מצב של הטיקטים", ""),
+            ("מה מצבים אפשריים לטיקט?", ""),
+        ],
+    )
+    def test_the_question_becomes_the_line_above_the_table(self, question: str, line: str) -> None:
+        assert status_lead(question) == line
+
+
+def _named(
+    operation: StructuredOperation,
+    value: object,
+    names: tuple[NameMatch, ...],
+    *,
+    table: str = "change_request",
+    teams: tuple[str, ...] = (),
+    contributing: int = 0,
+    source_newest: datetime | None = None,
+) -> StructuredFact:
+    return StructuredFact(
+        evidence_id="Q1",
+        operation=operation,
+        table=table,
+        value=value,
+        unit="records",
+        filters=PlanFilters(teams=teams, names=names),
+        contributing_count=contributing,
+        source_newest=source_newest,
+    )
+
+
+class TestSearchByName:
+    """What a search by name says back: the records, and what their names do."""
+
+    def test_activities_whose_names_start_with(self) -> None:
+        fact = _named(
+            StructuredOperation.COUNT_RECORDS,
+            3,
+            (NameMatch(NameMode.STARTS, "החלפת צומת"),),
+            contributing=3,
+        )
+        assert render_fact(fact) == "נמצאו 3 פעילויות ששמן מתחיל ב'החלפת צומת'."
+
+    def test_one_activity(self) -> None:
+        fact = _named(
+            StructuredOperation.COUNT_RECORDS,
+            1,
+            (NameMatch(NameMode.STARTS, "החלפת צומת"),),
+            contributing=1,
+        )
+        assert render_fact(fact) == "נמצאה פעילות אחת ששמה מתחיל ב'החלפת צומת'."
+
+    def test_the_name_agrees_with_a_masculine_record(self) -> None:
+        many = _named(
+            StructuredOperation.COUNT_RECORDS,
+            4,
+            (NameMatch(NameMode.ENDS, "DNS"),),
+            table="incident",
+            contributing=4,
+        )
+        one = _named(
+            StructuredOperation.COUNT_RECORDS,
+            1,
+            (NameMatch(NameMode.ENDS, "DNS"),),
+            table="incident",
+            contributing=1,
+        )
+        assert render_fact(many) == "נמצאו 4 טיקטים ששמם נגמר ב'DNS'."
+        assert render_fact(one) == "נמצא טיקט אחד ששמו נגמר ב'DNS'."
+
+    def test_beside_a_team(self) -> None:
+        fact = _named(
+            StructuredOperation.COUNT_RECORDS,
+            2,
+            (NameMatch(NameMode.CONTAINS, "Redis"),),
+            teams=("Software",),
+            contributing=2,
+        )
+        assert render_fact(fact) == "נמצאו 2 פעילויות של צוות Software ששמן מכיל את 'Redis'."
+
+    @pytest.mark.parametrize(
+        ("match", "said"),
+        [
+            (NameMatch(NameMode.STARTS, "X", negate=True), "ששמן אינו מתחיל ב'X'"),
+            (NameMatch(NameMode.ENDS, "X", negate=True), "ששמן אינו נגמר ב'X'"),
+            (NameMatch(NameMode.CONTAINS, "X", negate=True), "ששמן אינו מכיל את 'X'"),
+            (NameMatch(NameMode.EQUALS, "X"), "ששמן הוא 'X'"),
+            (NameMatch(NameMode.EQUALS, "X", negate=True), "ששמן אינו 'X'"),
+        ],
+    )
+    def test_every_way_a_name_is_compared(self, match: NameMatch, said: str) -> None:
+        fact = _named(StructuredOperation.COUNT_RECORDS, 5, (match,), contributing=5)
+        assert render_fact(fact) == f"נמצאו 5 פעילויות {said}."
+
+    def test_two_phrases(self) -> None:
+        fact = _named(
+            StructuredOperation.COUNT_RECORDS,
+            2,
+            (NameMatch(NameMode.STARTS, "בדיקה"), NameMatch(NameMode.ENDS, "DNS")),
+            contributing=2,
+        )
+        assert render_fact(fact) == "נמצאו 2 פעילויות ששמן מתחיל ב'בדיקה' ונגמר ב'DNS'."
+
+    def test_a_listing_is_presented_by_what_the_names_do(self) -> None:
+        rows = [{"number": "CHG0000001", "short_description": "החלפת צומת A", "state": 3}]
+        fact = _named(
+            StructuredOperation.LIST_RECORDS,
+            rows,
+            (NameMatch(NameMode.STARTS, "החלפת צומת"),),
+            contributing=1,
+        )
+        assert render_fact(fact).split("\n")[0] == "נמצאה פעילות אחת ששמה מתחיל ב'החלפת צומת':"
+
+    def test_nothing_found_does_not_offer_the_date_of_the_newest_record(self) -> None:
+        """The words are what matched nothing; a date beside them reads as an excuse."""
+        fact = _named(
+            StructuredOperation.LIST_RECORDS,
+            [],
+            (NameMatch(NameMode.CONTAINS, "Zorblax"),),
+            source_newest=datetime(2026, 10, 5, tzinfo=UTC),
+        )
+        assert render_fact(fact) == "לא נמצאו פעילויות ששמן מכיל את 'Zorblax'."
 
 
 class TestAverage:
+    @pytest.mark.parametrize(
+        ("seconds", "said"),
+        [
+            (86_400 + 14 * 3_600 + 25 * 60, "יום אחד, 14 שעות ו-25 דקות"),
+            (86_400 + 3_600 + 60, "יום אחד, שעה אחת ודקה אחת"),
+            (2 * 3_600 + 30 * 60, "2 שעות ו-30 דקות"),
+            (3_600, "שעה אחת"),
+            (60, "דקה אחת"),
+            (45 * 60, "45 דקות"),
+        ],
+    )
+    def test_one_of_a_unit_is_said_as_one(self, seconds: float, said: str) -> None:
+        rendered = render_fact(
+            _fact(
+                StructuredOperation.AVERAGE_FIELD,
+                float(seconds),
+                unit=str(AverageField.DURATION_ACTUAL),
+                contributing=2,
+            )
+        )
+        assert f"ממוצע משך הביצוע: {said} (" in rendered
+
     def test_a_duration_is_readable_rather_than_seconds(self) -> None:
         """The executor hands intervals over as seconds. Nobody reads those."""
         rendered = render_fact(
@@ -370,9 +794,20 @@ class TestGrouping:
                 contributing=0,
             )
         )
-        assert "אין" in rendered
+        assert "לא נמצאו" in rendered
 
     def test_a_missing_key_is_labelled_rather_than_blank(self) -> None:
+        rendered = render_fact(
+            _fact(
+                StructuredOperation.GROUP_COUNT,
+                {"": 2, "Data": 1},
+                unit=str(GroupDimension.TEAM),
+                contributing=3,
+            )
+        )
+        assert "(ללא ערך)" in rendered
+
+    def test_a_single_missing_key_says_without(self) -> None:
         rendered = render_fact(
             _fact(
                 StructuredOperation.GROUP_COUNT,
@@ -381,7 +816,7 @@ class TestGrouping:
                 contributing=2,
             )
         )
-        assert "(ללא ערך)" in rendered
+        assert rendered == "ישנן 2 פעילויות ללא צוות."
 
     def test_a_long_breakdown_is_bounded(self) -> None:
         """A chat answer is not a report."""
@@ -422,6 +857,7 @@ class TestEveryOperationIsCovered:
         """
         values: dict[StructuredOperation, object] = {
             StructuredOperation.COUNT_RECORDS: 3,
+            StructuredOperation.SERVICE_COUNT: 3,
             StructuredOperation.GROUP_COUNT: {"migration": 3},
             StructuredOperation.AVERAGE_FIELD: 3600.0,
         }
@@ -467,4 +903,4 @@ class TestWholePackage:
             ]
         )
         assert "4" in rendered
-        assert "שעות" in rendered
+        assert "שעה אחת" in rendered

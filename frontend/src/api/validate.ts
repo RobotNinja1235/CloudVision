@@ -184,7 +184,7 @@ export function validateTeamMetrics(value: unknown): TeamMetricsResponse {
 }
 
 export function validateTypeCounts(value: unknown): TypeCountsResponse {
-  const body = base(value, "פעילויות לפי סוג");
+  const body = base(value, "פעילויות לפי מהות");
   checkedArray(body.types, "types", isTypeBucket);
   if (!isNumber(body.total)) {
     throw new MalformedResponseError("סך הפעילויות חסר");
@@ -202,7 +202,7 @@ export function validateVolume(value: unknown): VolumeResponse {
 }
 
 export function validateTrend(value: unknown): TrendResponse {
-  const body = base(value, "מגמת סוגי פעילות");
+  const body = base(value, "מגמת מהות הפעילות");
   checkedArray(body.points, "points", isTrendPoint);
   checkedArray(body.types, "types", isTypeBucket);
   if (typeof body.bucket !== "string") {

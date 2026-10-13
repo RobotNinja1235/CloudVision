@@ -34,6 +34,7 @@ export function TimeRangeSelector({
   showAppliedWindow = true,
   presets = TIME_PRESETS,
   customInput = "date",
+  labels,
 }: {
   state?: TimeRangeState;
   showAppliedWindow?: boolean;
@@ -48,6 +49,12 @@ export function TimeRangeSelector({
    * is about hours, in the one field rather than a second one beside it.
    */
   customInput?: "date" | "datetime-local";
+  /**
+   * Words for some presets other than the shared ones, for a page that says them differently -
+   * the Tickets, Requests and Problems dashboards call the rolling month "30 הימים האחרונים".
+   * The preset, the window it resolves to and every other label are the shared ones.
+   */
+  labels?: Partial<Record<TimePreset, string>>;
 } = {}) {
   const shared = useTimeRange();
   const { preset, custom, range, error, timezone, setPreset, setCustom } = state ?? shared;
@@ -66,7 +73,7 @@ export function TimeRangeSelector({
         >
           {presets.map((option) => (
             <option key={option} value={option}>
-              {TIME_PRESET_LABELS[option]}
+              {labels?.[option] ?? TIME_PRESET_LABELS[option]}
             </option>
           ))}
         </select>

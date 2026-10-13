@@ -493,7 +493,7 @@ export function KnowledgeSourcesButton() {
 
           {sources.isError ? (
             <p className="knowledge__note" role="status">
-              לא הצלחתי לטעון את מצב המקורות.
+              לא ניתן לטעון את מצב המקורות.
             </p>
           ) : null}
 

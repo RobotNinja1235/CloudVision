@@ -55,6 +55,15 @@ class LLMGatewayConfig:
     #: failure mode from "two minutes, then no grounded answer at all" to "an
     #: answer, truncated at worst".
     max_output_tokens: int | None = None
+    #: How much a reasoning model may think before it answers ("none" to switch thinking off).
+    #:
+    #: **This exists because thinking is paid for out of the same output budget as the
+    #: answer.** A reasoning model asked to choose three numbers spent 700 tokens thinking
+    #: about it on the development server - and on a harder question it spends the whole
+    #: ceiling thinking and returns an empty answer. For the assistant's tasks (choosing
+    #: sentences, phrasing a record) thinking buys nothing a prompt does not. ``None`` sends
+    #: no such field, which is what a gateway that does not know it needs.
+    reasoning_effort: str | None = None
 
     def sanitised_endpoint(self) -> str:
         """Scheme and host only - the supported way to show where this points."""

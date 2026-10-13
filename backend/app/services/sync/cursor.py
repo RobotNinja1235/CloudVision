@@ -25,22 +25,35 @@ deleted in ServiceNow between one run and the next, and nothing breaks: the next
 query asks for rows after a timestamp and an id, and a boundary made of values
 does not care whether anything still sits on it.
 
-**Two query shapes, no ``OR``.** ServiceNow's encoded-query grammar can express
-``a > T OR (a = T AND b > S)`` through its ``^NQ`` group separator, and this
-module deliberately does not use it. That syntax has never been exercised
-against this instance, the query is the single thing deciding what CloudVision
-learns about its own estate, and a misparse in the narrowing direction is a
-silent skip. Instead the same boundary is expressed as two ordinary queries this
-codebase has already verified against the instance:
+**One query, two branches.** "After the cursor" is
+``sys_updated_on > T  OR  (sys_updated_on = T AND sys_id > S)``, bounded above by
+``sys_updated_on <= to``. ServiceNow's encoded-query grammar has no parenthesised ``OR``
+across different fields, but it has ``^NQ`` - a *new query*, whose results are the union
+of the two - and each side of it is an ordinary conjunction:
 
 .. code-block:: text
 
-    drain the second   sys_updated_on=T ^ sys_id>S            ORDERBYsys_id
-    move past it       sys_updated_on>T ^ sys_updated_on<=to  ORDERBYsys_updated_on ORDERBYsys_id
+    sys_updated_on>T ^ sys_updated_on<=to ^<scope>
+    ^NQ sys_updated_on=T ^ sys_id>S ^ sys_updated_on<=to ^<scope>
+    ^ORDERBYsys_updated_on ^ORDERBYsys_id
 
-The pair is exactly equivalent, costs one extra round trip only where a page
-ends inside a shared second, and is built from comparisons the sync has been
-issuing since Phase 05.
+**The upper bound and the scope are written on both branches.** ``^NQ`` splits the
+query: a condition on one side does not apply to the other, so a bound written once would
+let the second branch read past the cycle's moment, and a scope written once would let it
+read rows of other tables' kinds (an attachment of another table). The ordering is global.
+
+**Why this is now used.** Before, the same set was read as *two* requests - drain the
+second, then move past it - and every idle cycle paid both. The union form was verified
+against the development instance before it replaced them: for ``incident``,
+``change_request`` and ``sys_attachment`` it returned exactly the rows of the pair, in the
+same order, and for small limits its first page was the first rows of the pair - so a
+page that ends inside a shared second resumes from the exact row, as before. (A
+misparse in the narrowing direction would be a silent skip, which is why it was measured
+rather than assumed; ``tests/services/sync`` pins the shape, and the walk still checks every
+row it receives against the cursor locally.)
+
+An inexact cursor (a second not yet drained) needs no ``OR`` at all - ``>=`` covers it - and
+stays the one-branch query it always was.
 """
 
 from __future__ import annotations
@@ -204,11 +217,7 @@ def build_boundary_query(date_field: str, cursor: SyncCursor) -> str:
 
 
 def build_first_query(date_field: str, cursor: SyncCursor, sync_to: datetime) -> str:
-    """The query a walk from ``cursor`` opens with.
-
-    An exact cursor sits inside a second that may still hold rows it never
-    reached, so the walk drains that second before looking past it. An inexact
-    one has the whole second still owed and starts forward, inclusively.
+    """The query a walk from ``cursor`` opens with: the single query for that position.
 
     It exists so the query recorded on the run is the request that was really
     sent. A run that claims to have asked one thing and asked another is worse
@@ -216,9 +225,31 @@ def build_first_query(date_field: str, cursor: SyncCursor, sync_to: datetime) ->
     ``metadata->>'query'`` to reproduce a failure would be reproducing the
     wrong request.
     """
-    if cursor.is_exact:
-        return build_boundary_query(date_field, cursor)
-    return build_forward_query(date_field, cursor, sync_to, inclusive=True)
+    return build_single_query(date_field, cursor, sync_to)
+
+
+def build_single_query(
+    date_field: str, cursor: SyncCursor, sync_to: datetime, *, scope: str = ""
+) -> str:
+    """Everything after the cursor, up to the cycle's upper bound, in **one** query.
+
+    An exact cursor: the rest of its second *or* anything later - two branches joined with
+    ``^NQ``, the upper bound and the ``scope`` condition (an extra encoded-query condition,
+    e.g. a table filter) on **both**. An inexact one: its own second is still owed, so a
+    single inclusive ``>=`` branch. Ordered by ``sys_updated_on`` then ``sys_id``, a total
+    order, so a page that ends mid-second resumes from the exact row.
+    """
+    upper = f"{date_field}<={format_servicenow_timestamp(sync_to)}"
+    tail = f"^{scope}" if scope else ""
+    order = f"^ORDERBY{date_field}^ORDERBY{SYS_ID_FIELD}"
+    at = format_servicenow_timestamp(cursor.updated_at)
+    if cursor.sys_id is None:
+        return f"{date_field}>={at}^{upper}{tail}{order}"
+    return (
+        f"{date_field}>{at}^{upper}{tail}"
+        f"^NQ{date_field}={at}^{SYS_ID_FIELD}>{cursor.sys_id}^{upper}{tail}"
+        f"{order}"
+    )
 
 
 def build_forward_query(
@@ -251,6 +282,7 @@ __all__ = [
     "build_boundary_query",
     "build_first_query",
     "build_forward_query",
+    "build_single_query",
     "cursor_of",
     "source_value",
 ]

@@ -30,7 +30,9 @@ from app.services.ai.litellm_gateway import LiteLLMGateway
 logger = get_logger(__name__)
 
 
-def gateway_config(settings: Settings, *, base_url: str | None = None) -> LLMGatewayConfig | None:
+def gateway_config(
+    settings: Settings, *, base_url: str | None = None, reasoning_effort: str | None = None
+) -> LLMGatewayConfig | None:
     """The validated gateway description, or None when none is configured.
 
     ``base_url`` names the endpoint for one role. It defaults to the shared
@@ -49,6 +51,7 @@ def gateway_config(settings: Settings, *, base_url: str | None = None) -> LLMGat
         assistant_model=settings.ai_assistant_model,
         timeout_seconds=settings.ai_llm_timeout_seconds,
         max_output_tokens=settings.ai_llm_max_output_tokens,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -85,7 +88,11 @@ def build_assistant_gateway(
     intended company deployment, and one being configured says nothing about
     the other.
     """
-    config = gateway_config(settings, base_url=settings.assistant_gateway_base_url)
+    config = gateway_config(
+        settings,
+        base_url=settings.assistant_gateway_base_url,
+        reasoning_effort=settings.ai_assistant_reasoning_effort,
+    )
     if config is None or not config.assistant_model:
         return None
     return LiteLLMGateway(

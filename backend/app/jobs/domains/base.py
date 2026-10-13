@@ -28,6 +28,13 @@ from typing import Any, Protocol, runtime_checkable
 DOMAIN_SERVICENOW = "servicenow"
 DOMAIN_WHATSAPP = "whatsapp"
 DOMAIN_GRAFANA = "grafana"
+#: The activity record's related data, synchronised into PostgreSQL: a cycle every
+#: few minutes, and a nightly comparison at 03:00 Israel time.
+DOMAIN_ACTIVITY_CHILDREN = "activity_children"
+DOMAIN_ACTIVITY_CHILDREN_RECONCILE = "activity_children_reconcile"
+#: The facts the Tickets, Requests and Problems dashboards draw that ServiceNow does not hold:
+#: first responses, request forms, and the nature of a problem.
+DOMAIN_RECORD_FACTS = "record_facts"
 
 STATUS_OK = "ok"
 STATUS_SKIPPED = "skipped"
@@ -126,7 +133,10 @@ class DomainJob(Protocol):
 
 
 __all__ = [
+    "DOMAIN_ACTIVITY_CHILDREN",
+    "DOMAIN_ACTIVITY_CHILDREN_RECONCILE",
     "DOMAIN_GRAFANA",
+    "DOMAIN_RECORD_FACTS",
     "DOMAIN_SERVICENOW",
     "DOMAIN_WHATSAPP",
     "STATUS_DISABLED",

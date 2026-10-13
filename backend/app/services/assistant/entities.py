@@ -122,6 +122,18 @@ def _find_standalone(text: str, name: str, start: int = 0) -> int:
     return index
 
 
+def _follows_service_name(blanked: str, original: str | None, start: int) -> bool:
+    """Whether the word right before ``start`` was part of a service name.
+
+    ``blanked`` is the question with service names replaced by spaces and ``original`` the same
+    text before that, so they are the same length. If the text up to ``start`` is shorter once
+    trailing whitespace goes in ``blanked``, the whitespace it lost was a service name.
+    """
+    if original is None:
+        return False
+    return len(blanked[:start].rstrip()) < len(original[:start].rstrip())
+
+
 #: The word immediately before a name, when the question says which kind of
 #: thing it is. Anchored to the end of the text preceding the match, so it reads
 #: the one word that qualifies *this* occurrence rather than any word anywhere
@@ -246,8 +258,8 @@ def resolve_team(session: Session, term: str) -> Resolution:
 
     return Resolution(
         clarification=(
-            f"לא מצאתי צוות בשם '{cleaned}' בנתונים של CloudVision. "
-            "אפשר לנסח את שם הצוות כפי שהוא מופיע במערכת?"
+            f"לא נמצא צוות בשם '{cleaned}' בנתונים של CloudVision. "
+            "אפשר לכתוב את שם הצוות כמו שהוא מופיע ב-ServiceNow?"
         )
     )
 
@@ -268,7 +280,7 @@ def mentions(
     name that contains another must not be decided by the shorter one.
     """
     services, remaining = _service_mentions(session, question)
-    teams = _team_mentions(session, remaining)
+    teams = _team_mentions(session, remaining, original=question.lower())
     return teams, services
 
 
@@ -292,7 +304,16 @@ def team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     return _team_mentions(session, question)
 
 
-def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
+def _team_mentions(
+    session: Session, question: str, *, original: str | None = None
+) -> tuple[Resolution, ...]:
+    """The teams a question names; see :func:`team_mentions`.
+
+    ``original`` is the same question *before* the service pass blanked its names. With it, a
+    team word that stands directly after a service name can be recognised as the rest of a
+    phrase and not as a team: "MongoDB Database" is a request title, and "Database" is also
+    the name of a team here.
+    """
     lowered = question.lower()
     rows = session.execute(
         select(Team.display_name, Team.servicenow_group_sys_id).where(
@@ -303,8 +324,12 @@ def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     ).all()
 
     by_name: dict[str, list[str]] = {}
+    #: Each name as it is written, so an answer can say "של צוות Compute" even for a team the
+    #: mirrors know only by a sys_id.
+    written: dict[str, str] = {}
     for name, identity in rows:
         by_name.setdefault(str(name).lower(), []).append(identity)
+        written.setdefault(str(name).strip().lower(), str(name).strip())
 
     # **``sys_user_group`` is where the identities actually are.** Incident,
     # Problem and Request Item store ``assignment_group`` as the group's sys_id,
@@ -317,6 +342,7 @@ def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
     ).all()
     for name, identity in groups:
         candidates = by_name.setdefault(str(name).strip().lower(), [])
+        written.setdefault(str(name).strip().lower(), str(name).strip())
         if identity not in candidates:
             candidates.append(identity)
 
@@ -328,13 +354,25 @@ def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
         if name not in candidates:
             candidates.append(name)
 
+    # A team that is also the last word of service names ("Storage": Object Storage, Block
+    # Storage, File Storage) cannot be told apart from them when it stands alone.
+    service_tails: dict[str, list[str]] = {}
+    service_names_exact: set[str] = set()
+    for (service_name,) in session.execute(
+        select(CmdbCiService.name).where(CmdbCiService.name.isnot(None))
+    ).all():
+        words = str(service_name).strip().split()
+        service_names_exact.add(str(service_name).strip().lower())
+        if len(words) > 1:
+            service_tails.setdefault(words[-1].lower(), []).append(str(service_name).strip())
+
     found: list[Resolution] = []
     remaining = lowered
     for name in sorted(by_name, key=len, reverse=True):
         if not name:
             continue
         # The first *standalone* occurrence the question does not mark as a
-        # service. Two guards, and each caught a real defect:
+        # service. Three guards, and each caught a real defect:
         #
         # Boundaries, because "data" sits inside "metadata" and "כמה תקלות יש
         # ב-metadata" came back filtered to the Data team.
@@ -343,12 +381,34 @@ def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
         # is a team and the tail of three service names - and "בשירות storage"
         # says which one it means. Reading it as a team as well added a
         # constraint nobody stated.
+        #
+        # The service name before it, because a team that shares a word with the thing being
+        # described ("בקשה ל-MongoDB Database") was filtering the answer by a team nobody
+        # mentioned. A team that *is* meant is said as one: "צוות Database" has the marker
+        # between the two words, so it is never adjacent to the service.
         start = _find_standalone(remaining, name)
-        while start != -1 and _SERVICE_MARKED.search(remaining[:start]):
+        while start != -1 and (
+            _SERVICE_MARKED.search(remaining[:start])
+            or _follows_service_name(lowered, original, start)
+        ):
             start = _find_standalone(remaining, name, start + len(name))
         if start == -1:
             continue
+        marked_as_team = bool(_TEAM_MARKED.search(remaining[:start]))
         remaining = remaining[:start] + " " * len(name) + remaining[start + len(name) :]
+        tail_of = sorted(service_tails.get(name, []))
+        # A team that is also a service by that very name is asked about by the service pass,
+        # in its own words; this is for the tail of longer service names only.
+        if tail_of and not marked_as_team and name not in service_names_exact:
+            found.append(
+                Resolution(
+                    clarification=(
+                        f"'{name[:1].upper()}{name[1:]}' הוא שם של צוות וגם סוף שמם של כמה שירותים "
+                        f"({', '.join(tail_of)}). על איזה מהם התכוונת?"
+                    )
+                )
+            )
+            continue
         identities = by_name[name]
         # More than one *identity* under one name is an ambiguity. A name
         # sitting beside its own identity is not: they are two spellings of one
@@ -365,6 +425,13 @@ def _team_mentions(session: Session, question: str) -> tuple[Resolution, ...]:
                 Resolution(clarification=f"יש כמה צוותים בשם '{name}'. לאיזה מהם התכוונת?")
             )
         else:
+            # The name beside the identity, when the mirrors know the team only by a sys_id.
+            # The tickets store the sys_id and the name matches nothing there, so the filter is
+            # the same; what it buys is that the answer can say which team it is about, instead
+            # of reading like "no open tickets" for a question about one team.
+            label = written.get(name)
+            if label and not any(value.lower() == name for value in identities):
+                identities = [label, *identities]
             found.append(Resolution(identities=tuple(identities)))
     return tuple(found)
 
@@ -442,6 +509,28 @@ def _service_mentions(session: Session, question: str) -> tuple[tuple[Resolution
     return tuple(found), remaining
 
 
+def exact_service(session: Session, name: str) -> Resolution:
+    """The catalogue service whose name *is* ``name`` after folding, or nothing.
+
+    No aliases, no prefixes, no containment, no clarification: this is the question
+    "does the catalogue hold a service called exactly this?", asked when another
+    component (the reference library, a conversation's earlier subject) already knows
+    the name and only needs to know whether it is also a service.
+    """
+    wanted = _normalise_service(name)
+    if not wanted:
+        return Resolution()
+    rows = session.execute(
+        select(CmdbCiService.name, CmdbCiService.sys_id).where(CmdbCiService.name.isnot(None))
+    ).all()
+    hits = [
+        (row_name, sys_id) for row_name, sys_id in rows if _normalise_service(row_name) == wanted
+    ]
+    if len(hits) != 1:
+        return Resolution()
+    return Resolution(identities=(hits[0][0], hits[0][1]))
+
+
 def resolve_service(session: Session, term: str) -> Resolution:
     """One service from the local catalogue, or a question worth asking.
 
@@ -470,8 +559,8 @@ def resolve_service(session: Session, term: str) -> Resolution:
     if not rows:
         return Resolution(
             clarification=(
-                "קטלוג השירותים של CloudVision ריק כרגע, ולכן אינני יכול לאמת שם שירות. "
-                "אפשר לציין מספר רשומה (למשל CHG0012345)?"
+                "קטלוג השירותים של CloudVision ריק כרגע, ולכן אי אפשר לאמת שם שירות. "
+                "אפשר לבדוק את מקור קטלוג השירותים ולנסות שוב לאחר סנכרון."
             )
         )
 
@@ -528,8 +617,8 @@ def resolve_service(session: Session, term: str) -> Resolution:
 
     return Resolution(
         clarification=(
-            f"לא מצאתי שירות בשם '{term}' בקטלוג השירותים של CloudVision. "
-            "אפשר לבדוק את השם בעמוד 'צוותי הענן', או לציין מספר רשומה (למשל CHG0012345)?"
+            f"לא נמצא שירות בשם '{term}' בקטלוג השירותים של CloudVision. "
+            "אפשר לבדוק את השם בעמוד 'צוותי הענן', או לציין מספר שירות מהקטלוג."
         )
     )
 
@@ -577,6 +666,7 @@ def resolve_customer(session: Session, term: str) -> Resolution:
 __all__ = [
     "Resolution",
     "change_team_names",
+    "exact_service",
     "resolve_customer",
     "mentions",
     "resolve_service",

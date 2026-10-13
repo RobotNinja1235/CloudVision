@@ -9,13 +9,12 @@ approval or one withdrawal, so "is this Change approved" is whether its most
 recent row is an approval. Reading it for a whole window is one statement - the
 latest row per Change among the Changes asked about - not a query per card.
 
-**An approval belongs to the plan it was given for.** Approving stores the
-mirror's planned window. When the mirror's window later differs, the approval is
-still reported - the meeting did approve something - but with ``plan_changed``
-set, because "approved" for a schedule nobody agreed to is the quiet kind of
-wrong. Approving again, for the new plan, is a new event; approving an activity
-already approved for its *current* plan is a no-op, so pressing the button twice
-does not move the original stamp.
+**An approval stays an approval.** Approving stores the planned window the mirror
+held at that moment, as a record of what the meeting saw. Nothing compares it with
+the activity's window afterwards: an activity that is rescheduled after the
+meeting approved it is still approved, until somebody withdraws the approval.
+Approving an activity that is already approved is a no-op, so pressing the button
+twice does not move the original stamp.
 
 **Nothing here commits.** The caller owns the transaction, as everywhere else in
 the application.
@@ -23,7 +22,7 @@ the application.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -38,56 +37,44 @@ from app.models.activity_coordination import (
 from app.models.servicenow import ChangeRequest
 
 #: A Change's planned window as the mirror holds it: ``(start, end)``.
-Plan = tuple[datetime | None, datetime | None]
+_Plan = tuple[datetime | None, datetime | None]
 
 
 @dataclass(frozen=True)
 class Approval:
-    """An activity the meeting has approved, and for what."""
+    """An activity the meeting has approved."""
 
     #: When the approval was given.
     approved_at: datetime
-    #: The planned window it was given for.
-    planned_start: datetime | None
-    planned_end: datetime | None
-    #: Whether the mirror's planned window now differs from that one.
-    plan_changed: bool
 
 
-def _approval(event: ActivityApprovalEvent, current: Plan) -> Approval:
-    return Approval(
-        approved_at=event.occurred_at,
-        planned_start=event.planned_start,
-        planned_end=event.planned_end,
-        plan_changed=(event.planned_start, event.planned_end) != current,
-    )
+def _approval(event: ActivityApprovalEvent) -> Approval:
+    return Approval(approved_at=event.occurred_at)
 
 
-def current_approvals(session: Session, plans: Mapping[str, Plan]) -> dict[str, Approval]:
-    """The Changes among ``plans`` that are approved now, with their stamp.
+def current_approvals(session: Session, sys_ids: Iterable[str]) -> dict[str, Approval]:
+    """The Changes among ``sys_ids`` that are approved now, with their stamp.
 
-    ``plans`` maps each Change's ``sys_id`` to its current planned window, which
-    is what an approval is compared against. A Change that was never approved, or
-    whose latest event is a withdrawal, is simply absent from the result.
+    A Change that was never approved, or whose latest event is a withdrawal, is
+    simply absent from the result.
     """
-    if not plans:
+    wanted = list(dict.fromkeys(sys_ids))
+    if not wanted:
         return {}
     latest = session.execute(
         select(ActivityApprovalEvent)
-        .where(ActivityApprovalEvent.change_sys_id.in_(list(plans)))
+        .where(ActivityApprovalEvent.change_sys_id.in_(wanted))
         # One row per Change - its newest. `DISTINCT ON` takes the first row of
         # each group in the order given, which is why `id DESC` follows the key.
         .distinct(ActivityApprovalEvent.change_sys_id)
         .order_by(ActivityApprovalEvent.change_sys_id, ActivityApprovalEvent.id.desc())
     ).scalars()
     return {
-        event.change_sys_id: _approval(event, plans[event.change_sys_id])
-        for event in latest
-        if event.action == ACTION_APPROVED
+        event.change_sys_id: _approval(event) for event in latest if event.action == ACTION_APPROVED
     }
 
 
-def _mirror_plan(session: Session, sys_id: str) -> Plan | None:
+def _mirror_plan(session: Session, sys_id: str) -> _Plan | None:
     """A Change's planned window, or ``None`` when the mirror has no such Change."""
     row = session.execute(
         select(ChangeRequest.start_date, ChangeRequest.end_date).where(
@@ -98,22 +85,21 @@ def _mirror_plan(session: Session, sys_id: str) -> Plan | None:
 
 
 def approve(session: Session, sys_id: str) -> Approval | None:
-    """Approve a Change for its current plan, and return the approval.
+    """Approve a Change and return the approval.
 
     ``None`` when the mirror has no such Change: an approval for a record that
     does not exist is not something to store. The planned window recorded is the
     mirror's own, never a value the caller supplies - the browser says *which*
     activity, and the server says what that activity's plan is.
 
-    Idempotent for the plan it is approved for: an activity already approved for
-    its current plan keeps its original stamp and no event is written. One whose
-    plan has changed since is approved again, as a new event.
+    Idempotent: an activity that is already approved keeps its original stamp and
+    no event is written, whatever happened to its schedule since.
     """
     plan = _mirror_plan(session, sys_id)
     if plan is None:
         return None
-    existing = current_approvals(session, {sys_id: plan}).get(sys_id)
-    if existing is not None and not existing.plan_changed:
+    existing = current_approvals(session, [sys_id]).get(sys_id)
+    if existing is not None:
         return existing
 
     event = ActivityApprovalEvent(
@@ -127,7 +113,7 @@ def approve(session: Session, sys_id: str) -> Approval | None:
     # not a client-side guess at it.
     session.flush()
     session.refresh(event)
-    return _approval(event, plan)
+    return _approval(event)
 
 
 def revoke(session: Session, sys_id: str) -> bool:
@@ -153,7 +139,6 @@ def revoke(session: Session, sys_id: str) -> bool:
 
 __all__ = [
     "Approval",
-    "Plan",
     "approve",
     "current_approvals",
     "revoke",

@@ -36,6 +36,8 @@ export interface DayGridProps {
   onOpen: (sysId: string) => void;
   selectedSysId: string | null;
   loading: boolean;
+  /** The day shown is today: the whole column is tinted. */
+  isToday?: boolean;
 }
 
 function tickLabels(ticks: number[], timeZone: string): string[] {
@@ -63,6 +65,7 @@ export function DayGrid({
   onOpen,
   selectedSysId,
   loading,
+  isToday = false,
 }: DayGridProps) {
   const hours = (dayEnd - dayStart) / 3_600_000;
   const height = hours * HOUR_PX;
@@ -111,7 +114,11 @@ export function DayGrid({
   };
 
   return (
-    <section className="coord-board coord-day" aria-label="לוח פעילויות יומי" aria-busy={loading}>
+    <section
+      className={`coord-board coord-day${isToday ? " coord-day--today" : ""}`}
+      aria-label="לוח פעילויות יומי"
+      aria-busy={loading}
+    >
       {above.length > 0 ? (
         <button
           type="button"

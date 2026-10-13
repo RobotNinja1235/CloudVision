@@ -23,9 +23,24 @@ Derived CloudVision facts     the ``*_db`` columns on ``change_request``,
                               ``change_classifications``
 Decisions made here           ``activity_approval_events`` - what the coordination
                               meeting approved; append-only, never a mirror column
+Derived record facts          ``record_classifications``, ``incident_first_responses``,
+                              ``request_item_variables`` - what a model decided about a
+                              record, when a ticket was first answered, what a request's
+                              form said; each keyed by the record it is about
+Synchronised detail           ``activity_child_sources``, ``activity_child_rows``,
+                              ``activity_attachment_files``, ``activity_child_state``
+                              - the activity record's related tables and file
+                              metadata, collected from ServiceNow in the background
 ============================  =====================================================
 """
 
+from app.models.activity_children import (
+    ActivityAttachmentContent,
+    ActivityAttachmentFile,
+    ActivityChildRow,
+    ActivityChildSource,
+    ActivityChildState,
+)
 from app.models.activity_coordination import ActivityApprovalEvent
 from app.models.assistant import (
     AiConversation,
@@ -56,6 +71,12 @@ from app.models.organization import (
     Person,
     Team,
     TeamMembership,
+)
+from app.models.presence import ClientPresence
+from app.models.record_facts import (
+    IncidentFirstResponse,
+    RecordClassification,
+    RequestItemVariables,
 )
 from app.models.search import SearchChunk, SearchDocument, SearchIndexGeneration
 from app.models.servicenow import (
@@ -96,6 +117,12 @@ CHANGE_DERIVED_COLUMNS = (
 
 __all__ = [
     "ActivityApprovalEvent",
+    "ClientPresence",
+    "ActivityAttachmentContent",
+    "ActivityAttachmentFile",
+    "ActivityChildRow",
+    "ActivityChildSource",
+    "ActivityChildState",
     "AiConversation",
     "AiMessage",
     "AiMessageSource",
@@ -120,6 +147,7 @@ __all__ = [
     "DciObservation",
     "DciSite",
     "Incident",
+    "IncidentFirstResponse",
     "MessageRecordLink",
     "OrgRelationship",
     "OrgUnit",
@@ -133,7 +161,9 @@ __all__ = [
     "KnowledgeImport",
     "Person",
     "Problem",
+    "RecordClassification",
     "RequestItem",
+    "RequestItemVariables",
     "SearchChunk",
     "SearchDocument",
     "SearchIndexGeneration",

@@ -1,0 +1,126 @@
+{
+  "catalog_version": "2026-10-12",
+  "items": [
+    {
+      "id": "general-technical-reference",
+      "path": "knowledge-packs/cloud-technologies/manifest.json",
+      "type": "curated_general_reference",
+      "version": "2026.10.14",
+      "source": "CloudVision editorial pack; individual citations in its manifest",
+      "approval": "curated_general_only",
+      "updated_at": "2026-10-12",
+      "demo_only": false,
+      "runtime_use": "importable"
+    },
+    {
+      "id": "source-boundaries",
+      "path": "knowledge-packs/assistant-handoff/source-rules.md",
+      "type": "authoring_policy",
+      "version": "1",
+      "source": "CloudVision implementation and owner product rules",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "implementation-map",
+      "path": "knowledge-packs/assistant-handoff/architecture.md",
+      "type": "implemented_architecture",
+      "version": "1",
+      "source": "Current CloudVision code; verify against current commit",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "field-guide",
+      "path": "knowledge-packs/assistant-handoff/database-fields.md",
+      "type": "schema_guide",
+      "version": "1",
+      "source": "SQLAlchemy mirror models and assistant/search builders",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "local-schema-inventory",
+      "path": "knowledge-packs/assistant-handoff/schema-inventory.json",
+      "type": "generated_local_schema",
+      "version": "current_code",
+      "source": "SQLAlchemy models and declared ServiceNow field specifications",
+      "approval": "automatically_generated_not_editorially_verified",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "closed-network-transfer",
+      "path": "knowledge-packs/assistant-handoff/OFFLINE_TRANSFER.md",
+      "type": "operator_runbook",
+      "version": "1",
+      "source": "CloudVision runtime and offline knowledge procedures",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "completion-evidence",
+      "path": "knowledge-packs/assistant-handoff/COMPLETION_MATRIX.md",
+      "type": "review_ledger",
+      "version": "1",
+      "source": "CloudVision code and bounded verification results",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "behavior-examples",
+      "path": "knowledge-packs/assistant-handoff/qa/examples.jsonl",
+      "type": "behavior_examples",
+      "version": "1",
+      "source": "Source-independent operator examples",
+      "approval": "editorial_candidate",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "evaluation_only"
+    },
+    {
+      "id": "human-scorecard",
+      "path": "knowledge-packs/assistant-handoff/qa/scorecard.md",
+      "type": "evaluation_rubric",
+      "version": "1",
+      "source": "CloudVision operator rubric",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "evaluation_only"
+    },
+    {
+      "id": "company-service-template",
+      "path": "knowledge-packs/assistant-handoff/templates/company-service.md",
+      "type": "company_knowledge_template",
+      "version": "1",
+      "source": "Blank template; no company fact has been verified",
+      "approval": "template_only",
+      "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "synthetic-evaluation",
+      "path": "backend/tests/ai_eval/dataset",
+      "type": "held_out_and_development_tests",
+      "version": "current_code",
+      "source": "Synthetic DEVELOPMENT fixtures and SQL oracles",
+      "approval": "evaluation_only",
+      "updated_at": "2026-10-11",
+      "demo_only": true,
+      "runtime_use": "evaluation_only"
+    }
+  ]
+}

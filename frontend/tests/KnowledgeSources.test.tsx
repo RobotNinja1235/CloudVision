@@ -158,7 +158,7 @@ describe("knowledge sources", () => {
 
       const dialog = await open();
 
-      expect(within(dialog).getByText(/לא הצלחתי לטעון את מצב המקורות/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/לא ניתן לטעון את מצב המקורות/)).toBeInTheDocument();
     });
   });
 

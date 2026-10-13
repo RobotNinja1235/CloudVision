@@ -47,6 +47,21 @@ export interface TimeRangeSummary {
 }
 
 /**
+ * What a question said about a record's name: it starts with, ends with, contains or is these
+ * words. `negate` is "שלא מכילות" - every record whose name does *not* match.
+ */
+export interface NameFilter {
+  mode: "starts" | "ends" | "contains" | "equals";
+  term: string;
+  negate?: boolean;
+}
+
+/** The typed filters a structured card was computed under. Only the part the page reads. */
+export interface SourceFilters {
+  names?: NameFilter[];
+}
+
+/**
  * One source card.
  *
  * Every field past `evidence_id` is optional because the two card kinds carry
@@ -81,8 +96,11 @@ export interface AssistantSource {
   value?: unknown;
   unit?: string | null;
   time_range?: TimeRangeSummary | null;
+  filters?: SourceFilters | null;
   contributing_count?: number | null;
   representative_records?: Record<string, unknown>[];
+  /** Where a listing's page starts; non-zero only on a continuation ("תראה לי עוד"). */
+  offset?: number | null;
 }
 
 export interface ModelProvenance {
@@ -137,10 +155,14 @@ export interface ChatTurn {
   key: string;
   role: "user" | "assistant";
   content: string;
+  /** When the turn was written, as an ISO timestamp. Shown under a question. */
+  createdAt?: string | null;
   route?: AssistantRoute | string | null;
   status?: AnswerStatus | string | null;
   insufficientEvidence?: boolean;
   sources?: AssistantSource[];
+  messageId?: number;
+  conversationId?: number;
 }
 
 export function isStructuredSource(source: AssistantSource): boolean {

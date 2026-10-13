@@ -294,7 +294,7 @@ Do not use generic chat/database/dashboard icons for these three sources.
 
 In:
 
-`סוגי הפעילויות לפי צוות`
+`מהות הפעילות לפי צוות`
 
 reverse the existing palette ORDER.
 

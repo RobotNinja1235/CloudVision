@@ -708,7 +708,8 @@ gives and defers the history decision.
 | `0028_monitor_signature` | `whatsapp_monitor_state` loses `signature_mtime_ns` / `signature_size` — a timestamp-preserving replacement of equal length was invisible to them. (The hash-every-cycle rule that briefly replaced them is also gone: since Phase 17.1 the upload is the arrival, and an idle cycle reads no file at all.) |
 | `0029_publication_authority` | **publication is not ingestion**: `whatsapp_sync_state` gains `published_source_key` / `published_at`, and conversation identity becomes `(algorithm_version, gap, start_source_key)` — the import-scoped `uq_conversation_groups_scope` is dropped |
 | `0030_repair_published_projection` | repairs the membership `0029`'s collapse of overlapping-but-not-nested copies dropped, and clears a search acknowledgement that claimed coverage under identities the projection had stopped using |
-| `0031_activity_approval_events` | `activity_approval_events` — what the coordination meeting approved. Append-only (an approval or a withdrawal per row; the latest row for a Change is its state), keyed by the Change's `sys_id` with **no foreign key** so a mirror re-import neither blocks nor erases it, and each approval stores the planned window it was given for. Its downgrade drops the table, which is the one non-lossless step: the approvals exist nowhere else |
+| `0031_activity_approval_events` | `activity_approval_events` — what the coordination meeting approved. Append-only (an approval or a withdrawal per row; the latest row for a Change is its state), keyed by the Change's `sys_id` with **no foreign key** so a mirror re-import neither blocks nor erases it, and each approval stores the planned window the activity had when it was given (a record of what the meeting saw; nothing compares it later - an approval does not depend on the schedule). Its downgrade drops the table, which is the one non-lossless step: the approvals exist nowhere else |
+| `0038_dashboard_record_facts` | what the Tickets, Requests and Problems dashboards read that the mirrors did not hold: `u_new_status` on `incident`, `problem` and `sc_req_item`, `incident.closed_at`, and the derived-fact tables `record_classifications`, `incident_first_responses` and `request_item_variables`. Nothing existing is changed or removed; the new mirror columns are NULL until ServiceNow next reports a row (or `--refresh-existing` backfills them), and the downgrade drops only what this revision added |
 
 Ordered so foreign keys always resolve: provenance first, then mirrors that
 reference `sync_runs`, then everything referencing both.
@@ -1081,6 +1082,66 @@ explicitly, in one batched statement, whether or not they are themselves being
 rebuilt. Migration `0022` advanced the revision of every dependency-connected
 profile once, so any document already written with a raw `sys_id` became owed
 and was republished with the canonical text.
+
+### 4.6 Dashboard status and derived record facts (migration 0038)
+
+The Tickets, Requests and Problems dashboards read one deliberate status field the product owner
+added to three ServiceNow tables, and three facts ServiceNow does not hold. Both kinds follow the
+rule of 1.3: what the instance says stays in the mirror under its own name; what CloudVision
+concludes lives in a table of its own, keyed by the record it is about, with the evidence that
+produced it.
+
+**`u_new_status` on `incident`, `problem` and `sc_req_item`.** A `VARCHAR(64)` holding the
+instance's stored choice value exactly as returned - `new`, `awaiting_caller`, `in_progress`,
+`closed` on incidents; `open`, `awaiting_caller`, `in_progress`, `closed` on request items;
+`investigating`, `resolved` on problems. The three tables share a column name and not a
+vocabulary (`app/services/dashboards/vocabulary.py` is the one place that says what each value
+means). A record the instance has not given one holds NULL, which the dashboards count as
+*unclassified*; a value outside the vocabulary is kept verbatim and counted as *unsupported*, so a
+choice the instance adds later is reported and never silently folded into a neighbour. The native
+`state` column is not translated into it and is not used by these dashboards in its place. Its
+column in the Data Dictionary is a ServiceNow source field and so is added to the resolved sync
+schema by discovery (`docs/servicenow/discovery.json`); a mirror row written before the field was
+mirrored holds NULL until it is next reported, or until
+`python -m app.jobs.initial_servicenow_import --refresh-existing --confirm` reads it again (see
+[`operations/SERVICENOW_INITIAL_IMPORT.md`](operations/SERVICENOW_INITIAL_IMPORT.md)).
+
+**`incident.closed_at`.** When the incident was closed. It is not `resolved_at`: an incident is
+resolved first and closed after, and the instance's closed tickets carry the closure and no
+resolution time. A closed ticket's handling time is `closed_at - opened_at`; a closed ticket with
+no `closed_at` is counted as *not measured*, never as zero and never as ended at "now".
+
+**Three derived-fact tables**, all `CloudVision derived`, none of them mirrors:
+
+| Table | Holds | Written by | Key |
+|---|---|---|---|
+| `record_classifications` | what a model decided about a record for one task (today: the nature of a problem), with confidence, classifier version, model and the revision of the record it read | the `problem_nature` step | `(source_table, source_sys_id, task)` |
+| `incident_first_responses` | when a ticket was first answered in its customer-visible journal, and by whom; NULL time means "looked, nobody yet", no row means "not looked at yet" | the `first_response` step | `incident_sys_id` (FK, cascade) |
+| `request_item_variables` | what a request item's catalogue form said: the urgent-production-issue flag, project, planned date and resources in one canonical unit each, plus every variable as read | the `request_variables` step | `request_item_sys_id` (FK, cascade) |
+
+Design points worth knowing:
+
+- **The vocabulary is closed in the database.** `record_classifications` stores a label if and
+  only if the attempt was `accepted`, and only one of the task's own values (13 for
+  `problem_nature`); both are CHECK constraints, so a model that invents a fourteenth category
+  cannot get it into the table. `TAXONOMY_VERSION` is part of the classifier version: a changed
+  taxonomy re-asks the model, an unchanged one never does. A classification is never written to
+  ServiceNow.
+- **Absence is a fact.** A missing urgent flag is *unclassified*, not *normal*; a missing first
+  response is *not measured*, not zero; a resource the form does not ask for is NULL, not 0. The
+  dashboards report how many records each figure could and could not be computed for.
+- **Provenance travels with the value.** Every request quantity and project carries where it was
+  read from (`variables`, `description` or `title`), and the raw variables are kept beside the
+  columns drawn from them. Nothing is estimated by a model.
+- **Reads are GET-only and batched.** The three steps ask ServiceNow through the one access
+  policy, under their own purposes (`first_response`, `request_variables`); a page of records is
+  one batched query, never one request per record. Each step reads only what is missing or whose
+  `sys_updated_on` moved, so a quiet cycle asks nothing. See
+  [`operations/SERVICENOW_INCREMENTAL_SYNC.md`](operations/SERVICENOW_INCREMENTAL_SYNC.md),
+  "Record facts".
+- **Deleting a derived row loses nothing the source cannot give back**; the next cycle reads it
+  again. The downgrade of `0038` therefore drops the three tables and the four columns without a
+  data-loss caveat beyond the model's classifications, which are re-asked.
 
 ---
 

@@ -80,7 +80,7 @@ OffsetParam = Annotated[int, Query(ge=0, description="How many items to skip")]
 #: spelled out as a `Literal` so the documented schema lists them and a wild value
 #: is a 422 rather than a query.
 SortParam = Annotated[
-    Literal["number", "name", "team", "service", "planned_start", "planned_end", "state", "type"]
+    Literal["number", "name", "team", "service", "planned_start", "planned_end", "state", "nature"]
     | None,
     Query(description="Sort the activity table by this column; newest planned start by default"),
 ]

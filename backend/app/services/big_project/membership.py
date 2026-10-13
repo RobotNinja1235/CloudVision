@@ -84,8 +84,9 @@ UNASSIGNED_SERVICE_LABEL = "שירות לא מזוהה"
 #: the strip on the Activities dashboard (`LIFECYCLE_SEQUENCE`) - rather than by
 #: the Hebrew label, whose alphabetical order says nothing about progress, or by
 #: the stored number, which puts "awaiting execution" before "awaiting approval".
-#: `type` sorts by the category the table shows (the same rule that produces the
-#: label), not the raw column.
+#: `nature` (מהות) sorts by the category the table shows (the same rule that
+#: produces the label), not the raw column. It is the ChangeForge classification -
+#: not ServiceNow's activity type (`u_type`), which the page does not show.
 SORT_KEYS: tuple[str, ...] = (
     "number",
     "name",
@@ -94,7 +95,7 @@ SORT_KEYS: tuple[str, ...] = (
     "planned_start",
     "planned_end",
     "state",
-    "type",
+    "nature",
 )
 
 
@@ -121,7 +122,7 @@ def _sort_expression(key: str) -> ColumnElement[Any]:
             # and so sorts last in either direction.
             else_=None,
         ),
-        "type": effective_change_type(ChangeRequest.db_change_type),
+        "nature": effective_change_type(ChangeRequest.db_change_type),
     }
     return expressions[key]
 

@@ -4,8 +4,8 @@ A record is what the modal shows when an activity is opened:
 
 * **the form fields the owner named** - a fixed list of Change fields
   (:data:`RECORD_FIELDS`), read with a field list of exactly those names. The
-  instance's whole form is not read and then trimmed: eleven values are asked for
-  because eleven are shown;
+  instance's whole form is not read and then trimmed: ten values are asked for
+  because ten are shown;
 * **the files** - the Change's file-attachment columns (the company instance has
   two, "תחקירים קודמים") and the files added with the paperclip, as names, sizes and
   identities. The bytes are not read here; the page asks for a file when somebody
@@ -43,6 +43,7 @@ from app.core.config import Settings
 from app.services.activity_coordination import metadata, related
 from app.services.activity_coordination.detail import MirrorSummary, open_client
 from app.services.activity_coordination.values import FieldValue, convert
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.exceptions import (
     ServiceNowAuthorizationError,
@@ -53,12 +54,13 @@ from app.services.servicenow.exceptions import (
 #: The Change fields the record shows, in the order the Change form lays them out.
 #: The owner's list, not the instance's: each is shown only if the instance's
 #: dictionary has it, with the instance's own label (English for the standard
-#: fields, the company's for its own).
+#: fields, the company's for its own). `business_service` is the "Service" field;
+#: the configuration item (`cmdb_ci`) was a misreading of the owner's screenshot and
+#: is not shown.
 RECORD_FIELDS: tuple[str, ...] = (
     "number",
     "assignment_group",
     "business_service",
-    "cmdb_ci",
     "short_description",
     "description",
     "u_state",
@@ -117,6 +119,28 @@ class AttachmentFile:
     size_bytes: int | None
     created_at: datetime | None
     created_by: str | None
+    #: What is stored locally for the file (the record is served from PostgreSQL; a
+    #: file read straight from the source - the manual comparison tool - is always
+    #: ``available``):
+    #:
+    #: ``available``  the stored bytes are of the current source version;
+    #: ``outdated``   the stored bytes are of an *earlier* version, a newer one is
+    #:                known and its bytes are not stored yet (``update_state`` says why);
+    #: ``pending``    nothing stored yet, the first fetch is waiting;
+    #: ``failed``     nothing stored, and the last attempt failed;
+    #: ``too_large``  larger than the supported limit: never stored, never fetched.
+    content_state: str = "available"
+    #: For an ``outdated`` file: what became of the newer version - ``pending``,
+    #: ``failed`` or ``too_large``.
+    update_state: str | None = None
+    #: An opaque token of the stored bytes' version, for a URL that changes when they do.
+    version: str | None = None
+    #: The newest source version observed, and the version the stored bytes belong to.
+    source_updated_at: datetime | None = None
+    stored_updated_at: datetime | None = None
+    #: When the stored bytes were published to PostgreSQL - the copy's own moment, never
+    #: the source's.
+    stored_published_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -471,10 +495,12 @@ def read_records(
 
     ttl = settings.activity_coordination_metadata_ttl_seconds
     with client, ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-        forms_future = pool.submit(_read_forms, client, ids, ttl)
-        files_future = pool.submit(_read_files, client, ids)
+        # `access.submit`, not `pool.submit`: the manual comparison's context must follow
+        # its reads into the pool, or they are refused like any other caller's.
+        forms_future = access.submit(pool, _read_forms, client, ids, ttl)
+        files_future = access.submit(pool, _read_files, client, ids)
         table_futures = [
-            pool.submit(_read_table, client, spec, ids, ttl) for spec in related.SECTIONS
+            access.submit(pool, _read_table, client, spec, ids, ttl) for spec in related.SECTIONS
         ]
         forms = forms_future.result()
         files = files_future.result()

@@ -214,11 +214,16 @@ class InitialServiceNowImporter:
         schema: ResolvedServiceNowSchema,
         *,
         page_size: int = 500,
+        refresh_existing: bool = False,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
         self._schema = schema
         self._page_size = page_size
+        #: Also rewrite rows the source has not changed since they were stored. For after a
+        #: column is added to the mirror: those rows have no value for it, and their source
+        #: version has not moved, so the ordinary "only if newer" rule would leave them empty.
+        self._refresh_existing = refresh_existing
 
     # -- preflight ---------------------------------------------------------
 
@@ -546,6 +551,7 @@ class InitialServiceNowImporter:
                 conflict_columns=["sys_id"],
                 update_columns=source_columns,
                 only_if_newer_column="sys_updated_on",
+                at_same_version=self._refresh_existing,
             )
             # Registered in the same transaction: a mirror row without its
             # cross-source identity would be invisible to correlation.

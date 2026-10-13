@@ -4,6 +4,7 @@ import { useDeleteSession, useRenameSession, useSessions } from "@/api/sessions"
 import type { SessionSummary } from "@/types/sessions";
 
 import { activityOf, groupSessions, sessionTimeLabel } from "./grouping";
+import { MoreIcon, PlusIcon, SearchIcon } from "./icons";
 
 /**
  * The chat history.
@@ -43,6 +44,8 @@ export function SessionSidebar({
   const [draftTitle, setDraftTitle] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState<number | null>(null);
   const renameInput = useRef<HTMLInputElement | null>(null);
+  const menuButton = useRef<HTMLButtonElement | null>(null);
+  const menu = useRef<HTMLDivElement | null>(null);
 
   const sessions = useSessions(debounced);
   const rename = useRenameSession();
@@ -58,6 +61,26 @@ export function SessionSidebar({
       renameInput.current?.focus();
     }
   }, [renaming]);
+
+  useEffect(() => {
+    if (menuFor === null) return;
+    function onMouseDown(event: MouseEvent) {
+      const target = event.target as Node;
+      if (menu.current?.contains(target) || menuButton.current?.contains(target)) return;
+      setMenuFor(null);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setMenuFor(null);
+      menuButton.current?.focus();
+    }
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuFor]);
 
   const groups = groupSessions(sessions.data?.sessions ?? [], new Date());
 
@@ -93,28 +116,28 @@ export function SessionSidebar({
   return (
     <aside className="ai-sidebar" aria-label="היסטוריית שיחות">
       <button type="button" className="ai-sidebar__new" onClick={onNewChat}>
-        <span aria-hidden="true">+</span>
         שיחה חדשה
+        <PlusIcon className="ai-sidebar__new-icon" />
       </button>
 
       <div className="ai-sidebar__search">
-        <span className="ai-sidebar__search-icon" aria-hidden="true">
-          ⌕
-        </span>
         <input
           type="search"
           className="ai-sidebar__search-input"
-          placeholder="חיפוש בשיחות קודמות..."
+          placeholder="חיפוש בשיחות..."
           aria-label="חיפוש בשיחות קודמות"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
+        <SearchIcon className="ai-sidebar__search-icon" />
       </div>
+
+      <h2 className="ai-sidebar__title">היסטוריית שיחות</h2>
 
       <div className="ai-sidebar__list">
         {sessions.isError ? (
           <p className="ai-sidebar__note" role="status">
-            לא הצלחתי לטעון את היסטוריית השיחות.
+            היסטוריית השיחות לא נטענה.
           </p>
         ) : null}
 
@@ -160,10 +183,15 @@ export function SessionSidebar({
                       className="ai-sidebar__open"
                       onClick={() => onOpenSession(session.id)}
                       aria-current={session.id === activeSessionId ? "true" : undefined}
+                      title={session.title}
                     >
-                      <span className="ai-sidebar__row-title">{session.title}</span>
-                      <span className="ai-sidebar__row-time">
-                        {sessionTimeLabel(activityOf(session), new Date())}
+                      <span className="ai-sidebar__row-text">
+                        <span className="ai-sidebar__row-title" dir="auto">
+                          <span className="ai-sidebar__row-title-content">{session.title}</span>
+                        </span>
+                        <span className="ai-sidebar__row-time">
+                          {sessionTimeLabel(activityOf(session), new Date())}
+                        </span>
                       </span>
                     </button>
                   )}
@@ -175,6 +203,7 @@ export function SessionSidebar({
                     removed is a record of what was asked and answered.
                   */}
                   <button
+                    ref={menuFor === session.id ? menuButton : undefined}
                     type="button"
                     className="ai-sidebar__menu-button"
                     aria-label={`פעולות לשיחה ${session.title}`}
@@ -184,11 +213,16 @@ export function SessionSidebar({
                       setMenuFor(menuFor === session.id ? null : session.id);
                     }}
                   >
-                    ⋮
+                    <MoreIcon />
                   </button>
 
                   {menuFor === session.id ? (
-                    <div className="ai-sidebar__menu" role="group" aria-label="פעולות לשיחה">
+                    <div
+                      ref={menu}
+                      className="ai-sidebar__menu"
+                      role="group"
+                      aria-label="פעולות לשיחה"
+                    >
                       <button type="button" onClick={() => beginRename(session)}>
                         שינוי שם
                       </button>

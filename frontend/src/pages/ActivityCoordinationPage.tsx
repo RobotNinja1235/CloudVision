@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { useCoordinationActivities } from "@/api/coordination";
+import { useCoordinationActivities, useFilesWindow } from "@/api/coordination";
 import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { ActivityDialog } from "@/features/coordination/ActivityDialog";
+import { ActivitySearch } from "@/features/coordination/ActivitySearch";
+import { FilesWindowStatusLine } from "@/features/coordination/FilesWindowStatusLine";
 import { BoardSpotlight } from "@/features/coordination/BoardSpotlight";
 import { CoordinationToolbar } from "@/features/coordination/CoordinationToolbar";
 import { DayGrid } from "@/features/coordination/DayGrid";
 import { MonthCalendar } from "@/features/coordination/MonthCalendar";
+import { TeamPaletteProvider } from "@/features/coordination/TeamPaletteProvider";
 import { TeamTimeline } from "@/features/coordination/TeamTimeline";
 import { useRecordPrefetch } from "@/features/coordination/useRecordPrefetch";
 import {
@@ -94,17 +97,39 @@ export function ActivityCoordinationPage() {
   const [params, setParams] = useSearchParams();
   const { selection, valid } = parseSelection(params);
   const openSysId = params.get("activity");
+  // The search lives in the address bar too: a reload or Back keeps it, and it is still
+  // there when an opened activity is closed.
+  const searchQuery = params.get("q") ?? "";
 
   useEffect(() => {
     if (!valid) setParams(writeSelection(params, selection), { replace: true });
   }, [valid, params, selection, setParams]);
 
   const range = useMemo(() => (today ? visibleRange(selection, today) : null), [selection, today]);
-  const activities = useCoordinationActivities(
-    range
-      ? { startDate: range.startDate, endDateExclusive: range.endDateExclusive, timezone: timeZone }
-      : null,
+  // The window the board shows: what the activities are loaded for.
+  const windowRequest = useMemo(
+    () =>
+      range
+        ? {
+            startDate: range.startDate,
+            endDateExclusive: range.endDateExclusive,
+            timezone: timeZone,
+          }
+        : null,
+    [range, timeZone],
   );
+  const activities = useCoordinationActivities(windowRequest);
+  // How current the files are, and for which dates: a read of PostgreSQL. The files themselves are
+  // kept up to date by the synchronisation, so using a filter asks nothing of ServiceNow.
+  const filesWindow = useFilesWindow();
+
+  const changeSearch = (next: string) => {
+    const updated = new URLSearchParams(params);
+    if (next.trim()) updated.set("q", next);
+    else updated.delete("q");
+    // Typing is not a place to go back to: each pause would pad the history.
+    setParams(updated, { replace: true });
+  };
 
   const select = (next: TimeSelection) => {
     if (sameSelection(next, selection)) return;
@@ -122,15 +147,48 @@ export function ActivityCoordinationPage() {
     next.set("activity", sysId);
     setParams(next);
   };
+  // The records the reader came from by clicking a similar activity, most recent last:
+  // what "back" returns to. Stepping with the arrows, or closing, starts over.
+  const [trail, setTrail] = useState<string[]>([]);
+  const openSimilar = (sysId: string) => {
+    if (openSysId) setTrail((current) => [...current, openSysId]);
+    openActivity(sysId);
+  };
+  const stepTo = (sysId: string) => {
+    setTrail([]);
+    openActivity(sysId);
+  };
+  const goBack = () => {
+    const previous = trail[trail.length - 1];
+    if (!previous) return;
+    setTrail(trail.slice(0, -1));
+    openActivity(previous);
+  };
   const closeActivity = () => {
+    setTrail([]);
     const next = new URLSearchParams(params);
     next.delete("activity");
     setParams(next);
   };
 
-  const items = activities.data?.items ?? [];
+  const items = useMemo(() => activities.data?.items ?? [], [activities.data]);
   const loading = activities.isPending;
   const openSummary = items.find((item) => item.sys_id === openSysId) ?? null;
+  // The order the dialog steps through: the board's activities by planned start, so
+  // the arrows never leave the window that is on screen.
+  const ordered = useMemo(
+    () =>
+      [...items].sort(
+        (a, b) =>
+          (a.planned_start ?? "").localeCompare(b.planned_start ?? "") ||
+          (a.number ?? "").localeCompare(b.number ?? ""),
+      ),
+    [items],
+  );
+  const openIndex = ordered.findIndex((item) => item.sys_id === openSysId);
+  // The real current date: once the page has been open past midnight it is the
+  // rolled-over one, not the day the relative weeks were counted from.
+  const todayDate = rolledTo ?? today;
   // As soon as the board has its activities, every record is loaded behind it, so
   // that opening one finds it already here.
   const preload = useRecordPrefetch(items);
@@ -148,6 +206,10 @@ export function ActivityCoordinationPage() {
           onOpen={openActivity}
           selectedSysId={openSysId}
           loading={loading}
+          isToday={
+            todayDate !== null &&
+            formatZonedDate(zonedDateAt(dayStart, timeZone)) === formatZonedDate(todayDate)
+          }
         />
       );
     } else if (selection.kind === "calendar" && selection.view === "month") {
@@ -159,6 +221,7 @@ export function ActivityCoordinationPage() {
           onOpen={openActivity}
           selectedSysId={openSysId}
           loading={loading}
+          today={todayDate}
         />
       );
     } else {
@@ -173,6 +236,7 @@ export function ActivityCoordinationPage() {
           loading={loading}
           onSelectWeek={onSelectWeek}
           onSelectDay={onSelectDay}
+          today={todayDate}
         />
       );
     }
@@ -180,123 +244,136 @@ export function ActivityCoordinationPage() {
 
   const issues = activities.data?.schedule_issues ?? [];
   const issueCount = activities.data?.schedule_issue_count ?? 0;
-  // How far the meeting has got, counted from the activities the board is
-  // showing. An approval whose activity was rescheduled since is counted on its
-  // own: the meeting did not agree to the plan the activity now has.
-  const approved = items.filter((item) => item.approval && !item.approval.plan_changed).length;
-  const outdated = items.filter((item) => item.approval?.plan_changed).length;
+  // How far the meeting has got, counted from the activities the board is showing.
+  const approved = items.filter((item) => item.approval).length;
 
   return (
-    <main className="coord-page" aria-labelledby="coordination-title">
-      <h1 id="coordination-title" className="visually-hidden">
-        תיאום פעילויות
-      </h1>
+    <TeamPaletteProvider teams={items.map((item) => item.team)}>
+      <main className="coord-page" aria-labelledby="coordination-title">
+        <h1 id="coordination-title" className="visually-hidden">
+          תיאום פעילויות
+        </h1>
 
-      {range ? (
-        <CoordinationToolbar
-          selection={selection}
-          title={boardTitle(selection, range)}
-          today={todayText}
-          onPreset={onPreset}
-          onView={onView}
-          onStep={onStep}
-        />
-      ) : (
-        <div className="coord-toolbar coord-toolbar--loading" role="status">
-          <span className="visually-hidden">טוען…</span>
-          <span className="skeleton coord-skeleton-toolbar" />
-        </div>
-      )}
+        {range ? (
+          <CoordinationToolbar
+            selection={selection}
+            title={boardTitle(selection, range)}
+            today={todayText}
+            onPreset={onPreset}
+            onView={onView}
+            onStep={onStep}
+          />
+        ) : (
+          <div className="coord-toolbar coord-toolbar--loading" role="status">
+            <span className="visually-hidden">טוען…</span>
+            <span className="skeleton coord-skeleton-toolbar" />
+          </div>
+        )}
 
-      <div className="coord-notices">
-        {rolledTo && selection.kind === "presets" ? (
-          <div className="coord-notice" role="status">
-            <span>התאריך התחלף. השבועות היחסיים עדיין מחושבים מהיום שבו נפתח הלוח.</span>
-            <button type="button" className="coord-link-button" onClick={applyRollover}>
-              עדכון לפי התאריך החדש
-            </button>
-          </div>
-        ) : null}
-        {activities.isError ? (
-          <div className="coord-notice coord-notice--error" role="alert">
-            <span>טעינת הפעילויות נכשלה</span>
-            <button
-              type="button"
-              className="coord-link-button"
-              onClick={() => void activities.refetch()}
-            >
-              נסה שוב
-            </button>
-          </div>
-        ) : null}
-        {activities.data?.coverage === "partial" ? (
-          <div className="coord-notice coord-notice--warn" role="status">
-            {`מוצגים נתונים חלקיים: ${items.length} מתוך ${activities.data.total} פעילויות בטווח.`}
-          </div>
-        ) : null}
-        {issueCount > 0 ? (
-          <details className="coord-notice coord-notice--warn">
-            <summary>{`לחלק מהפעילויות חסר תזמון תקין (${issueCount})`}</summary>
-            <ul>
-              {issues.map((issue) => (
-                <li key={issue.sys_id}>
-                  <bdi dir="ltr">{issue.number ?? issue.sys_id}</bdi>
-                  {` · ${issue.title ?? ""} · `}
-                  {issue.problem === "missing"
-                    ? "חסר מועד התחלה או סיום"
-                    : "מועד הסיום אינו אחרי מועד ההתחלה"}
-                </li>
-              ))}
-            </ul>
-          </details>
-        ) : null}
-      </div>
-
-      {items.length > 0 && !loading ? (
-        <p className="coord-progress">
-          <span className="coord-progress__bar" aria-hidden="true">
-            <span
-              className="coord-progress__fill"
-              style={{ width: `${Math.round((approved / items.length) * 100)}%` }}
+        <div className="coord-subbar">
+          <div className="coord-subbar__start">
+            <ActivitySearch
+              query={searchQuery}
+              onQueryChange={changeSearch}
+              onOpen={openActivity}
+              timeZone={timeZone}
             />
-          </span>
-          <span>{`אושרו ${approved} מתוך ${items.length} פעילויות`}</span>
-          {outdated > 0 ? (
-            <span className="coord-progress__outdated">
-              {outdated === 1
-                ? "· פעילות אחת אושרה לתזמון קודם"
-                : `· ${outdated} פעילויות אושרו לתזמון קודם`}
-            </span>
+            <FilesWindowStatusLine window={filesWindow.data} range={range} timeZone={timeZone} />
+          </div>
+          {items.length > 0 && !loading ? (
+            <p className="coord-progress">
+              <span>{`אושרו ${approved} מתוך ${items.length} פעילויות`}</span>
+              {preload.state === "loading" ? (
+                <span className="coord-progress__loading">
+                  {`· פרטי הפעילויות נטענים ברקע (${preload.loaded}/${preload.total})`}
+                </span>
+              ) : null}
+              <span className="coord-progress__bar" aria-hidden="true">
+                <span
+                  className="coord-progress__fill"
+                  style={{ width: `${Math.round((approved / items.length) * 100)}%` }}
+                />
+              </span>
+            </p>
           ) : null}
-          {preload.state === "loading" ? (
-            <span className="coord-progress__loading">
-              {`· פרטי הפעילויות נטענים ברקע (${preload.loaded}/${preload.total})`}
-            </span>
+        </div>
+
+        <div className="coord-notices">
+          {rolledTo && selection.kind === "presets" ? (
+            <div className="coord-notice" role="status">
+              <span>התאריך התחלף. השבועות היחסיים עדיין מחושבים מהיום שבו נפתח הלוח.</span>
+              <button type="button" className="coord-link-button" onClick={applyRollover}>
+                עדכון לפי התאריך החדש
+              </button>
+            </div>
           ) : null}
-        </p>
-      ) : null}
+          {activities.isError ? (
+            <div className="coord-notice coord-notice--error" role="alert">
+              <span>טעינת הפעילויות נכשלה</span>
+              <button
+                type="button"
+                className="coord-link-button"
+                onClick={() => void activities.refetch()}
+              >
+                נסה שוב
+              </button>
+            </div>
+          ) : null}
+          {activities.data?.coverage === "partial" ? (
+            <div className="coord-notice coord-notice--warn" role="status">
+              {`מוצגים נתונים חלקיים: ${items.length} מתוך ${activities.data.total} פעילויות בטווח.`}
+            </div>
+          ) : null}
+          {issueCount > 0 ? (
+            <details className="coord-notice coord-notice--warn">
+              <summary>{`לחלק מהפעילויות חסר תזמון תקין (${issueCount})`}</summary>
+              <ul>
+                {issues.map((issue) => (
+                  <li key={issue.sys_id}>
+                    <bdi dir="ltr">{issue.number ?? issue.sys_id}</bdi>
+                    {` · ${issue.title ?? ""} · `}
+                    {issue.problem === "missing"
+                      ? "חסר מועד התחלה או סיום"
+                      : "מועד הסיום אינו אחרי מועד ההתחלה"}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
 
-      {(activities.isError && !activities.data) || !board ? null : (
-        <BoardSpotlight>{board}</BoardSpotlight>
-      )}
+        {(activities.isError && !activities.data) || !board ? null : (
+          <BoardSpotlight>{board}</BoardSpotlight>
+        )}
 
-      {activities.data?.as_of ? (
-        <p className="coord-asof">
-          {"נכון לסנכרון ServiceNow האחרון: "}
-          <bdi dir="ltr">{fullDateTime(Date.parse(activities.data.as_of), timeZone)}</bdi>
-        </p>
-      ) : null}
+        {activities.data?.as_of ? (
+          <p className="coord-asof">
+            {"נכון לסנכרון ServiceNow האחרון: "}
+            <bdi dir="ltr">{fullDateTime(Date.parse(activities.data.as_of), timeZone)}</bdi>
+          </p>
+        ) : null}
 
-      {openSysId ? (
-        <ActivityDialog
-          key={openSysId}
-          sysId={openSysId}
-          timeZone={timeZone}
-          serviceNowBaseUrl={config.data?.servicenow_base_url ?? null}
-          fallbackTitle={openSummary?.title ?? null}
-          onClose={closeActivity}
-        />
-      ) : null}
-    </main>
+        {openSysId ? (
+          <ActivityDialog
+            key={openSysId}
+            sysId={openSysId}
+            timeZone={timeZone}
+            serviceNowBaseUrl={config.data?.servicenow_base_url ?? null}
+            fallbackTitle={openSummary?.title ?? null}
+            onClose={closeActivity}
+            onOpenActivity={stepTo}
+            onOpenSimilar={openSimilar}
+            onBack={trail.length > 0 ? goBack : null}
+            previousSysId={openIndex > 0 ? ordered[openIndex - 1]!.sys_id : null}
+            nextSysId={
+              openIndex >= 0 && openIndex < ordered.length - 1
+                ? ordered[openIndex + 1]!.sys_id
+                : null
+            }
+            position={openIndex >= 0 ? `${openIndex + 1} / ${ordered.length}` : null}
+          />
+        ) : null}
+      </main>
+    </TeamPaletteProvider>
   );
 }

@@ -206,6 +206,15 @@ class SessionDetailResponse(BaseModel):
     messages: list[ConversationMessage] = Field(default_factory=list)
 
 
+class RecordPageResponse(BaseModel):
+    """One page of the records an answer's table showed."""
+
+    rows: list[dict[str, Any]] = Field(description="The records, newest first")
+    offset: int = Field(ge=0, description="How many records come before this page")
+    page_size: int = Field(ge=1, description="How many records a full page holds")
+    total: int = Field(ge=0, description="How many records the whole listing has now")
+
+
 class SessionRenameRequest(BaseModel):
     """A new name for a conversation.
 
@@ -226,6 +235,7 @@ __all__ = [
     "ConversationMessage",
     "ConversationResponse",
     "ModelProvenance",
+    "RecordPageResponse",
     "SessionDetailResponse",
     "SessionListResponse",
     "SessionRenameRequest",

@@ -53,6 +53,9 @@ FORBIDDEN_FIELD_MARKERS = (
 READINESS_PATH = "/api/ai/readiness"
 SESSIONS_PATH = "/api/ai/sessions"
 SESSION_PATH = "/api/ai/sessions/{conversation_id}"
+RECORD_PAGE_PATH = (
+    "/api/ai/sessions/{conversation_id}/messages/{message_id}/sources/{evidence_id}/rows"
+)
 
 
 class TestSurface:
@@ -91,7 +94,9 @@ class TestSurface:
         `POST /ai/chat` with a `conversation_id`, because a second way to
         append a turn would be a second assistant.
 
-        A sixth path still fails this, which is what it is for.
+        The record-page path reads: it names an answer and the evidence that listed the records,
+        and runs the query stored with that evidence at another offset. It takes no filter and
+        no question, so a table can page and cannot be made to look for anything else.
         """
         ai_paths = {path for path in app.openapi()["paths"] if path.startswith("/api/ai")}
         assert ai_paths == {
@@ -100,7 +105,19 @@ class TestSurface:
             READINESS_PATH,
             SESSIONS_PATH,
             SESSION_PATH,
+            RECORD_PAGE_PATH,
         }
+
+    def test_the_record_page_path_takes_nothing_to_look_for(self, app: FastAPI) -> None:
+        """Only the offset: no filter, no text, no body, so a page can show only what was asked."""
+        operation = app.openapi()["paths"][RECORD_PAGE_PATH]["get"]
+        assert {parameter["name"] for parameter in operation["parameters"]} == {
+            "conversation_id",
+            "message_id",
+            "evidence_id",
+            "offset",
+        }
+        assert "requestBody" not in operation
 
     def test_no_session_route_can_answer_a_question(self, app: FastAPI) -> None:
         """The reuse rule, as a property of the surface.
@@ -204,7 +221,6 @@ class TestCors:
         allowed = response.headers.get("access-control-allow-methods", "")
         assert "POST" in allowed
         assert response.headers.get("access-control-allow-origin") != "*"
-
 
 class TestTimezoneContract:
     """The field is documented as a per-turn override, so it must be one.

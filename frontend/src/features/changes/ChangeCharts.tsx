@@ -1,3 +1,4 @@
+import { AiMark } from "@/features/coordination/AiMark";
 import {
   Bar,
   BarChart,
@@ -6,6 +7,7 @@ import {
   LabelList,
   ResponsiveContainer,
   Tooltip,
+  DefaultTooltipContent,
   XAxis,
   YAxis,
 } from "recharts";
@@ -84,7 +86,7 @@ function Stamp({ iso, timezone }: { iso: string | null; timezone: string }) {
 }
 
 /** What the Top tables say when their own request fails or returns nothing. */
-const TOP_ERROR = "לא הצלחתי לטעון את רשימת הפעילויות.";
+const TOP_ERROR = "לא ניתן לטעון את רשימת הפעילויות.";
 const TOP_EMPTY = "אין פעילויות שהסתיימו בטווח שנבחר.";
 
 /** The activity's number, as a link into its ServiceNow form. */
@@ -288,6 +290,7 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
   return (
     <ChartPanel
       title={TYPES_TITLE}
+      titleMark={<AiMark />}
       subtitle={TYPES_SUBTITLE}
       icon={<BarsIcon className="panel__mark" />}
       isLoading={query.isPending}
@@ -338,7 +341,18 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                   axisLine={{ stroke: GRID_COLOUR }}
                   width={104}
                 />
-                <Tooltip cursor={{ fill: "rgba(22, 104, 220, 0.06)" }} />
+                <Tooltip
+                  cursor={{ fill: "rgba(22, 104, 220, 0.06)" }}
+                  content={(props) => {
+                    // Only the natures this team has: a row that says 0 says nothing.
+                    const payload = (props.payload ?? []).filter(
+                      (entry) => Number(entry.value) > 0,
+                    );
+                    return payload.length === 0 ? null : (
+                      <DefaultTooltipContent {...props} payload={payload} />
+                    );
+                  }}
+                />
                 {labels.map((label) => (
                   <Bar
                     {...chartMotion()}

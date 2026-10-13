@@ -15,13 +15,19 @@ independent layers enforce that:
 
 from __future__ import annotations
 
+import hashlib
+import io
+import os
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, BinaryIO
 
 import httpx
 
 from app.core.logging import get_logger
+from app.services.servicenow import access
 from app.services.servicenow.config import (
     TABLE_API_PREFIX,
     ServiceNowConfig,
@@ -36,7 +42,9 @@ from app.services.servicenow.exceptions import (
     ServiceNowRateLimitError,
     ServiceNowReadOnlyViolation,
     ServiceNowResponseError,
+    ServiceNowResponseTooLargeError,
     ServiceNowTimeoutError,
+    ServiceNowTruncatedResponseError,
     ServiceNowUnavailableError,
 )
 from app.services.servicenow.sanitizer import describe_request, sanitize_message
@@ -44,6 +52,45 @@ from app.services.servicenow.sanitizer import describe_request, sanitize_message
 logger = get_logger(__name__)
 
 ALLOWED_METHOD = "GET"
+
+
+_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[ +]\d\d:\d\d:\d\d")
+_IDENTITY = re.compile(r"[0-9a-f]{32}")
+
+
+def query_shape(query: object) -> str | None:
+    """A query with its timestamps and identities replaced - what it asks, not whom or when.
+
+    ``sys_updated_on>=<T>^sys_updated_on<=<T>^ORDERBY...`` says "everything after a position"
+    without saying which, so two requests of one table can be told apart in the log (the same
+    path is not the same request) and nothing about the data leaks into it.
+    """
+    if not isinstance(query, str) or not query:
+        return None
+    return _IDENTITY.sub("<id>", _TIMESTAMP.sub("<T>", query))[:400]
+
+
+def _attribution(params: dict[str, Any] | None) -> dict[str, Any]:
+    """Who and why, for the log line of a request - never what was asked.
+
+    The execution (``startup`` / ``scheduled`` / ``nightly`` / ``manual``), the run record, the
+    purpose, the process, and the *shape* of the query: its form with every timestamp and
+    identity masked (:func:`query_shape`), its page size and offset. The values of the query,
+    the field list and the answer are not logged.
+    """
+    context = access.current()
+    shape = params or {}
+    return {
+        "sn_context": context.name if context else None,
+        "sn_run_id": context.run_id if context else None,
+        "sn_purpose": context.purpose if context else None,
+        "sn_has_query": bool(shape.get("sysparm_query")),
+        "sn_query_shape": query_shape(shape.get("sysparm_query")),
+        "sn_limit": shape.get("sysparm_limit"),
+        "sn_offset": shape.get("sysparm_offset", 0),
+        "pid": os.getpid(),
+    }
+
 
 #: Transient conditions worth one bounded retry. 4xx client errors are never
 #: retried: a 401 will not become a 200, and retrying it can lock an account.
@@ -53,10 +100,19 @@ MAX_RETRY_AFTER_SECONDS = 30.0
 
 
 class ReadOnlyTransport(httpx.BaseTransport):
-    """Transport wrapper that permits GET and nothing else."""
+    """Transport wrapper that permits a GET to the configured instance, from an authorized context.
 
-    def __init__(self, inner: httpx.BaseTransport) -> None:
+    This is the last point before the network. It repeats the checks the client's own entry
+    points make (:mod:`app.services.servicenow.access`), so whatever reaches the underlying
+    HTTP client - a retry, a method added later, a caller that skips the client's methods -
+    meets them too: nothing leaves unless the caller is inside the scheduled synchronisation,
+    the nightly comparison or a manual tool; nothing but a GET leaves; and nothing leaves for
+    any host but the one the client was configured for.
+    """
+
+    def __init__(self, inner: httpx.BaseTransport, *, host: str | None = None) -> None:
         self._inner = inner
+        self._host = host.lower() if host else None
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         if request.method.upper() != ALLOWED_METHOD:
@@ -65,6 +121,12 @@ class ReadOnlyTransport(httpx.BaseTransport):
                 "CloudVision is read-only toward ServiceNow; refused "
                 f"{request.method.upper()} {request.url.path}"
             )
+        what = describe_request(request.method.upper(), request.url.path)
+        context = access.require_authorization(what)
+        # Say who is asking in the source's own transaction log (its user-agent column).
+        request.headers["User-Agent"] = access.user_agent(context)
+        if self._host is not None and (request.url.host or "").lower() != self._host:
+            access.refuse_foreign_host(what)
         return self._inner.handle_request(request)
 
     def close(self) -> None:
@@ -79,7 +141,7 @@ def build_http_client(
     inner = transport if transport is not None else httpx.HTTPTransport(verify=config.verify_tls)
     return httpx.Client(
         base_url=config.base_url,
-        transport=ReadOnlyTransport(inner),
+        transport=ReadOnlyTransport(inner, host=config.host),
         # Credentials are attached by HTTPX per request; they are never part
         # of the URL and never appear in the repr of the client.
         auth=httpx.BasicAuth(config.username, config.password),
@@ -92,6 +154,21 @@ def build_http_client(
         headers={"Accept": "application/json"},
         follow_redirects=False,
     )
+
+
+@dataclass(frozen=True)
+class AttachmentDownload:
+    """What :meth:`ServiceNowClient.download_attachment` received."""
+
+    #: Bytes written to the sink - after transport decompression: the file's own length.
+    byte_count: int
+    #: SHA-256 of those bytes, lower-case hex.
+    sha256: str
+    content_type: str | None
+    #: The ``Content-Length`` the response declared, if any (the *encoded* length when the
+    #: body was content-encoded).
+    declared_length: int | None
+    content_encoded: bool
 
 
 class ServiceNowClient:
@@ -139,7 +216,12 @@ class ServiceNowClient:
         This is the only method in the package that performs network I/O, and
         it hard-codes the HTTP verb. `headers` are added to the client's own for
         this request only (the attachment endpoint serves files, not JSON).
+
+        It is also where a request is refused while a user's HTTP request is being
+        served (:mod:`app.services.servicenow.access`): before any I/O, and with an error
+        that is not a :class:`ServiceNowError`.
         """
+        access.require_authorization(describe_request(ALLOWED_METHOD, path))
         attempts = self._config.max_retries + 1
         last_error: Exception | None = None
 
@@ -169,6 +251,7 @@ class ServiceNowClient:
                         "status_code": response.status_code,
                         "elapsed_ms": elapsed_ms,
                         "attempt": attempt,
+                        **_attribution(params),
                     },
                 )
                 if response.status_code not in RETRYABLE_STATUS_CODES:
@@ -379,19 +462,137 @@ class ServiceNowClient:
         )
         return self._parse_result(response, path, expect_list=False)
 
-    def get_attachment_file(self, attachment_id: str) -> tuple[bytes, str | None]:
+    def get_attachment_file(
+        self, attachment_id: str, *, max_bytes: int | None = None
+    ) -> tuple[bytes, str | None]:
         """Read one attachment's bytes by its stable identity, and its content type.
 
-        The same GET, retries and error mapping as every other read, through the
-        same transport that refuses every other verb. The identity is checked as
-        alphanumeric before it is placed in a path; nothing else about the request
-        comes from a caller.
+        With ``max_bytes`` the body is **streamed** and counted as it arrives (see
+        :meth:`download_attachment`); without it the whole body is read. Either way it
+        is the same GET, retries and error mapping as every other read, through the
+        same transport that refuses every other verb.
         """
+        path = self._attachment_path(attachment_id)
+        if max_bytes is None:
+            response = self._get(path, headers={"Accept": "*/*"})
+            return response.content, response.headers.get("Content-Type")
+        sink = io.BytesIO()
+        download = self.download_attachment(attachment_id, sink, max_bytes=max_bytes)
+        return sink.getvalue(), download.content_type
+
+    @staticmethod
+    def _attachment_path(attachment_id: str) -> str:
+        # The identity is checked as alphanumeric before it is placed in a path;
+        # nothing else about the request comes from a caller.
         if not attachment_id or not attachment_id.isalnum():
             raise ServiceNowResponseError(f"Invalid attachment id: {attachment_id!r}")
-        path = f"/api/now/attachment/{attachment_id}/file"
-        response = self._get(path, headers={"Accept": "*/*"})
-        return response.content, response.headers.get("Content-Type")
+        return f"/api/now/attachment/{attachment_id}/file"
+
+    def download_attachment(
+        self, attachment_id: str, sink: BinaryIO, *, max_bytes: int
+    ) -> AttachmentDownload:
+        """Stream one attachment's bytes into ``sink``, counting and hashing as they arrive.
+
+        The limit is on the bytes **actually received** (after any transport
+        decompression), never on what a header or a record claimed:
+
+        * a declared length over the limit is refused before a byte is read - unless the
+          body is content-encoded, when ``Content-Length`` is the *compressed* length and
+          says nothing about the file;
+        * a body that crosses the limit is abandoned at that moment and never read to the
+          end, so an oversized file is not held, or even transferred, in full;
+        * a body shorter than an identity-encoded ``Content-Length`` declared, or one the
+          transport reports as cut off, is a :class:`ServiceNowTruncatedResponseError`.
+
+        ``sink`` is reset at the start of every attempt, so a retry after a partial body
+        never leaves the first attempt's bytes in front of the second's. Nothing is written
+        to it after an error. Memory is bounded by a chunk: the caller chooses where the
+        bytes go (a buffer, a temporary file).
+        """
+        path = self._attachment_path(attachment_id)
+        access.require_authorization(describe_request(ALLOWED_METHOD, path))
+        attempts = self._config.max_retries + 1
+        last_error: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            started = time.perf_counter()
+            sink.seek(0)
+            sink.truncate(0)
+            digest = hashlib.sha256()
+            received = 0
+            try:
+                with self._http.stream("GET", path, headers={"Accept": "*/*"}) as response:
+                    logger.info(
+                        "servicenow_request",
+                        extra={
+                            "component": "servicenow",
+                            "operation": "get",
+                            "sn_path": path,
+                            "status_code": response.status_code,
+                            "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+                            "attempt": attempt,
+                            **_attribution(None),
+                        },
+                    )
+                    if response.status_code in RETRYABLE_STATUS_CODES:
+                        last_error = self._error_for_status(response, path)
+                        if attempt < attempts:
+                            self._sleep(self._retry_delay(attempt, response))
+                            continue
+                        raise last_error
+                    self._raise_for_status(response, path)
+                    encoding = response.headers.get("Content-Encoding", "identity").lower()
+                    encoded = encoding not in ("", "identity")
+                    declared_text = response.headers.get("Content-Length")
+                    declared = (
+                        int(declared_text)
+                        if declared_text is not None and declared_text.isdigit()
+                        else None
+                    )
+                    if declared is not None and not encoded and declared > max_bytes:
+                        raise ServiceNowResponseTooLargeError(
+                            f"the file declares {declared} bytes, over the {max_bytes} allowed"
+                        )
+                    for chunk in response.iter_bytes():
+                        received += len(chunk)
+                        if received > max_bytes:
+                            raise ServiceNowResponseTooLargeError(
+                                f"the file is larger than the {max_bytes} bytes allowed"
+                            )
+                        digest.update(chunk)
+                        sink.write(chunk)
+                    if declared is not None and not encoded and received != declared:
+                        raise ServiceNowTruncatedResponseError(
+                            f"the file ended after {received} of the {declared} bytes declared"
+                        )
+                    return AttachmentDownload(
+                        byte_count=received,
+                        sha256=digest.hexdigest(),
+                        content_type=response.headers.get("Content-Type"),
+                        declared_length=declared,
+                        content_encoded=encoded,
+                    )
+            except httpx.TimeoutException as exc:
+                last_error = ServiceNowTimeoutError(
+                    f"ServiceNow request timed out: {describe_request(ALLOWED_METHOD, path)}"
+                )
+                self._log_failure(path, attempt, "timeout", exc)
+            except httpx.RemoteProtocolError as exc:
+                # The peer closed the connection before the body was complete.
+                last_error = ServiceNowTruncatedResponseError(
+                    f"ServiceNow ended a file early: {describe_request(ALLOWED_METHOD, path)}"
+                )
+                self._log_failure(path, attempt, "truncated", exc)
+            except httpx.HTTPError as exc:
+                last_error = ServiceNowConnectionError(
+                    f"ServiceNow request failed: {describe_request(ALLOWED_METHOD, path)} "
+                    f"({sanitize_message(type(exc).__name__)})"
+                )
+                self._log_failure(path, attempt, "connection_error", exc)
+            if attempt < attempts:
+                self._sleep(self._retry_delay(attempt, None))
+                continue
+            raise last_error
+        raise last_error or ServiceNowConnectionError("ServiceNow request failed")
 
     def table_exists(self, table: str) -> bool:
         """Whether the Table API exposes this table to the configured account.

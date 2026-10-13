@@ -130,7 +130,7 @@ function SectionState({
     // "we could not ask" and "we asked and there was nothing" identical.
     return (
       <div className="bp-state bp-state--error" role="alert">
-        <p>לא הצלחתי לטעון את הנתונים.</p>
+        <p>לא ניתן לטעון את הנתונים.</p>
         <button type="button" className="bp-state__retry" onClick={onRetry}>
           נסה שוב
         </button>
@@ -260,7 +260,8 @@ export function BigProjectPage() {
       <StatisticsHeader
         titleId="big-project-title"
         title="הפרויקט הגדול"
-        lead="מעקב אחר התקדמות הפרויקט הגדול והפעילויות הקשורות אליו, מתוך WhatsApp ומתוך ServiceNow."
+        lead="מעקב אחר התקדמות הפרויקט הגדול"
+        compact
       />
 
       {terms.length > 0 ? (

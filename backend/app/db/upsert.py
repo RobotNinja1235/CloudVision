@@ -54,6 +54,7 @@ def upsert_rows(
     conflict_columns: Sequence[str],
     update_columns: Sequence[str],
     only_if_newer_column: str | None = None,
+    at_same_version: bool = False,
 ) -> UpsertCounts:
     """Insert or update a batch of rows in one statement.
 
@@ -64,6 +65,12 @@ def upsert_rows(
     rewritten only when the source timestamp has actually advanced. That
     makes a re-run of an unchanged dataset a no-op at the storage layer, and
     it is what allows unchanged rows to be counted rather than guessed.
+
+    ``at_same_version`` widens that predicate from "newer" to "newer or equal", and is for the
+    one situation where the source has not advanced and the *mirror* has: a column was added, so
+    every existing row lacks a value the source already has. A row that is **older** than the
+    stored one is still never written, so this cannot move a row backwards; and rewriting a row
+    with the values it already holds is harmless.
     """
     if not rows:
         return EMPTY_COUNTS
@@ -77,7 +84,12 @@ def upsert_rows(
 
     where_clause = None
     if only_if_newer_column is not None:
-        where_clause = table.c[only_if_newer_column] < excluded[only_if_newer_column]
+        compare = table.c[only_if_newer_column]
+        where_clause = (
+            compare <= excluded[only_if_newer_column]
+            if at_same_version
+            else compare < excluded[only_if_newer_column]
+        )
 
     statement = statement.on_conflict_do_update(
         index_elements=list(conflict_columns),

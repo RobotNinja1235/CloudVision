@@ -17,8 +17,25 @@ import type { ReactNode } from "react";
  * and its count, and a linked one carries both in its accessible name.
  */
 
-/** The approved stage colours. */
-export type StageTone = "open" | "approve" | "execute" | "progress" | "done";
+/**
+ * The approved stage colours.
+ *
+ * The first five are the Change dashboard's and are addressed by the rules the Change strip
+ * owns. The last five are the Tickets, Requests and Problems rails' - named for the colour the
+ * design draws, because on those pages the colour *is* the stage's identity - and nothing but
+ * those pages' stylesheet addresses them.
+ */
+export type StageTone =
+  | "open"
+  | "approve"
+  | "execute"
+  | "progress"
+  | "done"
+  | "red"
+  | "yellow"
+  | "blue"
+  | "green"
+  | "orange";
 
 export interface LifecycleStage {
   /** Stable identity for the stage's key and its tests. */
@@ -28,6 +45,8 @@ export interface LifecycleStage {
   tone: StageTone;
   /** A line of small print under the label. */
   footnote?: string;
+  /** This stage's share of the records, already written - `(27%)`. Under the label. */
+  percent?: string;
   /** The last stage is drawn as a circle set apart from the chain. */
   terminal?: boolean;
   /** Where the stage opens in the source system, or null/absent for none. */
@@ -54,6 +73,7 @@ export function LifecycleStrip({
   emptyMessage,
   errorMessage,
   onRetry,
+  className,
   children,
 }: {
   /** The card's accessible name. */
@@ -78,11 +98,13 @@ export function LifecycleStrip({
   emptyMessage?: string;
   errorMessage: string;
   onRetry?: () => void;
+  /** A page's own class on the card, for the rules only that page's strip follows. */
+  className?: string;
   /** Whatever belongs in the card beneath the strip - the page's key figures. */
   children?: ReactNode;
 }) {
   return (
-    <section className="panel lifecycle" aria-label={label}>
+    <section className={`panel lifecycle${className ? ` ${className}` : ""}`} aria-label={label}>
       {title ? (
         <header className="panel__header">
           <h2 className="panel__title">{title}</h2>
@@ -106,6 +128,9 @@ export function LifecycleStrip({
               <>
                 <span className="lifecycle__count">{isLoading ? "…" : stage.count}</span>
                 <span className="lifecycle__label">{stage.label}</span>
+                {stage.percent && !isLoading ? (
+                  <span className="lifecycle__percent">{stage.percent}</span>
+                ) : null}
                 {stage.footnote ? (
                   <span className="lifecycle__footnote">{stage.footnote}</span>
                 ) : null}

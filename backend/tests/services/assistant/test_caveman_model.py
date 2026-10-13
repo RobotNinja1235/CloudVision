@@ -144,7 +144,7 @@ class TestTheModelIsTaughtWhatItIsLookingAt:
             ),
         )
 
-        assert "מה אני יכול לעשות" in prompt
+        assert "מה אפשר לעשות" in prompt
         assert "לאתר שירות בקטלוג" in prompt
 
 

@@ -53,6 +53,9 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
    */
   const [displayedSessionId, setDisplayedSessionId] = useState<number | null>(null);
   const counter = useRef(0);
+  const transcript = useRef<HTMLDivElement | null>(null);
+  /** The key of the last turn the view was last moved for, so only a *new* turn moves it. */
+  const lastTurnShown = useRef<string | null>(null);
   const chat = useChat();
   const client = useQueryClient();
   const needsRestore = sessionId !== null && sessionId !== displayedSessionId;
@@ -86,10 +89,13 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
         key: `stored-${message.message_id}`,
         role: message.role,
         content: message.content,
+        createdAt: message.created_at,
         route: message.route,
         status: message.status,
         insufficientEvidence: message.insufficient_evidence,
         sources: message.sources,
+        messageId: message.message_id,
+        conversationId: sessionId,
       })),
     );
     setDisplayedSessionId(restored.data.id ?? sessionId);
@@ -98,7 +104,15 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
   const send = useCallback(
     (message: string) => {
       setFailedQuestion(null);
-      setTurns((current) => [...current, { key: nextKey("user"), role: "user", content: message }]);
+      setTurns((current) => [
+        ...current,
+        {
+          key: nextKey("user"),
+          role: "user",
+          content: message,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
 
       chat.mutate(
         { message, conversation_id: sessionId },
@@ -116,10 +130,13 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
                 key: nextKey("assistant"),
                 role: "assistant",
                 content: response.answer,
+                createdAt: new Date().toISOString(),
                 route: response.route,
                 status: response.status,
                 insufficientEvidence: response.insufficient_evidence,
                 sources: response.sources,
+                messageId: response.message_id,
+                conversationId: response.conversation_id,
               },
             ]);
             // The history's ordering and this conversation's transcript both
@@ -158,18 +175,52 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
     send(question);
   }, [failedQuestion, send]);
 
+  // What is in view follows what was just said. Without it a new answer lands below the fold of a
+  // long conversation and the reader has to hunt for it: a question is brought to the bottom, and
+  // an answer is read from its first line, with the question that prompted it just above.
+  useEffect(() => {
+    const element = transcript.current;
+    const previous = lastTurnShown.current;
+    const last = turns[turns.length - 1];
+    lastTurnShown.current = last?.key ?? null;
+    if (!element || !last || last.key === previous) {
+      return;
+    }
+    // A conversation opened from history appears at once; one being written moves gradually. It
+    // is being written when the turn that was last on screen is still there, now with more after it.
+    const continued = previous !== null && turns.some((turn) => turn.key === previous);
+    const behavior = continued ? "smooth" : "auto";
+    if (last.role === "assistant") {
+      const articles = element.querySelectorAll<HTMLElement>(".chat-message");
+      const answer = articles[articles.length - 1];
+      const before = answer?.previousElementSibling;
+      const start = before?.classList.contains("chat-message--user") ? before : answer;
+      start?.scrollIntoView?.({ block: "start", behavior });
+    } else {
+      element.scrollTo?.({ top: element.scrollHeight, behavior });
+    }
+  }, [turns]);
+
+  // The progress line is the last thing on the page, so it is brought into view when it appears.
+  useEffect(() => {
+    if (chat.isPending) {
+      const element = transcript.current;
+      element?.scrollTo?.({ top: element.scrollHeight, behavior: "smooth" });
+    }
+  }, [chat.isPending]);
+
   const empty = turns.length === 0 && !chat.isPending;
 
   return (
-    <section className="chat" aria-label="שיחה עם העוזר">
-      <div className="chat__transcript" aria-live="polite">
+    <section className={`chat chat--${empty ? "empty" : "active"}`} aria-label="שיחה עם העוזר">
+      <div className="chat__transcript" aria-live="polite" ref={transcript}>
         {/* The hero is the empty state. Once there are turns it would be
             pushing the answer somebody is reading off the top of the page. */}
         {empty ? <AiHero /> : null}
 
         {needsRestore && restored.isError ? (
           <p className="chat__error" role="alert">
-            לא הצלחתי לטעון את השיחה הזו.
+            השיחה הזו לא נטענה.
           </p>
         ) : null}
 
@@ -180,12 +231,17 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
         {chat.isPending ? (
           <p className="chat__pending" role="status">
             מחפש תשובה מבוססת…
+            <span className="chat__dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
           </p>
         ) : null}
 
         {failedQuestion !== null ? (
           <div className="chat__error" role="alert">
-            <p>לא הצלחתי לשלוח את השאלה. בדוק את החיבור ל-CloudVision.</p>
+            <p>השאלה לא נשלחה. כדאי לבדוק את החיבור ל-CloudVision.</p>
             <button type="button" className="chat__retry" onClick={retry}>
               נסה שוב
             </button>

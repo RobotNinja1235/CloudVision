@@ -434,7 +434,7 @@ export function DciHistorySection({
             ? "הקישור שנבחר להיסטוריה אינו קיים."
             : error instanceof DciInconsistencyError
               ? "נתוני ההיסטוריה שהתקבלו סותרים את עצמם, ולכן אינם מוצגים."
-              : "לא הצלחתי לטעון את היסטוריית ה-DCI."}
+              : "לא ניתן לטעון את היסטוריית ה-DCI."}
         </p>
         <button type="button" className="panel__retry" onClick={() => void query.refetch()}>
           נסה שוב

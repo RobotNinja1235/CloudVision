@@ -2,7 +2,7 @@
 
 Status: **implemented and tested; not committed.** This note is the umbrella for the
 rounds of changes the owner asked for after using the product. The parts that belong
-to a phase are recorded in that phase's own notes (Phase 18 §8-§9, Phase 19 §10-§11,
+to a phase are recorded in that phase's own notes (Phase 18 §8-§10, Phase 19 §10-§11,
 Phase 20 §10-§11); the rest is recorded here. `PROJECT_SPEC.md` and `PHASES.md` were
 **not** edited, at the owner's instruction, so what they say about these areas is
 the earlier design, and the carry-forward items below are for the later
@@ -20,9 +20,10 @@ one datasource query POST); no commit and no push.
 | פעילויות | Teams with no bar are left out of the two timing charts; a wider filter card for a custom range | §3 |
 | טיקטים / תקלות / בקשות | The same filters as פעילויות, a team selector on each, the Changes page format | §3 |
 | Custom dates, every dashboard | "מתאריך" and "עד תאריך" are as wide as their value and the calendar icon | §3 |
-| הפרויקט הגדול | The dashboards' range control in the page head, sortable activity columns, wider columns, cancelled activities gone, no status filter | §4 |
+| הפרויקט הגדול | The dashboards' range control in the page head, sortable activity columns, wider columns, cancelled activities gone, no status filter; then a compact filter card and "מהות" in place of "סוג" | §4, §8 |
 | קווי הDCI | Redundancy states, "השבתה", site drawer, when a line fell, new header and filters; then hour presets, hours in the custom range, coloured connections, a circuit glyph, "סוג" for the family, a redesigned history | Phase 19 notes §10-§11, Phase 20 notes §10-§11, §5 |
-| תיאום פעילויות | An "approved" button that stamps an activity; then a record of exactly the owner's fields, files, background loading and technical field names | Phase 18 notes §8-§9, §6 |
+| תיאום פעילויות | An "approved" button that stamps an activity; then a record of exactly the owner's fields, files, background loading and technical field names; then the nature, a similar-activities check, a redesigned record and today's tint | Phase 18 notes §8-§10, §6, §8 |
+| Every time filter | The default is the last three months | §9 |
 | Start and stop scripts | Faster, honest exit codes, logs, fail-fast, no false "ready", narrow `.cmd` wrappers | §7, `docs/operations/RUNTIME_ORCHESTRATION.md` |
 
 ## 1. Header and motion
@@ -206,14 +207,12 @@ notes §10. This round, all on the DCI page only:
 The record (the modal that opens from a card) was rebuilt to show **exactly what the
 owner named**. The design and its evidence are in Phase 18 notes §9; in short:
 
-- The form fields are the eleven in the ServiceNow form - `number`,
-  `assignment_group`, `business_service`, `cmdb_ci`, `short_description`,
-  `description`, `u_state`, `u_type`, `start_date`, `u_duration`, `end_date` - read
-  with a field list of exactly those names and shown with the instance's own labels.
-  On the connected instance they come back as "Number", "Assignment group", "Service",
-  "Configuration item", "Short description", "Description", "סטטוס פעילות", "סוג
-  פעילות", "Planned start date", "משך מתוכנן", "Planned end date", as on the owner's
-  form. The rest of the form is not read.
+- The form fields were the eleven in the ServiceNow form, read with a field list of
+  exactly those names and shown with the instance's own labels ("Number", "Assignment
+  group", "Service", "Configuration item", "Short description", "Description", "סטטוס
+  פעילות", "סוג פעילות", "Planned start date", "משך מתוכנן", "Planned end date"). The
+  configuration item was dropped in the second round (§8); the record reads ten. The
+  rest of the form is not read.
 - **Files**: the form's file-attachment columns ("תחקירים קודמים" and its twin) and
   whatever is attached to the record, listed with name, size and uploader and opened
   through the server; a picture is previewed in place. The six related tables stay as
@@ -259,7 +258,71 @@ Verified live: stop, start, restart, a cold start, repeating each, a port taken 
 stranger, and a service that dies on start. A restart of the whole stack now takes
 about fifteen seconds.
 
-## 8. Open points for the owner
+## 8. The second round on the record, the nature, and the Big Project filter (2026-10-02)
+
+**The nature and the type are different fields.** "סוג פעילות" is ServiceNow's `u_type`
+(תיאום פעילות יחידתי, נוהל תקלה, פעילות מתפרצת). "מהות הפעילות" is the activity's
+category - תחזוקה, שדרוג, גיבוי ושחזור, מיגרציה, גריטה, חידוש תעודות, טיפול בתקלה -
+which ChangeForge's classifier chooses (`change_request.db_change_type`); ServiceNow
+does not hold it. The record shows both. Where the product said "סוג" and meant this
+category, it now says "מהות": the Big Project activity table's column and its sort key
+(`nature`). The assistant understands "מהות", "מהות הפעילות" and "מהות השינוי" as the
+grouping by category, and still accepts "סוג" for it, so no earlier question breaks.
+The rule for the value is the one the dashboards already use: the stored category,
+and תחזוקה when there is none. The record marks it as the model's decision only when an
+accepted current classification backs the value; an activity nobody classified says
+"ברירת מחדל".
+
+**The record, redesigned** (design and evidence in Phase 18 notes §10):
+
+- the start, the end and the planned duration are drawn as one interval with a ruler of
+  the days it touches, the clock on it, and a sentence for where the clock stands; the
+  duration is always the gap between the dates, and a disagreement is mentioned quietly;
+- the description and every value are larger; the title is centred;
+- the nature has a small shimmering "AI" badge that explains itself on hover or focus;
+- the configuration item is gone; "משך חזרה לאחור כולל" sits beside "שלבי חזרה לאחור" and
+  "ניהול סיכונים" has its own row;
+- no files: one small chip in the top bar instead of a row and a paragraph;
+- a new answer that is not stored anywhere, "האם היו פעילויות דומות לאחרונה?": the same
+  service and the same nature in the two months before the activity (or the last two
+  months, if it has not started). When it is כן, the similar activities are listed in
+  the record, and each opens its own record. It is computed with the record and rides
+  the same background load, so it is there when the card is clicked;
+- on the board, today's column (team timeline), cell (month) or day is tinted softly,
+  whatever the filter.
+
+**The Big Project filter** is a compact card: the range select alone at about 328 px,
+and with a custom range the select with "עד תאריך" and "מתאריך" beside it at about
+550 px, as in the owner's two pictures. It is the dashboards' control with a `compact`
+layout, not a second control.
+
+## 9. The default time range
+
+Every time filter in the product now opens on **the last three months** (it was the
+last week): the statistics dashboards and the Big Project page (the shared provider),
+the Change pages (an address with no range is read as the last three months) and DCI.
+A range in the address, or one the user picks, is untouched. The coordination board is
+not a time filter of this kind (it has its own week presets) and is unchanged.
+
+## 10. The record reads PostgreSQL (2026-10-06)
+
+The record no longer has to ask ServiceNow: a background synchronisation keeps the six
+related tables and the files' metadata in PostgreSQL (the ten form fields were already in
+the mirror), and the whole record is served from there, with no ServiceNow request for
+opening a record, filtering the board or loading records in the background. A nightly
+comparison at 03:00 Israel time finds rows ServiceNow deleted. Design and rollout: Phase 18
+notes §11 and `docs/operations/ACTIVITY_RECORD_SYNC.md`.
+
+**Amended later the same day: the files' bytes are in PostgreSQL too, and there is no live
+mode.** Metadata alone was not enough: opening a file still asked ServiceNow, twice. The
+synchronisation now stores each file's bytes (migration `0034`, 25 MiB per file, the current
+version only), and opening, previewing or downloading a file reads PostgreSQL. ServiceNow is
+read only by the scheduled synchronisation (start-up and every ten minutes), the nightly
+comparison, and explicit manual commands; the client refuses to make a request while a user's
+request is being served. `ACTIVITY_RECORD_SOURCE` has one value, `db`: `live` and `shadow` are
+refused at start-up.
+
+## 11. Open points for the owner
 
 1. **The assistant's words.** The dashboards now call Problems "תקלות" and Incidents
    "טיקטים". The assistant's own vocabulary (`app/services/assistant/domain.py`) was
@@ -295,3 +358,31 @@ about fifteen seconds.
    20 September activities on the board are not in ServiceNow now). Their record opens
    from the mirror's copy with a line saying ServiceNow does not have the record; it
    is not an error of the page.
+10. **The assistant keeps "סוג" as a spoken alias** for the nature, because the owner's
+    earlier questions used it, even though the product's own screens now say "מהות".
+    Say if the alias should go.
+11. **Similar activities compare the service by its text**, trimmed, because the mirror
+    keeps the service as a display name; two services that differ only in spelling are
+    different services. A record whose activity has no service answers "לא ניתן לבדוק",
+    not "לא".
+12. **The check is only as good as the classification.** Activities nobody classified
+    carry the default nature (תחזוקה), so they match each other; the record says
+    "ברירת מחדל" beside such a nature so the answer is not read as the model's.
+13. **The copy is unverified against the company instance.** The development instance has
+    none of the company's six tables, so what was proven is the mechanism, against a double
+    and against the demo. Before relying on the copy on the company instance, run
+    `--compare N --content` there (the related tables, and every file's size and SHA-256
+    against the source).
+14. **The copy widens who sees the six tables - and the files.** ServiceNow's per-user ACLs
+    do not follow the copy: whoever can open the page sees what the integration account could
+    read, and can download the stored files. Confirm that is acceptable for the participants,
+    risk and rollback tables and for every attachment the account can see.
+15. **A deletion shows up at the next completed nightly comparison**, not within ten
+    minutes; the record says when it last completed. If it looks like a read problem (an
+    activity's only files vanishing, a large share at once) it waits a further six hours for
+    confirmation - about thirty hours after the deletion in the worst case - and its bytes are
+    deleted when it is confirmed.
+16. **Storing the files makes the database larger** - up to 25 MiB per file, 5 GiB for 200 of
+    them in the worst case, in every backup - and **the design assumes that replacing a file's
+    content changes its `sys_attachment.sys_updated_on`** (or creates a new attachment). That
+    could not be tested without writing to the source; check it once on the company instance.

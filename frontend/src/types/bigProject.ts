@@ -114,7 +114,7 @@ export const ACTIVITY_SORT_KEYS = [
   "planned_start",
   "planned_end",
   "state",
-  "type",
+  "nature",
 ] as const;
 
 export type ActivitySortKey = (typeof ACTIVITY_SORT_KEYS)[number];

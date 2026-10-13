@@ -744,7 +744,7 @@ describe("source state", () => {
     api.topologyStatus = 403;
     await renderPage();
 
-    expect(await screen.findByText("לא הצלחתי לטעון את טופולוגיית ה-DCI.")).toBeInTheDocument();
+    expect(await screen.findByText("לא ניתן לטעון את טופולוגיית ה-DCI.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "מפת קישורי DCI" })).not.toBeInTheDocument();
     expect(screen.queryByText(/אין אף קו/)).not.toBeInTheDocument();
     // The history does not depend on the topology and still answers.

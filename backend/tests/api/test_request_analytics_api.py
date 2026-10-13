@@ -292,7 +292,11 @@ class TestSurface:
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/requests")
         }
-        assert found == set(ENDPOINTS)
+        # The redesigned dashboard's routes (the board and one per resource, spelled out in the
+        # schema as {resource}) sit beside these nine; tests/schema/test_dashboards.py owns them.
+        dashboard = {f"{PREFIX}/board", f"{PREFIX}/resources/{{resource}}"}
+        assert found - dashboard == set(ENDPOINTS)
+        assert dashboard <= found
         assert len(ENDPOINTS) == 9
 
     def test_no_endpoint_exists_for_a_deferred_metric(self, app: FastAPI) -> None:
@@ -318,7 +322,9 @@ class TestSurface:
             "/api/analytics/changes/trend",
             "/api/analytics/changes/longest-delayed",
         } <= set(paths)
-        assert len({p for p in paths if p.startswith("/api/analytics/incidents")}) == 9
+        incident_routes = {p for p in paths if p.startswith("/api/analytics/incidents")}
+        # Nine of its own, plus the redesigned dashboard's three (counted by its own suite).
+        assert len(incident_routes) == 9 + 3
 
 
 class TestTimeContract:

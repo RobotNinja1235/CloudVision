@@ -10,8 +10,8 @@
  * the meeting would stop recognising its own board. So the palette key is a
  * function of the team's name alone: the families the reference design shows
  * are kept for the team names it shows them for, and every other name is
- * hashed onto the same palette. Two teams can share a family - a hash cannot
- * promise otherwise - and the label beside every card is what disambiguates.
+ * hashed onto the same palette. The twelve colours are far apart in hue, and the board assigns them
+ * together (`assignPalettes`) so that no two teams share one.
  *
  * The Change mirror stores the owning team as its display name, which is the
  * only identity this page has for it. A card with no team gets the neutral
@@ -27,18 +27,18 @@ export interface TeamPalette {
 }
 
 export const PALETTES: readonly TeamPalette[] = [
-  { key: "blue", fill: "#dcebfd", accent: "#2f7cf0" },
-  { key: "green", fill: "#d5f2e4", accent: "#1fa56a" },
-  { key: "pink", fill: "#fde0e7", accent: "#ec4d6f" },
-  { key: "amber", fill: "#fcefcc", accent: "#eba91b" },
-  { key: "purple", fill: "#e8e0fb", accent: "#8a5cf0" },
-  { key: "cyan", fill: "#d6f0fa", accent: "#1aa2d6" },
-  { key: "teal", fill: "#d2efe8", accent: "#12a086" },
-  { key: "rose", fill: "#fbdde2", accent: "#dc536b" },
-  { key: "violet", fill: "#ebdefa", accent: "#9d58e4" },
-  { key: "indigo", fill: "#e0e4fb", accent: "#4f5fd9" },
-  { key: "lime", fill: "#e7f3d3", accent: "#6f9e24" },
-  { key: "orange", fill: "#fde6d6", accent: "#e4782d" },
+  { key: "blue", fill: "#c9e0fc", accent: "#2f7cf0" },
+  { key: "green", fill: "#bfeacf", accent: "#1fa56a" },
+  { key: "pink", fill: "#fbcad6", accent: "#ec4d6f" },
+  { key: "amber", fill: "#f9e0a0", accent: "#eba91b" },
+  { key: "purple", fill: "#d8cbf8", accent: "#8a5cf0" },
+  { key: "cyan", fill: "#bde6f6", accent: "#1aa2d6" },
+  { key: "orange", fill: "#fad0b2", accent: "#e4782d" },
+  { key: "lime", fill: "#d3e8ad", accent: "#6f9e24" },
+  { key: "magenta", fill: "#f1c4e9", accent: "#c13fb3" },
+  { key: "brown", fill: "#e6cfb3", accent: "#9b6a33" },
+  { key: "navy", fill: "#c3c8ea", accent: "#343b96" },
+  { key: "slate", fill: "#cfd6e3", accent: "#5d6d8a" },
 ];
 
 export const NEUTRAL_PALETTE: TeamPalette = { key: "neutral", fill: "#e8edf4", accent: "#7b8aa3" };
@@ -51,9 +51,9 @@ const REFERENCE_FAMILIES: Record<string, string> = {
   security: "amber",
   infrastructure: "purple",
   applications: "cyan",
-  "dr & backup": "teal",
-  maintenance: "rose",
-  projects: "violet",
+  "dr & backup": "slate",
+  maintenance: "brown",
+  projects: "magenta",
   other: "blue",
 };
 
@@ -73,6 +73,49 @@ function hash(text: string): number {
     value = Math.imul(value, 0x01000193) >>> 0;
   }
   return value >>> 0;
+}
+
+/**
+ * The colours of the teams that are on the board together, with no two the same where
+ * the palette allows it - and never the same as either of the two teams before.
+ *
+ * Each team starts from its own colour (the reference family, else the hash). Teams are
+ * then taken in name order, the order the timeline lists them: a team whose colour is
+ * already used by an earlier one moves to the next colour no earlier team has; with more
+ * teams than colours it moves to the next one that is not either of the two before it,
+ * so a team never shares a colour with the two above or the two below it.
+ */
+export function assignPalettes(teams: readonly (string | null)[]): Map<string, TeamPalette> {
+  const keys = [
+    ...new Set(teams.map((team) => teamKey(team)).filter((key): key is string => key !== null)),
+  ].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }));
+  const assigned = new Map<string, TeamPalette>();
+  const order: TeamPalette[] = [];
+  for (const key of keys) {
+    const start = PALETTES.indexOf(paletteFor(key));
+    const taken = new Set(order.map((palette) => palette.key));
+    const recent = new Set(order.slice(-2).map((palette) => palette.key));
+    let chosen = PALETTES[start]!;
+    for (let step = 0; step < PALETTES.length; step += 1) {
+      const candidate = PALETTES[(start + step) % PALETTES.length]!;
+      if (!taken.has(candidate.key)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (taken.has(chosen.key)) {
+      for (let step = 0; step < PALETTES.length; step += 1) {
+        const candidate = PALETTES[(start + step) % PALETTES.length]!;
+        if (!recent.has(candidate.key)) {
+          chosen = candidate;
+          break;
+        }
+      }
+    }
+    assigned.set(key, chosen);
+    order.push(chosen);
+  }
+  return assigned;
 }
 
 export function paletteFor(team: string | null): TeamPalette {

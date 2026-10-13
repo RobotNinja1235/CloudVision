@@ -1,70 +1,1591 @@
 {
   "pack_id": "cloud-technologies",
-  "pack_version": "2026.09.1",
-  "prepared_at": "2026-09-09",
+  "pack_version": "2026.10.14",
+  "prepared_at": "2026-10-12",
   "defaults": {
     "author": "CloudVision",
     "organization": "CloudVision",
     "license": "CC0-1.0",
-    "license_note": "Written for CloudVision as concise general reference. No third-party text is reproduced.",
+    "license_note": "Original Hebrew text written for CloudVision as a concise general reference. Public documentation was consulted for accuracy only; no third-party text is reproduced.",
     "source_title": "CloudVision curated technical reference"
   },
   "documents": [
     {
+      "key": "redis/overview",
+      "path": "redis/overview.md",
+      "title": "Redis",
+      "technology": "Redis",
+      "topic": "data-platforms",
+      "role": "overview",
+      "source_title": "תיעוד Redis: מבני נתונים (סיכום מקורי)",
+      "source_reference": "https://redis.io/docs/latest/develop/data-types/",
+      "technology_aliases": [
+        "Redis OSS",
+        "Redis Open Source",
+        "Remote Dictionary Server",
+        "רדיס"
+      ],
+      "aliases": [
+        "redis-cli",
+        "SLOWLOG"
+      ]
+    },
+    {
+      "key": "redis/persistence",
+      "path": "redis/persistence.md",
+      "title": "Redis: התמדה (RDB ו־AOF)",
+      "technology": "Redis",
+      "topic": "data-platforms",
+      "role": "detail",
+      "source_title": "התמדה ב־Redis (סיכום מקורי)",
+      "source_reference": "https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/",
+      "aliases": [
+        "RDB",
+        "AOF",
+        "Append Only File",
+        "BGSAVE",
+        "BGREWRITEAOF",
+        "appendfsync",
+        "Redis persistence",
+        "התמדה ב־Redis"
+      ]
+    },
+    {
+      "key": "redis/eviction-and-ttl",
+      "path": "redis/eviction-and-ttl.md",
+      "title": "Redis: תוקף מפתחות ופינוי",
+      "technology": "Redis",
+      "topic": "data-platforms",
+      "role": "detail",
+      "source_title": "פינוי מפתחות ב־Redis (סיכום מקורי)",
+      "source_reference": "https://redis.io/docs/latest/develop/reference/eviction/",
+      "aliases": [
+        "maxmemory",
+        "maxmemory-policy",
+        "noeviction",
+        "allkeys-lru",
+        "allkeys-lfu",
+        "volatile-ttl",
+        "EXPIRE",
+        "פינוי מפתחות",
+        "תוקף מפתח",
+        "פקיעת מפתח",
+        "Redis eviction"
+      ]
+    },
+    {
+      "key": "redis/replication-and-ha",
+      "path": "redis/replication-and-ha.md",
+      "title": "Redis: שכפול, Sentinel ו־Cluster",
+      "technology": "Redis",
+      "topic": "data-platforms",
+      "role": "detail",
+      "source_title": "שכפול (סיכום מקורי)",
+      "source_reference": "https://redis.io/docs/latest/operate/oss_and_stack/management/replication/",
+      "aliases": [
+        "Sentinel",
+        "Redis Sentinel",
+        "Redis Cluster",
+        "hash slot",
+        "REPLICAOF",
+        "משבצת גיבוב",
+        "Redis replication"
+      ]
+    },
+    {
+      "key": "redis/messaging",
+      "path": "redis/messaging.md",
+      "title": "Redis: Pub/Sub, רשימות ו־Streams",
+      "technology": "Redis",
+      "topic": "data-platforms",
+      "role": "detail",
+      "source_title": "Pub/Sub (סיכום מקורי)",
+      "source_reference": "https://redis.io/docs/latest/develop/interact/pubsub/",
+      "aliases": [
+        "Redis Streams",
+        "Streams",
+        "Redis Pub/Sub",
+        "XADD",
+        "XREADGROUP",
+        "XACK",
+        "XAUTOCLAIM"
+      ]
+    },
+    {
       "key": "postgresql/overview",
-      "path": "postgresql.md",
+      "path": "postgresql/overview.md",
       "title": "PostgreSQL",
       "technology": "PostgreSQL",
-      "topic": "cloud-platform"
+      "topic": "data-platforms",
+      "role": "overview",
+      "source_title": "תיעוד PostgreSQL (סיכום מקורי)",
+      "source_reference": "https://www.postgresql.org/docs/current/",
+      "technology_aliases": [
+        "Postgres",
+        "פוסטגרס",
+        "פוסטגרס קיו אל"
+      ],
+      "aliases": [
+        "psql",
+        "VACUUM",
+        "autovacuum",
+        "MVCC",
+        "WAL",
+        "write-ahead log",
+        "PgBouncer"
+      ]
+    },
+    {
+      "key": "postgresql/replication-and-backup",
+      "path": "postgresql/replication-and-backup.md",
+      "title": "PostgreSQL: שכפול וגיבוי",
+      "technology": "PostgreSQL",
+      "topic": "data-platforms",
+      "role": "detail",
+      "source_title": "שרתי High Availability ושכפול (סיכום מקורי)",
+      "source_reference": "https://www.postgresql.org/docs/current/high-availability.html",
+      "aliases": [
+        "streaming replication",
+        "logical replication",
+        "replication slot",
+        "replication lag",
+        "synchronous_commit",
+        "PITR",
+        "point-in-time recovery",
+        "pg_basebackup",
+        "archive_command",
+        "hot_standby",
+        "pg_rewind"
+      ]
     },
     {
       "key": "kafka/overview",
-      "path": "kafka.md",
+      "path": "kafka/overview.md",
       "title": "Apache Kafka",
       "technology": "Kafka",
-      "topic": "cloud-platform"
+      "topic": "data-platforms",
+      "role": "overview",
+      "source_title": "תיעוד Kafka (סיכום מקורי)",
+      "source_reference": "https://kafka.apache.org/documentation/",
+      "technology_aliases": [
+        "Apache Kafka",
+        "קפקא"
+      ],
+      "aliases": [
+        "consumer group",
+        "rebalance",
+        "log compaction",
+        "KRaft"
+      ]
     },
     {
-      "key": "redis/overview",
-      "path": "redis.md",
-      "title": "Redis",
-      "technology": "Redis",
-      "topic": "cloud-platform"
+      "key": "kafka/reliability",
+      "path": "kafka/reliability.md",
+      "title": "Kafka: אמינות ופיגור צרכן",
+      "technology": "Kafka",
+      "topic": "data-platforms",
+      "role": "detail",
+      "source_title": "הגדרות יצרן (סיכום מקורי)",
+      "source_reference": "https://kafka.apache.org/documentation/#producerconfigs",
+      "aliases": [
+        "acks",
+        "min.insync.replicas",
+        "ISR",
+        "in-sync replicas",
+        "unclean.leader.election",
+        "enable.idempotence",
+        "consumer lag",
+        "פיגור צרכן",
+        "NotEnoughReplicas",
+        "replication.factor",
+        "max.poll.interval.ms"
+      ]
+    },
+    {
+      "key": "mongodb/overview",
+      "path": "mongodb/overview.md",
+      "title": "MongoDB",
+      "technology": "MongoDB",
+      "topic": "data-platforms",
+      "role": "overview",
+      "source_title": "בחירות בקבוצת רפליקות (סיכום מקורי)",
+      "source_reference": "https://www.mongodb.com/docs/manual/core/replica-set-elections/",
+      "technology_aliases": [
+        "Mongo",
+        "מונגו",
+        "מונגו דיבי"
+      ],
+      "aliases": [
+        "oplog",
+        "write concern",
+        "read concern",
+        "arbiter",
+        "BSON"
+      ]
+    },
+    {
+      "key": "kubernetes/overview",
+      "path": "kubernetes/overview.md",
+      "title": "Kubernetes",
+      "technology": "Kubernetes",
+      "topic": "container-platforms",
+      "role": "overview",
+      "source_title": "מושגים בסיסיים (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/overview/",
+      "technology_aliases": [
+        "K8s",
+        "קוברנטס",
+        "קוברנטיס"
+      ],
+      "aliases": [
+        "kubectl",
+        "kubelet",
+        "etcd",
+        "control plane",
+        "CRD",
+        "Operator",
+        "Pod",
+        "Pods"
+      ]
+    },
+    {
+      "key": "kubernetes/workloads",
+      "path": "kubernetes/workloads.md",
+      "title": "Kubernetes: עומסי עבודה ו־probes",
+      "technology": "Kubernetes",
+      "topic": "container-platforms",
+      "role": "detail",
+      "source_title": "Workloads (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/workloads/",
+      "aliases": [
+        "Deployment",
+        "StatefulSet",
+        "DaemonSet",
+        "CronJob",
+        "RollingUpdate",
+        "readiness probe",
+        "liveness probe",
+        "startup probe",
+        "CrashLoopBackOff",
+        "PodDisruptionBudget",
+        "ReplicaSet",
+        "kubectl rollout",
+        "maxSurge",
+        "maxUnavailable"
+      ]
+    },
+    {
+      "key": "kubernetes/networking",
+      "path": "kubernetes/networking.md",
+      "title": "Kubernetes: רשת, Service ו־Ingress",
+      "technology": "Kubernetes",
+      "topic": "container-platforms",
+      "role": "detail",
+      "source_title": "Services (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/services-networking/service/",
+      "aliases": [
+        "ClusterIP",
+        "NodePort",
+        "headless Service",
+        "EndpointSlice",
+        "kube-proxy",
+        "CNI",
+        "CoreDNS",
+        "ndots",
+        "Ingress",
+        "IngressClass",
+        "Ingress Controller",
+        "Gateway API",
+        "HTTPRoute",
+        "NetworkPolicy",
+        "Kubernetes Service",
+        "Kubernetes Services",
+        "Service ב-Kubernetes"
+      ]
+    },
+    {
+      "key": "kubernetes/scaling-and-scheduling",
+      "path": "kubernetes/scaling-and-scheduling.md",
+      "title": "Kubernetes: משאבים ותזמון",
+      "technology": "Kubernetes",
+      "topic": "container-platforms",
+      "role": "detail",
+      "source_title": "ניהול משאבים לקונטיינרים (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+      "aliases": [
+        "HPA",
+        "Horizontal Pod Autoscaler",
+        "VPA",
+        "Cluster Autoscaler",
+        "OOMKilled",
+        "CPU throttling",
+        "taint",
+        "toleration",
+        "nodeSelector",
+        "ResourceQuota",
+        "LimitRange",
+        "resource requests",
+        "resource limits",
+        "requests and limits",
+        "QoS class",
+        "affinity",
+        "anti-affinity",
+        "PriorityClass"
+      ]
+    },
+    {
+      "key": "kubernetes/components",
+      "path": "kubernetes/components.md",
+      "title": "Kubernetes: רכיבי האשכול ותפקידיהם",
+      "technology": "Kubernetes",
+      "topic": "container-platforms",
+      "role": "detail",
+      "source_title": "רכיבי Kubernetes (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/overview/components/",
+      "aliases": [
+        "API server",
+        "kube-apiserver",
+        "apiserver",
+        "שרת API",
+        "scheduler",
+        "kube-scheduler",
+        "מתזמן",
+        "controller manager",
+        "kube-controller-manager",
+        "cloud-controller-manager",
+        "container runtime",
+        "containerd",
+        "CRI-O",
+        "CRI",
+        "worker node",
+        "Kubernetes node",
+        "admission controller",
+        "admission webhook",
+        "add-on",
+        "kube-system",
+        "reconciliation loop",
+        "רכיבי Kubernetes"
+      ]
+    },
+    {
+      "key": "kubernetes/configuration",
+      "path": "kubernetes/configuration.md",
+      "title": "Kubernetes: Namespace, ConfigMap, Secret ותוויות",
+      "technology": "Kubernetes",
+      "topic": "container-platforms",
+      "role": "detail",
+      "source_title": "ConfigMaps ו־Namespaces (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/configuration/configmap/",
+      "aliases": [
+        "Namespace",
+        "namespaces",
+        "מרחב שמות",
+        "מרחבי שמות",
+        "ConfigMap",
+        "ConfigMaps",
+        "מפת הגדרות",
+        "Secret",
+        "Kubernetes Secret",
+        "label",
+        "labels",
+        "label selector",
+        "selector",
+        "annotation",
+        "annotations",
+        "תווית",
+        "תוויות",
+        "kube-public",
+        "kube-node-lease",
+        "default namespace",
+        "envFrom",
+        "volumeMount",
+        "subPath",
+        "immutable ConfigMap"
+      ]
+    },
+    {
+      "key": "kubernetes/helm",
+      "path": "kubernetes/helm.md",
+      "title": "Helm",
+      "technology": "Helm",
+      "topic": "container-platforms",
+      "role": "overview",
+      "source_title": "Helm: שימוש בתרשימים (סיכום מקורי)",
+      "source_reference": "https://helm.sh/docs/intro/using_helm/",
+      "technology_aliases": [
+        "Helm chart",
+        "Helm charts",
+        "Helm 3",
+        "הלם"
+      ],
+      "aliases": [
+        "helm install",
+        "helm upgrade",
+        "helm rollback",
+        "helm template",
+        "helm lint",
+        "helm history",
+        "values.yaml",
+        "Chart.yaml",
+        "Helm hooks",
+        "helm diff",
+        "chart repository",
+        "Kustomize",
+        "kustomization"
+      ]
     },
     {
       "key": "openshift/overview",
-      "path": "openshift.md",
-      "title": "OpenShift and Kubernetes",
+      "path": "openshift/overview.md",
+      "title": "OpenShift",
       "technology": "OpenShift",
-      "topic": "cloud-platform"
+      "topic": "container-platforms",
+      "role": "overview",
+      "source_title": "תיעוד OpenShift Container Platform (סיכום מקורי)",
+      "source_reference": "https://docs.redhat.com/en/documentation/openshift_container_platform/",
+      "technology_aliases": [
+        "OpenShift Container Platform",
+        "OCP",
+        "OKD",
+        "אופנשיפט",
+        "אופן שיפט"
+      ],
+      "aliases": [
+        "Security Context Constraints",
+        "SCC",
+        "ImageStream",
+        "S2I",
+        "RHCOS",
+        "Machine Config Operator",
+        "must-gather",
+        "OLM"
+      ]
     },
     {
-      "key": "sso/overview",
-      "path": "sso.md",
-      "title": "Single sign-on, OIDC and SAML",
-      "technology": "SSO",
-      "topic": "cloud-platform"
+      "key": "containers/registries-and-images",
+      "path": "containers/registries-and-images.md",
+      "title": "Container Registry",
+      "technology": "Container Registry",
+      "topic": "container-platforms",
+      "role": "overview",
+      "source_title": "תמונות ב־Kubernetes (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/containers/images/",
+      "technology_aliases": [
+        "Docker Registry",
+        "image registry",
+        "רישום תמונות",
+        "מאגר תמונות"
+      ],
+      "aliases": [
+        "container image",
+        "תמונת קונטיינר",
+        "Docker image",
+        "Dockerfile",
+        "OCI",
+        "digest",
+        "imagePullPolicy",
+        "imagePullSecrets",
+        "ImagePullBackOff",
+        "ErrImagePull",
+        "distroless"
+      ]
     },
     {
-      "key": "observability/overview",
-      "path": "observability.md",
-      "title": "Monitoring, metrics and logs",
-      "technology": "Observability",
-      "topic": "cloud-platform"
+      "key": "containers/docker",
+      "path": "containers/docker.md",
+      "title": "Docker",
+      "technology": "Docker",
+      "topic": "container-platforms",
+      "role": "overview",
+      "source_title": "מבוא ל־Docker (סיכום מקורי)",
+      "source_reference": "https://docs.docker.com/get-started/docker-overview/",
+      "technology_aliases": [
+        "Docker Engine",
+        "Docker Desktop",
+        "דוקר",
+        "container",
+        "containers",
+        "קונטיינר",
+        "קונטיינרים"
+      ],
+      "aliases": [
+        "docker run",
+        "docker build",
+        "docker compose",
+        "docker-compose",
+        "Docker Compose",
+        "compose.yaml",
+        "docker ps",
+        "docker logs",
+        "docker exec",
+        "docker pull",
+        "docker push",
+        "bind mount",
+        "multi-stage build",
+        "docker volume",
+        "cgroup",
+        "cgroups",
+        "Linux namespaces",
+        "dockerd",
+        "dockershim",
+        ".dockerignore",
+        "build cache"
+      ]
     },
     {
-      "key": "storage/object-storage",
-      "path": "object-storage.md",
-      "title": "Object storage",
-      "technology": "Object Storage",
-      "topic": "cloud-platform"
+      "key": "data/relational-databases",
+      "path": "data/relational-databases.md",
+      "title": "מסדי נתונים יחסיים",
+      "technology": "Relational Databases",
+      "topic": "data-services",
+      "role": "overview",
+      "source_title": "ביצועים והסבר תוכניות ב־PostgreSQL (סיכום מקורי)",
+      "source_reference": "https://www.postgresql.org/docs/current/using-explain.html",
+      "technology_aliases": [
+        "RDBMS",
+        "מסד נתונים יחסי",
+        "מסדי נתונים יחסיים",
+        "SQL"
+      ],
+      "aliases": [
+        "ACID",
+        "isolation level",
+        "deadlock",
+        "B-tree",
+        "covering index",
+        "query plan",
+        "EXPLAIN ANALYZE",
+        "connection pool",
+        "normalization"
+      ]
+    },
+    {
+      "key": "data/caching-patterns",
+      "path": "data/caching-patterns.md",
+      "title": "מטמון (Caching)",
+      "technology": "Caching",
+      "topic": "data-services",
+      "role": "overview",
+      "source_title": "תבניות מטמון (סיכום מקורי)",
+      "source_reference": "https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside",
+      "technology_aliases": [
+        "Cache",
+        "מטמון"
+      ],
+      "aliases": [
+        "cache-aside",
+        "read-through",
+        "write-through",
+        "write-behind",
+        "write-back",
+        "cache stampede",
+        "thundering herd",
+        "cache invalidation",
+        "TTL",
+        "LRU",
+        "LFU",
+        "eviction",
+        "hit ratio",
+        "negative caching",
+        "cache warming"
+      ]
+    },
+    {
+      "key": "data/messaging-and-event-streaming",
+      "path": "data/messaging-and-event-streaming.md",
+      "title": "העברת הודעות וזרימת אירועים",
+      "technology": "Messaging",
+      "topic": "data-services",
+      "role": "overview",
+      "source_title": "מושגים בסיסיים בהודעות (סיכום מקורי)",
+      "source_reference": "https://aws.amazon.com/what-is/message-queue/",
+      "technology_aliases": [
+        "Message Queue",
+        "תור הודעות",
+        "event streaming",
+        "זרימת אירועים"
+      ],
+      "aliases": [
+        "Pub/Sub",
+        "dead-letter queue",
+        "DLQ",
+        "at-least-once",
+        "at-most-once",
+        "exactly-once",
+        "idempotent consumer",
+        "אידמפוטנטיות",
+        "backpressure",
+        "poison message",
+        "הודעת רעל"
+      ]
+    },
+    {
+      "key": "data/backup-recovery-and-durability",
+      "path": "data/backup-recovery-and-durability.md",
+      "title": "גיבוי ושחזור",
+      "technology": "Backup and Recovery",
+      "topic": "data-services",
+      "role": "overview",
+      "source_title": "אסטרטגיות התאוששות מאסון (סיכום מקורי)",
+      "source_reference": "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+      "technology_aliases": [
+        "Backup",
+        "גיבוי",
+        "גיבויים",
+        "שחזור"
+      ],
+      "aliases": [
+        "immutable backup",
+        "3-2-1",
+        "retention",
+        "full backup",
+        "incremental backup",
+        "differential backup",
+        "WAL archiving",
+        "ransomware",
+        "עמידות נתונים",
+        "durability",
+        "סנאפשוט"
+      ]
+    },
+    {
+      "key": "data/big-data-platform",
+      "path": "data/big-data-platform.md",
+      "title": "Big Data Platform",
+      "technology": "Big Data Platform",
+      "topic": "data-services",
+      "role": "overview",
+      "source_title": "Apache Spark – מדריך כוונון (סיכום מקורי)",
+      "source_reference": "https://spark.apache.org/docs/latest/tuning.html",
+      "technology_aliases": [
+        "Big Data",
+        "נתונים גדולים",
+        "אגם נתונים"
+      ],
+      "aliases": [
+        "Spark",
+        "Apache Spark",
+        "Hadoop",
+        "HDFS",
+        "YARN",
+        "Parquet",
+        "ORC",
+        "Avro",
+        "data lake",
+        "lakehouse",
+        "data warehouse",
+        "shuffle",
+        "skew",
+        "Structured Streaming"
+      ]
+    },
+    {
+      "key": "networking/dns",
+      "path": "networking/dns.md",
+      "title": "DNS",
+      "technology": "DNS",
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "DNS (RFC 1034) (סיכום מקורי)",
+      "source_reference": "https://www.rfc-editor.org/rfc/rfc1034",
+      "technology_aliases": [
+        "Domain Name System",
+        "מערכת שמות",
+        "פתרון שמות"
+      ],
+      "aliases": [
+        "resolver",
+        "recursive resolver",
+        "authoritative server",
+        "שרת מוסמך",
+        "CNAME",
+        "NXDOMAIN",
+        "SERVFAIL",
+        "dig",
+        "nslookup",
+        "split-horizon",
+        "DNSSEC",
+        "forwarder"
+      ]
+    },
+    {
+      "key": "networking/load-balancing",
+      "path": "networking/load-balancing.md",
+      "title": "Load Balancer",
+      "technology": "Load Balancer",
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "מאזן עומסים (HAProxy) (סיכום מקורי)",
+      "source_reference": "https://www.haproxy.com/documentation/",
+      "technology_aliases": [
+        "Load Balancing",
+        "מאזן עומסים",
+        "איזון עומסים",
+        "LB"
+      ],
+      "aliases": [
+        "L4",
+        "L7",
+        "round robin",
+        "least connections",
+        "session persistence",
+        "sticky session",
+        "connection draining",
+        "VIP",
+        "X-Forwarded-For",
+        "PROXY protocol"
+      ]
+    },
+    {
+      "key": "networking/ingress-nginx",
+      "path": "networking/ingress-nginx.md",
+      "title": "NGINX Ingress Controller",
+      "technology": "NGINX Ingress",
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "ההודעה על פרישת Ingress NGINX (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/",
+      "technology_aliases": [
+        "ingress-nginx",
+        "NGINX Ingress Controller",
+        "נג'ינקס אינגרס"
+      ],
+      "aliases": [
+        "proxy-body-size",
+        "proxy-read-timeout",
+        "413 Request Entity Too Large"
+      ]
+    },
+    {
+      "key": "networking/service-mesh",
+      "path": "networking/service-mesh.md",
+      "title": "Service Mesh",
+      "technology": "Service Mesh",
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "מהו service mesh (סיכום מקורי)",
+      "source_reference": "https://istio.io/latest/about/service-mesh/",
+      "technology_aliases": [
+        "Service-Mesh",
+        "רשת שירותים"
+      ],
+      "aliases": [
+        "Istio",
+        "Linkerd",
+        "Envoy",
+        "sidecar",
+        "sidecar proxy",
+        "istiod",
+        "ambient mesh",
+        "east-west traffic",
+        "Consul Connect",
+        "VirtualService",
+        "DestinationRule",
+        "PeerAuthentication",
+        "fault injection"
+      ]
+    },
+    {
+      "key": "networking/firewall",
+      "path": "networking/firewall.md",
+      "title": "Firewall",
+      "technology": "Firewall",
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "הנחיות לחומות אש (NIST SP 800-41 Rev. 1) (סיכום מקורי)",
+      "source_reference": "https://csrc.nist.gov/pubs/sp/800/41/r1/final",
+      "technology_aliases": [
+        "חומת אש"
+      ],
+      "aliases": [
+        "security group",
+        "קבוצת אבטחה",
+        "network ACL",
+        "NACL",
+        "NAT",
+        "SNAT",
+        "DNAT",
+        "WAF",
+        "NGFW",
+        "iptables",
+        "nftables",
+        "stateful firewall",
+        "stateless firewall",
+        "default deny",
+        "ניתוב אסימטרי"
+      ]
+    },
+    {
+      "key": "networking/routing-and-connectivity",
+      "path": "networking/routing-and-connectivity.md",
+      "title": "קישוריות רשת ו־DCI",
+      "technology": "Network Connectivity",
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "ניתוב ו־CIDR (RFC 4632) (סיכום מקורי)",
+      "source_reference": "https://www.rfc-editor.org/rfc/rfc4632",
+      "technology_aliases": [
+        "DCI",
+        "Data Center Interconnect",
+        "חיבור בין אתרים",
+        "קישוריות רשת"
+      ],
+      "aliases": [
+        "OOB",
+        "out-of-band",
+        "קו נתונים",
+        "קו ניהול",
+        "site-to-site VPN",
+        "VPN",
+        "IPsec",
+        "BGP",
+        "OSPF",
+        "MTU",
+        "traceroute",
+        "mtr"
+      ]
     },
     {
       "key": "api-gateway/overview",
-      "path": "api-gateway.md",
-      "title": "API gateways and ingress",
+      "path": "api-gateway/overview.md",
+      "title": "API Gateway",
       "technology": "API Gateway",
-      "topic": "cloud-platform"
+      "topic": "networking",
+      "role": "overview",
+      "source_title": "מושג שער API (סיכום מקורי)",
+      "source_reference": "https://learn.microsoft.com/en-us/azure/architecture/microservices/design/gateway",
+      "technology_aliases": [
+        "שער API",
+        "API Gateway"
+      ],
+      "aliases": [
+        "rate limiting",
+        "הגבלת קצב",
+        "throttling",
+        "token bucket",
+        "Retry-After",
+        "429"
+      ]
+    },
+    {
+      "key": "sso/overview",
+      "path": "sso/overview.md",
+      "title": "SSO",
+      "technology": "SSO",
+      "topic": "security",
+      "role": "overview",
+      "source_title": "OpenID Connect Core (סיכום מקורי)",
+      "source_reference": "https://openid.net/specs/openid-connect-core-1_0.html",
+      "technology_aliases": [
+        "Single Sign-On",
+        "single sign on",
+        "כניסה יחידה"
+      ],
+      "aliases": [
+        "IdP",
+        "Identity Provider",
+        "ספק זהות",
+        "Service Provider",
+        "relying party",
+        "MFA",
+        "SCIM",
+        "single logout"
+      ]
+    },
+    {
+      "key": "security/saml",
+      "path": "security/saml.md",
+      "title": "SAML",
+      "technology": "SAML",
+      "topic": "security",
+      "role": "overview",
+      "source_title": "סקירה טכנית של SAML 2.0 (סיכום מקורי)",
+      "source_reference": "https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-tech-overview-2.0.html",
+      "technology_aliases": [
+        "SAML 2.0",
+        "Security Assertion Markup Language"
+      ],
+      "aliases": [
+        "assertion",
+        "ACS",
+        "Assertion Consumer Service",
+        "AuthnRequest",
+        "NameID",
+        "entityID",
+        "AudienceRestriction",
+        "SP-initiated",
+        "IdP-initiated",
+        "XML Signature"
+      ]
+    },
+    {
+      "key": "security/oauth2-and-oidc",
+      "path": "security/oauth2-and-oidc.md",
+      "title": "OAuth 2.0 ו־OpenID Connect",
+      "technology": "OAuth 2.0",
+      "topic": "security",
+      "role": "overview",
+      "source_title": "OAuth 2.0 (RFC 6749) (סיכום מקורי)",
+      "source_reference": "https://www.rfc-editor.org/rfc/rfc6749",
+      "technology_aliases": [
+        "OAuth",
+        "OAuth2",
+        "OAuth 2",
+        "OIDC",
+        "OpenID Connect",
+        "Open ID Connect"
+      ],
+      "aliases": [
+        "PKCE",
+        "JWT",
+        "JWKS",
+        "access token",
+        "refresh token",
+        "ID token",
+        "authorization code",
+        "client credentials",
+        "redirect URI",
+        "אסימון גישה",
+        "אסימון זהות",
+        "authorization server"
+      ]
+    },
+    {
+      "key": "security/tls-and-certificates",
+      "path": "security/tls-and-certificates.md",
+      "title": "TLS ותעודות",
+      "technology": "TLS",
+      "topic": "security",
+      "role": "overview",
+      "source_title": "TLS 1.3 (RFC 8446) (סיכום מקורי)",
+      "source_reference": "https://www.rfc-editor.org/rfc/rfc8446",
+      "technology_aliases": [
+        "SSL",
+        "HTTPS",
+        "TLS/SSL",
+        "תעודה",
+        "תעודות",
+        "תעודות TLS",
+        "תעודת SSL"
+      ],
+      "aliases": [
+        "mTLS",
+        "SNI",
+        "X.509",
+        "OCSP",
+        "CRL",
+        "ACME",
+        "trust store",
+        "certificate chain",
+        "שרשרת אמון",
+        "חידוש תעודה",
+        "cert-manager"
+      ]
+    },
+    {
+      "key": "security/secrets-and-authorization",
+      "path": "security/secrets-and-authorization.md",
+      "title": "ניהול סודות והרשאות",
+      "technology": "Secrets Management",
+      "topic": "security",
+      "role": "overview",
+      "source_title": "סודות ב־Kubernetes (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/configuration/secret/",
+      "technology_aliases": [
+        "ניהול סודות",
+        "Secrets",
+        "secret management",
+        "סודות"
+      ],
+      "aliases": [
+        "least privilege",
+        "הרשאה מינימלית",
+        "RBAC",
+        "ABAC",
+        "service account",
+        "חשבון שירות",
+        "workload identity",
+        "envelope encryption",
+        "separation of duties",
+        "secret scanning",
+        "key rotation",
+        "סבב מפתחות",
+        "base64"
+      ]
+    },
+    {
+      "key": "observability/overview",
+      "path": "observability/overview.md",
+      "title": "ניטור ותצפיתיות",
+      "technology": "Monitoring",
+      "topic": "observability",
+      "role": "overview",
+      "source_title": "מבוא לתצפיתיות ב־OpenTelemetry (סיכום מקורי)",
+      "source_reference": "https://opentelemetry.io/docs/concepts/observability-primer/",
+      "technology_aliases": [
+        "Observability",
+        "תצפיתיות",
+        "ניטור",
+        "מוניטורינג",
+        "telemetry"
+      ],
+      "aliases": [
+        "SLI",
+        "SLO",
+        "SLA",
+        "error budget",
+        "תקציב שגיאות",
+        "burn rate",
+        "golden signals",
+        "OpenTelemetry",
+        "OTel",
+        "OTLP",
+        "RED method",
+        "USE method"
+      ]
+    },
+    {
+      "key": "observability/metrics-and-alerting",
+      "path": "observability/metrics-and-alerting.md",
+      "title": "Prometheus",
+      "technology": "Prometheus",
+      "topic": "observability",
+      "role": "overview",
+      "source_title": "Prometheus: סוגי מדדים (סיכום מקורי)",
+      "source_reference": "https://prometheus.io/docs/concepts/metric_types/",
+      "technology_aliases": [
+        "PromQL",
+        "Alertmanager",
+        "פרומתאוס"
+      ],
+      "aliases": [
+        "metrics",
+        "מדדים",
+        "scrape",
+        "cardinality",
+        "קרדינליות",
+        "recording rule",
+        "alerting rule",
+        "histogram_quantile"
+      ]
+    },
+    {
+      "key": "observability/logging-and-tracing",
+      "path": "observability/logging-and-tracing.md",
+      "title": "Logging",
+      "technology": "Logging",
+      "topic": "observability",
+      "role": "overview",
+      "source_title": "עקבות ב־OpenTelemetry (סיכום מקורי)",
+      "source_reference": "https://opentelemetry.io/docs/concepts/signals/traces/",
+      "technology_aliases": [
+        "Log aggregation",
+        "לוגים",
+        "לוג",
+        "ניהול לוגים"
+      ],
+      "aliases": [
+        "trace",
+        "traces",
+        "tracing",
+        "distributed tracing",
+        "עקבות",
+        "span",
+        "trace_id",
+        "context propagation",
+        "traceparent",
+        "W3C Trace Context",
+        "sampling",
+        "דגימה",
+        "structured logging"
+      ]
+    },
+    {
+      "key": "observability/grafana",
+      "path": "observability/grafana.md",
+      "title": "Grafana",
+      "technology": "Grafana",
+      "topic": "observability",
+      "role": "overview",
+      "source_title": "תיעוד Grafana (סיכום מקורי)",
+      "source_reference": "https://grafana.com/docs/grafana/latest/",
+      "technology_aliases": [
+        "גרפנה"
+      ],
+      "aliases": [
+        "dashboard",
+        "דשבורד",
+        "לוח בקרה",
+        "Grafana Alerting",
+        "contact point",
+        "notification policy"
+      ]
+    },
+    {
+      "key": "storage/object-storage",
+      "path": "storage/object-storage.md",
+      "title": "Object Storage",
+      "technology": "Object Storage",
+      "topic": "storage",
+      "role": "overview",
+      "source_title": "מבוא ל־Amazon S3 (סיכום מקורי)",
+      "source_reference": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html",
+      "technology_aliases": [
+        "אחסון אובייקטים",
+        "S3",
+        "S3 API",
+        "Amazon S3"
+      ],
+      "aliases": [
+        "bucket",
+        "דלי",
+        "presigned URL",
+        "multipart upload",
+        "versioning",
+        "delete marker",
+        "lifecycle policy",
+        "Object Lock",
+        "WORM",
+        "erasure coding"
+      ]
+    },
+    {
+      "key": "storage/block-storage",
+      "path": "storage/block-storage.md",
+      "title": "Block Storage",
+      "technology": "Block Storage",
+      "topic": "storage",
+      "role": "overview",
+      "source_title": "Persistent Volumes ב־Kubernetes (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/concepts/storage/persistent-volumes/",
+      "technology_aliases": [
+        "אחסון בלוק",
+        "block device"
+      ],
+      "aliases": [
+        "IOPS",
+        "queue depth",
+        "PV",
+        "PVC",
+        "PersistentVolume",
+        "PersistentVolumeClaim",
+        "StorageClass",
+        "CSI",
+        "multipath",
+        "thin provisioning",
+        "ReadWriteOnce"
+      ]
+    },
+    {
+      "key": "storage/file-storage",
+      "path": "storage/file-storage.md",
+      "title": "File Storage",
+      "technology": "File Storage",
+      "topic": "storage",
+      "role": "overview",
+      "source_title": "NFS (סקירת Linux) (סיכום מקורי)",
+      "source_reference": "https://man7.org/linux/man-pages/man5/nfs.5.html",
+      "technology_aliases": [
+        "אחסון קבצים",
+        "NAS",
+        "שרת קבצים"
+      ],
+      "aliases": [
+        "NFS",
+        "SMB",
+        "CIFS",
+        "root_squash",
+        "Stale file handle",
+        "ReadWriteMany",
+        "RWX",
+        "nfsstat"
+      ]
+    },
+    {
+      "key": "compute/virtual-machines",
+      "path": "compute/virtual-machines.md",
+      "title": "Virtual Machines",
+      "technology": "Virtual Machines",
+      "topic": "compute",
+      "role": "overview",
+      "source_title": "מסמכי KVM (סיכום מקורי)",
+      "source_reference": "https://www.linux-kvm.org/page/Documents",
+      "technology_aliases": [
+        "VM",
+        "VMs",
+        "מכונה וירטואלית",
+        "מכונות וירטואליות"
+      ],
+      "aliases": [
+        "hypervisor",
+        "vCPU",
+        "CPU steal",
+        "CPU ready",
+        "NUMA",
+        "noisy neighbor",
+        "live migration",
+        "vMotion",
+        "cloud-init",
+        "ballooning",
+        "overcommit"
+      ]
+    },
+    {
+      "key": "compute/gpu",
+      "path": "compute/gpu.md",
+      "title": "GPU Compute",
+      "technology": "GPU Compute",
+      "topic": "compute",
+      "role": "overview",
+      "source_title": "תזמון GPU ב־Kubernetes (סיכום מקורי)",
+      "source_reference": "https://kubernetes.io/docs/tasks/manage-gpus/scheduling-gpus/",
+      "technology_aliases": [
+        "GPU",
+        "מעבד גרפי",
+        "כרטיס מסך"
+      ],
+      "aliases": [
+        "vGPU",
+        "MIG",
+        "Multi-Instance GPU",
+        "CUDA",
+        "VRAM",
+        "nvidia-smi",
+        "time-slicing",
+        "NVLink",
+        "nvidia.com/gpu",
+        "CUDA out of memory"
+      ]
+    },
+    {
+      "key": "ai/ai-services",
+      "path": "ai/ai-services.md",
+      "title": "AI Services",
+      "technology": "AI Services",
+      "topic": "ai",
+      "role": "overview",
+      "source_title": "RAG (מאמר מקורי) (סיכום מקורי)",
+      "source_reference": "https://arxiv.org/abs/2005.11401",
+      "technology_aliases": [
+        "שירותי בינה מלאכותית",
+        "בינה מלאכותית"
+      ],
+      "aliases": [
+        "LLM",
+        "large language model",
+        "מודל שפה",
+        "RAG",
+        "retrieval-augmented generation",
+        "embedding",
+        "embeddings",
+        "הטמעה",
+        "context window",
+        "חלון הקשר",
+        "prompt injection",
+        "KV cache",
+        "inference",
+        "הסקה",
+        "vector search",
+        "חיפוש וקטורי",
+        "hallucination"
+      ]
+    },
+    {
+      "key": "ai/mlops",
+      "path": "ai/mlops.md",
+      "title": "MLOps",
+      "technology": "MLOps",
+      "topic": "ai",
+      "role": "overview",
+      "source_title": "MLOps: צנרת רציפה של אספקה ואוטומציה (Google Cloud) (סיכום מקורי)",
+      "source_reference": "https://cloud.google.com/architecture/mlops-continuous-delivery-and-automation-pipelines-in-machine-learning",
+      "technology_aliases": [
+        "Machine Learning Operations"
+      ],
+      "aliases": [
+        "model registry",
+        "feature store",
+        "data drift",
+        "concept drift",
+        "training-serving skew",
+        "data leakage",
+        "model serving",
+        "סטיית נתונים"
+      ]
+    },
+    {
+      "key": "operations/incident-response-and-rca",
+      "path": "operations/incident-response-and-rca.md",
+      "title": "ניהול אירועים ותחקיר סיבות",
+      "technology": "Incident Management",
+      "topic": "operations",
+      "role": "overview",
+      "source_title": "ניהול אירועים (Google SRE Book) (סיכום מקורי)",
+      "source_reference": "https://sre.google/sre-book/managing-incidents/",
+      "technology_aliases": [
+        "Incident",
+        "Problem",
+        "Incident Management",
+        "ניהול אירועים",
+        "אירוע תקלה"
+      ],
+      "aliases": [
+        "RCA",
+        "root cause analysis",
+        "סיבת שורש",
+        "post-incident review",
+        "postmortem",
+        "תחקיר",
+        "תחקיר אירוע",
+        "MTTR",
+        "MTTD",
+        "MTTA",
+        "incident commander",
+        "known error",
+        "problem management",
+        "blameless"
+      ]
+    },
+    {
+      "key": "operations/change-management",
+      "path": "operations/change-management.md",
+      "title": "ניהול פעילויות (Change Management)",
+      "technology": "Change Management",
+      "topic": "operations",
+      "role": "overview",
+      "source_title": "ניהול פעילויות ב־ITSM (סקירה) (סיכום מקורי)",
+      "source_reference": "https://www.atlassian.com/itsm/change-management",
+      "technology_aliases": [
+        "Change",
+        "Change Management",
+        "ניהול פעילויות"
+      ],
+      "aliases": [
+        "CAB",
+        "RFC",
+        "standard change",
+        "normal change",
+        "emergency change",
+        "maintenance window",
+        "חלון תחזוקה",
+        "change freeze",
+        "back-out plan",
+        "change failure rate",
+        "DORA",
+        "פעילות מתוכננת",
+        "פעילות חירום",
+        "פעילות דחופה",
+        "פעילות סטנדרטית"
+      ]
+    },
+    {
+      "key": "operations/reliability-and-dr",
+      "path": "operations/reliability-and-dr.md",
+      "title": "זמינות גבוהה והתאוששות מאסון",
+      "technology": "Reliability and DR",
+      "topic": "operations",
+      "role": "overview",
+      "source_title": "התאוששות מאסון בענן (AWS Whitepaper) (סיכום מקורי)",
+      "source_reference": "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+      "technology_aliases": [
+        "High Availability",
+        "HA",
+        "Disaster Recovery",
+        "DR",
+        "זמינות גבוהה",
+        "התאוששות מאסון"
+      ],
+      "aliases": [
+        "RTO",
+        "RPO",
+        "failover",
+        "failback",
+        "quorum",
+        "split-brain",
+        "failure domain",
+        "pilot light",
+        "warm standby",
+        "active-active",
+        "active-passive",
+        "circuit breaker",
+        "bulkhead",
+        "load shedding",
+        "chaos engineering",
+        "game day"
+      ]
+    },
+    {
+      "key": "devops/ci-cd",
+      "path": "devops/ci-cd.md",
+      "title": "CI/CD",
+      "technology": "CI/CD",
+      "topic": "devops",
+      "role": "overview",
+      "source_title": "אינטגרציה ואספקה רציפה (סיכום מקורי)",
+      "source_reference": "https://martinfowler.com/articles/continuousIntegration.html",
+      "technology_aliases": [
+        "CICD",
+        "Continuous Integration",
+        "Continuous Delivery",
+        "Continuous Deployment",
+        "אינטגרציה רציפה",
+        "אספקה רציפה",
+        "פריסה רציפה"
+      ],
+      "aliases": [
+        "CI pipeline",
+        "CD pipeline",
+        "build pipeline",
+        "deployment pipeline",
+        "pipeline as code",
+        "צנרת CI/CD",
+        "Jenkins",
+        "Jenkinsfile",
+        "GitLab CI",
+        "GitHub Actions",
+        "Tekton",
+        "CircleCI",
+        "quality gate",
+        "blue/green",
+        "blue-green",
+        "canary release",
+        "feature flag",
+        "feature flags"
+      ]
+    },
+    {
+      "key": "devops/gitops",
+      "path": "devops/gitops.md",
+      "title": "GitOps",
+      "technology": "GitOps",
+      "topic": "devops",
+      "role": "overview",
+      "source_title": "עקרונות GitOps (סיכום מקורי)",
+      "source_reference": "https://opengitops.dev/",
+      "technology_aliases": [
+        "Git Ops",
+        "גיט אופס"
+      ],
+      "aliases": [
+        "Argo CD",
+        "ArgoCD",
+        "Flux",
+        "FluxCD",
+        "Flux CD",
+        "self-heal",
+        "pull-based deployment",
+        "Sealed Secrets",
+        "SOPS",
+        "External Secrets",
+        "configuration drift",
+        "OutOfSync",
+        "app of apps",
+        "ApplicationSet"
+      ]
+    },
+    {
+      "key": "devops/terraform",
+      "path": "devops/terraform.md",
+      "title": "Terraform",
+      "technology": "Terraform",
+      "topic": "devops",
+      "role": "overview",
+      "source_title": "מבוא ל־Terraform (סיכום מקורי)",
+      "source_reference": "https://developer.hashicorp.com/terraform/intro",
+      "technology_aliases": [
+        "OpenTofu",
+        "Infrastructure as Code",
+        "Infrastructure-as-Code",
+        "IaC",
+        "תשתית כקוד",
+        "טרפורם"
+      ],
+      "aliases": [
+        "terraform init",
+        "terraform plan",
+        "terraform apply",
+        "terraform destroy",
+        "terraform import",
+        "terraform state",
+        "tfstate",
+        "terraform.tfstate",
+        "HCL",
+        "Terraform provider",
+        "Terraform module",
+        "Terraform backend",
+        "remote state",
+        "state lock",
+        "prevent_destroy",
+        "refresh-only",
+        "infrastructure drift"
+      ]
+    },
+    {
+      "key": "devops/ansible",
+      "path": "devops/ansible.md",
+      "title": "Ansible",
+      "technology": "Ansible",
+      "topic": "devops",
+      "role": "overview",
+      "source_title": "מבוא ל־Ansible (סיכום מקורי)",
+      "source_reference": "https://docs.ansible.com/ansible/latest/getting_started/introduction.html",
+      "technology_aliases": [
+        "Ansible Automation Platform",
+        "AWX",
+        "אנסיבל"
+      ],
+      "aliases": [
+        "Ansible playbook",
+        "ansible-playbook",
+        "ansible-vault",
+        "Ansible role",
+        "Ansible Galaxy",
+        "Ansible inventory",
+        "Ansible handler",
+        "Ansible facts",
+        "Jinja2",
+        "agentless",
+        "configuration management",
+        "ניהול תצורה"
+      ]
+    },
+    {
+      "key": "cloudvision/terminology",
+      "path": "cloudvision/terminology.md",
+      "title": "מונחי CloudVision",
+      "technology": "CloudVision Terminology",
+      "topic": "cloudvision-product",
+      "role": "overview",
+      "source_title": "תיעוד המוצר של CloudVision (מילון נתונים ומסמכי הפעלה)",
+      "license_note": "Describes CloudVision's own vocabulary and data model; written for the product.",
+      "technology_aliases": [
+        "מונחי CloudVision",
+        "מילון מונחים של CloudVision",
+        "מילון CloudVision"
+      ],
+      "definition_aliases": [
+        "פעילות",
+        "פעילויות",
+        "טיקט",
+        "טיקטים",
+        "תקלה",
+        "תקלות",
+        "בקשה",
+        "בקשות"
+      ],
+      "aliases": [
+        "RITM",
+        "u_state",
+        "CHG",
+        "INC",
+        "PRB",
+        "ממתין לאישור",
+        "ממתין לביצוע",
+        "סטטוס פעילות",
+        "מצבי פעילות",
+        "מועד בפועל",
+        "מועד מתוכנן"
+      ]
     }
   ]
 }

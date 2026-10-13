@@ -342,6 +342,29 @@
             "Affected service"
           ],
           "raw_shape": null
+        },
+        "new_status": {
+          "logical_name": "new_status",
+          "internal_name": "u_new_status",
+          "label": "סטטוס חדש",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_new_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Dashboard status: the instance's custom new-status choice, raw value"
+          ],
+          "raw_shape": null
         }
       },
       "state_field": "state",
@@ -1238,6 +1261,52 @@
             "Internal dialogue; availability only"
           ],
           "raw_shape": null
+        },
+        "new_status": {
+          "logical_name": "new_status",
+          "internal_name": "u_new_status",
+          "label": "סטטוס חדש",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_new_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Dashboard status: the instance's custom new-status choice, raw value"
+          ],
+          "raw_shape": null
+        },
+        "closed_at": {
+          "logical_name": "closed_at",
+          "internal_name": "closed_at",
+          "label": "Closed",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "Date/Time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "closed_at"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Closure time"
+          ],
+          "raw_shape": null
         }
       },
       "state_field": "state",
@@ -1722,6 +1791,29 @@
             "Parent request, when modelled"
           ],
           "raw_shape": "link_object"
+        },
+        "new_status": {
+          "logical_name": "new_status",
+          "internal_name": "u_new_status",
+          "label": "סטטוס חדש",
+          "internal_type": "string",
+          "internal_type_label": "String",
+          "reference": null,
+          "reference_label": null,
+          "max_length": 40,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_new_status"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "Dashboard status: the instance's custom new-status choice, raw value"
+          ],
+          "raw_shape": null
         }
       },
       "state_field": "state",

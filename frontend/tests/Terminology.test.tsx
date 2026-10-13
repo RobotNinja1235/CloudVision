@@ -38,19 +38,18 @@ const SRC = join(__dirname, "..", "src");
  */
 const PROBLEM_SURFACES = [
   join(SRC, "pages", "ProblemsPage.tsx"),
-  join(SRC, "features", "problems", "charts.tsx"),
-  join(SRC, "features", "problems", "formatting.ts"),
-  join(SRC, "features", "problems", "serviceNowLinks.ts"),
-  join(SRC, "types", "problems.ts"),
-  join(SRC, "api", "problems.ts"),
-  join(SRC, "api", "problemValidate.ts"),
+  // The three dashboards share their rail, charts, tables and validators, so the words the
+  // Problem page speaks come from these as well as from the page.
+  join(SRC, "features", "dashboards", "charts.tsx"),
+  join(SRC, "features", "dashboards", "StatusRail.tsx"),
+  join(SRC, "features", "dashboards", "durations.ts"),
+  join(SRC, "types", "dashboards.ts"),
+  join(SRC, "api", "dashboards.ts"),
+  join(SRC, "api", "dashboardValidate.ts"),
 ];
 
 /** Files whose user-facing strings belong to the Incident domain. */
-const INCIDENT_SURFACES = [
-  join(SRC, "pages", "IncidentsPage.tsx"),
-  join(SRC, "features", "incidents", "charts.tsx"),
-];
+const INCIDENT_SURFACES = [join(SRC, "pages", "IncidentsPage.tsx")];
 
 function readIfPresent(path: string): string | null {
   try {
@@ -106,6 +105,41 @@ describe("the Incident surfaces stay on their own word", () => {
     // dashboard's word now, and a ticket page using it would merge the two.
     expect(source).not.toMatch(/תקלות/);
     expect(source).not.toMatch(/בעיות/);
+  });
+});
+
+describe("a Change is a פעילות everywhere the product speaks", () => {
+  /**
+   * The owner's word for a ServiceNow Change is `פעילות` (plural `פעילויות`).
+   * `שינוי` and `שינויים` are retired: they read as a generic modification in a
+   * product whose whole point is telling its record kinds apart. Technical
+   * identifiers (`change_request`, `CHG…`) are not Hebrew and are unaffected.
+   *
+   * The one generic use that stays is the session menu's `שינוי שם` (rename),
+   * which is not about a Change record at all.
+   */
+  const GENERIC_USES = ["שינוי שם"];
+
+  function walkSources(directory: string): string[] {
+    return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        return walkSources(path);
+      }
+      return /\.(ts|tsx)$/.test(entry.name) ? [path] : [];
+    });
+  }
+
+  it("keeps the retired word out of every source file", () => {
+    const offenders = walkSources(SRC).filter((path) => {
+      let source = readFileSync(path, "utf8");
+      for (const phrase of GENERIC_USES) {
+        source = source.split(phrase).join("");
+      }
+      return /שינוי/.test(source);
+    });
+
+    expect(offenders).toEqual([]);
   });
 });
 

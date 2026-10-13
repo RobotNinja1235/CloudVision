@@ -180,20 +180,24 @@ const SECTION_DEFS = [
     "Preliminary actions - preparations",
     "full",
   ],
-  ["execution", "u_perform_change", "שלבי ביצוע השינוי", "perform changes", "full"],
+  ["execution", "u_perform_change", "שלבי ביצוע הפעילות", "perform changes", "full"],
   ["rollback", "u_roll_back", "שלבי חזרה לאחור", "Roll Backs", "full"],
-  ["rollback_total", "u_total_roll_back", "משך חזרה לאחור כולל", "total roll backs", "narrow"],
-  ["risk", "u_risk_management", "ניהול סיכונים", "risk managements", "wide"],
+  ["rollback_total", "u_total_roll_back", "סהכ זמן חזרה לאחור", "total roll backs", "attached"],
+  ["risk", "u_risk_management", "ניהול סיכונים", "risk managements", "full"],
 ];
 
 /**
  * One activity's record, as `GET /activity-coordination/activities/{id}` and
- * `GET /activity-coordination/records` answer it: the eleven form fields the owner
- * named with the instance's own labels, the files, and the six related tables with
- * their first rows.
+ * `GET /activity-coordination/records` answer it: the ten form fields the owner
+ * named with the instance's own labels, the nature (made by the classifier, not
+ * ServiceNow), the check for similar activities, the files, and the six related
+ * tables with their first rows.
  */
 export function recordResponse(activity) {
-  const duration = 5 * 86_400 + 10 * 3600;
+  // The duration is always the gap between the two dates.
+  const duration = Math.round(
+    (Date.parse(activity.planned_end) - Date.parse(activity.planned_start)) / 1000,
+  );
   return {
     summary: {
       sys_id: activity.sys_id,
@@ -211,8 +215,45 @@ export function recordResponse(activity) {
       actual_start: null,
       actual_end: null,
       change_type: "מיגרציה",
+      state_since: null,
     },
     approval: null,
+    nature: {
+      value: "מיגרציה",
+      source: "ai",
+      confidence: 0.94,
+      classified_at: "2026-09-02T09:12:00Z",
+      model: "qwen2.5-14b",
+    },
+    similar: {
+      state: "found",
+      reason: null,
+      window_start: "2026-07-03T06:00:00Z",
+      window_end: "2026-09-03T06:00:00Z",
+      total: 2,
+      items: [
+        {
+          sys_id: "e".repeat(31) + "1",
+          number: "CHG0030012",
+          title: "העברת מסד נתונים לאשכול חדש",
+          team: activity.team,
+          planned_start: "2026-08-20T19:00:00Z",
+          planned_end: "2026-08-20T22:00:00Z",
+          u_state: 3,
+          state_label: "הסתיים",
+        },
+        {
+          sys_id: "e".repeat(31) + "2",
+          number: "CHG0030004",
+          title: "מעבר שירות הדיווחים לענן",
+          team: activity.team,
+          planned_start: "2026-07-14T18:00:00Z",
+          planned_end: "2026-07-14T21:00:00Z",
+          u_state: 4,
+          state_label: "בוטל",
+        },
+      ],
+    },
     form: {
       state: "loaded",
       schedule_changed: false,
@@ -221,7 +262,6 @@ export function recordResponse(activity) {
         f("number", "Number", "text", "CHG0030061"),
         f("assignment_group", "Assignment group", "reference", "g1", activity.team),
         f("business_service", "Service", "reference", "s1", "Cloud Migration"),
-        f("cmdb_ci", "Configuration item", "reference", "ci1", "lb-prod-01"),
         f("short_description", "Short description", "text", activity.title),
         f(
           "description",
@@ -232,7 +272,7 @@ export function recordResponse(activity) {
         f("u_state", "סטטוס פעילות", "choice", "-3", "ממתין לביצוע"),
         f("u_type", "סוג פעילות", "choice", "0", "תיאום פעילות יחידתי"),
         f("start_date", "Planned start date", "datetime", activity.planned_start),
-        f("u_duration", "משך מתוכנן", "duration", String(duration), "5 Days 10 Hours"),
+        f("u_duration", "משך מתוכנן", "duration", String(duration), `${duration / 3600} Hours`),
         f("end_date", "Planned end date", "datetime", activity.planned_end),
       ],
     },
@@ -251,6 +291,12 @@ export function recordResponse(activity) {
               created_at: "2026-09-02T08:15:00Z",
               created_by: "harel",
               is_image: false,
+              content_state: "available",
+              update_state: null,
+              version: "1790000000-abcdef012345",
+              source_updated_at: "2026-09-02T08:15:00Z",
+              stored_updated_at: "2026-09-02T08:15:00Z",
+              stored_published_at: "2026-09-02T08:25:00Z",
             },
           ],
         },

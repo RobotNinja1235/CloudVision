@@ -41,8 +41,8 @@ const NOW = Date.parse("2026-09-30T12:00:00+03:00");
  * The page inside the shared range provider, with the clock pinned.
  *
  * The page reads the dashboards' range, so it cannot render without the
- * provider the shell normally supplies; and `last_week` ends at "now", so an
- * unpinned clock would make every expected instant a moving target.
+ * provider the shell normally supplies; and its rolling presets end at "now", so
+ * an unpinned clock would make every expected instant a moving target.
  */
 function renderPage(options: { timezone?: string } = {}) {
   return renderWithProviders(
@@ -837,7 +837,7 @@ describe("the states", () => {
     renderPage();
 
     // The message list reports its own failure...
-    expect(await screen.findByRole("alert")).toHaveTextContent("לא הצלחתי לטעון את הנתונים.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("לא ניתן לטעון את הנתונים.");
     // ...and the activity table is still there.
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
@@ -903,8 +903,11 @@ function requestCount(section: "messages" | "activities"): number {
     .mock.calls.filter(([url]) => String(url).includes(`/big-project/${section}`)).length;
 }
 
-/** `last_week` against the pinned clock: the seven days ending at `NOW`. */
-const LAST_WEEK = { from: "2026-09-23T09:00:00.000Z", to: "2026-09-30T09:00:00.000Z" };
+/**
+ * The range the page opens on - the last three months - against the pinned clock:
+ * from the start of 30 June to the start of 1 October, Jerusalem time (UTC+3).
+ */
+const DEFAULT_RANGE = { from: "2026-06-29T21:00:00.000Z", to: "2026-09-30T21:00:00.000Z" };
 
 /** The shared range control, found by its label. */
 function rangeSelect(): HTMLElement {
@@ -944,6 +947,34 @@ describe("the shared range", () => {
     ]);
   });
 
+  it("opens on the last three months, like every other time filter", async () => {
+    renderPage();
+    await screen.findByRole("table");
+
+    const header = document.querySelector(".stats-header") as HTMLElement;
+    expect(within(header).getByLabelText("טווח זמן")).toHaveValue("last_3_months");
+  });
+
+  it("is a compact card, not the wide strip the dashboards give their filters", async () => {
+    renderPage();
+    await screen.findByRole("table");
+
+    const controls = document.querySelector(".stats-header__controls") as HTMLElement;
+    expect(controls).toHaveClass("stats-header__controls--compact");
+  });
+
+  it("shows the two dates beside the choice only for a custom range", async () => {
+    renderPage();
+    await screen.findByRole("table");
+    const header = document.querySelector(".stats-header") as HTMLElement;
+    expect(within(header).queryByLabelText("מתאריך")).toBeNull();
+
+    fireEvent.change(within(header).getByLabelText("טווח זמן"), { target: { value: "custom" } });
+
+    expect(within(header).getByLabelText("מתאריך")).toBeInTheDocument();
+    expect(within(header).getByLabelText("עד תאריך")).toBeInTheDocument();
+  });
+
   it("is one range for the page: neither section has dates of its own any more", async () => {
     renderPage();
     await screen.findByRole("table");
@@ -962,8 +993,8 @@ describe("the shared range", () => {
 
     for (const section of ["messages", "activities"] as const) {
       const query = lastRequest(section) as URLSearchParams;
-      expect(query.get("from")).toBe(LAST_WEEK.from);
-      expect(query.get("to")).toBe(LAST_WEEK.to);
+      expect(query.get("from")).toBe(DEFAULT_RANGE.from);
+      expect(query.get("to")).toBe(DEFAULT_RANGE.to);
     }
   });
 
@@ -1116,8 +1147,19 @@ describe("the activity columns", () => {
       within(table)
         .getAllByRole("columnheader")
         .map((header) => header.textContent),
-    ).toEqual(["מספר", "שם הפעילות", "צוות", "שירות", "תאריך התחלה", "תאריך סיום", "סטטוס", "סוג"]);
-    for (const old of ["התחלה מתוכננת", "סיום מתוכנן", "מצב", "סוג פעילות"]) {
+    ).toEqual([
+      "מספר",
+      "שם הפעילות",
+      "צוות",
+      "שירות",
+      "תאריך התחלה",
+      "תאריך סיום",
+      "סטטוס",
+      "מהות",
+    ]);
+    // "סוג" and "סוג פעילות" are ServiceNow's activity type (`u_type`); this column is
+    // the activity's nature - ChangeForge's category - and says so.
+    for (const old of ["התחלה מתוכננת", "סיום מתוכנן", "מצב", "סוג פעילות", "סוג"]) {
       expect(within(table).queryByRole("columnheader", { name: old })).toBeNull();
     }
   });
@@ -1158,7 +1200,7 @@ describe("sorting the activity table", () => {
     ["תאריך התחלה", "planned_start"],
     ["תאריך סיום", "planned_end"],
     ["סטטוס", "state"],
-    ["סוג", "type"],
+    ["מהות", "nature"],
   ] as const;
 
   async function header(name: string) {
@@ -1403,7 +1445,7 @@ describe("clearing the filters", () => {
     // range is the page's, not the section's.
     const query = lastRequest("messages") as URLSearchParams;
     expect(query.get("newest_first")).toBe("false");
-    expect(query.get("from")).toBe(LAST_WEEK.from);
+    expect(query.get("from")).toBe(DEFAULT_RANGE.from);
     expect(section.queryByRole("button", { name: "ניקוי סינון" })).toBeNull();
   });
 
@@ -1425,7 +1467,7 @@ describe("clearing the filters", () => {
       expect(query.has("service")).toBe(false);
       expect(query.has("search")).toBe(false);
     });
-    expect((lastRequest("activities") as URLSearchParams).get("from")).toBe(LAST_WEEK.from);
+    expect((lastRequest("activities") as URLSearchParams).get("from")).toBe(DEFAULT_RANGE.from);
   });
 });
 

@@ -199,7 +199,7 @@ describe("customers", () => {
     vi.mocked(fetch).mockRejectedValue(new Error("offline"));
     renderWithProviders(<KnowledgeManagement />);
 
-    expect(await screen.findByText("לא הצלחתי לטעון את רשימת הלקוחות.")).toBeInTheDocument();
+    expect(await screen.findByText("לא ניתן לטעון את רשימת הלקוחות.")).toBeInTheDocument();
   });
 
   it("creates one through the form", async () => {

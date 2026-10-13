@@ -6,6 +6,8 @@ import { BrowserRouter } from "react-router-dom";
 import { App } from "@/App";
 import { createQueryClient } from "@/queryClient";
 import "@/styles/global.css";
+// After the global sheet, and scoped to the three dashboards it styles: see its header.
+import "@/styles/dashboards.css";
 
 const container = document.getElementById("root");
 if (!container) {

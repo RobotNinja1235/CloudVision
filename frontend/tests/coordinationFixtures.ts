@@ -2,7 +2,7 @@
  * Record payloads for the coordination tests - what `GET /activity-coordination/
  * activities/{id}` and `GET /activity-coordination/records` answer.
  *
- * Built once so every test describes a record in the same words: the eleven form
+ * Built once so every test describes a record in the same words: the ten form
  * fields with the labels the instance gives them, a file column, and the six
  * related tables each in a state of its own.
  */
@@ -26,13 +26,12 @@ export function fieldValue(
   return { name, label, kind, value, display };
 }
 
-/** The eleven fields the record shows, in form order, as the live read returns them. */
+/** The ten fields the record shows, in form order, as the live read returns them. */
 export function formFields(overrides: Record<string, Json> = {}): Json[] {
   const base: Json[] = [
     fieldValue("number", "Number", "text", "CHG0030061"),
     fieldValue("assignment_group", "Assignment group", "reference", "g1", "Cloud Platform"),
     fieldValue("business_service", "Service", "reference", "s1", "Cloud Migration"),
-    fieldValue("cmdb_ci", "Configuration item", "reference", null, null),
     fieldValue("short_description", "Short description", "text", "Cloud Migration - Phase 2"),
     fieldValue("description", "Description", "text", "Move the workloads"),
     fieldValue("u_state", "סטטוס פעילות", "choice", "-3", "ממתין לביצוע"),
@@ -73,6 +72,7 @@ export function summary(sysId: string, title: string, extra: Json = {}): Json {
     actual_start: null,
     actual_end: null,
     change_type: null,
+    state_since: null,
     ...extra,
   };
 }
@@ -82,8 +82,8 @@ export const SECTION_DEFS = [
   ["preparations", "u_preliminary_actions_preparations", "full"],
   ["execution", "u_perform_change", "full"],
   ["rollback", "u_roll_back", "full"],
-  ["rollback_total", "u_total_roll_back", "narrow"],
-  ["risk", "u_risk_management", "wide"],
+  ["rollback_total", "u_total_roll_back", "attached"],
+  ["risk", "u_risk_management", "full"],
 ] as const;
 
 const COLUMNS = [
@@ -132,6 +132,10 @@ export function sections(overrides: Record<string, Json> = {}): Json[] {
   return SECTION_DEFS.map(([key]) => overrides[key] ?? (base[key] as Json));
 }
 
+/** The token the server gives a stored file's version: ``<epoch>-<digest prefix>``. */
+export const FILE_VERSION = "1790000000-abcdef012345";
+
+/** A file the server holds in full, current: what a record's file is unless a test says. */
 export function file(sysId: string, name: string, extra: Json = {}): Json {
   return {
     sys_id: sysId,
@@ -141,6 +145,12 @@ export function file(sysId: string, name: string, extra: Json = {}): Json {
     created_at: "2026-09-02T08:15:00+00:00",
     created_by: "harel",
     is_image: false,
+    content_state: "available",
+    update_state: null,
+    version: FILE_VERSION,
+    source_updated_at: "2026-09-02T08:15:00+00:00",
+    stored_updated_at: "2026-09-02T08:15:00+00:00",
+    stored_published_at: "2026-09-02T08:25:00+00:00",
     ...extra,
   };
 }
@@ -149,6 +159,21 @@ export function recordPayload(sysId: string, title: string, overrides: Json = {}
   return {
     summary: summary(sysId, title),
     approval: null,
+    nature: {
+      value: "שדרוג",
+      source: "ai",
+      confidence: 0.92,
+      classified_at: "2026-09-02T08:00:00+00:00",
+      model: "qwen",
+    },
+    similar: {
+      state: "none",
+      reason: null,
+      window_start: "2026-07-10T06:00:00+00:00",
+      window_end: "2026-09-10T06:00:00+00:00",
+      total: 0,
+      items: [],
+    },
     form: {
       state: "loaded",
       fields: formFields(),

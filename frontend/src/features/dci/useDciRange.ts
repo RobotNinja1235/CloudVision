@@ -110,7 +110,7 @@ export function useDciRange(
       const message =
         caught instanceof InvalidRangeError
           ? "טווח הזמן אינו תקין. מועד הסיום חייב להיות אחרי מועד ההתחלה."
-          : "לא הצלחתי לפרש את טווח הזמן.";
+          : "לא ניתן לפרש את טווח הזמן.";
       return { range: null, error: message };
     }
   }, [preset, custom.value, timezone, clock]);

@@ -20,6 +20,7 @@ import { App } from "@/App";
 import {
   TOP_DELAY_TITLE as TOP_DELAY_HEADING,
   TOP_OVERRUN_TITLE as TOP_OVERRUN_HEADING,
+  TYPES_SUBTITLE,
   emptyTimingMessage,
   teamsWithBar,
 } from "@/features/changes/formatting";
@@ -362,9 +363,10 @@ describe("Change dashboard charts", () => {
   it("names the type chart as an AI derivation", async () => {
     open("/statistics/changes/today");
 
-    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     expect(
-      within(panel).getByText("סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow."),
+      // Compared as the browser shows it: whitespace collapsed, as in the DOM.
+      within(panel).getByText(TYPES_SUBTITLE.replace(/\s+/g, " ").trim()),
     ).toBeVisible();
   });
 
@@ -420,7 +422,7 @@ describe("Change dashboard charts", () => {
   it("names every category the API returned, and only those", async () => {
     open("/statistics/changes/today");
 
-    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
 
     for (const label of TYPES.labels) {
       await waitFor(() => expect(panel).toHaveTextContent(label));
@@ -441,7 +443,7 @@ describe("Change dashboard charts", () => {
     open("/statistics/changes/today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
-    expect(await within(panel).findByRole("alert")).toHaveTextContent("לא הצלחתי לטעון את הנתונים");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("לא ניתן לטעון את הנתונים");
   });
 
   it("shows an empty result as an empty state", async () => {
@@ -666,7 +668,7 @@ describe("Change dashboard Top-10 tables", () => {
 
     const body = disclosure(panel);
     expect(await within(body).findByRole("alert")).toHaveTextContent(
-      "לא הצלחתי לטעון את רשימת הפעילויות",
+      "לא ניתן לטעון את רשימת הפעילויות",
     );
     // The sentence that used to be shown. It is a statement about the range,
     // and nothing was successfully read about the range.
@@ -714,7 +716,7 @@ describe("Change dashboard Top-10 tables", () => {
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     // The chart says what happened to the chart.
-    expect(await within(panel).findByRole("alert")).toHaveTextContent("לא הצלחתי לטעון את הנתונים");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("לא ניתן לטעון את הנתונים");
 
     const body = disclosure(panel);
     // And the table, whose own request succeeded, still shows its rows rather
@@ -793,9 +795,10 @@ describe("the reference composition", () => {
   it("puts the composition card at the bottom, still named as an AI derivation", async () => {
     open("/statistics/changes/today");
 
-    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     expect(
-      within(panel).getByText("סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow."),
+      // Compared as the browser shows it: whitespace collapsed, as in the DOM.
+      within(panel).getByText(TYPES_SUBTITLE.replace(/\s+/g, " ").trim()),
     ).toBeVisible();
   });
 
@@ -1047,7 +1050,7 @@ describe("the pre-15.8 corrections", () => {
   it("never renders an unclassified category", async () => {
     open("/statistics/changes/today");
 
-    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     await within(panel).findByText("תחזוקה");
 
     // The Phase 15.1 contract: the effective category falls back to `תחזוקה`,
@@ -1076,7 +1079,7 @@ describe("the pre-15.8 corrections", () => {
     );
     open("/statistics/changes/today");
 
-    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     expect(await within(panel).findByText("תחזוקה")).toBeVisible();
     expect(within(panel).queryByText("לא סווג")).toBeNull();
   });
@@ -1115,7 +1118,7 @@ describe("the pre-15.8 corrections", () => {
     );
     open("/statistics/changes/today");
 
-    const panel = await screen.findByLabelText("סוגי הפעילויות לפי צוות");
+    const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     for (const label of many) {
       await waitFor(() => expect(panel).toHaveTextContent(label));
     }

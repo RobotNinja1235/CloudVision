@@ -29,7 +29,7 @@ Columns ending in `_db` are **always** CloudVision-derived, never source facts.
 
 **Ownership:** CloudVision local
 
-What the coordination meeting approved: one row per approval or withdrawal of an approval of a Change, never updated or deleted - the latest row for a Change is its current state. Keyed by the Change's `sys_id` with no foreign key, so a re-import of the mirror neither blocks nor erases it; each approval stores the planned window it was given for, so a later reschedule is visible.
+What the coordination meeting approved: one row per approval or withdrawal of an approval of a Change, never updated or deleted - the latest row for a Change is its current state. Keyed by the Change's `sys_id` with no foreign key, so a re-import of the mirror neither blocks nor erases it; each approval stores the planned window the activity had when it was given, as a record of what the meeting saw - nothing compares it with the activity later: an approval stays an approval when the activity is rescheduled, until it is withdrawn.
 
 **Primary key:** `id`
 
@@ -49,6 +49,152 @@ What the coordination meeting approved: one row per approval or withdrawal of an
 **Indexes:**
 
 - `ix_activity_approval_events_change` on `change_sys_id`, `id`
+
+### `activity_attachment_content`
+
+**Ownership:** CloudVision local
+
+The bytes of a Change's file, and the metadata of the version they belong to: one row per file, the *current stored version*, replaced in place - there is no archive of earlier versions. Written only by the synchronisation, after the new bytes were received whole, counted, hashed and validated against the source's current version, in one transaction with that version; served by the activity record without any request to ServiceNow. Deleted with its file's row, and by the synchronisation when a removal is confirmed. PostgreSQL itself checks that `byte_count` is the length of `content` and that `sha256` is its digest. `content` is not selected by any list query and is not indexed.
+
+**Primary key:** `source_instance`, `sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_instance` | VARCHAR(255) | no | CloudVision local |
+| `sys_id` | VARCHAR(32) | no | CloudVision local |
+| `content` | BYTEA | no | CloudVision local |
+| `byte_count` | BIGINT | no | CloudVision local |
+| `sha256` | VARCHAR(64) | no | CloudVision local |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `source_updated_raw` | TEXT | yes | CloudVision local |
+| `file_name` | TEXT | yes | CloudVision local |
+| `content_type` | VARCHAR(255) | yes | CloudVision local |
+| `source_size_bytes` | BIGINT | yes | CloudVision local |
+| `published_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Foreign keys:**
+
+- `fk_attachment_content_file`: (`source_instance`, `sys_id`) -> `activity_attachment_files` (`source_instance`, `sys_id`) ON DELETE CASCADE
+
+**Check constraints:**
+
+- `ck_activity_attachment_content_byte_count_non_negative`: `byte_count >= 0`
+- `ck_activity_attachment_content_content_length_ok`: `octet_length(content) = byte_count`
+- `ck_activity_attachment_content_checksum_ok`: `encode(sha256(content), 'hex') = sha256`
+
+### `activity_attachment_files`
+
+**Ownership:** CloudVision local
+
+What the source says about one file of a Change - the *observed* version - collected from ServiceNow's `sys_attachment` for the activity record, and the durable state of the work of fetching its bytes. A file is the one its instance calls that: the identity is (`source_instance`, `sys_id`), never a name or a bare `sys_id`. The bytes are in `activity_attachment_content`; `source_updated_at` here is the newest source version *observed* and the content row's is the version whose bytes are served - they differ while a replacement is pending or has failed. `content_status` (`pending`, `available`, `failed`, `oversize`) with its failure classification, attempt time, failure count and back-off is what makes a failed download survive a cursor that moved on, a crashed worker and a restart: the work is every observed version whose bytes are not stored. A row the source stops returning gets `missing_at` after the removal is confirmed (its bytes are deleted) and is kept as a tombstone.
+
+**Primary key:** `source_instance`, `sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_instance` | VARCHAR(255) | no | CloudVision local |
+| `sys_id` | VARCHAR(32) | no | CloudVision local |
+| `activity_sys_id` | VARCHAR(32) | no | CloudVision local |
+| `table_name` | VARCHAR(128) | no | CloudVision local |
+| `file_name` | TEXT | yes | CloudVision local |
+| `content_type` | VARCHAR(255) | yes | CloudVision local |
+| `size_bytes` | BIGINT | yes | CloudVision local |
+| `source_created_by` | VARCHAR(255) | yes | CloudVision local |
+| `source_created_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `source_updated_raw` | TEXT | yes | CloudVision local |
+| `collected_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `missing_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `content_status` | VARCHAR(16) | no | CloudVision local |
+| `content_failure` | VARCHAR(64) | yes | CloudVision local |
+| `content_attempted_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `content_failure_count` | INTEGER | no | CloudVision local |
+| `content_retry_after` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Check constraints:**
+
+- `ck_activity_attachment_files_content_status_allowed`: `content_status IN ('pending', 'available', 'failed', 'oversize')`
+
+**Indexes:**
+
+- `ix_activity_attachment_files_activity` on `activity_sys_id` (where `missing_at IS NULL`)
+- `ix_activity_attachment_files_pending` on `content_status`, `content_retry_after` (where `missing_at IS NULL AND content_status <> 'available'`)
+
+### `activity_child_rows`
+
+**Ownership:** CloudVision local
+
+One row of one of the six related tables of the activity record, whichever table it came from: an envelope (source table, identity, the activity it belongs to, source timestamps) and the approved columns as the source returned them, in `values` (JSONB, because the company tables have different, company-owned columns). Collected by the background synchronisation; never deleted by it - a row the source stops returning gets `missing_at`.
+
+**Primary key:** `source_table`, `sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_table` | VARCHAR(128) | no | CloudVision local |
+| `sys_id` | VARCHAR(32) | no | CloudVision local |
+| `section_key` | VARCHAR(40) | no | CloudVision local |
+| `activity_sys_id` | VARCHAR(32) | no | CloudVision local |
+| `values` | JSONB | no | CloudVision local |
+| `source_created_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `collected_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `mapping_version` | INTEGER | no | CloudVision local |
+| `missing_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+
+**Indexes:**
+
+- `ix_activity_child_rows_activity_section` on `activity_sys_id`, `section_key` (where `missing_at IS NULL`)
+
+### `activity_child_sources`
+
+**Ownership:** CloudVision local
+
+The verified mapping of each section of the activity record (and of the form's field labels and the file-attachment columns): the table, the column that links a row to its Change, the order column and the kept columns with their labels and types. The synchronisation reads only what is stored here; a mapping the instance's metadata no longer matches is marked `changed` and its publication stops until an operator accepts the new one.
+
+**Primary key:** `section_key`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `section_key` | VARCHAR(40) | no | CloudVision local |
+| `table_name` | VARCHAR(128) | no | CloudVision local |
+| `state` | VARCHAR(16) | no | CloudVision local |
+| `reason` | VARCHAR(64) | yes | CloudVision local |
+| `parent_field` | VARCHAR(128) | yes | CloudVision local |
+| `relationship_source` | VARCHAR(32) | yes | CloudVision local |
+| `order_field` | VARCHAR(128) | yes | CloudVision local |
+| `columns` | JSONB | no | CloudVision local |
+| `mapping_version` | INTEGER | no | CloudVision local |
+| `instance_host` | VARCHAR(255) | yes | CloudVision local |
+| `verified_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+| `proposed` | JSONB | yes | CloudVision local |
+
+**Check constraints:**
+
+- `ck_activity_child_sources_activity_child_source_state_allowed`: `state IN ('mapped', 'unavailable', 'unmapped', 'forbidden', 'changed', 'error')`
+
+### `activity_child_state`
+
+**Ownership:** CloudVision local
+
+Where one activity's related data stands: when a read of every stream completed and was published together (`synced_at`, NULL until then), whether it is waiting for a refresh (`dirty_since`), which attachment each file-attachment column holds, the removals the synchronisation held back as looking like a read problem (`pending_removals`: section or `files` -> when first seen), and the back-off after a failed read.
+
+**Primary key:** `activity_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `activity_sys_id` | VARCHAR(32) | no | CloudVision local |
+| `synced_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `dirty_since` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `file_columns` | JSONB | no | CloudVision local |
+| `mapping_version` | INTEGER | no | CloudVision local |
+| `pending_removals` | JSONB | no | CloudVision local |
+| `attempted_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision local |
+| `failure_count` | INTEGER | no | CloudVision local |
+| `last_error` | TEXT | yes | CloudVision local |
+
+**Indexes:**
+
+- `ix_activity_child_state_dirty` on `dirty_since` (where `dirty_since IS NOT NULL`)
 
 ### `ai_conversations`
 
@@ -307,6 +453,23 @@ Allowed values for `db_change_type`, with English and Hebrew display labels.
 - `ck_changeforge_cutover_changeforge_cutover_singleton`: `id = 1`
 - `ck_changeforge_cutover_changeforge_cutover_state_allowed`: `state IN ('NOT_STARTED', 'IN_PROGRESS', 'COMPLETED')`
 - `ck_changeforge_cutover_changeforge_cutover_window_ordered`: `baseline_cutoff_at IS NULL OR cutover_at IS NULL OR baseline_cutoff_at < cutover_at`
+
+### `client_presence`
+
+**Ownership:** CloudVision local
+
+Whether a browser has CloudVision open: one row, holding the last moment one said so (`POST /api/presence`, a minute apart). The scheduler reads it before an interval synchronisation of ServiceNow and makes no requests when nobody has been seen for `SERVICENOW_SYNC_BROWSER_GRACE_SECONDS`; the nightly comparison and the run at start-up ignore it. A timestamp and nothing else.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | SMALLINT | no | CloudVision local |
+| `last_seen_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision local |
+
+**Check constraints:**
+
+- `ck_client_presence_single_row`: `id = 1`
 
 ### `cloud_service_dependencies`
 
@@ -720,6 +883,8 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 | `state` | INTEGER | yes | ServiceNow source field | state |
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+| `closed_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | closed_at |
+| `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
 
 **Indexes:**
 
@@ -729,6 +894,27 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 - `ix_incident_priority` on `priority`
 - `ix_incident_state` on `state`
 - `ix_incident_sys_updated_on` on `sys_updated_on`
+
+**Status for the dashboards.** `u_new_status` is the instance's own custom status choice (`new`, `awaiting_caller`, `in_progress`, `closed`), stored exactly as ServiceNow holds it - never a label, never a number, never derived from the native `state`. NULL means the instance has not given the record one; a value outside the table's vocabulary is kept verbatim and reported as unsupported. `closed_at` is when the incident was closed, a different instant from `resolved_at`; the Tickets dashboard's handling time ends at it.
+
+### `incident_first_responses`
+
+**Ownership:** CloudVision derived
+
+When a ticket was first answered, as its customer-visible journal records it: the timestamp of the first comment written by someone other than the caller, and who wrote it. `first_response_at` NULL means the journal was read and nobody has answered yet, which is a fact; a missing row means the ticket has not been looked at yet. Written only by the first-response step of the record-facts job (GET only, access purpose `first_response`). A deleted row loses nothing ServiceNow cannot give back.
+
+**Primary key:** `incident_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `incident_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `first_response_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
+| `responder` | TEXT | yes | CloudVision derived |
+| `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Foreign keys:**
+
+- `incident_sys_id` -> `incident.sys_id` (on delete cascade)
 
 ### `knowledge_documents`
 
@@ -975,6 +1161,7 @@ Mirror of the ServiceNow `problem` table: reported operational problems and outa
 | `state` | INTEGER | yes | ServiceNow source field | state |
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+| `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
 
 **Indexes:**
 
@@ -983,6 +1170,78 @@ Mirror of the ServiceNow `problem` table: reported operational problems and outa
 - `ix_problem_opened_at` on `opened_at`
 - `ix_problem_state` on `state`
 - `ix_problem_sys_updated_on` on `sys_updated_on`
+
+**Status for the dashboard.** `u_new_status` (`investigating`, `resolved`) is read as the incident's is: raw, never translated from `state`.
+
+### `record_classifications`
+
+**Ownership:** CloudVision derived
+
+What a model decided about one ServiceNow record, for one task - today, the nature of a problem (`problem_nature`, a closed vocabulary of 13 values, version `TAXONOMY_VERSION`). One current row per record and task. A label is stored if and only if the attempt was `accepted`, and then only one of the task's own values: both rules are CHECK constraints, so the vocabulary is closed in the database as well as in code. The row never travels to ServiceNow. `input_fingerprint` hashes the text the model saw plus the classifier version, so a changed record or a changed contract is asked again and an unchanged one is not.
+
+**Primary key:** `source_table`, `source_sys_id`, `task`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_table` | VARCHAR(32) | no | CloudVision derived |
+| `source_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `task` | VARCHAR(32) | no | CloudVision derived |
+| `label` | VARCHAR(32) | yes | CloudVision derived |
+| `status` | VARCHAR(32) | no | CloudVision derived |
+| `confidence` | NUMERIC(4, 3) | yes | CloudVision derived |
+| `reason` | TEXT | yes | CloudVision derived |
+| `input_fingerprint` | VARCHAR(64) | no | CloudVision derived |
+| `classifier_version` | VARCHAR(32) | no | CloudVision derived |
+| `model_name` | TEXT | yes | CloudVision derived |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `classified_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Check constraints:**
+
+- `ck_record_classifications_label_iff_accepted`: `(status = 'accepted') = (label IS NOT NULL)`
+- `ck_record_classifications_label_in_vocabulary`: `label IS NULL OR (task = 'problem_nature' AND label IN ('availability', 'performance', 'network', 'storage', 'database', 'security', 'identity', 'configuration', 'containers', 'integration', 'monitoring', 'application', 'other'))`
+- `ck_record_classifications_status_known`: `status IN ('accepted', 'insufficient_evidence', 'low_confidence', 'invalid_response', 'empty_input', 'model_unavailable')`
+
+**Indexes:**
+
+- `ix_record_classifications_task_label` on `task`, `label`
+
+### `request_item_variables`
+
+**Ownership:** CloudVision derived
+
+What a request item's catalogue form said, read as variables: whether it is an urgent production issue (`is_an_urgent_production_issue`: true is Urgent, false is Normal, absent or unrecognisable is NULL - unclassified, never Normal), the project, the planned date and the resources asked for, each in one canonical unit named by its column (TB for storage, GB for memory, vCPU for processors). `project_source` and `resources_source` say where a value was read: the form's `variables`, the explicit resources block of the `description`, or the `title`. `variables` keeps every variable the form carried, exactly as read, as the evidence for the columns beside it. Written only by the request-variables step of the record-facts job, from `sc_item_option_mtom`, `sc_item_option` and `item_option_new`, GET only, one batched read per page of requests (no per-record requests). What the instance calls each variable is `config/request_form_variables.toml`.
+
+**Primary key:** `request_item_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `request_item_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `urgent_production_issue` | BOOLEAN | yes | CloudVision derived |
+| `project` | TEXT | yes | CloudVision derived |
+| `project_source` | VARCHAR(16) | yes | CloudVision derived |
+| `object_storage_tb` | NUMERIC(18, 3) | yes | CloudVision derived |
+| `block_storage_tb` | NUMERIC(18, 3) | yes | CloudVision derived |
+| `memory_gb` | NUMERIC(18, 3) | yes | CloudVision derived |
+| `cpu_vcpu` | NUMERIC(18, 3) | yes | CloudVision derived |
+| `resources_source` | VARCHAR(16) | yes | CloudVision derived |
+| `planned_date` | DATE | yes | CloudVision derived |
+| `variables` | JSONB | no | CloudVision derived |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Check constraints:**
+
+- `ck_request_item_variables_project_source_known`: `project_source IN ('variables', 'description', 'title')`
+- `ck_request_item_variables_resources_source_known`: `resources_source IN ('variables', 'description', 'title')`
+
+**Indexes:**
+
+- `ix_request_item_variables_checked_at` on `checked_at`
+
+**Foreign keys:**
+
+- `request_item_sys_id` -> `sc_req_item.sys_id` (on delete cascade)
 
 ### `sc_req_item`
 
@@ -1012,6 +1271,7 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 | `state` | INTEGER | yes | ServiceNow source field | state |
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
+| `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
 
 **Indexes:**
 
@@ -1020,6 +1280,8 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 - `ix_sc_req_item_priority` on `priority`
 - `ix_sc_req_item_state` on `state`
 - `ix_sc_req_item_sys_updated_on` on `sys_updated_on`
+
+**Status for the dashboard.** `u_new_status` (`open`, `awaiting_caller`, `in_progress`, `closed`) is read as the incident's is: raw, never translated from `state`.
 
 ### `search_chunks`
 
@@ -1224,7 +1486,7 @@ One execution of an import or synchronisation job, with its counters.
 **Check constraints:**
 
 - `ck_sync_runs_records_seen_non_negative`: `records_seen >= 0`
-- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync')`
+- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync', 'activity_children_sync', 'activity_children_reconcile')`
 - `ck_sync_runs_status_allowed`: `status IN ('running', 'succeeded', 'failed', 'partial')`
 
 **Indexes:**

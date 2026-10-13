@@ -15,9 +15,11 @@ import pytest
 from app.services.search.documents import (
     CHUNK_VERSION,
     MAX_CHUNK_CHARS,
+    MAX_CHUNK_TOKENS,
     SearchableDocument,
     build_text,
     document_hash,
+    estimate_tokens,
     normalize_text,
 )
 
@@ -145,13 +147,13 @@ class TestChunking:
         document = make("\n".join(f"Field {i}: {'x' * 200}" for i in range(40)))
         chunks = document.chunks()
         assert len(chunks) > 1
-        assert all(len(chunk) <= MAX_CHUNK_CHARS for chunk in chunks)
+        assert all(estimate_tokens(chunk) <= MAX_CHUNK_TOKENS for chunk in chunks)
         assert all(chunk.startswith("Field ") for chunk in chunks)
 
     def test_no_text_is_lost_when_one_paragraph_exceeds_the_budget(self) -> None:
         blob = "y" * (MAX_CHUNK_CHARS * 2 + 17)
         chunks = make(blob).chunks()
-        assert "".join(chunks) == blob
+        assert "".join(chunks).replace("\n", "") == blob
 
     def test_chunk_semantics_are_versioned(self) -> None:
         assert CHUNK_VERSION

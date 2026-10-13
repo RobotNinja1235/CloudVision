@@ -65,6 +65,8 @@ OPTION_ENDPOINTS = [f"{PREFIX}/teams"]
 #: Every endpoint a team can narrow.
 NARROWABLE_ENDPOINTS = RANGE_ENDPOINTS + SNAPSHOT_ENDPOINTS
 ENDPOINTS = NARROWABLE_ENDPOINTS + OPTION_ENDPOINTS
+#: The routes the Tickets/Requests/Problems redesign added to this prefix.
+DASHBOARD_ROUTES = ("board", "first-response", "handling-duration")
 
 #: An identity no fixture uses, and one that would be an injection if it were
 #: ever pasted into SQL instead of bound.
@@ -321,7 +323,11 @@ class TestSurface:
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/incidents")
         }
-        assert found == set(ENDPOINTS)
+        # The redesigned dashboard's three routes sit beside these nine; tests/schema/
+        # test_dashboards.py owns them, and naming them here keeps both sets closed.
+        dashboard = {f"{PREFIX}/{name}" for name in DASHBOARD_ROUTES}
+        assert found - dashboard == set(ENDPOINTS)
+        assert dashboard <= found
         assert len(ENDPOINTS) == 9
 
     def test_the_change_dashboard_surface_is_untouched(self, app: FastAPI) -> None:

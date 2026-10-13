@@ -21,6 +21,7 @@ document is built forces a rebuild instead of silently mixing two conventions.
 from __future__ import annotations
 
 import hashlib
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -29,18 +30,116 @@ from typing import Any
 #: Bumped when chunking rules change meaning. Part of the compatibility
 #: identity, because chunks embedded under different rules are not
 #: interchangeable even from the same model.
-CHUNK_VERSION = "search-chunk-v1"
+#:
+#: ``v2``: chunks are sized by estimated *tokens* against the embedding model's input
+#: limit rather than by characters, split at section boundaries, and every chunk of a
+#: multi-chunk document repeats the document's identity line.
+CHUNK_VERSION = "search-chunk-v2"
 
-#: Roughly how much text one chunk may hold. Characters rather than tokens:
-#: the real limit is the embedding model's, which is not known until Phase 25,
-#: and a character budget is deterministic across models where a token count
-#: is not. Structured operational records almost always fit in one chunk.
-MAX_CHUNK_CHARS = 2000
+#: The most tokens one chunk may be estimated to hold.
+#:
+#: The embedding service truncates silently at its input limit (512 tokens for the
+#: configured model), and a 2,000-character Hebrew chunk is about 700 of them: the
+#: end of the text would be cut off without any sign, and the vector would describe a
+#: record that stops mid-sentence. 380 leaves a margin for the estimator being wrong
+#: by a fifth, which on a measured sample it can be.
+MAX_CHUNK_TOKENS = 380
+
+#: Characters per token of the embedding tokenizer, measured on indexed text: Hebrew
+#: runs from 2.86 up, English from 2.5 up. The estimate uses the pessimistic end so
+#: that a chunk is never *under*-counted.
+_HEBREW_CHARS_PER_TOKEN = 2.7
+_OTHER_CHARS_PER_TOKEN = 3.0
+
+#: A block smaller than this is merged into its neighbour rather than embedded alone.
+_TINY_BLOCK_TOKENS = 60
+
+#: Kept for callers that think in characters. Derived, not independent.
+MAX_CHUNK_CHARS = int(MAX_CHUNK_TOKENS * _HEBREW_CHARS_PER_TOKEN)
 
 #: Separator between a field's label and its value in the searchable text.
 #: Labels are included because "Implementation plan: restart the node" reads
 #: as language to a model in a way a bare fragment does not.
 FIELD_SEPARATOR = "\n"
+
+
+def estimate_tokens(value: str) -> int:
+    """A deliberately pessimistic token count for the embedding model.
+
+    Not a tokenizer - there is none to call from a pure value - but conservative
+    enough that a chunk it accepts is accepted by the real one. Hebrew letters cost
+    more per character than Latin ones, so they are counted separately.
+    """
+    hebrew = sum(1 for char in value if "\u0590" <= char <= "\u05ff")
+    other = len(value) - hebrew
+    return int(hebrew / _HEBREW_CHARS_PER_TOKEN + other / _OTHER_CHARS_PER_TOKEN) + 1
+
+
+_HEADING = re.compile(r"^(#{1,4})\s+(.*\S)\s*$")
+_SENTENCE_END = re.compile(r"(?<=[.!?:;])\s+")
+
+
+def _blocks(body: str) -> list[tuple[str, str]]:
+    """``(heading path, block text)`` pairs: the body split at markdown headings.
+
+    A block holds its own heading line and everything up to the next heading, and
+    carries the path of headings above it so a chunk from the middle of a long
+    article still says which part of the article it is.
+    """
+    stack: list[tuple[int, str]] = []
+    blocks: list[tuple[str, list[str]]] = [("", [])]
+    for line in body.split("\n"):
+        heading = _HEADING.match(line)
+        if heading is not None:
+            level, title = len(heading.group(1)), heading.group(2)
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, title))
+            blocks.append((" > ".join(title for _, title in stack), [line]))
+        else:
+            blocks[-1][1].append(line)
+    return [(path, "\n".join(lines).strip()) for path, lines in blocks if "".join(lines).strip()]
+
+
+def _pieces(block: str, budget: int) -> list[str]:
+    """One block cut into pieces that each fit ``budget`` tokens.
+
+    Paragraphs first, then lines, then sentences, and only then a hard cut: the
+    earlier the boundary, the better the piece embeds.
+    """
+    if estimate_tokens(block) <= budget:
+        return [block]
+    for separator in ("\n\n", "\n"):
+        parts = [part for part in block.split(separator) if part.strip()]
+        if len(parts) > 1:
+            return _pack([(part,) for part in parts], budget, separator)
+    sentences = [part for part in _SENTENCE_END.split(block) if part.strip()]
+    if len(sentences) > 1:
+        return _pack([(part,) for part in sentences], budget, " ")
+    limit = max(int(budget * _OTHER_CHARS_PER_TOKEN), 1)
+    return [block[index : index + limit] for index in range(0, len(block), limit)]
+
+
+def _pack(units: list[tuple[str]], budget: int, joiner: str) -> list[str]:
+    """Greedy packing of units into pieces under the budget, recursing into oversized ones."""
+    pieces: list[str] = []
+    current = ""
+    for (unit,) in units:
+        if estimate_tokens(unit) > budget:
+            if current:
+                pieces.append(current)
+                current = ""
+            pieces.extend(_pieces(unit, budget))
+            continue
+        candidate = f"{current}{joiner}{unit}" if current else unit
+        if estimate_tokens(candidate) <= budget:
+            current = candidate
+        else:
+            pieces.append(current)
+            current = unit
+    if current:
+        pieces.append(current)
+    return pieces
 
 
 def normalize_text(value: str) -> str:
@@ -118,6 +217,12 @@ class SearchableDocument:
     #: the text: a metadata-only change alters what a filter matches, not what
     #: the vector means, and re-embedding for it would be waste.
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: The identity lines repeated at the top of every chunk after the first - the
+    #: record number and title, or the article's name and aliases. A chunk is
+    #: embedded and retrieved on its own, so a later chunk of a long Change
+    #: description with no record number in it can be found and cannot be cited.
+    #: Not hashed separately: the builder derives it from the text it hashes.
+    chunk_context: str = ""
 
     @property
     def document_hash(self) -> str:
@@ -131,35 +236,53 @@ class SearchableDocument:
     def chunks(self) -> tuple[str, ...]:
         """Split into retrievable units, deterministically.
 
-        Paragraph boundaries first, because a break mid-sentence embeds worse
-        than one between fields. A single paragraph longer than the budget is
-        cut on the budget rather than dropped - losing text would be worse
-        than an awkward split, and structured operational records rarely reach
-        it.
+        Whole when it fits the token budget - structured operational records almost
+        always do. Otherwise cut at markdown headings, then paragraphs, lines and
+        sentences, each chunk carrying the document's identity line and the path of
+        headings above it so it can be understood, and cited, on its own.
 
-        Always at least one chunk, even for an empty document: a record with
-        no searchable text is still a record, and its absence from the index
-        would be indistinguishable from a failure.
+        Always at least one chunk, even for an empty document: a record with no
+        searchable text is still a record, and its absence from the index would be
+        indistinguishable from a failure.
         """
-        if len(self.text) <= MAX_CHUNK_CHARS:
+        if estimate_tokens(self.text) <= MAX_CHUNK_TOKENS:
             return (self.text,)
 
+        context = self.chunk_context
+        body = self.text
+        if context and body.startswith(context):
+            body = body[len(context) :].lstrip("\n")
+        overhead = estimate_tokens(context) + 12 if context else 12
+        budget = max(MAX_CHUNK_TOKENS - overhead, 60)
+
+        pieces: list[tuple[str, str]] = []
+        carry = ""
+        for path, block in _blocks(body):
+            for piece in _pieces(block, budget):
+                if carry:
+                    merged = f"{carry}\n{piece}"
+                    piece = merged if estimate_tokens(merged) <= budget else piece
+                    carry = "" if piece == merged else carry
+                if estimate_tokens(piece) < _TINY_BLOCK_TOKENS:
+                    # A heading with nothing under it is not worth a vector of its own;
+                    # it travels with whatever follows.
+                    carry = piece if not carry else f"{carry}\n{piece}"
+                    continue
+                pieces.append((path, piece))
+        if carry:
+            if pieces:
+                path, last = pieces[-1]
+                pieces[-1] = (path, f"{last}\n{carry}")
+            else:
+                pieces.append(("", carry))
+
         chunks: list[str] = []
-        current = ""
-        for paragraph in self.text.split(FIELD_SEPARATOR):
-            candidate = f"{current}{FIELD_SEPARATOR}{paragraph}" if current else paragraph
-            if len(candidate) <= MAX_CHUNK_CHARS:
-                current = candidate
-                continue
-            if current:
-                chunks.append(current)
-                current = ""
-            while len(paragraph) > MAX_CHUNK_CHARS:
-                chunks.append(paragraph[:MAX_CHUNK_CHARS])
-                paragraph = paragraph[MAX_CHUNK_CHARS:]
-            current = paragraph
-        if current:
-            chunks.append(current)
+        for path, piece in pieces:
+            lines = [context] if context else []
+            if path:
+                lines.append(f"Section: {path}")
+            lines.append(piece)
+            chunks.append("\n".join(lines))
         return tuple(chunks) or (self.text,)
 
 
@@ -167,6 +290,8 @@ __all__ = [
     "CHUNK_VERSION",
     "FIELD_SEPARATOR",
     "MAX_CHUNK_CHARS",
+    "MAX_CHUNK_TOKENS",
+    "estimate_tokens",
     "SearchableDocument",
     "build_text",
     "document_hash",

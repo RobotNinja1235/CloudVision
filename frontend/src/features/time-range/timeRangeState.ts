@@ -24,8 +24,14 @@ export interface TimeRangeState {
 
 export const TimeRangeContext = createContext<TimeRangeState | null>(null);
 
-/** The preset a dashboard opens on, until a page asks for something else. */
-export const DEFAULT_PRESET: TimePreset = "last_week";
+/**
+ * The preset every time filter opens on, as the product is entered: the last three
+ * months. A week is too little for a coordination team or a dashboard that is read
+ * for its trend, and the owner asked for one default in all of them - the shared
+ * range, the Change dashboard's address and the DCI page's own selection each take
+ * it from here, so they cannot disagree.
+ */
+export const DEFAULT_PRESET: TimePreset = "last_3_months";
 
 /**
  * The shared range, for a page that opted into the dashboard toolbar.

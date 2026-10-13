@@ -9,7 +9,8 @@
  *
  * So this paints. It serves the working tree, opens it in real Chrome, reads
  * pixels out of the rendered page, and compares them against the golden
- * references in `visual-references/`. The contract - which points, which
+ * references in `visual-references/` - or, for a page whose background is a surface
+ * rather than a picture, against the assertions in the contract. The contract - which points, which
  * bounds, and why - lives in `visual-parity-contract.mjs`.
  *
  * It needs no backend: a background paints whether or not the data behind it
@@ -271,7 +272,9 @@ function report(page, live, references) {
   const cell = (rgb) =>
     `${`rgb(${rgb.join(",")})`.padEnd(18)}l=${String(luminance(rgb)).padStart(3)} s=${String(saturation(rgb)).padStart(3)}%`;
 
-  console.log(`\n  ${"point".padEnd(width)}${"rendered".padEnd(34)}references`);
+  console.log(
+    `\n  ${"point".padEnd(width)}${"rendered".padEnd(34)}${references.length ? "references" : ""}`,
+  );
   console.log(`  ${"-".repeat(width + 68)}`);
   for (const name of Object.keys(page.points)) {
     const refs = references.map((r) => `rgb(${r[name].join(",")})`).join("  ");
@@ -297,7 +300,8 @@ async function checkPage(page) {
   report(page, live, references);
 
   const failures = [];
-  for (const name of Object.keys(page.points)) {
+  // A page with no golden image is held to its assertions alone: there is no envelope to sit in.
+  for (const name of references.length ? Object.keys(page.points) : []) {
     const outside = envelopeFailure(
       live[name],
       references.map((r) => r[name]),
@@ -320,7 +324,9 @@ async function main() {
     console.log(`\n${page.path}`);
     const failures = await checkPage(page);
     if (failures.length === 0) {
-      console.log(`\n  OK - ${page.path} matches the golden references`);
+      console.log(
+        `\n  OK - ${page.path} matches ${page.references.length ? "the golden references" : "its contract"}`,
+      );
     } else {
       failed += failures.length;
       console.log(`\n  FAILED - ${page.path}`);

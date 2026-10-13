@@ -52,6 +52,7 @@ SYNC_TO = datetime(2026, 8, 19, 12, 30, tzinfo=UTC)
 #: The second four records share. The whole point of the phase.
 CROWDED = "2026-08-19 12:05:00"
 NEXT_SECOND = "2026-08-19 12:06:00"
+CROWDED_MOMENT = datetime(2026, 8, 19, 12, 5, tzinfo=UTC)
 
 TABLES = (
     "change_state_history",
@@ -139,10 +140,18 @@ class Instance:
 
     def _select(self, table: str, query: str) -> list[dict[str, Any]]:
         rows = self.corpus.get(table, [])
-        parts = [part for part in query.split("^") if not part.startswith("ORDERBY")]
-        for part in parts:
-            rows = [row for row in rows if _matches(row, part)]
-        return rows
+        # ``^NQ`` starts a new query and the answer is the union of the branches, each an ordinary
+        # conjunction (a condition written on one branch does not apply to the other). The corpus
+        # is in the instance's order, so filtering it keeps that order.
+        branches = [
+            [part for part in branch.split("^") if part and not part.startswith("ORDERBY")]
+            for branch in query.split("^NQ")
+        ]
+        return [
+            row
+            for row in rows
+            if any(all(_matches(row, part) for part in parts) for parts in branches)
+        ]
 
     @property
     def methods(self) -> set[str]:
@@ -153,6 +162,13 @@ class Instance:
 
     def requests_for(self, table: str) -> int:
         return sum(1 for request in self.requests if request.url.path.endswith(table))
+
+    def queries_for(self, table: str) -> list[str]:
+        return [
+            request.url.params.get("sysparm_query", "")
+            for request in self.requests
+            if request.url.path.endswith(table)
+        ]
 
 
 def _matches(row: dict[str, Any], clause: str) -> bool:
@@ -288,7 +304,7 @@ class TestASharedSecondIsNeverSkipped:
     def test_a_second_run_reads_nothing(
         self, session_factory: sessionmaker[Session], sync_schema: Any
     ) -> None:
-        """The no-change run: a boundary query and a forward query, no rows."""
+        """The no-change run: one query, no rows."""
         place_cursor(session_factory, CHANGE_TABLE, BASE)
         make_service(Instance(crowded_corpus()), session_factory, sync_schema).sync_all(
             datasets=[LogicalDataset.CHANGES]
@@ -301,8 +317,9 @@ class TestASharedSecondIsNeverSkipped:
 
         assert result.tables[0].counts.seen == 0
         assert result.tables[0].counts.inserted == 0
-        # Two requests: drain the second the cursor sits in, then look past it.
-        assert len(instance.requests) == 2
+        # One request: the rest of the cursor's second and everything after it are two branches
+        # of the same query, so there is no second request to look past it.
+        assert len(instance.requests) == 1
 
     def test_replaying_the_same_boundary_twice_changes_nothing(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -470,7 +487,7 @@ class TestWhatACycleCosts:
         Before Phase 15.7 this cycle re-fetched every record updated inside
         `SERVICENOW_SYNC_OVERLAP_SECONDS`, every ten minutes, for ever - the
         overlap was applied unconditionally and there was no exact position to
-        resume from. Two empty pages replace all of it.
+        resume from. One empty page replaces all of it.
         """
         place_cursor(session_factory, CHANGE_TABLE, self.LAST, D)
         instance = Instance(crowded_corpus())
@@ -480,10 +497,10 @@ class TestWhatACycleCosts:
         )
 
         assert instance.rows_served(CHANGE_TABLE) == 0
-        # Two, and both empty: the rest of the second the cursor sits in, then
-        # everything after it. The first is what makes a crash part-way
-        # through a shared second recoverable, and it is the whole price.
-        assert instance.requests_for(CHANGE_TABLE) == 2
+        # One, and empty: the rest of the second the cursor sits in *and* everything after it,
+        # in a single query. What makes a crash part-way through a shared second recoverable is
+        # that the cursor names the exact row - the query asks for the rest of that second too.
+        assert instance.requests_for(CHANGE_TABLE) == 1
 
     def test_one_changed_record_costs_one_row(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -503,8 +520,8 @@ class TestWhatACycleCosts:
     ) -> None:
         """Three rows in one second, two rows to a page.
 
-        The walk is: forward (A, B - full), boundary (C - short, the second is
-        drained), forward (D - short, the window is done). Four rows served for
+        The walk is: one query from the start (A, B - full), the same query from B (C, D -
+        full), and again from D (nothing - short, the window is done). Four rows served for
         four rows of corpus. A cursor that could only name the second would
         have re-read A and B on the second page, and one that stepped past the
         second would never have seen C at all.
@@ -519,6 +536,80 @@ class TestWhatACycleCosts:
         assert instance.rows_served(CHANGE_TABLE) == 4
         assert instance.requests_for(CHANGE_TABLE) == 3
         assert stored_numbers(db, CHANGE_TABLE) == {"CHG-A", "CHG-B", "CHG-C", "CHG-D"}
+
+
+class TestOneQueryPerPage:
+    """ "After the cursor" is one request per page, whatever mix of rows follows it.
+
+    The corpus holds a crowded second (A, B, C) and a later row (D). From every cursor inside
+    the crowded second, and for every page size, the walk must serve exactly the rows that
+    follow - none skipped, none twice - and ask once per page plus the short page that ends it.
+    """
+
+    @pytest.mark.parametrize("page_size", [1, 2, 3, 10])
+    @pytest.mark.parametrize(
+        ("start_sys_id", "expected"),
+        [
+            pytest.param(None, ["CHG-A", "CHG-B", "CHG-C", "CHG-D"], id="the-second-is-owed"),
+            pytest.param(A, ["CHG-B", "CHG-C", "CHG-D"], id="same-second-and-later"),
+            pytest.param(B, ["CHG-C", "CHG-D"], id="the-last-of-the-second-and-later"),
+            pytest.param(C, ["CHG-D"], id="only-later"),
+        ],
+    )
+    def test_no_row_is_skipped_or_read_twice(
+        self,
+        session_factory: sessionmaker[Session],
+        sync_schema: Any,
+        db: Session,
+        page_size: int,
+        start_sys_id: str | None,
+        expected: list[str],
+    ) -> None:
+        place_cursor(session_factory, CHANGE_TABLE, CROWDED_MOMENT, start_sys_id)
+        instance = Instance(crowded_corpus())
+
+        make_service(instance, session_factory, sync_schema, page_size=page_size).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+
+        assert stored_numbers(db, CHANGE_TABLE) == set(expected)
+        assert instance.rows_served(CHANGE_TABLE) == len(expected)  # none twice
+        # A request per full page, and one more only when the last page was exactly full.
+        assert instance.requests_for(CHANGE_TABLE) == len(expected) // page_size + 1
+
+    def test_every_request_binds_both_branches_to_the_cycles_moment(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        place_cursor(session_factory, CHANGE_TABLE, CROWDED_MOMENT, A)
+        instance = Instance(crowded_corpus())
+
+        make_service(instance, session_factory, sync_schema, page_size=1).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+
+        for query in instance.queries_for(CHANGE_TABLE):
+            first, second = query.split("^NQ")
+            assert "sys_updated_on<=2026-08-19 12:30:00" in first
+            assert "sys_updated_on<=2026-08-19 12:30:00" in second
+            assert query.endswith("^ORDERBYsys_updated_on^ORDERBYsys_id")
+
+    def test_the_cursor_names_the_exact_row_each_page_ends_on(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        place_cursor(session_factory, CHANGE_TABLE, CROWDED_MOMENT, A)
+        instance = Instance(crowded_corpus())
+
+        make_service(instance, session_factory, sync_schema, page_size=1).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+
+        # The first page asks after A; the next after B; then after C; then after D - the
+        # exact row each page ended on, never the second as a whole.
+        asked_after = [
+            query.split("^NQ")[1].split("^sys_id>")[1].split("^")[0]
+            for query in instance.queries_for(CHANGE_TABLE)
+        ]
+        assert asked_after == [A, B, C, D]
 
 
 class TestTheCursorIsAValue:

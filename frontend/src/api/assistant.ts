@@ -41,6 +41,67 @@ export async function fetchConversation(conversationId: number): Promise<Convers
   return apiFetch<ConversationResponse>(`/ai/conversations/${conversationId}`);
 }
 
+export const RECORD_PAGE_QUERY_KEY = "ai-record-page";
+
+/** One page of the records a table in an answer showed, as the server read it just now. */
+export interface RecordPage {
+  rows: Record<string, unknown>[];
+  offset: number;
+  page_size: number;
+  total: number;
+}
+
+/**
+ * The page of a stored listing that starts `offset` records in.
+ *
+ * The request names the answer and the evidence that listed the records, and never what to look
+ * for: the server runs the query it stored with that evidence. So there is nothing here to
+ * build a filter from, and nothing a page can show that the question had not already asked for.
+ */
+export async function fetchRecordPage(
+  conversationId: number,
+  messageId: number,
+  evidenceId: string,
+  offset: number,
+): Promise<RecordPage> {
+  const page = await apiFetch<RecordPage | undefined>(
+    `/ai/sessions/${conversationId}/messages/${messageId}/sources/${encodeURIComponent(
+      evidenceId,
+    )}/rows?offset=${offset}`,
+  );
+  if (
+    page === undefined ||
+    page === null ||
+    !Array.isArray(page.rows) ||
+    typeof page.total !== "number"
+  ) {
+    throw new ApiError("The page of records was unreadable", 200);
+  }
+  return page;
+}
+
+/**
+ * A page of a table, kept while the next one loads so the table does not blink.
+ *
+ * The page the answer itself carries is not fetched: pass `null` for it, and only the pages
+ * after it (or before it) cost a request.
+ */
+export function useRecordPage(
+  conversationId: number,
+  messageId: number,
+  evidenceId: string,
+  offset: number | null,
+) {
+  return useQuery({
+    queryKey: [RECORD_PAGE_QUERY_KEY, conversationId, messageId, evidenceId, offset],
+    queryFn: () => fetchRecordPage(conversationId, messageId, evidenceId, offset as number),
+    enabled: offset !== null,
+    staleTime: 30_000,
+    placeholderData: (previous) => previous,
+    retry: false,
+  });
+}
+
 export function useChat() {
   return useMutation({ mutationFn: postChat });
 }

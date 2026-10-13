@@ -27,7 +27,7 @@ What each question is answered from:
 (The form's own layout - which sections, which fields in which order - used to be
 read here too, so that the modal could show everything the form shows. It no
 longer does: the owner named the fields the record shows, and reading the rest
-only to hide it was a request for hundreds of fields to display eleven.)
+only to hide it was a request for hundreds of fields to display ten.)
 
 Metadata is cached per instance for a configured time. It changes when an
 administrator edits a form, and re-reading it on every modal would multiply the

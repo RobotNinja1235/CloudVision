@@ -404,7 +404,7 @@ export function DciPairDrawer({
                 ? "הקישור הזה אינו קיים עוד בטופולוגיה הנוכחית."
                 : error instanceof DciInconsistencyError
                   ? "פרטי הקישור שהתקבלו סותרים את עצמם, ולכן אינם מוצגים."
-                  : "לא הצלחתי לטעון את קווי הקישור."}
+                  : "לא ניתן לטעון את קווי הקישור."}
             </p>
             {isNotFound(error) ? null : (
               <button type="button" className="panel__retry" onClick={onRetry}>

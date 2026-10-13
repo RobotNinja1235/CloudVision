@@ -113,9 +113,10 @@ describe("Navigation labels", () => {
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
     // `incident` is a customer's ticket - טיקטים - and `problem` is a fault -
     // תקלות, the owner's word for it since the Problem dashboard was renamed.
-    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "תקלות", "צוותי הענן"]) {
+    for (const label of ["סטטיסטיקות הענן", "פעילויות", "טיקטים", "תקלות"]) {
       expect(within(nav).getByText(label)).toBeVisible();
     }
+    expect(within(nav).queryByText("צוותי הענן")).toBeNull();
   });
 
   it("no longer shows the superseded wording", async () => {
@@ -125,6 +126,12 @@ describe("Navigation labels", () => {
     for (const old of ["סטטיסטיקות ענן", "פעילויות שינוי", "תקלות וקריאות", "צוותי ענן"]) {
       expect(within(nav).queryByText(old)).toBeNull();
     }
+  });
+
+  it("redirects an old Cloud Teams bookmark to the AI page", async () => {
+    renderWithProviders(<App />, { route: "/teams" });
+    expect(await screen.findByRole("button", { name: "ידע כללי" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "צוותי הענן" })).toBeNull();
   });
 });
 

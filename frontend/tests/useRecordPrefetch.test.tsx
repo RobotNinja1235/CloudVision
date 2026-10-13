@@ -228,6 +228,27 @@ describe("loading a board", () => {
     await waitFor(() => expect(result.current).toEqual({ total: 45, loaded: 45, state: "done" }));
   });
 
+  it("asks for records and for nothing else - never for a file's bytes", async () => {
+    stubRecords();
+    const asked: string[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: unknown, init?: RequestInit) => {
+      asked.push(new URL(String(input)).pathname);
+      return inner(input as RequestInfo, init);
+    });
+
+    const { result } = mount(activities(3));
+
+    await waitFor(() => expect(result.current.state).toBe("done"));
+    // Every request is the batch of records; a record carries its files' metadata, and
+    // loading it in the background never loads what the metadata describes.
+    expect(asked.length).toBeGreaterThan(0);
+    for (const path of asked) {
+      expect(path).toMatch(/\/activity-coordination\/records$/);
+      expect(path).not.toMatch(/attachments/);
+    }
+  });
+
   it("does not ask again for a record that is already fresh", async () => {
     const calls = stubRecords();
     client.setQueryData(recordKey(SYS(2)), recordPayload(SYS(2), "x") as unknown as ActivityRecord);
@@ -371,12 +392,7 @@ describe("what it must not disturb", () => {
     // Opened and approved while the background request was still on its way.
     const approved = {
       ...(recordPayload(SYS(1), "x") as unknown as ActivityRecord),
-      approval: {
-        approved_at: "2026-09-03T07:30:00+00:00",
-        planned_start: null,
-        planned_end: null,
-        plan_changed: false,
-      },
+      approval: { approved_at: "2026-09-03T07:30:00+00:00" },
     };
     client.setQueryData(recordKey(SYS(1)), approved);
     await act(async () => {

@@ -23,12 +23,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import Select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.models.offline_knowledge import KnowledgeDocument
+from app.models.search import SearchDocument, SearchIndexGeneration
 from app.services.ai.embedding_types import EmbeddingBackend
+from app.services.assistant import selection
+from app.services.assistant.evidence import split_chunk
 from app.services.assistant.plans import QuestionPlan, RecordRef
 from app.services.assistant.structured_queries import eligible_identities
+from app.services.assistant.support import content_words
 from app.services.search import retrieval
 from app.services.search.exceptions import (
     EmbeddingBackendError,
@@ -36,6 +41,11 @@ from app.services.search.exceptions import (
     NoActiveGenerationError,
 )
 from app.services.search.filters import SearchFilters
+from app.services.search.knowledge_builders import (
+    GENERAL_KNOWLEDGE_TABLE,
+    SOURCE_GENERAL_KNOWLEDGE,
+    build_general_knowledge_document,
+)
 from app.services.search.retrieval import SearchResult
 
 DEFAULT_TOP_K = 8
@@ -97,6 +107,20 @@ def filters_for(plan: QuestionPlan) -> SearchFilters:
     ``source_tables`` stays a direct predicate: it scopes which documents exist
     to rank, which is a property of the corpus rather than of the population.
     """
+    if plan.technology_subject:
+        return SearchFilters(
+            source_kinds=(SOURCE_GENERAL_KNOWLEDGE,),
+            source_tables=(GENERAL_KNOWLEDGE_TABLE,),
+            source_identities=plan.knowledge_keys,
+        )
+    if plan.open_concept:
+        # No article was named, so none is required - but nothing outside the library may be
+        # ranked: a conceptual question is never answered from a ticket that reads like it.
+        return SearchFilters(
+            source_kinds=(SOURCE_GENERAL_KNOWLEDGE,),
+            source_tables=(GENERAL_KNOWLEDGE_TABLE,),
+        )
+
     exact = tuple(ref.sys_id for ref in plan.exact_records if ref.sys_id)
     if exact:
         # A record was named outright. It is the subject regardless of any
@@ -119,6 +143,99 @@ def filters_for(plan: QuestionPlan) -> SearchFilters:
     )
 
 
+def _spread(results: list[SearchResult], limit: int, *, per_document: int) -> list[SearchResult]:
+    """The best chunks of each article first, then the best of the rest, in ranked order."""
+    taken: dict[str, int] = {}
+    chosen: list[int] = []
+    for index, result in enumerate(results):
+        if taken.get(result.source_identity, 0) < per_document:
+            taken[result.source_identity] = taken.get(result.source_identity, 0) + 1
+            chosen.append(index)
+    for index in range(len(results)):
+        if len(chosen) >= limit:
+            break
+        if index not in chosen:
+            chosen.append(index)
+    return [results[index] for index in sorted(chosen[:limit])]
+
+
+def _open_concept_candidates(
+    results: list[SearchResult], question: str, limit: int
+) -> list[SearchResult]:
+    """Rerank a bounded vector shortlist by the subject words, never by article identity.
+
+    E5 can put an exact answer far below rank 8 for an unnamed concept. The answer
+    selector cannot recover an article it never receives. This only reorders *current*
+    general-knowledge chunks already retrieved from the active generation; it does not
+    widen the corpus, embed another query, or add chunks to the model's eight-result page.
+    No lexical overlap leaves the vector order untouched, so a fabricated word is not
+    promoted merely because a different article happens to rank nearby.
+    """
+    wanted = selection.question_terms(question)
+    if not wanted:
+        return results[:limit]
+    ranked = sorted(
+        enumerate(results),
+        key=lambda item: (-len(wanted & content_words(split_chunk(item[1].content)[1])), item[0]),
+    )
+    return [result for _, result in ranked[:limit]]
+
+
+def _indexed_current(
+    session_factory: sessionmaker[Session], keys: tuple[str, ...], results: list[SearchResult]
+) -> tuple[set[str], str]:
+    """``(keys, reason)``: the articles the active generation holds exactly as they are now.
+
+    An article counts only if its current imported row exists, the index holds a document for it
+    that is marked current, and that document's hash is the one the builder would produce from
+    the row today. ``reason`` is set instead when there is no active generation to compare with,
+    or the results came from another one.
+    """
+    with session_factory() as session:
+        active_id = session.execute(
+            select(SearchIndexGeneration.id).where(SearchIndexGeneration.status == "active")
+        ).scalar_one_or_none()
+        if active_id is None or (results and results[0].generation_id != active_id):
+            return set(), "incompatible_generation"
+        current = (
+            session.execute(
+                select(KnowledgeDocument).where(
+                    KnowledgeDocument.canonical_key.in_(keys),
+                    KnowledgeDocument.is_current.is_(True),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        indexed = (
+            session.execute(
+                select(SearchDocument).where(
+                    SearchDocument.generation_id == active_id,
+                    SearchDocument.source_kind == SOURCE_GENERAL_KNOWLEDGE,
+                    SearchDocument.source_table == GENERAL_KNOWLEDGE_TABLE,
+                    SearchDocument.source_identity.in_(keys),
+                )
+            )
+            .scalars()
+            .all()
+        )
+    expected = {
+        row.canonical_key: build_general_knowledge_document(row).document_hash for row in current
+    }
+    stored = {row.source_identity: row for row in indexed}
+    return (
+        {
+            key
+            for key in keys
+            if key in expected
+            and key in stored
+            and stored[key].status == "current"
+            and stored[key].document_hash == expected[key]
+        },
+        "",
+    )
+
+
 def retrieve(
     session_factory: sessionmaker[Session],
     backend: EmbeddingBackend,
@@ -132,12 +249,25 @@ def retrieve(
     # back to the normalized copy would embed a reflowed version of the user's
     # words, which is not what they asked.
     query = plan.semantic_query or plan.question
+    # A question that sets two technologies side by side needs both of them in front of the
+    # model. Ranked by one vector, the chunks of whichever article reads more like the
+    # question fill the page and the other article never appears.
+    spread = bool(plan.technology_subject) and len(plan.technologies) >= 2
+    # The library is small, but E5 placed an exact load-balancer answer at vector rank 247.
+    # Read a bounded *reference-only* shortlist and still pass only top_k chunks to the
+    # answer selector. Operational records never take this broader path.
+    if plan.open_concept:
+        candidate_limit = max(top_k, min(top_k * 32, 256))
+    elif spread:
+        candidate_limit = max(top_k, min(top_k * 4, 48))
+    else:
+        candidate_limit = top_k
     try:
         results = retrieval.search(
             session_factory,
             backend,
             query,
-            limit=top_k,
+            limit=candidate_limit,
             filters=filters_for(plan),
         )
     except NoActiveGenerationError:
@@ -157,6 +287,31 @@ def retrieve(
         # carries nothing from the exception - an embedding base URL can hold
         # a deployment key in its path, and this string reaches an operator log.
         return RetrievalOutcome(results=[], unavailable_reason="embedding_backend_unavailable")
+    if spread:
+        results = _spread(
+            results, top_k, per_document=max(2, top_k // max(len(plan.knowledge_keys), 1))
+        )
+    if plan.technology_subject:
+        # A file that exists in the repository or a current imported row is
+        # not necessarily represented in the active generation. Compare the
+        # exact representation the builder would produce now, not timestamps.
+        current, reason = _indexed_current(session_factory, plan.knowledge_keys, results)
+        if reason:
+            return RetrievalOutcome(results=[], unavailable_reason=reason)
+        if not results or any(key not in current for key in plan.knowledge_keys):
+            return RetrievalOutcome(results=[], unavailable_reason="knowledge_not_indexed")
+    elif plan.open_concept and results:
+        # No article was required, so none is waited for - but an article the index holds in
+        # a form older than the library's is not presented as what the library says now. It
+        # is left out, and if nothing is left the index is what needs attention.
+        identities = tuple(dict.fromkeys(result.source_identity for result in results))
+        current, reason = _indexed_current(session_factory, identities, results)
+        if reason:
+            return RetrievalOutcome(results=[], unavailable_reason=reason)
+        results = [result for result in results if result.source_identity in current]
+        if not results:
+            return RetrievalOutcome(results=[], unavailable_reason="knowledge_not_indexed")
+        results = _open_concept_candidates(results, query, top_k)
     return RetrievalOutcome(results=results)
 
 

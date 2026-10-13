@@ -32,10 +32,16 @@ filled in, and indexing it adds a result that answers nothing.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
-from app.services.search.documents import FIELD_SEPARATOR, SearchableDocument, build_text
+from app.services.search.documents import (
+    FIELD_SEPARATOR,
+    SearchableDocument,
+    build_text,
+    normalize_text,
+)
 
 SOURCE_COMPANY_KNOWLEDGE = "company_knowledge"
 SOURCE_GENERAL_KNOWLEDGE = "general_knowledge"
@@ -56,7 +62,13 @@ GENERAL_KNOWLEDGE_TABLE = "knowledge_document"
 SERVICE_PROFILE_DOCUMENT_VERSION = "search-service-profile-v1"
 CUSTOMER_DOCUMENT_VERSION = "search-customer-v1"
 CUSTOMER_SYSTEM_DOCUMENT_VERSION = "search-customer-system-v1"
-GENERAL_KNOWLEDGE_DOCUMENT_VERSION = "search-general-knowledge-v1"
+#: ``v2``: the document is the article itself under a two-line identity header that is
+#: repeated on every chunk, instead of a labelled field list with the body behind it.
+#: Aliases are part of the header, so a question in transliterated Hebrew lands near
+#: the article that is about the thing it names.
+#: ``v3``: the article's list of sources is provenance, not content. Embedded, it was the
+#: nearest passage to any question that named a product, and was quoted back as the answer.
+GENERAL_KNOWLEDGE_DOCUMENT_VERSION = "search-general-knowledge-v3"
 
 #: What ServiceNow's `operational_status` codes mean, from the instance's own
 #: choice metadata. Rendered so a reader sees "Operational" rather than `1`;
@@ -246,26 +258,60 @@ def build_customer_system_document(
     )
 
 
+_SOURCES_SECTION = re.compile(r"(?ms)^##[ \t]+מקורות לבדיקה[ \t]*\n.*?(?=^## |\Z)")
+
+
+def _without_sources_section(body: str) -> str:
+    """The article without its closing list of sources.
+
+    The sources stay on the document row (``source_title``, ``source_reference``) and on
+    every source card; they are not text anyone asks a question about.
+    """
+    return _SOURCES_SECTION.sub("", body).strip()
+
+
 def build_general_knowledge_document(document: Any) -> SearchableDocument:
     """One imported reference document.
 
-    The body is carried through as written, with a header naming the technology
-    and the licence. The header matters for the same reason the source kind
-    does: a chunk retrieved from the middle of a page should still be
-    identifiable as general reference rather than something the company said.
+    The article is carried through as written, under a short identity header that
+    names the technology, its aliases and the kind of knowledge. The header matters
+    for the same reason the source kind does: a chunk retrieved from the middle of a
+    page should still be identifiable as general reference rather than something the
+    company said, and should still say which technology it is about. It is repeated
+    at the top of every chunk (see ``SearchableDocument.chunks``).
+
+    Source, licence and editorial metadata stay in the row and in the metadata: they
+    are provenance, not meaning, and repeating them in every chunk would spend the
+    embedding model's budget on text that no question is about.
     """
-    fields: list[tuple[str, Any]] = [
-        ("Reference", _clean(document.title)),
-        ("Technology", _clean(document.technology)),
-        ("Topic", _clean(document.topic)),
-        ("Source", _clean(document.source_title)),
-        ("Licence", _clean(document.license)),
-        # General knowledge, said in the text and not only in a column: a chunk
-        # travels without its row, and whoever reads it should be able to tell
-        # that it describes the technology rather than this deployment.
-        ("Knowledge type", "General technical reference, not company-specific"),
-        ("Content", document.body),
+    extra = getattr(document, "extra", None) or {}
+    # The technology's own other names first, then the terms this article is the home of.
+    aliases = [
+        str(alias)
+        for alias in (
+            *extra.get("technology_aliases", []),
+            *extra.get("definition_aliases", []),
+            *extra.get("aliases", []),
+        )
+        if str(alias).strip()
     ]
+    role = _clean(extra.get("role")) or "detail"
+
+    title = _clean(document.title)
+    technology = _clean(document.technology)
+    identity = " | ".join(
+        part
+        for part in (
+            f"Reference: {title}" if title else None,
+            f"Technology: {technology}" if technology else None,
+            "General technical reference, not company-specific",
+        )
+        if part
+    )
+    context = identity
+    if aliases:
+        context = f"{identity}\nAliases: {', '.join(aliases)}"
+    body = _without_sources_section(normalize_text(document.body))
 
     return SearchableDocument(
         source_kind=SOURCE_GENERAL_KNOWLEDGE,
@@ -274,14 +320,26 @@ def build_general_knowledge_document(document: Any) -> SearchableDocument:
         source_reference=_clean(document.title),
         source_version=document.updated_at,
         document_version=GENERAL_KNOWLEDGE_DOCUMENT_VERSION,
-        text=build_text(fields),
+        text=f"{context}\n{body}",
+        chunk_context=context,
         metadata={
             "canonical_key": document.canonical_key,
-            "technology": _clean(document.technology),
+            "title": title,
+            "technology": technology,
             "topic": _clean(document.topic),
+            "aliases": aliases,
+            "role": role,
             "license": _clean(document.license),
             "content_version": document.version,
             "knowledge_scope": "general",
+            **(
+                {
+                    "reference_title": _clean(document.source_title),
+                    "reference_url": _clean(document.source_reference),
+                }
+                if _clean(document.source_reference)
+                else {}
+            ),
         },
     )
 

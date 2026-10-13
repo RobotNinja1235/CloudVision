@@ -3,26 +3,35 @@ import { useId, useState } from "react";
 import { attachmentUrl } from "@/api/coordination";
 import type { AttachmentFile, AttachmentGroup, RecordAttachments } from "@/types/coordination";
 
+import { fileNote, isOpenable, versionTitle } from "./fileState";
+import { PaperclipIcon } from "./recordIcons";
 import { formatBytes, formatInstant } from "./text";
-import { TechName } from "./Value";
 
 /**
  * A record's files: the file columns of the Change form ("previous
  * investigations" and any like it) and the files added to the record itself.
  *
- * The page lists them by name, size and uploader; the bytes come from this server
- * when somebody opens one - never from ServiceNow directly, which the browser has no
- * credentials for. A picture is shown as a small preview and opens in place; every
- * other file is a download. Every link opens in a tab of its own, so a file the
- * server refuses (too large, denied, ServiceNow down) shows its error there and the
+ * The page lists them by name, size and uploader; the bytes come from this server,
+ * which holds them in PostgreSQL - opening, previewing or downloading a file never
+ * reaches ServiceNow, and there is no link to it anywhere here. A picture is shown as
+ * a small preview and opens in place; every other file is a download. Every link opens
+ * in a tab of its own, so a file the server refuses shows its answer there and the
  * record the meeting is reading is never replaced by it. A column nothing was
  * uploaded to is listed and says so: that is a statement, not an absence.
+ *
+ * What is stored locally is said, file by file, because it is not always the file's
+ * current version: one whose bytes are not stored yet is *waiting*, one whose last
+ * fetch failed says so, one above the supported size is never stored, and one whose
+ * newer version could not be fetched is still the earlier version - named as such, with
+ * the reason. Each address carries the stored version's token, so a replaced file has a
+ * new address and a cached preview of the old one is never what is shown.
  */
 
 const UNAVAILABLE: Record<Exclude<RecordAttachments["state"], "loaded">, string> = {
   not_configured: "חיבור ל-ServiceNow לא הוגדר",
   forbidden: "אין הרשאה להצגת הקבצים",
   error: "לא ניתן לטעון כעת את הקבצים",
+  not_synced: "הקבצים טרם סונכרנו מ-ServiceNow",
 };
 
 function FileIcon() {
@@ -54,7 +63,11 @@ function DownloadIcon() {
   );
 }
 
-/** A picture's preview, which gives way to the generic icon if it cannot be loaded. */
+/**
+ * A picture's preview, which gives way to the generic icon if it cannot be loaded. It is
+ * keyed by the stored version by its parent, so a replaced picture starts again instead
+ * of keeping the failure - or the image - of the one before.
+ */
 function Preview({ file }: { file: AttachmentFile }) {
   const [broken, setBroken] = useState(false);
   if (broken) {
@@ -67,7 +80,7 @@ function Preview({ file }: { file: AttachmentFile }) {
   return (
     <img
       className="coord-file__image"
-      src={attachmentUrl(file.sys_id, { inline: true })}
+      src={attachmentUrl(file.sys_id, { inline: true, version: file.version })}
       alt={file.file_name}
       loading="lazy"
       onError={() => setBroken(true)}
@@ -76,23 +89,31 @@ function Preview({ file }: { file: AttachmentFile }) {
 }
 
 function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }) {
+  const note = fileNote(file);
+  const openable = isOpenable(file);
   const details = [
     file.size_bytes === null ? null : formatBytes(file.size_bytes),
     file.created_by,
     formatInstant(file.created_at, timeZone),
   ].filter((part): part is string => Boolean(part));
+  const inlineHref = attachmentUrl(file.sys_id, { inline: true, version: file.version });
+  const downloadHref = attachmentUrl(file.sys_id, { version: file.version });
 
   return (
-    <li className="coord-file">
-      {file.is_image ? (
+    <li
+      className="coord-file"
+      data-content-state={file.content_state}
+      title={versionTitle(file, timeZone)}
+    >
+      {openable && file.is_image ? (
         <a
           className="coord-file__preview"
-          href={attachmentUrl(file.sys_id, { inline: true })}
+          href={inlineHref}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`פתיחת התמונה ${file.file_name}`}
         >
-          <Preview file={file} />
+          <Preview key={`${file.sys_id}:${file.version}`} file={file} />
         </a>
       ) : (
         <span className="coord-file__icon">
@@ -100,10 +121,14 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
         </span>
       )}
       <div className="coord-file__meta">
-        {file.is_image ? (
+        {!openable ? (
+          <span className="coord-file__name coord-file__name--static" dir="auto">
+            {file.file_name}
+          </span>
+        ) : file.is_image ? (
           <a
             className="coord-file__name"
-            href={attachmentUrl(file.sys_id, { inline: true })}
+            href={inlineHref}
             target="_blank"
             rel="noopener noreferrer"
             dir="auto"
@@ -113,7 +138,7 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
         ) : (
           <a
             className="coord-file__name"
-            href={attachmentUrl(file.sys_id)}
+            href={downloadHref}
             target="_blank"
             rel="noopener noreferrer"
             download
@@ -127,18 +152,29 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
             {details.join(" · ")}
           </span>
         ) : null}
+        {note ? (
+          <span
+            className={`coord-file__note coord-file__note--${note.tone}`}
+            role="status"
+            dir="auto"
+          >
+            {note.text}
+          </span>
+        ) : null}
       </div>
-      <a
-        className="coord-file__download"
-        href={attachmentUrl(file.sys_id)}
-        target="_blank"
-        rel="noopener noreferrer"
-        download
-        aria-label={`הורדת ${file.file_name}`}
-        title="הורדה"
-      >
-        <DownloadIcon />
-      </a>
+      {openable ? (
+        <a
+          className="coord-file__download"
+          href={downloadHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          download
+          aria-label={`הורדת ${file.file_name}`}
+          title="הורדה"
+        >
+          <DownloadIcon />
+        </a>
+      ) : null}
     </li>
   );
 }
@@ -146,7 +182,6 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
 function Group({
   group,
   timeZone,
-  showNames,
 }: {
   group: AttachmentGroup;
   timeZone: string;
@@ -154,10 +189,6 @@ function Group({
 }) {
   return (
     <div className="coord-files__group" data-field={group.field ?? "attachments"}>
-      <h4 className="coord-files__label">
-        <span dir="auto">{group.label}</span>
-        {showNames && group.field ? <TechName name={group.field} /> : null}
-      </h4>
       {group.files.length === 0 ? (
         <p className="coord-files__empty">לא הועלה קובץ</p>
       ) : (
@@ -171,60 +202,72 @@ function Group({
   );
 }
 
+/** How many files the record has in all, in every column and loose. */
+function fileCount(attachments: RecordAttachments): number {
+  return attachments.groups.reduce((sum, group) => sum + group.files.length, 0);
+}
+
+/**
+ * What to say about the files when there is no list to show: that there are none, or
+ * why they could not be read. One short chip - a record without files does not give
+ * them a row, a panel and a paragraph to say nothing.
+ */
+export function FilesNote({
+  attachments,
+  onRetry,
+}: {
+  attachments: RecordAttachments;
+  onRetry: () => void;
+}) {
+  if (attachments.state === "loaded" && fileCount(attachments) > 0) return null;
+  const failed = attachments.state === "error";
+  return (
+    <span
+      className={`coord-files-note${attachments.state === "loaded" ? "" : " coord-files-note--problem"}`}
+      role={failed ? "alert" : undefined}
+    >
+      <PaperclipIcon className="coord-files-note__icon" />
+      {attachments.state === "loaded" ? "אין קבצים מצורפים" : UNAVAILABLE[attachments.state]}
+      {failed ? (
+        <button type="button" className="coord-link-button" onClick={onRetry}>
+          נסה שוב
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+/** The files panel - only when there are files. */
 export function RecordFiles({
   attachments,
   timeZone,
   showNames,
-  onRetry,
 }: {
   attachments: RecordAttachments;
   timeZone: string;
   showNames: boolean;
-  onRetry: () => void;
 }) {
   const titleId = useId();
-  let body: React.ReactNode;
-  if (attachments.state !== "loaded") {
-    body = (
-      <div
-        className={`coord-related__state coord-related__state--${attachments.state}`}
-        role={attachments.state === "error" ? "alert" : undefined}
-      >
-        <span>{UNAVAILABLE[attachments.state]}</span>
-        {attachments.state === "error" ? (
-          <button type="button" className="coord-link-button" onClick={onRetry}>
-            נסה שוב
-          </button>
-        ) : null}
-      </div>
-    );
-  } else if (attachments.groups.length === 0) {
-    body = <p className="coord-related__state">אין קבצים מצורפים לפעילות</p>;
-  } else {
-    body = (
-      <div className="coord-files__groups">
-        {attachments.groups.map((group) => (
-          <Group
-            key={group.field ?? "attachments"}
-            group={group}
-            timeZone={timeZone}
-            showNames={showNames}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  const count = attachments.groups.reduce((sum, group) => sum + group.files.length, 0);
+  const count = fileCount(attachments);
+  if (attachments.state !== "loaded" || count === 0) return null;
   return (
     <section className="coord-related coord-related--full coord-files" aria-labelledby={titleId}>
       <h3 className="coord-files__head" id={titleId}>
         <span className="coord-related__label">קבצים</span>
-        {attachments.state === "loaded" && count > 0 ? (
-          <span className="coord-related__count">{`${count} ${count === 1 ? "קובץ" : "קבצים"}`}</span>
-        ) : null}
+        <span className="coord-related__count">{`${count} ${count === 1 ? "קובץ" : "קבצים"}`}</span>
       </h3>
-      <div className="coord-files__body">{body}</div>
+      <div className="coord-files__body">
+        <div className="coord-files__groups">
+          {attachments.groups.map((group) => (
+            <Group
+              key={group.field ?? "attachments"}
+              group={group}
+              timeZone={timeZone}
+              showNames={showNames}
+            />
+          ))}
+        </div>
+      </div>
     </section>
   );
 }

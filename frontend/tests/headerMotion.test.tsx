@@ -56,7 +56,10 @@ describe("the header offers no switch for motion", () => {
 
     expect(screen.queryByRole("button", { name: /אנימציות/ })).toBeNull();
     expect(document.documentElement.dataset.motion).toBeUndefined();
-  });
+    // The first import of the whole application is a cold transform of every page. It took
+    // longer than vitest's default five seconds once, on a machine that was busy with
+    // something else; what it asserts has nothing to do with speed.
+  }, 60_000);
 
   it("never makes the product's motion depend on the system's setting", () => {
     const offenders = sources(SRC)

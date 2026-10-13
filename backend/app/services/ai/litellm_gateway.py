@@ -56,6 +56,7 @@ class LiteLLMGateway:
         self._model = model
         self._api_key = api_key
         self._max_output_tokens = config.max_output_tokens
+        self._reasoning_effort = config.reasoning_effort
         self._client = httpx.Client(
             base_url=config.base_url.rstrip("/"),
             timeout=config.timeout_seconds,
@@ -99,6 +100,8 @@ class LiteLLMGateway:
         # this bounds.
         if self._max_output_tokens:
             payload["max_tokens"] = self._max_output_tokens
+        if self._reasoning_effort:
+            payload["reasoning_effort"] = self._reasoning_effort
         started = time.perf_counter()
         try:
             response = self._client.post(COMPLETIONS_PATH, json=payload, headers=self._headers())

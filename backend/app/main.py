@@ -105,13 +105,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # every message and every cited source in place. The coordination board
         # adds POST and DELETE on /api/activity-coordination/activities/{id}/
         # approval, which append to activity_approval_events and nothing else:
-        # the DELETE writes a withdrawal row and removes none.
+        # the DELETE writes a withdrawal row and removes none. PUT replaces one
+        # knowledge item's content.
         #
         # ServiceNow remains read-only regardless. No route in this application
         # writes to it, and a browser CORS policy could not create one if there
         # were: this list says which verbs a page may *send here*, not what
         # CloudVision may send anywhere else.
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         expose_headers=["X-Request-ID"],
     )

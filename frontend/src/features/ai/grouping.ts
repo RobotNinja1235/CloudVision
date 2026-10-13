@@ -109,6 +109,32 @@ export function groupSessions(sessions: SessionSummary[], now: Date): SessionGro
 }
 
 /**
+ * When a message was written, as it is said aloud: "היום, 10:24", "אתמול, 16:32", and a full date
+ * for anything older. The day is spelled out because a message is read on its own, away from the
+ * heading a sidebar row sits under.
+ */
+export function messageTimeLabel(timestamp: string, now: Date): string {
+  const when = new Date(timestamp);
+  if (Number.isNaN(when.getTime())) {
+    return "";
+  }
+  const clock = when.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+  const days = daysAgo(timestamp, now);
+  if (days !== null && days <= 0) {
+    return `${GROUP_TODAY}, ${clock}`;
+  }
+  if (days === 1) {
+    return `${GROUP_YESTERDAY}, ${clock}`;
+  }
+  const date = when.toLocaleDateString("he-IL", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+  return `${date}, ${clock}`;
+}
+
+/**
  * The time shown beside a conversation.
  *
  * Today's rows show a clock; older rows show a date, because "14:28" on a row

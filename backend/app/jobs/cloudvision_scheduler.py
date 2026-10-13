@@ -47,6 +47,7 @@ from datetime import UTC, datetime, timedelta
 from types import FrameType
 
 from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
@@ -54,23 +55,47 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.paths import resolve_export_directory
 from app.db.session import get_engine, get_session_factory
+from app.jobs.domains.activity_children_job import (
+    ActivityChildrenDomainJob,
+    ActivityChildrenReconcileJob,
+)
 from app.jobs.domains.base import (
+    DOMAIN_ACTIVITY_CHILDREN,
+    DOMAIN_ACTIVITY_CHILDREN_RECONCILE,
     DOMAIN_GRAFANA,
+    DOMAIN_RECORD_FACTS,
     DOMAIN_SERVICENOW,
     DOMAIN_WHATSAPP,
     STATUS_FAILED,
+    STATUS_SKIPPED,
     DisabledDomainJob,
     DomainJob,
     JobOutcome,
 )
 from app.jobs.domains.grafana_job import GrafanaDomainJob
+from app.jobs.domains.record_facts_job import RecordFactsDomainJob, Step, disabled_step
 from app.jobs.domains.servicenow_job import ServiceNowDomainJob
 from app.jobs.domains.whatsapp_job import WhatsAppDomainJob
 from app.jobs.scheduler_lock import scheduler_ownership
-from app.services.change_classification.factory import build_classification_service
+from app.services import presence
+from app.services.activity_children.service import (
+    RECONCILE_HOUR,
+    RECONCILE_ZONE,
+    ActivityChildrenSyncService,
+)
+from app.services.change_classification.factory import (
+    build_classification_model,
+    build_classification_service,
+)
+from app.services.record_facts.first_response import FirstResponseService
+from app.services.record_facts.forms import load_mapping
+from app.services.record_facts.problem_nature import ProblemNatureService
+from app.services.record_facts.request_variables import RequestVariablesService
+from app.services.record_facts.results import StepResult
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import build_embedding_backend
 from app.services.search.service import SearchIndexService
+from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
@@ -112,6 +137,7 @@ ALREADY_RUNNING_MESSAGE = (
 
 TRIGGER_STARTUP = "startup"
 TRIGGER_INTERVAL = "interval"
+TRIGGER_NIGHTLY = "nightly"
 
 #: What this process is. The API server is deliberately not a scheduler: one
 #: inside an ASGI app runs once per worker, so two workers would mean two cycles
@@ -122,7 +148,40 @@ JOB_IDS = {
     DOMAIN_SERVICENOW: "servicenow_incremental_sync",
     DOMAIN_WHATSAPP: "whatsapp_export_monitor",
     DOMAIN_GRAFANA: "grafana_observations",
+    DOMAIN_ACTIVITY_CHILDREN: "activity_children_sync",
+    DOMAIN_ACTIVITY_CHILDREN_RECONCILE: "activity_children_reconcile",
+    DOMAIN_RECORD_FACTS: "record_facts",
 }
+
+#: A nightly comparison that was missed by more than this - the system was off at
+#: 03:00 - is not run late. It waits for the next night.
+NIGHTLY_MISFIRE_GRACE_SECONDS = 2 * 3600
+
+
+#: How long after the Change mirror's turn the activity-children job takes its own.
+#:
+#: Both read the same instance on the same cadence. Started together they race: a Change the
+#: mirror publishes in this cycle is not yet in the mirror when the children job looks, so
+#: its related data would wait for the *next* cycle. A short offset - far longer than a
+#: cycle takes when the instance is healthy - makes the children job see what the mirror
+#: just published, so a new activity and its sections appear in the same ten-minute turn.
+#: It is a head start, not a lock: if the mirror overruns, the children job simply reads
+#: what is there and the rest follows next turn, exactly as before.
+ACTIVITY_CHILDREN_OFFSET = timedelta(seconds=90)
+
+#: The record-facts job's head start is longer still: it reads the tickets, requests and problems
+#: the mirror cycle has just published, and asks for the first response of a ticket that did not
+#: exist a moment ago.
+RECORD_FACTS_OFFSET = timedelta(seconds=150)
+
+
+def start_offset(domain: str) -> timedelta:
+    """How far behind the common tick this domain starts (the dependent jobs are late)."""
+    if domain == DOMAIN_ACTIVITY_CHILDREN:
+        return ACTIVITY_CHILDREN_OFFSET
+    if domain == DOMAIN_RECORD_FACTS:
+        return RECORD_FACTS_OFFSET
+    return timedelta(0)
 
 
 def interval_minutes(settings: Settings, domain: str) -> int:
@@ -135,7 +194,7 @@ def interval_minutes(settings: Settings, domain: str) -> int:
     no external service at all, being a local file, the database and a local
     embedding endpoint.
     """
-    if domain == DOMAIN_SERVICENOW:
+    if domain in (DOMAIN_SERVICENOW, DOMAIN_ACTIVITY_CHILDREN, DOMAIN_RECORD_FACTS):
         return settings.servicenow_sync_interval_minutes
     if domain == DOMAIN_WHATSAPP:
         return getattr(
@@ -146,6 +205,56 @@ def interval_minutes(settings: Settings, domain: str) -> int:
     return getattr(settings, "grafana_sync_interval_minutes", 60)
 
 
+#: The domains whose jobs read ServiceNow. Only these enter a ServiceNow context.
+SERVICENOW_DOMAINS = frozenset(
+    {
+        DOMAIN_SERVICENOW,
+        DOMAIN_ACTIVITY_CHILDREN,
+        DOMAIN_ACTIVITY_CHILDREN_RECONCILE,
+        DOMAIN_RECORD_FACTS,
+    }
+)
+
+#: Which authorized context each way of being run is.
+_CONTEXT_OF_TRIGGER = {
+    "startup": access.CONTEXT_STARTUP,
+    "interval": access.CONTEXT_SCHEDULED,
+    "nightly": access.CONTEXT_NIGHTLY,
+}
+
+
+def _servicenow_context(job: DomainJob, trigger: str) -> contextlib.AbstractContextManager[object]:
+    """The ServiceNow context a job runs in: the schedule's, never one a caller chose.
+
+    A job of another domain (WhatsApp, Grafana) gets none - it has no business with
+    ServiceNow, and would be refused if it tried.
+    """
+    if job.domain not in SERVICENOW_DOMAINS:
+        return contextlib.nullcontext()
+    return access.synchronization(_CONTEXT_OF_TRIGGER.get(trigger, access.CONTEXT_SCHEDULED))
+
+
+def _nobody_is_looking(job: DomainJob) -> bool:
+    """Whether an interval run of a ServiceNow job should be skipped: no browser has it open.
+
+    Only the interval runs wait for a browser; the nightly comparison and the run at start-up
+    do not.
+    A check that cannot be made is not a reason to stop: the run goes ahead.
+    """
+    if job.domain not in SERVICENOW_DOMAINS:
+        return False
+    settings = get_settings()
+    if not settings.servicenow_sync_requires_browser:
+        return False
+    try:
+        return not presence.browser_open(
+            get_session_factory(), grace_seconds=settings.servicenow_sync_browser_grace_seconds
+        )
+    except Exception:  # noqa: BLE001 - the schedule must survive anything
+        logger.exception("cloudvision_presence_check_failed", extra={"component": COMPONENT})
+        return False
+
+
 def run_job(job: DomainJob, *, trigger: str) -> JobOutcome:
     """Run one domain job and log its outcome. Never raises.
 
@@ -154,8 +263,16 @@ def run_job(job: DomainJob, *, trigger: str) -> JobOutcome:
     permanently and looks exactly like a quiet system. Jobs report instead; this
     is the belt to their braces.
     """
+    if trigger == TRIGGER_INTERVAL and _nobody_is_looking(job):
+        outcome = JobOutcome(domain=job.domain, status=STATUS_SKIPPED, reason="no_browser_open")
+        logger.info(
+            "cloudvision_job_completed",
+            extra={"component": COMPONENT, "trigger": trigger, **outcome.as_log_fields()},
+        )
+        return outcome
     try:
-        outcome = job.run_once(trigger=trigger)
+        with _servicenow_context(job, trigger):
+            outcome = job.run_once(trigger=trigger)
     except Exception as exc:  # noqa: BLE001 - the schedule must survive anything
         logger.exception(
             "cloudvision_job_crashed",
@@ -193,12 +310,26 @@ def build_scheduler(
     for job in jobs:
         if not job.enabled:
             continue
+        if getattr(job, "nightly", False):
+            # 03:00 on the clock in Israel, summer and winter time included - not
+            # "every 24 hours from when the process started", and not the host's own
+            # zone. A run missed by more than the grace is skipped, never run late.
+            instance.add_job(
+                lambda bound=job: run_job(bound, trigger=TRIGGER_NIGHTLY),
+                trigger=CronTrigger(hour=RECONCILE_HOUR, minute=0, timezone=RECONCILE_ZONE),
+                id=JOB_IDS[job.domain],
+                name=f"CloudVision {job.domain} nightly job",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=NIGHTLY_MISFIRE_GRACE_SECONDS,
+            )
+            continue
         instance.add_job(
             # Default-argument binding, not closure capture: a bare `lambda:
             # run_job(job, ...)` would have every registered job call whichever
             # one the loop variable ended on.
             lambda bound=job: run_job(bound, trigger=TRIGGER_INTERVAL),
-            trigger=IntervalTrigger(minutes=interval_minutes(settings, job.domain)),
+            trigger=_interval_trigger(settings, job.domain),
             id=JOB_IDS[job.domain],
             name=f"CloudVision {job.domain} domain job",
             # A run that overruns its interval must not be joined by the next.
@@ -210,6 +341,23 @@ def build_scheduler(
             misfire_grace_time=None,
         )
     return instance
+
+
+def _interval_trigger(settings: Settings, domain: str) -> IntervalTrigger:
+    """The domain's interval, in phase with the others but for its start offset.
+
+    An interval trigger with no start date first fires one interval from now; the children
+    job's does so one interval *and its offset* from now, so every turn of it follows the
+    mirror's by the same head start.
+    """
+    interval = timedelta(minutes=interval_minutes(settings, domain))
+    offset = start_offset(domain)
+    if not offset:
+        return IntervalTrigger(minutes=interval_minutes(settings, domain))
+    return IntervalTrigger(
+        minutes=interval_minutes(settings, domain),
+        start_date=datetime.now(UTC) + interval + offset,
+    )
 
 
 def build_export_monitor(
@@ -406,6 +554,104 @@ def build_servicenow_job(
     return ServiceNowDomainJob(service), servicenow_config.host
 
 
+def build_activity_children_jobs(
+    stack: contextlib.ExitStack, settings: Settings
+) -> list[DomainJob]:
+    """The cycle and the nightly comparison that fill the activity record's tables.
+
+    Their own client, so their requests do not share a connection with the Change
+    cycle's. A ServiceNow configuration problem disables them - like the Change job -
+    and nothing else.
+    """
+    try:
+        servicenow_config = ServiceNowConfig.from_settings(settings)
+    except ServiceNowConfigurationError:
+        return [
+            DisabledDomainJob(DOMAIN_ACTIVITY_CHILDREN, "not_configured"),
+            DisabledDomainJob(DOMAIN_ACTIVITY_CHILDREN_RECONCILE, "not_configured"),
+        ]
+    if not settings.activity_children_sync_enabled:
+        return [
+            DisabledDomainJob(DOMAIN_ACTIVITY_CHILDREN, "sync_disabled"),
+            DisabledDomainJob(DOMAIN_ACTIVITY_CHILDREN_RECONCILE, "sync_disabled"),
+        ]
+    client = stack.enter_context(ServiceNowClient(servicenow_config))
+    service = ActivityChildrenSyncService(
+        client, get_session_factory(), settings, engine=get_engine()
+    )
+    return [ActivityChildrenDomainJob(service), ActivityChildrenReconcileJob(service)]
+
+
+def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> DomainJob:
+    """The record-facts job: the steps this deployment has the means to run.
+
+    A step needs ServiceNow (the first response, the request form) or the classifier model (the
+    nature of a problem). One that has neither is reported disabled and the others still run; a
+    deployment with none of them has no job at all. Their own client, like the children job's, so
+    their requests do not share a connection with the Change cycle's.
+    """
+    if not settings.record_facts_enabled:
+        return DisabledDomainJob(DOMAIN_RECORD_FACTS, "record_facts_disabled")
+
+    session_factory = get_session_factory()
+    steps: list[Step] = []
+    disabled: list[StepResult] = []
+
+    try:
+        servicenow_config = ServiceNowConfig.from_settings(settings)
+    except ServiceNowConfigurationError:
+        disabled += [
+            disabled_step("first_response", "not_configured"),
+            disabled_step("request_variables", "not_configured"),
+        ]
+    else:
+        client = stack.enter_context(ServiceNowClient(servicenow_config))
+        steps.append(
+            (
+                "first_response",
+                FirstResponseService(
+                    client,
+                    session_factory,
+                    lookback_days=settings.record_facts_lookback_days,
+                    batch_size=settings.record_facts_batch_size,
+                ).run,
+            )
+        )
+        steps.append(
+            (
+                "request_variables",
+                RequestVariablesService(
+                    client,
+                    session_factory,
+                    mapping=load_mapping(),
+                    lookback_days=settings.record_facts_lookback_days,
+                    batch_size=settings.record_facts_batch_size,
+                ).run,
+            )
+        )
+
+    model = build_classification_model(settings)
+    if model is None:
+        disabled.append(disabled_step("problem_nature", "no_classifier_gateway_configured"))
+    else:
+        steps.append(
+            (
+                "problem_nature",
+                ProblemNatureService(
+                    model,
+                    session_factory,
+                    lookback_days=settings.record_facts_lookback_days,
+                    concurrency=settings.record_facts_classifier_concurrency,
+                    min_confidence=settings.problem_nature_min_confidence,
+                ).run,
+            )
+        )
+
+    if not steps:
+        return DisabledDomainJob(DOMAIN_RECORD_FACTS, "nothing_configured")
+    return RecordFactsDomainJob(steps, disabled=disabled)
+
+
 def schedule_startup_catch_up(scheduler: BlockingScheduler, jobs: list[DomainJob]) -> None:
     """Run each enabled domain once, immediately, as its own scheduled job.
 
@@ -421,11 +667,13 @@ def schedule_startup_catch_up(scheduler: BlockingScheduler, jobs: list[DomainJob
     """
     now = datetime.now(UTC)
     for job in jobs:
-        if not job.enabled:
+        if not job.enabled or getattr(job, "nightly", False):
+            # The nightly comparison is a night's work: a start-up in the middle of
+            # the day does not make it due.
             continue
         scheduler.add_job(
             lambda bound=job: run_job(bound, trigger=TRIGGER_STARTUP),
-            trigger=DateTrigger(run_date=now),
+            trigger=DateTrigger(run_date=now + start_offset(job.domain)),
             id=f"{JOB_IDS[job.domain]}:startup",
             name=f"CloudVision {job.domain} startup catch-up",
             max_instances=1,
@@ -457,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
             servicenow_job,
             WhatsAppDomainJob(monitor, disabled_reason="no_export_directory"),
             GrafanaDomainJob(settings),
+            *build_activity_children_jobs(stack, settings),
+            build_record_facts_job(stack, settings),
         ]
 
         if not any(job.enabled for job in jobs):

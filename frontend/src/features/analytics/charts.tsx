@@ -159,7 +159,7 @@ export function TypeCountChart({ types, caption }: { types: TypeBucket[]; captio
       </ResponsiveContainer>
       <DataTable
         caption={caption}
-        columns={["סוג פעילות", "מספר פעילויות"]}
+        columns={["מהות הפעילות", "מספר פעילויות"]}
         rows={types.map((type) => [type.label, type.count])}
       />
     </>

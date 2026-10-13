@@ -17,7 +17,7 @@ import {
   parseRelated,
 } from "@/api/coordination";
 
-import { SYS, file, recordPayload, section, without } from "./coordinationFixtures";
+import { FILE_VERSION, SYS, file, recordPayload, section, without } from "./coordinationFixtures";
 
 const base = () => recordPayload(SYS(1), "Upgrade");
 const withForm = (form: Record<string, unknown>) => ({
@@ -53,7 +53,6 @@ describe("a record", () => {
       "number",
       "assignment_group",
       "business_service",
-      "cmdb_ci",
       "short_description",
       "description",
       "u_state",
@@ -74,6 +73,12 @@ describe("a record", () => {
           created_at: "2026-09-02T08:15:00+00:00",
           created_by: "harel",
           is_image: false,
+          content_state: "available",
+          update_state: null,
+          version: FILE_VERSION,
+          source_updated_at: "2026-09-02T08:15:00+00:00",
+          stored_updated_at: "2026-09-02T08:15:00+00:00",
+          stored_published_at: "2026-09-02T08:25:00+00:00",
         },
       ],
     });
@@ -141,6 +146,51 @@ describe("a record", () => {
     ]);
   });
 
+  it("keeps what is stored of a file apart from what the source last reported", () => {
+    const record = parseRecord(
+      withFiles([
+        file(SYS(2), "plan.pdf", {
+          content_state: "outdated",
+          update_state: "failed",
+          source_updated_at: "2026-09-05T09:30:00+00:00",
+          stored_updated_at: "2026-09-02T08:15:00+00:00",
+        }),
+        file(SYS(3), "new.bin", {
+          content_state: "pending",
+          version: null,
+          stored_updated_at: null,
+          stored_published_at: null,
+        }),
+      ]),
+    );
+
+    const [outdated, pending] = record.attachments.groups[0]?.files ?? [];
+    expect(outdated).toMatchObject({ content_state: "outdated", update_state: "failed" });
+    expect(outdated?.source_updated_at).not.toBe(outdated?.stored_updated_at);
+    expect(pending).toMatchObject({
+      content_state: "pending",
+      version: null,
+      stored_updated_at: null,
+    });
+  });
+
+  it.each(["available", "outdated", "pending", "failed", "too_large"])(
+    "knows a file whose bytes are %s",
+    (state) => {
+      const record = parseRecord(withFiles([file(SYS(2), "a.txt", { content_state: state })]));
+
+      expect(record.attachments.groups[0]?.files[0]?.content_state).toBe(state);
+    },
+  );
+
+  it("takes a file with no local-state fields from an older server as unreadable, not as stored", () => {
+    // The fields are the server's statement of what can be opened; guessing them would draw
+    // a link to bytes that may not be there.
+    expect(() =>
+      parseRecord(withFiles([{ ...file(SYS(2), "a.txt"), content_state: undefined }])),
+    ).toThrow(/content_state/);
+  });
+
   it("ignores what it does not know about, so a newer server does not break it", () => {
     const record = parseRecord({ ...base(), something_new: { a: 1 } });
 
@@ -173,6 +223,18 @@ describe("a record", () => {
       withFiles([{ ...file(SYS(2), "a.txt"), is_image: undefined }]),
     ],
     ["a file time that is not a time", withFiles([file(SYS(2), "a.txt", { created_at: "later" })])],
+    [
+      "a file state it does not know",
+      withFiles([file(SYS(2), "a.txt", { content_state: "mystery" })]),
+    ],
+    [
+      "an update state it does not know",
+      withFiles([file(SYS(2), "a.txt", { content_state: "outdated", update_state: "mystery" })]),
+    ],
+    [
+      "a stored-version time that is not a time",
+      withFiles([file(SYS(2), "a.txt", { stored_updated_at: "yesterday" })]),
+    ],
     ["a file size that is not a number", withFiles([file(SYS(2), "a.txt", { size_bytes: "big" })])],
     ["a file without a name", withFiles([file(SYS(2), "a.txt", { file_name: undefined })])],
     [
@@ -200,6 +262,62 @@ describe("a record", () => {
     ],
   ])("refuses %s, rather than drawing half a record", (_label, body) => {
     expect(() => parseRecord(body)).toThrow(CoordinationResponseError);
+  });
+});
+
+describe("a record read from CloudVision's own copy", () => {
+  const freshness = {
+    source: "db",
+    state: "fresh",
+    published_at: "2026-10-06T11:50:00+00:00",
+    mirror_checked_at: "2026-10-06T11:55:00+00:00",
+    children_checked_at: "2026-10-06T11:55:00+00:00",
+    reconciled_at: null,
+    stale_after_minutes: 15,
+    last_error: null,
+    failed_streams: [],
+    waiting: false,
+    refresh_failed: false,
+    removal_pending: false,
+  };
+
+  it("keeps the three moments apart, and has none when the server sent none", () => {
+    expect(parseRecord(base()).freshness).toBeNull();
+    expect(parseRecord({ ...base(), freshness }).freshness).toEqual(freshness);
+  });
+
+  it("knows that a removal is waiting for confirmation, and takes its absence as none", () => {
+    const waiting = parseRecord({ ...base(), freshness: { ...freshness, removal_pending: true } });
+    const absent = parseRecord({
+      ...base(),
+      freshness: { ...freshness, removal_pending: undefined },
+    });
+
+    expect(waiting.freshness?.removal_pending).toBe(true);
+    expect(absent.freshness?.removal_pending).toBe(false);
+  });
+
+  it("refuses a freshness that is not one of the three states", () => {
+    expect(() => parseRecord({ ...base(), freshness: { ...freshness, state: "recent" } })).toThrow(
+      CoordinationResponseError,
+    );
+  });
+
+  it("accepts a section nobody has synchronised yet, and one whose mapping is on hold", () => {
+    const record = parseRecord(
+      withSections([
+        section("participants", "not_synced"),
+        section("execution", "changed", [], { reason: "mapping_changed" }),
+      ]),
+    );
+
+    expect(record.sections.map((entry) => entry.state)).toEqual(["not_synced", "changed"]);
+  });
+
+  it("accepts files that have not been synchronised yet", () => {
+    const record = parseRecord({ ...base(), attachments: { state: "not_synced", groups: [] } });
+
+    expect(record.attachments.state).toBe("not_synced");
   });
 });
 
@@ -273,6 +391,29 @@ describe("where a file is read from", () => {
       new RegExp(`/activity-coordination/attachments/${SYS(2)}/file\\?inline=true$`),
     );
     expect(attachmentUrl(SYS(2), { inline: false })).not.toContain("inline");
+  });
+
+  it("puts the stored version in the address, so a replaced file has a new one", () => {
+    const first = attachmentUrl(SYS(2), { version: "1790000000-aaaaaaaaaaaa" });
+    const replaced = attachmentUrl(SYS(2), { version: "1790009999-bbbbbbbbbbbb" });
+
+    expect(first).toMatch(/\/file\?v=1790000000-aaaaaaaaaaaa$/);
+    expect(replaced).not.toBe(first);
+    // Asking for a picture in place keeps both: what is shown, and which version of it.
+    expect(attachmentUrl(SYS(2), { inline: true, version: FILE_VERSION })).toMatch(
+      new RegExp(`/file\\?inline=true&v=${FILE_VERSION}$`),
+    );
+  });
+
+  it("adds no version when none is stored, rather than an empty one", () => {
+    expect(attachmentUrl(SYS(2), { version: null })).toMatch(/\/file$/);
+    expect(attachmentUrl(SYS(2), { version: "" })).toMatch(/\/file$/);
+  });
+
+  it("never points at ServiceNow", () => {
+    expect(attachmentUrl(SYS(2), { inline: true, version: FILE_VERSION })).not.toMatch(
+      /service-?now|\/api\/now\//i,
+    );
   });
 
   it("keeps an identity from changing the path", () => {

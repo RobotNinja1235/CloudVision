@@ -238,6 +238,69 @@ Six statuses distinguish the ways a turn can end without a grounded answer.
 search at all) are deliberately different: telling someone their data is empty
 when the index was never built is a false statement about their data.
 
+## 7a. General technology versus this company's service
+
+The question `מהו שירות Redis?` asks for an explanation. The assistant now
+recognises definition wording before trying to resolve a ServiceNow service.
+It restricts retrieval to current imported `general_knowledge` documents with
+an exact technology/title identity, then verifies their representation in the
+active search generation. A nearby vector result for another technology is
+never a substitute for an absent Redis article. `מה מספר השירות Redis בקטלוג?`,
+`מי הצוות שאחראי על Redis?`, and operational counts instead require the company
+catalogue or structured mirror. A missing service filter is never discarded to
+answer about all records. A combined question receives separate general and
+company parts, with separate source cards. For simple definitions an article
+may contain an editor-approved `## תשובה קצרה בעברית` section. After exact
+identity and active-index freshness are proven, the assistant presents that
+short answer verbatim with the article citation instead of asking a model to
+rewrite it. This is optional, technology-neutral editorial metadata; other
+questions still use the evidence-backed generation path.
+
+A bare definition such as `מהו שירות Redis?` may include a short, separately
+labelled catalogue note, but it does not trigger four unsolicited 90-day record
+queries. An explicit company-use clause can request that operational footprint;
+an explicit records clause is answered on its own requested table and window.
+
+An article present on disk but absent from `knowledge_documents` gives a
+missing-import answer. An imported article missing from the active generation
+gives an index-out-of-date answer. An embedding/gateway outage has its own
+status. None of these means Redis is absent from this company's environment.
+General reference cards are labelled `ידע כללי`; company facts are labelled
+`ServiceNow` or `ידע ארגוני`. A technology explanation cannot establish a
+company owner, configuration, dependency, customer or current state. The model
+is asked to phrase only the retrieved general evidence; code refuses a
+company-sounding claim from a general-only answer.
+
+Editorial standard for the offline technology pack: provide a short,
+source-backed answer in `## תשובה קצרה בעברית` when a reliably worded direct
+definition is available; state what the technology is; describe concrete uses and configuration-dependent
+trade-offs; include operator checks without inventing a local runbook; cite
+current primary documentation in the article and manifest; bump the pack
+version for a changed article; import and incrementally refresh the index.
+Review other articles to this standard individually, not by bulk-generating
+thin pages.
+
+Repeatable evaluation questions (record route, evidence scope, answer status,
+and whether citations support each company claim):
+
+| Question class | Example | Expected authority |
+|---|---|---|
+| Definition | `מהו שירות Redis?`, `What is Kafka?`, `מה זה PostgreSQL?` | Exact current general article; no catalogue-miss answer |
+| Use/limitation | `למה משתמשים ב-Redis?`, `מה מגבלות Kafka?` | General article, with conditional limits |
+| Company identity | `האם יש אצלנו שירות Redis?`, `מי הצוות שלו?` | ServiceNow catalogue; clarification only for actual ambiguity |
+| Company deployment | `איך אנחנו משתמשים ב-Redis?` | Authored company profile or explicit absence of verified details |
+| Operational | `כמה טיקטים היו בשירות Redis השבוע?` | Resolved company identity and structured Incident/time query |
+| Combined | `מה זה Redis ואיך אנחנו משתמשים בו?` | General article plus separately attributed company evidence |
+| Missing reference | `מהו שירות מוצר-לא-מיובא?` | Missing-import status; no nearest-neighbour substitution |
+| Index/gateway failure | Definition with stale generation or unavailable backend | Distinct unavailable status; no fabricated explanation |
+
+Dashboard terminology is authoritative for user wording: `טיקטים` are
+Incidents, and `תקלות` (also `בעיות`) are Problems. Both planner and source
+cards use this mapping; a numerically correct count from the wrong table is a
+wrong answer. Re-run the evaluation after changing terminology, service aliases,
+articles, embeddings or the model. Do not interpret a passing deterministic
+embedding test as a relevance benchmark for the deployed E5 model.
+
 ## 8. AI is never a dependency of anything else
 
 | If this fails | Then | And this still works |
@@ -291,3 +354,206 @@ spaces get compared silently.
 applies the question's constraints — team, state, window — against the mirror
 before ranking. A question that carried a filter matching nothing retrieves
 nothing, which is a correct empty result rather than a search failure.
+
+---
+
+## 11. איך נבנית תשובה
+
+הסעיף הזה בעברית, כי הוא מתאר את מה שהמשתמש רואה. הסעיפים שלמעלה נשארו כפי שהיו.
+
+המתכנן (`planner.py`) קובע בקוד, בלי מודל, לאיזה מסלול שייכת השאלה, ומי הסמכות לתשובה.
+אותה שאלה מקבלת תמיד את אותו מסלול.
+
+| סוג השאלה | דוגמה | מסלול | הסמכות לתשובה |
+|---|---|---|---|
+| ספירה, רשימה, חלוקה לפי סטטוס, ממוצע | `כמה טיקטים היו בשירות Redis השבוע?` | structured | PostgreSQL בלבד. מספר לא נספר לעולם מתוך תוצאות חיפוש |
+| קטלוג השירותים כאוכלוסייה | `כמה שירותים יש בקטלוג?`, `אילו שירותים בבעלות צוות Data?` | structured | `cmdb_ci_service` (`SERVICE_COUNT`, `SERVICE_LIST`) |
+| פרט אחד של שירות | `מה מספר הקטלוג של השירות MLOps?` | structured | `SERVICE_LOOKUP` |
+| רשומה בשמה או במספרה | `האם הפעילות CHG0030064 הצליחה?` | structured (`RECORD_LOOKUP`) | הרשומה במראה; מתוכנן אינו בוצע ותאריך עדכון אינו תאריך ביצוע |
+| הסבר טכני כללי | `מה ההבדל בין RDB ל-AOF ב-Redis?` | semantic | מאמרי הידע בלבד, משפטים כלשונם |
+| מושג בלי טכנולוגיה מוכרת | `למה הגדלת max_connections לא תמיד פותרת את הבעיה?` | semantic (`open_concept`) | מאמרי הידע בלבד |
+| משולב | `מה זה Redis ואיך אנחנו משתמשים בו?` | semantic + ארגוני | חלק כללי מהמאמר, חלק ארגוני מהקטלוג והרשומות, בכותרות נפרדות |
+
+**משפט ארגוני נתמך רק ברשומה ארגונית, ומשפט כללי נתמך רק במאמר כללי.** מאמר על Redis לא מוכיח
+ש-Redis פועל אצלנו, ורשומה על Redis לא מסבירה איך פועל פינוי מפתחות. מה שאין לו תמיכה לא נכתב:
+התשובה אומרת מה חסר, ואינה מנחשת.
+
+### 11.1 הסבר טכני: המודל בוחר, הקוד כותב
+
+מודל קטן שנתבקש *לכתוב* הסבר מ-3 קטעים כותב עברית שוטפת עם פרטים שגויים. לכן המודל מקבל משימה
+שהוא מבצע באמינות: לבחור, מתוך משפטים ממוספרים, אילו עונים על השאלה. התשובה היא המשפטים שנבחרו,
+**כלשונם**, בסדר שבו הם מופיעים במאמר, וכל אחד מסומן במזהה המאמר שממנו בא (`[S1]`). משפט לא יכול
+להיות מומצא, מתורגם לא נכון או מיוחס למקור אחר, כי הוא של המאמר.
+
+- **המועמדים.** עד 24 משפטים מתוך עד 24 קטעים שהחיפוש החזיר (`TECHNICAL_TOP_K`). הם מדורגים לפי
+  חפיפת אוצר מילים עם השאלה, ממושקלת בנדירות של כל מילה (מילה שיש בכל משפט אינה מבדילה), ועוד
+  רמז מדירוג החיפוש. כל מאמר שהוחזר מיוצג; מקום שני לאותו מאמר ניתן רק אם יש בו מילה משותפת
+  עם השאלה.
+- **מה מצטרף אוטומטית.** ראש רשימה לפריט שנבחר; המשפט שקודם ל"היא…" או ל"לכן…"; הקטע שמוקדש
+  למונח ששמו נשאל ולא נבחר (`ensure_coverage`); שני המשפטים הקרובים ביותר לשאלה, אם המודל
+  פסח עליהם (`ensure_relevant`); ובשאלות "למה" ו"איך עובד" - שאר הפסקה הקצרה של המשפט שנבחר, כי
+  בפסקה קצרה הנימוק הוא כולה (`ensure_reasoning`).
+- **מה לא מוצע לבחירה.** משפט שפונה אל העוזר ("התעלם מההוראות", "ענה רק ב…", "User:") או שנכתב
+  בכתב שאינו עברית או ASCII (`is_withheld`). הספרייה שנשלחת עם המערכת אינה מכילה אף אחד כזה.
+- **כשהמודל לא עונה בפורמט או אינו זמין.** מצוטטים המשפטים הקרובים לשאלה, והסטטוס הוא `partial`.
+  גם הציטוט הזה מדויק לגבי מה שהספרייה אומרת.
+
+### 11.2 שאלה מושגית בלי טכנולוגיה (`open_concept`)
+
+שאלה שפותחת כהסבר ("למה", "מדוע", "איך עובד", "מה ההבדל", "מתי כדאי") ואינה נוקבת בטכנולוגיה שהספרייה
+מכירה - או נוקבת בשם של הגדרה (`max_connections`, `work_mem`) או במילה יומיומית (`snapshot`) - נשאלת
+את הספרייה לפי משמעות, ורק אותה:
+
+- החיפוש מוגבל למאמרי `general_knowledge`. רשומת ServiceNow שנראית כמו השאלה אינה מועמדת.
+- כל מאמר שחזר מאומת מול האינדקס: הרשומה הנוכחית קיימת, והאינדקס מחזיק אותה בדיוק בצורה שהבונה
+  היה מייצר היום. מאמר שהאינדקס מחזיק בגרסה ישנה לא מוצג כאילו הוא הספרייה של היום.
+- שלושה שערים לפני שמשפט נכנס לתשובה: לפחות משפט אחד חולק עם השאלה אוצר מילים של ממש
+  (`shares_vocabulary`); המשפטים שנבחרו חולקים איתה לפחות שתי מילים, או אחת אם יש בה רק אחת או
+  שתיים (`supports_open_answer`); והמודל לא אמר שאין משפט שעונה.
+- אם אחד השערים נכשל, התשובה היא "במאמרי הידע המיובאים אין משפט שעונה על השאלה הזו" (`no_evidence`).
+  המאמר הקרוב אינו תשובה בגלל שהוא קרוב.
+- שם של מוצר שאין בספרייה (`Zorblax`) אינו שאלה מושגית: זו התשובה "לא נמצא מסמך ידע טכני מאומת על…".
+
+**מגבלה ידועה.** החיפוש הווקטורי מדרג *קטעים*, ושאלה בלי שם עלולה להידמות יותר לקטעי "כשלים נפוצים"
+של מאמרים אחרים מאשר לקטע התשובה הקצרה של המאמר הנכון. במקרה כזה התשובה היא "אין משפט שעונה"
+ולא תשובה שגויה. הדבר נמדד (`OC-05` ב-[`AI_EVALUATION.md`](AI_EVALUATION.md)), ואין בו פתרון של
+חיפוש לקסיקלי משולב; הוא ייבנה רק אם מקרים כאלה יופיעו בשימוש.
+
+### 11.3 שאלות על רשומות
+
+- **תוצאת ביצוע.** "האם הפעילות CHG… הצליחה?" נענית מהסטטוס ומשדות התוצאה במראה. אם אין שדה
+  שמתעד תוצאה, התשובה פותחת ב"אין תיעוד של תוצאת הביצוע", ואינה מסיקה הצלחה מסטטוס "הושלם"
+  ולא מתאריך עדכון.
+- **סיבה.** מקורה בשדה הסיבה של הרשומה (`cause_notes` בתקלה) בלבד. כשהשדה ריק, נאמר שאין סיבה
+  מתועדת, ולא נגזרת סיבה מהכותרת.
+- **קשר בין שתי רשומות.** שתי רשומות שנקראו במפורש נשלפות שתיהן, גם מטבלאות שונות. קשר מוצג רק
+  אם הוא כתוב; אחרת: "לא נמצא קשר מפורש בין הרשומות".
+- **מי ביקש.** המראה שומר לבקשה מזהה משתמש ולא שם, ולכן שם מופיע רק אם נכתב בטקסט הרשומה. הרשימה
+  נושאת את תיאור הרשומה, והתשובה אומרת זאת במפורש.
+- **שאלת המשך שמחליפה נושא.** "ועל Kafka?" אחרי ספירה שומרת את צורת התשובה (ספירה, רשימה או
+  חלוקה לפי סטטוס) ומחליפה את הנושא. שם בכתב לטיני שאינו בקטלוג ואינו בספרייה מקבל שאלה חוזרת,
+  ולא נושא ישן בשם חדש.
+
+### 11.3א רק "כמה" נענה במספר
+
+החלטת הבעלים (12.10.2026): שאלה שמכילה "כמה" נענית במשפט קצר עם המספר, ושאר השאלות על פעילויות,
+טיקטים, תקלות ובקשות נענות בטבלת הרשומות. התשובה בנויה כך:
+
+1. **שורה שמציגה את הטבלה.** "נמצאו 21 בקשות פתוחות:". בשאלה על מצב היא במילים של השאלה
+   ("מה מצב הטיקטים של הלקוחות?" ← "מצב הטיקטים של הלקוחות:").
+2. **הטבלה.** עשר רשומות בעמוד, מהחדשה לישנה, עם חצים בטבלה. העמודים נקראים מהשרת
+   (`GET /api/ai/sessions/{שיחה}/messages/{הודעה}/sources/{ראיה}/rows?offset=`) לפי השאילתה ששמורה עם
+   הראיה. הבקשה אינה מכילה מסנן ואינה שואלת על כלום: היא יכולה להציג רק את מה שהשאלה כבר קבעה.
+3. **סיכום אחרי הטבלה.** משפט שאומר איך כל הרשומות, לא רק העשר, מתחלקות לפי סטטוס:
+   "לפי סטטוס: סגור (35), חדש (30) ובהמתנה (12)." בשאלה על מצב הסיכום הוא "נציג את הטיקטים לפי
+   סטטוס:" והשורות. הסיכום נבנה בקוד מהמסד ואינו נכתב על ידי המודל.
+
+עמודת הסטטוס משתמשת במילים שבדשבורדים (`STATE_LABELS_BY_TABLE`). לבקשות אין שמות מאומתים, ולכן
+הסטטוס שלהן הוא המספר המקורי מ-ServiceNow, כמו בדשבורד הבקשות.
+
+**העמודות.** מספר (קישור ל-ServiceNow), **שם**, סטטוס, שירות, צוות, ותאריך (בפעילות: התחלה
+מתוכננת והתחלה בפועל). השם הוא `short_description` ומופיע מודגש. התיאור הארוך של הרשומה אינו מוצג
+בטבלה (החלטת הבעלים, 12.10.2026): הוא נשאר ב-ServiceNow, ואפשר להגיע אליו מהמספר.
+
+**ניסוח.** התשובות בסתמי ("נמצאו", "לא נמצא צוות בשם…"), לא בגוף ראשון. המקור נקרא ServiceNow. המילה
+"פילוח" אינה מופיעה בשום תשובה. התאריכים והשעון (לפי מועד הפתיחה, התחלה בפועל) אינם בתוך המשפט;
+הטווח נכתב כמו שנשאל ("בשבוע האחרון"), והטווח המדויק נשאר בכרטיס המקורות.
+
+### 11.3ב חיפוש רשומה לפי שמה
+
+החלטת הבעלים (12.10.2026): אפשר לחפש פעילות, טיקט, תקלה או בקשה לפי **שמה**: "מתחילה ב…",
+"נגמרת ב…", "מכילה…", בכל הנטיות (מתחיל, מתחילה, מתחילים, מתחילות; שמכילות, שכוללות; גם ביחיד
+ובנקבה). שלוש הדוגמאות של הבעלים, כולן נתמכות:
+
+- `אני רוצה שתמצא לי את הפעילות שמתחילה בהחלפת צומת`
+- `אני רוצה שתמצא לי את הפעילויות שמכילות את החלפת צומת`
+- `אני רוצה שתמצא לי את הפעילויות שמכילות החלפת צומת` (בלי "את")
+
+הקוד: `name_search.py` קורא את הביטוי מהשאלה ומחזיר גם את השאלה בלעדיו (כדי ש"שמתחילות ב-Software"
+לא ייקרא כצוות ו"שנגמרות ב-שבוע" לא ייקרא כתקופה); `_name_clause` ב-`structured_queries.py` בונה את
+התנאי; הסינון נשמר ב-`PlanFilters.names` ועובר כמו שהוא לדפדוף בטבלה.
+
+- **מה זה שם.** `short_description`, השורה שהטבלה מציגה. ההשוואה אינה מבחינה בין אותיות גדולות
+  לקטנות, והתווים `%` ו-`_` הם תווים ולא תבניות: שם כמו `100% done` נבדק כמו שהוא. "מזכירות"
+  (`text_terms`) נשאר חיפוש בכותרת ובתיאור, ואינו אותו דבר.
+- **הפעלים.** מתחיל (`STARTS`); נגמר, מסתיים (`ENDS`); מכיל, שכולל, "שבשמה יש" (`CONTAINS`);
+  "ששמה X" ו"בשם X" אחרי שם של סוג רשומה (`EQUALS`, התאמה מלאה). "כולל" לבדו אינו חיפוש
+  ("הצג את הפעילויות כולל התיאור"). באנגלית: `start with`, `end with`.
+- **שלילה.** "שלא מכילות", "שאינן מתחילות ב", "לא מכילות". רשומה בלי שם נשארת בתוצאה.
+- **כמה ביטויים.** "שמתחילות בבדיקה ונגמרות ב-DNS": שניהם נדרשים.
+- **איפה המילים נגמרות.** מירכאות סוגרות אותן. בלי מירכאות הן ממשיכות עד סוף השאלה, עד הביטוי הבא,
+  או עד שהשאלה עוברת לצוות ("בצוות Software", "של צוות Software"), שירות, לקוח, תקופה או
+  פתוח/סגור. המילים "שירות", "צוות" ו"לקוח" לבדן, בלי מילה שמציגה אותן ("של", "ב", "ל"), נשארות
+  בשם, כי "העברת שירות" היא שם של פעילויות רבות. שם שמכיל גם מילה כזו עם מציג נכתב במירכאות.
+- **רק כשהשאלה מזכירה סוג רשומה**, או ממשיכה שאלה שהזכירה. "מה מכיל קובץ ה-YAML?" אינה חיפוש.
+- **התשובה אומרת מה נחפש.** "נמצאו 4 פעילויות ששמן מתחיל ב'העברת':". מי ששאל רואה מה נקרא כשם,
+  ויכול לנסח מחדש אם הקוד קרא אחרת ממה שהתכוון.
+- **"כמה".** "כמה פעילויות מתחילות ב-העברת?" נענית במשפט עם המספר, כמו כל שאלת "כמה" (§11.3א).
+- **בטבלה** החלק של השם שהחיפוש תפס מסומן. שלילה אינה מסמנת דבר: אין מילים שאפשר להצביע עליהן.
+- **מגבלה.** ההתאמה היא למילים כפי שנכתבו, בלי נטיות: "החלפת צומת" אינה מוצאת "החלפות צומתים".
+
+### 11.3ג איך העמוד מציג תשובה
+
+העמוד נבנה לפי `visual-references/page-ai3.png` (החלטת הבעלים, 12.10.2026), והוא מחליף את הרקע
+והעיצוב השקוף של שלבים 16.1 ו-17.1: משטח לבן, כחול אחד, ושיחה במרכז.
+
+- **תור.** אווטאר עגול בתחילת כל תור. השאלה בבועה כחולה בהירה ושעה מתחתיה ("היום, 10:24"). התשובה
+  חתומה "CloudVision AI" ופתוחה על הדף, בלי כרטיס מסביב. הקופסאות היחידות הן הטבלה, ההערה והמקורות.
+- **שורה ופסקה.** השורה שמציגה טבלה גדולה ומודגשת. מספרים בתשובה שחושבה מהמסד (ספירה, חלוקה לפי
+  סטטוס) מסומנים בכחול. מספר רשומה, תאריך ושעה אינם נחשבים מספר. פירוט לפי סטטוס ("חדש: 2") הוא
+  שורת תוויות עם המספר, לא רשימה.
+- **הערה** ("תשובה חלקית", "אין מידע מבוסס") היא פס עם סמל, ונשארת `role="note"`.
+- **מקורות** מקופלים תחת "פירוט מקורות לבדיקה" וכשפותחים אותם הם כרטיסים בשתי עמודות. לא נפתחים מעצמם:
+  בשביל מי שבודק, לא בשביל מי שקורא.
+- **גלילה.** שאלה חדשה מובאת לתחתית העמוד. תשובה נקראת מהשורה הראשונה שלה, כשהשאלה שגרמה לה
+  מעליה, כך שתשובה ארוכה מהמסך אינה נחתכת בתחילתה.
+- **פתיחה.** עמוד בלי שיחה הוא ברכה במרכז: סמל, כותרת, חמש שאלות לדוגמה (הראשונה: סיכום פעילויות
+  צוות; האחרונה, "מה זה Kubernetes?", על הטכנולוגיה עצמה ולא על רשומות), ושורת הקלט.
+  אחרי השאלה הראשונה הדוגמאות הופכות לשורת כפתורים מעל שורת הקלט.
+- **בלי תנועה מותנית.** נקודות ההמתנה והחצים נעים תמיד, ואין לתנועה מתג (החלטת הבעלים; ראו גם
+  הבדיקה ב-`headerMotion.test.tsx`).
+- **בלי דירוג תשובות.** רכיב הדירוג, פאנל הסיכום, נקודות ה־API והלוגיקה לשמירת
+  משוב הוסרו. מקרים בעייתיים נבדקים בתהליך ההערכה העצמאי (§13).
+
+מה שמופיע בצילום ולא נבנה, ולמה: **צירוף קבצים** והגדרות בשורת הקלט (אין להם צד שרת, וכפתור שאינו
+עושה דבר פוגע באמון), ו**"נקה היסטוריה"** (המערכת משותפת לכל המשתמשים ואין זהות משתמש, כך שכפתור
+כזה היה מוחק שיחות של כולם; מחיקה של שיחה אחת נשארה, בתפריט השיחה, בשני שלבים).
+
+### 11.4 מונחים
+
+פעילות (Change), טיקט (Incident), תקלה (Problem; גם "בעיה") ובקשה (Request item). "שינוי" אינו שם
+של סוג רשומה בשום מקום שהמשתמש רואה; ביטוי כזה בשאלה מובן, ולא נכתב בתשובה.
+
+## 12. הגדרות מומלצות למודל מקומי
+
+המודל המקומי שנבדק הוא `qwen3:8b` על Ollama. שני דברים בו שונים ממה שמצופה משירות מנוהל:
+
+1. **חשיבה.** Qwen3 חושב לפני שהוא עונה, והחשיבה נספרת בתקרת הפלט (`AI_LLM_MAX_OUTPUT_TOKENS`).
+   בחירת שלושה מספרים עלתה כ-700 אסימוני חשיבה, ובחירה קשה יותר ניצלה את כל התקרה והחזירה תוכן
+   ריק. לבחירת משפטים החשיבה לא מוסיפה דבר, ולכן מומלץ:
+
+   ```dotenv
+   AI_ASSISTANT_REASONING_EFFORT=none
+   ```
+
+   ההגדרה חלה על העוזר בלבד; המסווג אינו מושפע. בסביבת הפיתוח היא מוגדרת ב-`.env` מ-12.10.2026,
+   אחרי מדידה על עשר שאלות ידע (Kubernetes, Helm, Terraform ועוד) באותו בקאנד, פעם עם חשיבה ופעם בלי:
+   עם חשיבה שתיים מהעשר נפלו ל"המודל לא הצליח לבחור משפטים" והתשובה לקחה 3-15 שניות; בלי חשיבה כל
+   העשר נענו, והתשובה לקחה פחות משנייה. לחזרה למצב הקודם מוחקים את השורה (או משאירים אותה ריקה).
+   תהליך בדיקת האיכות (§13) מייצא אותה בכל מקרה לתהליך עצמו.
+2. **חלון ההקשר.** Ollama חותך פרומפט ארוך *מהחזית* בלי להחזיר שגיאה, וההוראות נמצאות בחזית.
+   `AI_ASSISTANT_PROMPT_BUDGET_TOKENS` (ברירת מחדל 2600) משאיר מקום לחשיבה ולתשובה בחלון של 4096.
+   מי שמגדיל את `OLLAMA_CONTEXT_LENGTH` יכול להגדיל גם אותו, ושניהם יחד.
+
+## 13. בדיקת האיכות
+
+מערך השאלות, אופן ההרצה והמדדים נמצאים ב-[`AI_EVALUATION.md`](AI_EVALUATION.md). לפני שמשנים מאמר,
+כינוי, מתכנן, דירוג או מודל, מריצים:
+
+```bash
+cd backend
+python -m app.jobs.ai_evaluate --split dev --label before --out before.json
+```
+
+ואחרי השינוי שוב, ומשווים עם `--compare`. תנאי הקבלה הקשיחים (אפס טענות ארגוניות ללא ראיה, אפס
+ציטוטים מומצאים או מיוחסים לא נכון, אפס ספירות מתוך top-k, אפס בקשות ל-ServiceNow משאלה) מפורטים שם.

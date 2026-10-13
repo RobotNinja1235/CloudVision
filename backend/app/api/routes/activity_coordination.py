@@ -6,20 +6,18 @@ Read-only endpoints and one approval. Thin: validate, delegate, serialise.
     The board for a window of local dates. From the local Change mirror, in one
     query, so moving between views never fans out into ServiceNow calls.
 ``GET /activity-coordination/activities/{sys_id}``
-    One activity's record: the mirror summary, the form fields the owner named
-    (read live, and only those), its files and the six related sections.
+    One activity's record: the mirror summary, the form fields the owner named, its
+    files (metadata and the state of their stored bytes) and the six related sections.
 ``GET /activity-coordination/records?ids=a,b,c``
     The same record for up to twenty activities at once. The page asks for a whole
     board's records in the background as soon as a filter is chosen, so that the
-    click on an activity finds them already there; twenty records cost about what
-    one does, because every ServiceNow request in it asks for all twenty.
+    click on an activity finds them already there. No bytes are in it.
 ``GET /activity-coordination/activities/{sys_id}/related/{section}``
     The next rows of one related section, by key from a fixed catalogue, for a
     section whose first rows the record already carried.
 ``GET /activity-coordination/attachments/{attachment_id}/file``
-    One of a Change's files, served by this server because the browser has no
-    ServiceNow credentials. Only a Change's own attachments, and only up to a size
-    a person opens in a browser.
+    One of a Change's files, from the bytes stored in PostgreSQL. Only a file the
+    mirror holds, of an activity it holds, whose removal has not been confirmed.
 
 ``POST /activity-coordination/activities/{sys_id}/approval``
     The meeting approves an activity. CloudVision's own record, in its own
@@ -27,12 +25,18 @@ Read-only endpoints and one approval. Thin: validate, delegate, serialise.
 ``DELETE /activity-coordination/activities/{sys_id}/approval``
     The meeting takes the approval back. Writes a withdrawal and removes nothing.
 
-The browser names a window, a record and a section key. It never names a table,
-a field list or a query; those are the server's, and ServiceNow is only ever
-read, through the client whose transport refuses every verb but GET. The two
-approval routes write to CloudVision's database and nowhere else: the plan an
-approval is given for is read from the mirror by the server, never taken from
-the request, and the request carries no body at all.
+**Nothing here reads ServiceNow.** Every read is answered from PostgreSQL: the board,
+a record, a batch of records, a section's further rows, a file's bytes. The HTTP layer
+marks each request it serves, and the ServiceNow client refuses to make a request while
+that mark is set (``app.services.servicenow.access``) - so a handler that tried would
+fail at once, in a test and in the running application, rather than work until the
+instance is slow. ServiceNow is read by the scheduled synchronisation, the nightly
+comparison and explicit manual tools; a user's request never causes one of them to run.
+
+The browser names a window, a record and a section key. It never names a table, a field
+list or a query; those are the server's. The two approval routes write to CloudVision's
+database and nowhere else: the plan an approval is given for is read from the mirror by
+the server, never taken from the request, and the request carries no body at all.
 
 **Not opted into the shared dashboard range.** The page has its own week
 presets and calendar controls, and its window is a set of local dates rather
@@ -44,11 +48,16 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Path, Query, Response, status
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, status
+from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
 
 from app.api.deps import SessionDep, SettingsDep
-from app.models.servicenow import CHANGE_U_STATE_LABELS, CHANGE_U_TYPE_LABELS
+from app.core.config import Settings
+from app.models.activity_children import ActivityAttachmentContent, ActivityAttachmentFile
+from app.models.servicenow import CHANGE_U_STATE_LABELS, CHANGE_U_TYPE_LABELS, ChangeRequest
 from app.schemas.activity_coordination import (
     ActivitiesResponse,
     ActivityRecordResponse,
@@ -59,6 +68,9 @@ from app.schemas.activity_coordination import (
     AttachmentGroupModel,
     ColumnModel,
     FieldValueModel,
+    FilesWindowModel,
+    FreshnessModel,
+    NatureModel,
     RecordAttachmentsModel,
     RecordFormModel,
     RecordSectionModel,
@@ -66,22 +78,28 @@ from app.schemas.activity_coordination import (
     RelatedRowModel,
     RelatedSectionResponse,
     ScheduleIssueModel,
+    SearchHitModel,
+    SearchMatchModel,
+    SearchResponse,
+    SimilarActivityModel,
+    SimilarModel,
     SummaryModel,
     WindowModel,
 )
+from app.services.activity_children import freshness as freshness_rules
+from app.services.activity_children import window_files as window_files_rules
+from app.services.activity_children.mapping import load_mappings
 from app.services.activity_coordination import approvals as approval_rules
 from app.services.activity_coordination import attachments as attachment_rules
 from app.services.activity_coordination import detail as detail_rules
+from app.services.activity_coordination import nature as nature_rules
 from app.services.activity_coordination import record as record_rules
+from app.services.activity_coordination import record_db as record_db_rules
 from app.services.activity_coordination import related as related_rules
 from app.services.activity_coordination import schedule
+from app.services.activity_coordination import search as search_rules
+from app.services.activity_coordination import similar as similar_rules
 from app.services.activity_coordination.values import KIND_BY_TYPE, FieldValue
-from app.services.servicenow.exceptions import (
-    ServiceNowAuthorizationError,
-    ServiceNowConfigurationError,
-    ServiceNowError,
-    ServiceNowNotFoundError,
-)
 
 router = APIRouter(prefix="/activity-coordination")
 
@@ -116,12 +134,7 @@ def _field(value: FieldValue) -> FieldValueModel:
 def _approval(approval: approval_rules.Approval | None) -> ApprovalModel | None:
     if approval is None:
         return None
-    return ApprovalModel(
-        approved_at=approval.approved_at.isoformat(),
-        planned_start=_iso(approval.planned_start),
-        planned_end=_iso(approval.planned_end),
-        plan_changed=approval.plan_changed,
-    )
+    return ApprovalModel(approved_at=approval.approved_at.isoformat())
 
 
 def _known_record(sys_id: str) -> str:
@@ -153,11 +166,8 @@ def read_activities(
 
     excluded = settings.activity_coordination_excluded_u_states
     result = schedule.list_window(session, window, excluded_states=excluded)
-    # One statement for the whole window - the latest approval event of each
-    # activity on it - compared against the plan the board is drawing.
-    approvals = approval_rules.current_approvals(
-        session, {item.sys_id: (item.planned_start, item.planned_end) for item in result.items}
-    )
+    # One statement for the whole window: the latest approval event of each activity on it.
+    approvals = approval_rules.current_approvals(session, [item.sys_id for item in result.items])
     return ActivitiesResponse(
         window=WindowModel(
             start_date=window.start_date.isoformat(),
@@ -205,8 +215,149 @@ def read_activities(
     )
 
 
+@router.get(
+    "/search",
+    response_model=SearchResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Activities containing every word of a query, in any of their fields",
+)
+def search_activities(
+    session: SessionDep,
+    settings: SettingsDep,
+    q: Annotated[
+        str,
+        Query(
+            min_length=search_rules.MIN_QUERY_LENGTH,
+            max_length=search_rules.MAX_QUERY_LENGTH,
+            description="Words to look for; every one must be found, in any field",
+        ),
+    ],
+) -> SearchResponse:
+    """Search the copy - the Change, its six related tables and its file names.
+
+    PostgreSQL only: a search a person types never reaches ServiceNow.
+    """
+    try:
+        result = search_rules.search_activities(
+            session,
+            q,
+            excluded_states=settings.activity_coordination_excluded_u_states,
+            mappings=load_mappings(session),
+            instance=record_db_rules.served_instance(session, settings),
+        )
+    except search_rules.QueryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    return SearchResponse(
+        query=result.query,
+        terms=result.terms,
+        total=result.total,
+        items=[
+            SearchHitModel(
+                sys_id=hit.sys_id,
+                number=hit.number,
+                title=hit.title,
+                team=hit.team,
+                planned_start=_iso(hit.planned_start),
+                planned_end=_iso(hit.planned_end),
+                state_label=_label(CHANGE_U_STATE_LABELS, hit.u_state, "מצב"),
+                type_label=_label(CHANGE_U_TYPE_LABELS, hit.u_type, "סוג"),
+                matches=[
+                    SearchMatchModel(field=m.field, label=m.label, snippet=m.snippet)
+                    for m in hit.matches
+                ],
+            )
+            for hit in result.hits
+        ],
+        truncated=result.total > len(result.hits),
+    )
+
+
+@router.get(
+    "/files/window",
+    response_model=FilesWindowModel,
+    status_code=status.HTTP_200_OK,
+    summary="The window whose files are kept up to date, and when they last were",
+)
+def files_window(session: SessionDep, settings: SettingsDep) -> FilesWindowModel:
+    """PostgreSQL only: which dates the files are refreshed for, and the last complete refresh.
+
+    The refresh itself is the scheduled synchronisation's - one list request per cycle for the
+    activities from last week to next month. Nothing the page does asks ServiceNow for anything,
+    and this endpoint only reads what that synchronisation recorded.
+    """
+    current = window_files_rules.status(session, settings)
+    return FilesWindowModel(
+        state=current.state,  # type: ignore[arg-type]
+        start_date=current.window.start_date.isoformat(),
+        end_date_exclusive=current.window.end_date_exclusive.isoformat(),
+        timezone=current.window.timezone,
+        refreshed_at=_iso(current.refreshed_at),
+        attempted_at=_iso(current.attempted_at),
+        activities=current.activities,
+        files=current.files,
+    )
+
+
+def _nature(nature: nature_rules.Nature) -> NatureModel:
+    return NatureModel(
+        value=nature.value,
+        source=nature.source,  # type: ignore[arg-type]
+        confidence=nature.confidence,
+        classified_at=_iso(nature.classified_at),
+        model=nature.model,
+    )
+
+
+def _similar(similar: similar_rules.Similar) -> SimilarModel:
+    return SimilarModel(
+        state=similar.state,  # type: ignore[arg-type]
+        reason=similar.reason,  # type: ignore[arg-type]
+        window_start=_iso(similar.window_start),
+        window_end=_iso(similar.window_end),
+        total=similar.total,
+        items=[
+            SimilarActivityModel(
+                sys_id=item.sys_id,
+                number=item.number,
+                title=item.title,
+                team=item.team,
+                planned_start=_iso(item.planned_start),
+                planned_end=_iso(item.planned_end),
+                u_state=item.u_state,
+                state_label=item.state_label,
+            )
+            for item in similar.items
+        ],
+    )
+
+
+def _freshness(
+    value: freshness_rules.Freshness, publication: record_db_rules.Publication
+) -> FreshnessModel:
+    return FreshnessModel(
+        source="db",
+        state=value.state,  # type: ignore[arg-type]
+        published_at=_iso(publication.published_at),
+        mirror_checked_at=_iso(value.mirror_checked_at),
+        children_checked_at=_iso(value.children_checked_at),
+        reconciled_at=_iso(value.reconciled_at),
+        stale_after_minutes=value.stale_after_minutes,
+        last_error=value.last_error,
+        failed_streams=list(value.failed_streams),
+        waiting=publication.waiting,
+        refresh_failed=publication.refresh_failed,
+        removal_pending=publication.removal_pending,
+    )
+
+
 def _record_response(
-    activity: record_rules.ActivityRecord, approval: approval_rules.Approval | None
+    activity: record_rules.ActivityRecord,
+    approval: approval_rules.Approval | None,
+    nature: nature_rules.Nature,
+    similar: similar_rules.Similar,
+    freshness: FreshnessModel | None = None,
 ) -> ActivityRecordResponse:
     summary = activity.summary
     return ActivityRecordResponse(
@@ -225,9 +376,12 @@ def _record_response(
             planned_duration_seconds=summary.planned_duration_seconds,
             actual_start=_iso(summary.actual_start),
             actual_end=_iso(summary.actual_end),
+            state_since=_iso(summary.state_since),
             change_type=summary.change_type,
         ),
         approval=_approval(approval),
+        nature=_nature(nature),
+        similar=_similar(similar),
         form=RecordFormModel(
             state=activity.form.state,  # type: ignore[arg-type]
             fields=[_field(value) for value in activity.form.fields],
@@ -249,6 +403,12 @@ def _record_response(
                             created_at=_iso(file.created_at),
                             created_by=file.created_by,
                             is_image=attachment_rules.is_image_type(file.content_type),
+                            content_state=file.content_state,  # type: ignore[arg-type]
+                            update_state=file.update_state,  # type: ignore[arg-type]
+                            version=file.version,
+                            source_updated_at=_iso(file.source_updated_at),
+                            stored_updated_at=_iso(file.stored_updated_at),
+                            stored_published_at=_iso(file.stored_published_at),
                         )
                         for file in group.files
                     ],
@@ -282,6 +442,46 @@ def _record_response(
             )
             for section in activity.sections
         ],
+        freshness=freshness,
+    )
+
+
+def _db_records(
+    session: Session,
+    settings: Settings,
+    summaries: dict[str, detail_rules.MirrorSummary],
+) -> tuple[dict[str, record_rules.ActivityRecord], dict[str, FreshnessModel]]:
+    """The records of these activities from PostgreSQL, and how current each is."""
+    current = freshness_rules.read_freshness(session, settings)
+    records = record_db_rules.read_records_db(
+        session,
+        summaries,
+        instance=record_db_rules.served_instance(session, settings),
+        fetched_at=current.mirror_checked_at,
+    )
+    published = record_db_rules.publications(session, summaries)
+    return records, {sys_id: _freshness(current, published[sys_id]) for sys_id in summaries}
+
+
+def _derived(
+    session: Session,
+    settings: Settings,
+    summaries: dict[str, detail_rules.MirrorSummary],
+) -> tuple[dict[str, nature_rules.Nature], dict[str, similar_rules.Similar]]:
+    """What the record says about an activity that the mirror itself can answer.
+
+    Its nature and where that came from, and whether there were similar activities
+    lately - each one statement for however many activities are asked about, and
+    both from CloudVision's own database. Nothing here reaches ServiceNow.
+    """
+    return (
+        nature_rules.read_natures(session, summaries),
+        similar_rules.read_similar(
+            session,
+            summaries,
+            zone=ZoneInfo(settings.app_timezone),
+            excluded_states=settings.activity_coordination_excluded_u_states,
+        ),
     )
 
 
@@ -289,7 +489,7 @@ def _record_response(
     "/activities/{sys_id}",
     response_model=ActivityRecordResponse,
     status_code=status.HTTP_200_OK,
-    summary="One activity's record: the mirror summary, the named form fields, files and tables",
+    summary="One activity's record, from PostgreSQL: fields, files and the six tables",
 )
 def read_activity(
     session: SessionDep, settings: SettingsDep, sys_id: SysIdParam
@@ -297,16 +497,12 @@ def read_activity(
     summary = detail_rules.read_summary(session, _known_record(sys_id))
     if summary is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not found")
-    approval = approval_rules.current_approvals(
-        session, {sys_id: (summary.planned_start, summary.planned_end)}
-    ).get(sys_id)
-    # The summary and the approval are all this request needs from PostgreSQL.
-    # End the read transaction before the live ServiceNow calls, so a slow
-    # instance never holds a database connection open.
-    session.rollback()
-
-    records = record_rules.read_records(settings, {sys_id: summary})
-    return _record_response(records[sys_id], approval)
+    approval = approval_rules.current_approvals(session, [sys_id]).get(sys_id)
+    natures, similars = _derived(session, settings, {sys_id: summary})
+    records, marks = _db_records(session, settings, {sys_id: summary})
+    return _record_response(
+        records[sys_id], approval, natures[sys_id], similars[sys_id], marks[sys_id]
+    )
 
 
 @router.get(
@@ -326,13 +522,12 @@ def read_records(
         ),
     ],
 ) -> RecordsResponse:
-    """Up to twenty records for about the price of one.
+    """Up to twenty records, from PostgreSQL, in a few statements.
 
-    Every ServiceNow request inside asks for all the activities at once, so the
-    cost of a call does not grow with how many it carries. An identity the mirror
-    does not know is reported in `unknown` rather than failing the others, and a
-    malformed one is a 422: this is called by the page, with identities the board
-    gave it, and a wrong one is a bug in the caller.
+    The cost of a call does not grow with how many records it carries. An identity the
+    mirror does not know is reported in `unknown` rather than failing the others, and a
+    malformed one is a 422: this is called by the page, with identities the board gave
+    it, and a wrong one is a bug in the caller. No file bytes are in the answer.
     """
     wanted = [part.strip() for part in ids.split(",") if part.strip()]
     wanted = list(dict.fromkeys(wanted))
@@ -348,19 +543,18 @@ def read_records(
         )
 
     summaries = detail_rules.read_summaries(session, wanted)
-    approvals = approval_rules.current_approvals(
-        session,
-        {
-            sys_id: (summary.planned_start, summary.planned_end)
-            for sys_id, summary in summaries.items()
-        },
-    )
-    session.rollback()
-
-    records = record_rules.read_records(settings, summaries)
+    approvals = approval_rules.current_approvals(session, list(summaries))
+    natures, similars = _derived(session, settings, summaries)
+    records, marks = _db_records(session, settings, summaries)
     return RecordsResponse(
         records=[
-            _record_response(records[sys_id], approvals.get(sys_id))
+            _record_response(
+                records[sys_id],
+                approvals.get(sys_id),
+                natures[sys_id],
+                similars[sys_id],
+                marks[sys_id],
+            )
             for sys_id in wanted
             if sys_id in records
         ],
@@ -370,94 +564,135 @@ def read_records(
 
 @router.get(
     "/attachments/{attachment_id}/file",
-    summary="One of a Change's files, served by this server",
+    summary="One of a Change's files, from the bytes stored in PostgreSQL",
     responses={
         200: {"content": {"application/octet-stream": {}}, "description": "The file's bytes"},
-        404: {"description": "Not a file of a known Change"},
-        413: {"description": "Larger than the page opens"},
+        304: {"description": "The stored version is the one the browser holds"},
+        404: {"description": "Not a file the mirror holds, or one that was removed"},
+        409: {"description": "The file is known but its bytes are not stored (yet)"},
     },
 )
 def read_attachment_file(
+    request: Request,
     session: SessionDep,
     settings: SettingsDep,
     attachment_id: Annotated[str, Path(max_length=64)],
     inline: Annotated[
         bool, Query(description="Show a picture in place; anything else is only downloaded")
     ] = False,
+    v: Annotated[
+        str | None,
+        Query(max_length=64, description="The stored version's token; makes the URL change"),
+    ] = None,
 ) -> Response:
-    """A Change's file, with nothing the browser could mistake for a page.
+    """A Change's file from PostgreSQL, with nothing the browser could mistake for a page.
 
-    The identity is checked against `sys_attachment` - it must be a file of the
-    Change table - and the Change must be one the mirror knows; anything else is the
-    same 404 as a file that does not exist. The size comes from the record before a
-    byte is downloaded. Only a short list of picture types may be shown in place;
-    everything else is a download, with `nosniff` and a sandboxing policy on top.
+    **No request is made to ServiceNow, here or as a fallback.** The file must be one the
+    mirror holds for the configured instance, of an activity the mirror holds, whose
+    removal has not been confirmed; anything else is the same 404 as a file that never
+    existed. A file that is known but whose bytes are not stored - pending, failed, or
+    above the supported limit - is a deliberate local 409 saying so; it is never fetched
+    on the spot.
+
+    The answer carries an `ETag` of the stored version and `Cache-Control: private,
+    no-cache`: the browser revalidates every time, the server checks the file is still
+    available *before* answering 304, and a replaced or removed file is never served from a
+    stale cache. What is sent with the bytes - the ETag, the name, the type - is read **in
+    the same statement as the bytes**, so a replacement that commits between this route's
+    two reads can never put one version's headers on another version's bytes. Only a short
+    list of picture types may be shown in place; everything else is a download, with
+    `nosniff` and a sandboxing policy on top.
     """
     not_found = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
     if not _SYS_ID.match(attachment_id):
         raise not_found
-
-    try:
-        client = detail_rules.open_client(settings)
-    except ServiceNowConfigurationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="ServiceNow is not configured",
-        ) from exc
-
-    try:
-        with client:
-            info = attachment_rules.read_info(client, attachment_id)
-            if info is None or not attachment_rules.belongs_to_a_change(info):
-                raise not_found
-            if detail_rules.read_summary(session, info.table_sys_id) is None:
-                raise not_found
-            # Nothing more is needed from PostgreSQL; do not hold it through a
-            # download that may be slow.
-            session.rollback()
-            if info.size_bytes is not None and info.size_bytes > attachment_rules.MAX_FILE_BYTES:
-                raise HTTPException(
-                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail="The file is larger than the page opens",
-                )
-            content, served_type = client.get_attachment_file(attachment_id)
-    except ServiceNowNotFoundError as exc:
-        raise not_found from exc
-    except ServiceNowAuthorizationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="ServiceNow denied access to the file"
-        ) from exc
-    except ServiceNowError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY, detail="ServiceNow could not be read"
-        ) from exc
-
-    if len(content) > attachment_rules.MAX_FILE_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="The file is larger than the page opens",
+    f, c = ActivityAttachmentFile, ActivityAttachmentContent
+    row = session.execute(
+        select(
+            f.activity_sys_id,
+            f.file_name,
+            f.content_type,
+            f.content_status,
+            c.sha256,
+            c.source_updated_at,
         )
-    content_type = attachment_rules.safe_content_type(info.content_type, served_type)
+        .outerjoin(c, and_(c.source_instance == f.source_instance, c.sys_id == f.sys_id))
+        .where(
+            f.source_instance == record_db_rules.served_instance(session, settings),
+            f.sys_id == attachment_id,
+            f.missing_at.is_(None),
+        )
+    ).one_or_none()
+    if row is None:
+        raise not_found
+    # The activity must be one the mirror knows: the page only ever asks for files of
+    # activities it has shown.
+    if (
+        session.execute(
+            select(ChangeRequest.sys_id).where(ChangeRequest.sys_id == row.activity_sys_id)
+        ).scalar_one_or_none()
+        is None
+    ):
+        raise not_found
+    if row.sha256 is None or row.source_updated_at is None:
+        reason = {
+            "oversize": "The file is larger than the supported limit and is not stored",
+            "failed": "The file could not be fetched yet; it is retried automatically",
+        }.get(row.content_status, "The file has not been synchronised yet")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
+
+    def etag_of(updated_at: datetime, sha256: str) -> str:
+        return f'"{attachment_id}-{record_db_rules.version_token(updated_at, sha256)}"'
+
+    headers = {
+        "Cache-Control": "private, no-cache",
+        "X-Content-Type-Options": "nosniff",
+    }
+    held = {
+        part.strip().removeprefix("W/")
+        for part in request.headers.get("if-none-match", "").split(",")
+    }
+    current = etag_of(row.source_updated_at, row.sha256)
+    if current in held:
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED, headers={**headers, "ETag": current}
+        )
+
+    # The bytes, and everything said about them, in one statement: the version that is sent
+    # is the version whose headers these are, whatever was published since the read above.
+    stored = session.execute(
+        select(
+            c.content,
+            c.sha256,
+            c.source_updated_at,
+            c.file_name.label("stored_name"),
+            c.content_type.label("stored_type"),
+        ).where(
+            c.source_instance == record_db_rules.served_instance(session, settings),
+            c.sys_id == attachment_id,
+        )
+    ).one_or_none()
+    if stored is None:  # removed between the two statements
+        raise not_found
+    content = stored.content
+    etag = etag_of(stored.source_updated_at, stored.sha256)
+    content_type = attachment_rules.safe_content_type(stored.stored_type or row.content_type)
     show_in_place = inline and attachment_rules.is_inline_image(content_type)
     # Only a picture keeps the type it was stored with. Everything else is sent as
-    # opaque bytes: a file that says it is a web page, a script or a stylesheet is
-    # a download here, whatever it claims.
-    served_as = (
-        content_type
-        if attachment_rules.is_inline_image(content_type)
-        else ("application/octet-stream")
-    )
+    # opaque bytes: a file that says it is a web page, a script or a stylesheet is a
+    # download here, whatever it claims.
+    is_picture = attachment_rules.is_inline_image(content_type)
+    served_as = content_type if is_picture else "application/octet-stream"
     return Response(
-        content=content,
+        content=bytes(content),
         media_type=served_as,
         headers={
+            **headers,
+            "ETag": etag,
             "Content-Disposition": attachment_rules.content_disposition(
-                info.file_name, inline=show_in_place
+                stored.stored_name or row.file_name or "file", inline=show_in_place
             ),
-            # A file is only ever what it says it is, and never a page of ours.
-            "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:",
-            "Cache-Control": "private, max-age=300",
         },
     )
 
@@ -469,12 +704,12 @@ def read_attachment_file(
     summary="The coordination meeting approves an activity",
 )
 def approve_activity(session: SessionDep, sys_id: SysIdParam) -> ApprovalResponse:
-    """Stamp an activity as approved, for the plan the mirror holds right now.
+    """Stamp an activity as approved.
 
-    Idempotent for that plan: pressing it twice leaves the first stamp. When the
-    plan has changed since an earlier approval it approves again, as a new
-    record. Unknown and malformed identities are the same 404, as on the other
-    routes. Nothing is sent to ServiceNow, and nothing in the request is
+    Idempotent: pressing it twice leaves the first stamp, and so does an activity
+    that was rescheduled after it was approved - the approval does not depend on
+    the schedule. Unknown and malformed identities are the same 404, as on the
+    other routes. Nothing is sent to ServiceNow, and nothing in the request is
     trusted beyond which activity it names.
     """
     approval = approval_rules.approve(session, _known_record(sys_id))
@@ -508,7 +743,7 @@ def revoke_approval(session: SessionDep, sys_id: SysIdParam) -> ApprovalResponse
     "/activities/{sys_id}/related/{section}",
     response_model=RelatedSectionResponse,
     status_code=status.HTTP_200_OK,
-    summary="One related section of an activity, read live from ServiceNow",
+    summary="One related section of an activity, from PostgreSQL",
 )
 def read_related_section(
     session: SessionDep,
@@ -525,9 +760,7 @@ def read_related_section(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown section")
     if detail_rules.read_summary(session, _known_record(sys_id)) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not found")
-    session.rollback()
-
-    result = related_rules.read_related(settings, spec, sys_id, offset=offset, limit=limit)
+    result = record_db_rules.read_section_db(session, spec, sys_id, offset=offset, limit=limit)
     return RelatedSectionResponse(
         key=spec.key,
         table=spec.table,

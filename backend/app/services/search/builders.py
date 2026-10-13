@@ -58,7 +58,11 @@ AUTHORED_KIND = "authored"
 #: enumeration - which is a wrong answer, not a stale one. A version this
 #: builder no longer produces must not be silently mixed into a generation
 #: alongside one it does.
-CHANGE_DOCUMENT_VERSION = "search-change-v5"
+#: ``v6``: the service the activity belongs to is part of the text. A question about
+#: Redis, in Hebrew transliteration or in English, should find an activity whose own
+#: words never say the product's name, and the service rarely changes, so the line
+#: costs no re-embedding churn.
+CHANGE_DOCUMENT_VERSION = "search-change-v6"
 INCIDENT_DOCUMENT_VERSION = "search-incident-v1"
 PROBLEM_DOCUMENT_VERSION = "search-problem-v1"
 REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v1"
@@ -83,7 +87,12 @@ WHATSAPP_DOCUMENT_VERSION = "search-whatsapp-conversation-v1"
 #: and cannot be repaired into holding them. The compatibility key moves and a
 #: full rebuild is the only way forward, which is the behaviour this constant
 #: exists to force.
-INDEX_DOCUMENT_VERSION = "search-documents-v2"
+#:
+#: ``v3``: chunks are sized by estimated tokens against the embedding model's input
+#: limit, split at section boundaries and prefixed with the record's identity line.
+#: Vectors cut at the old character budget describe different text than vectors cut
+#: at this one, so the two cannot share a generation.
+INDEX_DOCUMENT_VERSION = "search-documents-v3"
 
 #: Which accepted Phase 07 classification a change document was built from.
 #: Carried in metadata rather than in the text: it is provenance, not something
@@ -147,12 +156,13 @@ def build_change_document(
     # agreed with them by coincidence rather than by construction - and
     # neither copy checked that the stored value was a category at all.
     change_type = effective_change_type_of(row.db_change_type)
+    identity = [("Change", row.number), ("Title", row.short_description)]
     text = build_text(
         [
-            ("Change", row.number),
-            ("Title", row.short_description),
+            *identity,
             ("Description", row.description),
             ("Change type", change_type),
+            ("Service", row.business_service),
         ]
     )
     return SearchableDocument(
@@ -163,6 +173,7 @@ def build_change_document(
         source_version=row.sys_updated_on,
         document_version=CHANGE_DOCUMENT_VERSION,
         text=text,
+        chunk_context=build_text(identity),
         metadata={
             "u_state": row.u_state,
             #: The source activity type. Never merged with `change_type`
@@ -195,10 +206,10 @@ def build_incident_document(row: Any) -> SearchableDocument:
     operational text an incident carries, so it is indexed - and when the
     journal history arrives one day, this version bumps.
     """
+    identity = [("Incident", row.number), ("Title", row.short_description)]
     text = build_text(
         [
-            ("Incident", row.number),
-            ("Title", row.short_description),
+            *identity,
             ("Description", row.description),
             ("Latest comment", row.comments),
             ("Latest work note", row.work_notes),
@@ -212,6 +223,7 @@ def build_incident_document(row: Any) -> SearchableDocument:
         source_version=row.sys_updated_on,
         document_version=INCIDENT_DOCUMENT_VERSION,
         text=text,
+        chunk_context=build_text(identity),
         metadata={
             "state": row.state,
             "priority": row.priority,
@@ -229,10 +241,10 @@ def build_problem_document(row: Any) -> SearchableDocument:
     report is an `incident`, and the two are separate datasets answering
     separate questions.
     """
+    identity = [("Problem", row.number), ("Title", row.short_description)]
     text = build_text(
         [
-            ("Problem", row.number),
-            ("Title", row.short_description),
+            *identity,
             ("Description", row.description),
             ("Cause", row.cause_notes),
         ]
@@ -245,6 +257,7 @@ def build_problem_document(row: Any) -> SearchableDocument:
         source_version=row.sys_updated_on,
         document_version=PROBLEM_DOCUMENT_VERSION,
         text=text,
+        chunk_context=build_text(identity),
         metadata={
             "state": row.state,
             "opened_at": row.opened_at.isoformat() if row.opened_at else None,
@@ -260,13 +273,8 @@ def build_request_item_document(row: Any) -> SearchableDocument:
     would be genuine language worth indexing, but CloudVision does not mirror
     those tables and inventing a lookup is a larger decision than this phase.
     """
-    text = build_text(
-        [
-            ("Request item", row.number),
-            ("Title", row.short_description),
-            ("Description", row.description),
-        ]
-    )
+    identity = [("Request item", row.number), ("Title", row.short_description)]
+    text = build_text([*identity, ("Description", row.description)])
     return SearchableDocument(
         source_kind=SOURCE_SERVICENOW,
         source_table=REQUEST_ITEM_TABLE,
@@ -275,6 +283,7 @@ def build_request_item_document(row: Any) -> SearchableDocument:
         source_version=row.sys_updated_on,
         document_version=REQUEST_ITEM_DOCUMENT_VERSION,
         text=text,
+        chunk_context=build_text(identity),
         metadata={
             "state": row.state,
             "priority": row.priority,

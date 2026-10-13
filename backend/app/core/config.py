@@ -49,6 +49,20 @@ SECRET_ENV_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _parse_parent_overrides(value: str) -> dict[str, str]:
+    """``table=field`` pairs. A malformed pair is a configuration error."""
+    pairs: dict[str, str] = {}
+    for part in value.split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        table, separator, column = cleaned.partition("=")
+        if not separator or not table.strip() or not column.strip():
+            raise ValueError("ACTIVITY_CHILDREN_PARENT_OVERRIDES must be table=field pairs")
+        pairs[table.strip()] = column.strip()
+    return pairs
+
+
 class Settings(BaseSettings):
     """Typed view over the CloudVision environment configuration."""
 
@@ -148,6 +162,11 @@ class Settings(BaseSettings):
     servicenow_sync_clock_skew_seconds: int = 1
     #: Production cadence. Tests and development may override it.
     servicenow_sync_interval_minutes: int = 10
+    #: The interval synchronisations of ServiceNow run only while a browser has CloudVision open
+    #: (it says so once a minute) and for this long after the last one was seen. The nightly
+    #: comparison and the run at start-up do not look at it.
+    servicenow_sync_requires_browser: bool = True
+    servicenow_sync_browser_grace_seconds: int = 180
 
     @property
     def servicenow_public_base_url(self) -> str | None:
@@ -381,6 +400,183 @@ class Settings(BaseSettings):
     #: GETs each open costs.
     activity_coordination_metadata_ttl_seconds: int = 600
 
+    # --- The activity record's source (Phase 18, fourth revision) ------------
+    #: Where the coordination record - the form fields, the six tables and the files,
+    #: bytes included - is read from. There is one answer: PostgreSQL.
+    #:
+    #: Opening a record, changing a filter, the browser's background load, opening a
+    #: section and previewing or downloading a file make no request to ServiceNow; the
+    #: ServiceNow client refuses to be used while an HTTP request is being served
+    #: (``app.services.servicenow.access``). ServiceNow is read by the scheduled
+    #: synchronisation, the nightly comparison and explicit manual tools only.
+    #:
+    #: ``live`` and ``shadow`` existed while the copy was being built; both read
+    #: ServiceNow on a user's behalf and are no longer accepted. A configuration that
+    #: still names one is rejected at start-up with the reason, rather than quietly
+    #: reinstating live reads.
+    activity_record_source: Literal["db"] = "db"
+
+    @field_validator("activity_record_source", mode="before")
+    @classmethod
+    def _record_source_is_the_database(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() in {"live", "shadow"}:
+            raise ValueError(
+                f"ACTIVITY_RECORD_SOURCE={value.strip()} is no longer supported: the activity "
+                "record, its related tables and its files are served from PostgreSQL and a "
+                "user's request never reads ServiceNow. Remove the setting or use `db`."
+            )
+        return value.strip().lower() if isinstance(value, str) else value
+
+    #: Whether the record-facts job runs: the first response of a ticket and the form of a
+    #: request, read from ServiceNow, and the nature of a problem, chosen by a model. Each step
+    #: reads only what is missing or has changed, so a quiet cycle asks ServiceNow for nothing.
+    record_facts_enabled: bool = True
+    #: How far back from now a record's opening can be and still have its facts kept current.
+    #: Older records keep whatever was read for them and are not asked about again.
+    record_facts_lookback_days: int = 400
+    #: Records asked about in one ServiceNow request. The query names every one of them, so this
+    #: is bounded by what a URL carries as much as by what the instance prefers.
+    record_facts_batch_size: int = 50
+    #: Problems sent to the model at once. Each is one small request to the classifier endpoint.
+    record_facts_classifier_concurrency: int = 4
+    #: Below this a model's choice of a problem's nature is recorded and not used: a problem in
+    #: the wrong bar is worse than a problem in none.
+    problem_nature_min_confidence: Decimal = Decimal("0.70")
+
+    #: Whether the activity children synchronisation (the six tables and the
+    #: files' metadata) runs on the ServiceNow cycle's own schedule.
+    activity_children_sync_enabled: bool = True
+    #: Rows of one page of a related-table read. A starting point to measure from.
+    activity_children_page_size: int = 200
+    #: Activities refreshed together: every ServiceNow request in a batch asks for
+    #: all of them at once, and the batch is written in one transaction.
+    activity_children_batch_size: int = 20
+    #: ServiceNow requests in flight at once during a refresh.
+    activity_children_concurrency: int = 2
+    #: How long one cycle may keep refreshing activities before it stops and lets
+    #: the next cycle continue. The first fill is many batches; this is what keeps
+    #: it from becoming one run that never ends.
+    activity_children_cycle_budget_seconds: int = 480
+    #: A record whose last successful synchronisation is older than this is
+    #: shown with a warning that its data may be out of date.
+    activity_children_stale_after_minutes: int = 15
+    #: The nightly comparison refuses to retire rows when more than this share of
+    #: the stored activities appear to have lost rows at once: that looks like a
+    #: read problem, not a thousand deletions.
+    activity_children_max_removal_fraction: float = 0.2
+    #: The files' bytes. Downloads happen only inside a synchronisation execution; these
+    #: bound one execution so a backfill of many files is several cycles, not one that
+    #: never ends, and so a large changed file cannot starve the rest.
+    #:
+    #: Downloads in flight at once. Modest on purpose: each is a long GET against an
+    #: instance other people are using.
+    activity_attachments_concurrency: int = 2
+    #: Files downloaded, then revalidated against the source in one batched read, then
+    #: published - per round. Bounds what is staged on disk at once.
+    activity_attachments_round_files: int = 8
+    #: How long one cycle may keep downloading files before the next continues.
+    activity_attachments_cycle_budget_seconds: int = 300
+    #: The most bytes one cycle downloads. A first backfill of large files is several
+    #: cycles. (The nightly comparison has four times this.)
+    activity_attachments_cycle_max_bytes: int = 256 * 1024 * 1024
+    #: A failed download is retried after 2^failures minutes, never later than this.
+    activity_attachments_retry_cap_minutes: int = 60
+    #: How many times one file is tried within a single execution (a source change
+    #: during the download is retried once at once; further tries wait for the next run).
+    activity_attachments_attempts_per_run: int = 2
+
+    @field_validator(
+        "activity_attachments_concurrency",
+        "activity_attachments_round_files",
+        "activity_attachments_cycle_budget_seconds",
+        "activity_attachments_cycle_max_bytes",
+        "activity_attachments_retry_cap_minutes",
+        "activity_attachments_attempts_per_run",
+    )
+    @classmethod
+    def _attachments_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
+
+    #: The files window: the files of the activities from ``past_days`` days ago to
+    #: ``future_months`` months ahead - widened to whole weeks, so a week the reader reaches is
+    #: complete - are listed in ONE request per cycle (the cycle's cadence, ten minutes), and new,
+    #: changed and deleted files are applied from that one complete answer. Nothing a person does
+    #: on the page asks ServiceNow for anything.
+    activity_files_window_enabled: bool = True
+    #: How far back the window starts (a week) and how far ahead it reaches (a month).
+    activity_files_window_past_days: int = 7
+    activity_files_window_future_months: int = 1
+    #: The most activities one list request names. The list is *one* request that names them
+    #: all, so this bounds its address; a window with more is read in as few requests as fit.
+    activity_files_window_max_activities: int = 100
+
+    @field_validator("activity_files_window_past_days", "activity_files_window_future_months")
+    @classmethod
+    def _files_window_not_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must not be negative")
+        return value
+
+    @field_validator("activity_files_window_max_activities")
+    @classmethod
+    def _files_window_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
+
+    #: A removal that looks like a read problem - a section that was populated and now
+    #: reads empty, or a large share of a batch's rows vanishing at once - is not
+    #: applied when first seen. It is applied once a later complete read, at least
+    #: this many minutes after the first, still reports it. A real deletion is only
+    #: delayed; a read problem (permission loss, a filtered result) usually has gone
+    #: by then, and the rows were never hidden.
+    activity_children_removal_confirm_minutes: int = 360
+    #: ``table=field`` pairs, comma separated, that name the column linking a
+    #: related table to its Change when the instance's metadata cannot say. Never
+    #: guessed: a table with several candidates stays unmapped until named here.
+    activity_children_parent_overrides: str = ""
+
+    @field_validator(
+        "activity_children_page_size",
+        "activity_children_batch_size",
+        "activity_children_concurrency",
+        "activity_children_cycle_budget_seconds",
+        "activity_children_stale_after_minutes",
+        "activity_children_removal_confirm_minutes",
+    )
+    @classmethod
+    def _children_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("activity_children_batch_size")
+    @classmethod
+    def _children_batch_bounded(cls, value: int) -> int:
+        if value > 20:
+            raise ValueError("ACTIVITY_CHILDREN_BATCH_SIZE must be at most 20")
+        return value
+
+    @field_validator("activity_children_max_removal_fraction")
+    @classmethod
+    def _children_fraction(cls, value: float) -> float:
+        if not 0 < value <= 1:
+            raise ValueError("must be greater than 0 and at most 1")
+        return value
+
+    @field_validator("activity_children_parent_overrides")
+    @classmethod
+    def _children_overrides_well_formed(cls, value: str) -> str:
+        _parse_parent_overrides(value)
+        return value
+
+    @property
+    def activity_children_parent_override_map(self) -> dict[str, str]:
+        """The configured parent columns, parsed."""
+        return _parse_parent_overrides(self.activity_children_parent_overrides)
+
     @field_validator("activity_coordination_excluded_states")
     @classmethod
     def _integer_list(cls, value: str) -> str:
@@ -487,6 +683,12 @@ class Settings(BaseSettings):
     #: way: it is what makes a runaway generation impossible, and a larger
     #: server context is headroom rather than permission to remove the bound.
     ai_llm_max_output_tokens: int = 2048
+    #: How much the *assistant's* model may think before answering ("none", "minimal", "low",
+    #: "medium", "high"); empty sends no such field. Thinking is paid for out of the output
+    #: ceiling above, and for choosing sentences or phrasing a record it buys nothing: on the
+    #: development server a three-number choice cost 700 tokens of thinking, and a harder one
+    #: spent the whole ceiling and returned nothing. The classifier is not affected.
+    ai_assistant_reasoning_effort: str | None = None
 
     #: Bounded assistant behaviour. Each of these is a cost an operator should
     #: be able to tune without a code change, and each has a hard ceiling
@@ -502,6 +704,12 @@ class Settings(BaseSettings):
     ai_assistant_default_recent_days: int = Field(default=30, ge=1, le=365)
     #: How many chunks one semantic question may retrieve.
     ai_assistant_retrieval_top_k: int = Field(default=8, ge=1, le=50)
+    #: The most tokens the assistant puts into one prompt, evidence included. It has to
+    #: leave room, inside the model server's context window, for the model's own reasoning
+    #: and its answer: a longer prompt is not rejected by the server, it is silently cut
+    #: from the front, and the instructions go first. The default fits a 4,096-token
+    #: window; a deployment with a longer one raises it.
+    ai_assistant_prompt_budget_tokens: int = Field(default=2600, ge=800, le=120_000)
 
     #: Which embedding implementation to build, or "disabled" - the default,
     #: and never an error. Ingestion, synchronisation and the dashboards do
@@ -799,7 +1007,21 @@ class Settings(BaseSettings):
     local_llm_model: str | None = None
     local_embedding_model: str | None = None
 
-    @field_validator("change_classification_min_confidence")
+    @field_validator("record_facts_lookback_days", "record_facts_classifier_concurrency")
+    @classmethod
+    def _record_facts_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be a positive integer")
+        return value
+
+    @field_validator("record_facts_batch_size")
+    @classmethod
+    def _record_facts_batch_bounded(cls, value: int) -> int:
+        if not 1 <= value <= 100:
+            raise ValueError("must be between 1 and 100")
+        return value
+
+    @field_validator("change_classification_min_confidence", "problem_nature_min_confidence")
     @classmethod
     def _confidence_within_unit_interval(cls, value: Decimal) -> Decimal:
         if not (Decimal(0) <= value <= Decimal(1)):
@@ -812,6 +1034,16 @@ class Settings(BaseSettings):
         if value <= 0:
             raise ValueError("must be greater than zero")
         return value
+
+    @field_validator("ai_assistant_reasoning_effort")
+    @classmethod
+    def _reasoning_effort_must_be_known(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip().lower()
+        if cleaned not in {"none", "minimal", "low", "medium", "high"}:
+            raise ValueError("must be one of none, minimal, low, medium, high")
+        return cleaned
 
     @field_validator("ai_llm_max_output_tokens")
     @classmethod
@@ -870,6 +1102,11 @@ class Settings(BaseSettings):
             "database_configured": bool(self.database_url.get_secret_value()),
             "allowed_origin_count": len(self.allowed_origins),
             "servicenow_configured": self.servicenow_is_configured,
+            # Where the activity record is read from, and whether the synchronisation that
+            # fills it runs: what an operator checks first when a record looks old.
+            "activity_record_source": self.activity_record_source,
+            "activity_children_sync_enabled": self.activity_children_sync_enabled,
+            "record_facts_enabled": self.record_facts_enabled,
             # AI diagnostics: profile, capability and a scheme+host only.
             # Never the key, never a path that might carry one.
             "deployment_profile": self.deployment_profile.value,

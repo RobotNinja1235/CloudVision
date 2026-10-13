@@ -20,21 +20,24 @@
 
 import { describe, expect, it } from "vitest";
 
-import { requestTeamLabel } from "@/features/requests/formatting";
 import { resolveTeamLabel } from "@/features/teams/identity";
 import { teamLabel } from "@/types/analytics";
-import { incidentTeamLabel } from "@/types/incidents";
-import { problemTeamLabel } from "@/types/problems";
 
 const IDENTITY = "ab12cd34" + "0".repeat(24);
 const OTHER = "ef56ab78" + "0".repeat(24);
 
-/** Every dashboard's label function, named by the page a reader would see. */
+/**
+ * Every dashboard's label function, named by the page a reader would see.
+ *
+ * Tickets, Requests and Problems no longer have a function of their own to drift: they call the
+ * shared resolver directly. Changes keeps its own wrapper, and the point of this file is that the
+ * wrapper and the resolver still say the same thing about the same group.
+ */
 const DASHBOARDS = {
   changes: teamLabel,
-  tickets: incidentTeamLabel,
-  requests: requestTeamLabel,
-  problems: problemTeamLabel,
+  tickets: resolveTeamLabel,
+  requests: resolveTeamLabel,
+  problems: resolveTeamLabel,
 } as const;
 
 function everyDashboard(bucket: {

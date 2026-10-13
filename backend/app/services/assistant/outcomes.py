@@ -74,11 +74,11 @@ MESSAGES: dict[AnswerStatus, str] = {
         "זו אינה אמירה שאין נתונים: הנתונים והדשבורדים של CloudVision אינם מושפעים."
     ),
     AnswerStatus.GATEWAY_UNAVAILABLE: (
-        "שירות ה-AI אינו זמין כרגע, ולכן אין לי תשובה מבוססת. "
+        "שירות ה-AI אינו זמין כרגע, ולכן אין תשובה מבוססת. "
         "הנתונים והדשבורדים של CloudVision אינם מושפעים."
     ),
     AnswerStatus.INVALID_MODEL_RESPONSE: (
-        "קיבלתי תשובה לא תקינה משירות ה-AI, ולכן אינני מציג אותה. "
+        "שירות ה-AI החזיר תשובה לא תקינה, ולכן היא לא מוצגת. "
         "הנתונים של CloudVision אינם מושפעים - אפשר לנסות שוב."
     ),
 }
@@ -87,9 +87,11 @@ MESSAGES: dict[AnswerStatus, str] = {
 def record_not_found_message(references: tuple[str, ...]) -> str:
     """Name what was looked for. A generic miss is not a useful answer."""
     named = ", ".join(references)
+    found = "הרשומה" if len(references) == 1 else "הרשומות"
+    verb = "לא נמצאה" if len(references) == 1 else "לא נמצאו"
     return (
-        f"לא מצאתי את {named} בנתונים הקיימים של CloudVision. "
-        "לא חיפשתי רשומות אחרות במקום, כדי לא להציג רשומה שונה מזו שביקשת."
+        f"{found} {named} {verb} בנתונים הקיימים של CloudVision. "
+        "לא הוצגה רשומה אחרת במקום, כדי לא להציג משהו שונה ממה שביקשת."
     )
 
 

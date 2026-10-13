@@ -36,18 +36,32 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import CHANGE_TABLE, SERVICE_TABLE, SERVICENOW_INDEXED_TABLES
-from app.services.assistant import entities, identifiers, time_ranges, vocabulary
+from app.services import textnorm
+from app.services.assistant import (
+    entities,
+    identifiers,
+    name_search,
+    technical_questions,
+    time_ranges,
+    vocabulary,
+)
 from app.services.assistant.domain import ENTITY_WORDS
+from app.services.assistant.knowledge_registry import KnowledgeRegistry
 from app.services.assistant.plans import (
     DEFAULT_RESULT_LIMIT,
     MAX_RESULT_LIMIT,
     ConversationContext,
+    ExtraQuery,
     GroupDimension,
+    NameMatch,
     PlanFilters,
     QuestionPlan,
+    RecordRef,
     Route,
     StructuredOperation,
     StructuredRequest,
+    TimeAxis,
+    TimeRange,
 )
 from app.services.assistant.structured_queries import (
     default_axis,
@@ -58,6 +72,14 @@ from app.services.assistant.structured_queries import (
 
 #: Phrases that make a question structured: it wants a number, not a story.
 _COUNTING = ("כמה", "how many", "count", "מספר ה")
+
+#: The catalogue's identifier of one service, asked for by its name: "the service's number
+#: in the catalogue", or "the catalogue number of the service". Neither word is a plural, so
+#: "מספר השירותים" (how many services) is not one of them.
+_SERVICE_NUMBER = re.compile(
+    r"מספר\s+(?:ה)?קטלוג(?![א-ת\w])|^(?=.*קטלוג).*מספר\s+(?:ה)?שירות(?![א-ת\w])",
+    re.IGNORECASE | re.DOTALL,
+)
 
 #: Phrases that ask *which records*, not how many and not a narrative.
 #:
@@ -75,14 +97,24 @@ _LISTING = (
     "הצג",
     "הראה",
     "תראה לי",
+    # Asking to be *given* them, or to have them found: "תמצא לי את הפעילויות שמתחילות ב...".
+    # "חפש" is also inside "תחפש", "מחפש" and "חפשי".
+    "תמצא לי",
+    "מצא לי",
+    "תמצאי לי",
+    "חפש",
+    "תן לי",
+    "תני לי",
+    "הבא לי",
+    "תביא לי",
     "which",
     "list the",
     "show me",
+    "find me",
 )
 
-#: An explicit request for everything, which lifts the listing off its default
-#: page size. Still bounded by ``MAX_RESULT_LIMIT``; "all" is a request, not a
-#: promise, and the count travels with the page so a capped list says so.
+#: An explicit request for everything. Record tables are paged whatever is asked, so this only
+#: tells the service catalogue ("הכל") that a listing is being asked for.
 _SHOW_ALL = ("את כולם", "את כולן", "כל הרשומות", "הכל", "show all", "all of them")
 
 #: Phrases asking for the shape of a population rather than a fact about it.
@@ -113,7 +145,16 @@ _ANALYSIS = (
 
 #: Phrases that ask for narrative. A question can carry both, which is exactly
 #: what hybrid is for.
-_NARRATIVE = ("מה קרה", "מה השתנה", "what happened", "what changed", "ספר", "פרט", "העיקריות")
+_NARRATIVE = (
+    "מה קרה",
+    "מה השתנה",
+    "what happened",
+    "what changed",
+    "ספר לי",
+    "תספר",
+    "פרט",
+    "העיקריות",
+)
 
 #: Words naming a dataset, so a question can be scoped without a model call.
 #:
@@ -122,9 +163,9 @@ _NARRATIVE = ("מה קרה", "מה השתנה", "what happened", "what changed",
 #: planner routed to `incident` came back announced as "טיקטים" while a count
 #: over `problem` called itself "תקלות". One list cannot disagree with itself.
 #:
-#: **`תקלה`/`תקלות` belongs to incident**, by the product owner's explicit
-#: ruling; `בעיה`/`בעיות` stays on problem. The reasoning is recorded beside the
-#: entities in :mod:`app.services.assistant.domain`.
+#: Current dashboard terminology is `טיקט`/`טיקטים` for incident and
+#: `תקלה`/`תקלות` (also `בעיה`/`בעיות`) for problem. The same domain mapping
+#: drives both planning and rendering.
 _TABLE_WORDS: dict[str, tuple[str, ...]] = ENTITY_WORDS
 
 #: References that unambiguously point at an earlier turn. If one appears and
@@ -175,6 +216,50 @@ _CONTINUATIONS: frozenset[str] = frozenset(
 #: than to run it again from the top.
 _MORE = ("עוד", "הבאים", "הבאות", "next", "more")
 
+#: Questions that ask what the records *say*: what customers asked for or reported, what
+#: there is, whether there is any. A number is no answer to them - the records are - so they
+#: are lists, with titles, and not counts.
+_CONTENT_INTENT_RE = re.compile(
+    r"(?:מה\s+(?:ה?לקוחות\s+|ה?משתמשים\s+)?(?:ביקשו|ביקש|דיווחו|דווח|כתבו|התלוננו|שלחו)|"
+    r"מי\s+(?:ביקש|ביקשה|ביקשו|הגיש|הגישה|הגישו|דיווח|דיווחה|דיווחו)|"
+    r"(?:ת)?ספר\s+לי\s+על|תן\s+לי\s+מידע\s+על|"
+    r"האם\s+(?:יש|קיימים|קיימות|קיים|קיימת)|is\s+there|are\s+there)",
+    re.IGNORECASE,
+)
+
+#: "Who asked for it / who reported it" - the one fact about the requester a listing cannot show.
+_REQUESTER_RE = re.compile(r"מי\s+(?:ביקש|ביקשה|ביקשו|הגיש|הגישה|הגישו|דיווח|דיווחה|דיווחו)")
+
+#: "How is it going with this service" - a request for the whole picture of one service
+#: and not for a dataset, a count or a status code.
+_OVERVIEW = (
+    "מה קורה עם",
+    "מה קורה ב",
+    "מה המצב של",
+    "מה המצב ב",
+    "מה מצב ה",
+    "סכם",
+    "תסכם",
+    "סיכום של",
+    "סיכום על",
+    "את הכול",
+    "את הכל",
+    "כל מה שקשור",
+    "מה שקשור ל",
+    "what is going on with",
+    "summarize",
+)
+
+#: "And about Redis?" - the same question asked of another subject.
+_SUBJECT_SWAP = re.compile(
+    r"^\s*(?:ו)?(?:על|לגבי|ומה\s+לגבי|ומה\s+עם|ומה\s+על|ואצל)\s+(?P<name>.+?)\s*[?.!]*\s*$"
+)
+
+#: A question about "the state of" something that is not a dataset or a service of ours.
+_LIVE_STATE = re.compile(
+    r"(?:מצב|סטטוס|פועל|פועלת|זמין|זמינה|תקין|תקינה|למטה|\b(?:up|down)\b)", re.IGNORECASE
+)
+
 #: The answer shapes a silent follow-up keeps rather than replacing.
 #:
 #: A record lookup is about one named record and an average names its own
@@ -191,9 +276,47 @@ _PRESERVED_OPERATIONS: frozenset[str] = frozenset(
 #: catches a name no catalogue holds, so the question is asked rather than the
 #: constraint dropped. Customers have no catalogue at all, so the pattern is all
 #: there is.
-_TEAM_MARKER = re.compile(r"(?:צוות|team)\s+([\w֐-׿][\w֐-׿\s'\"-]{0,40})", re.IGNORECASE)
+#: A word after "צוות" that says what the team does, not which team it is: "איזה צוות
+#: מטפל בתקלה" asks for a name; it does not give one.
+_ROLE_WORDS = frozenset(
+    {
+        "מטפל", "מטפלת", "מטפלים", "אחראי", "אחראית", "אחראים", "מנהל", "מנהלת", "מתפעל",
+        "מתפעלת", "שמטפל", "שאחראי", "שמנהל", "שמתפעל", "המטפל", "האחראי", "המנהל", "המתפעל",
+    }
+)  # fmt: skip
+
+#: "צוות X", and the same with the one-letter prefixes Hebrew glues on: "לצוות X", "בצוות X",
+#: "מצוות X". Without them "כמה פעילויות היו לצוות Foo?" named no team at all and counted every
+#: activity. Not "הצוות": the article is followed by a verb as often as by a name.
+_TEAM_MARKER = re.compile(
+    r"(?<![א-ת])[לבמוכש]?(?:צוות|team)\s+([\w֐-׿][\w֐-׿\s'\"-]{0,40})", re.IGNORECASE
+)
 _SERVICE_TERM = re.compile(r"(?:שירות|service)\s+([\w֐-׿\-]+)", re.IGNORECASE)
 _CUSTOMER_TERM = re.compile(r"(?:לקוח|customer)\s+([\w֐-׿\-]+)", re.IGNORECASE)
+
+# Explicit mention questions request a text population, not formal service
+# ownership. Multi-word phrases must be quoted; unquoted single terms are safe
+# to identify without guessing a semantic relation from nearby prose.
+_TEXT_MENTION = re.compile(
+    r"(?:מזכירים|מזכירות|מזכיר|כוללים|כוללות|כולל|מכילים|מכילות|מכיל|mentions?|contains?)"
+    r"\s+(?:את\s+)?(?:\"([^\"]{2,80})\"|'([^']{2,80})'|([\w֐-׿.\-]{2,80}))",
+    re.IGNORECASE,
+)
+
+# A topical relation is not a verified ServiceNow link. When no catalogue
+# identity was resolved, constrain the structured population to literal text
+# mentions and let rendering say so explicitly. Never turn "related to X" into
+# an unrestricted list of every record in the table.
+_TOPIC_MENTION = re.compile(
+    r"(?:קשור(?:ים|ות|ה)?)\s+(?:אל|ל)[\-־]?\s*"
+    r"(?:(?:מערכת|נושא|טכנולוגיה|מוצר)\s+)?"
+    r"(?:\"([^\"]{2,80})\"|'([^']{2,80})'|([\w֐-׿.\-]{2,80}))",
+    re.IGNORECASE,
+)
+_TOPIC_TIME_SUFFIX = re.compile(
+    r"^\s+(?:היום|אתמול|השבוע|בשבוע|בחודש|מהחודש|בחודשיים|בין|ב-?\d+)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -218,9 +341,30 @@ def _tables_named(question: str) -> tuple[str, ...]:
     return tuple(named)
 
 
+def _tables_in_order(question: str) -> tuple[str, ...]:
+    """The datasets a question names, in the order it names them."""
+    lowered = question.lower()
+    found: list[tuple[int, str]] = []
+    for table, words in _TABLE_WORDS.items():
+        positions = [lowered.find(word.lower()) for word in words if word.lower() in lowered]
+        if positions:
+            found.append((min(positions), table))
+    return tuple(table for _, table in sorted(found))
+
+
 def wants_narrative_for(question: str) -> bool:
     """Whether the question asks to be told about something, not just counted."""
-    return _mentions(question, _NARRATIVE)
+    return vocabulary.mentions_any(question, _NARRATIVE)
+
+
+def asks_for_content(question: str) -> bool:
+    """Whether the question asks what the records *say* - so a listing shows their text."""
+    return bool(_CONTENT_INTENT_RE.search(question))
+
+
+def asks_for_requester(question: str) -> bool:
+    """Whether the question asks who requested or reported something."""
+    return bool(_REQUESTER_RE.search(question))
 
 
 def _clarify(question: str, normalized: str, ask: str, *, proposal: str = "") -> QuestionPlan:
@@ -240,7 +384,7 @@ _NEGATIVE = ("לא", "לא תודה", "no", "nope")
 #: How many words a reply may have and still be read as a reply.
 #:
 #: Short, because the test is "this cannot stand on its own as a question".
-#: "Object Storage" and "על שינויים" are replies; "וכמה מהם היו בחודש שעבר?" is
+#: "Object Storage" and "על פעילויות" are replies; "וכמה מהם היו בחודש שעבר?" is
 #: a new question that happens to follow one, and treating it as a fragment
 #: would staple it onto text the user had already moved past.
 _MAX_REPLY_WORDS = 4
@@ -273,7 +417,7 @@ def _answering_clarification(normalized: str, inherited: ConversationContext) ->
     stripped = normalized.strip(" ?!.,״\"'")
     if len(words) > _MAX_REPLY_WORDS:
         return normalized
-    # Short and still a question of its own. "כמה שינויים היו?" after a
+    # Short and still a question of its own. "כמה פעילויות היו?" after a
     # clarification is a new subject, not the missing piece of the old one, and
     # stapling it onto text the user has moved past would ask the unanswerable
     # question a second time.
@@ -288,6 +432,37 @@ def _answering_clarification(normalized: str, inherited: ConversationContext) ->
     return f"{pending} {normalized}"
 
 
+#: "per service" / "for every service": a grouping, not a service name.
+_DISTRIBUTIVE_SERVICE = re.compile(
+    r"(?:לכל|בכל|כל|לפי|per|each|every|by)\s+(?:ה)?(?:שירות|service)(?![\w֐-׿])",
+    re.IGNORECASE,
+)
+
+
+def _is_time_word(term: str) -> bool:
+    """Whether a captured word is a period ("בספטמבר", "השבוע") and so cannot name a service."""
+    cleaned = term.strip().strip("?!.,:;\"'״ ")
+    if not cleaned:
+        return False
+    return time_ranges.resolve_window(cleaned, timezone="UTC").window is not None
+
+
+#: Words that carry a question's form but no subject.
+_SUBJECTLESS_WORDS: frozenset[str] = frozenset(
+    {
+        "מה", "מי", "מתי", "איפה", "למה", "איך", "כמה", "האם", "סטטוס", "הסטטוס", "מצב", "המצב",
+        "מצבו", "מצבה", "שלו", "שלה", "שלהם", "זה", "זו", "זאת", "הוא", "היא", "הם", "הן", "עכשיו",
+    }
+)  # fmt: skip
+
+
+def _is_dangling_pronoun(normalized: str, registry: KnowledgeRegistry) -> bool:
+    """Whether the question is nothing but question words and a pronoun."""
+    words = [word.strip("?!.,:;\"'״") for word in normalized.split()]
+    meaningful = [word for word in words if word and word not in _SUBJECTLESS_WORDS]
+    return not meaningful and not registry.mentions(normalized)
+
+
 def _is_reference(term: str) -> bool:
     """Whether a captured entity term is a pronoun rather than a name.
 
@@ -300,9 +475,14 @@ def _is_reference(term: str) -> bool:
     return cleaned in _REFERENCE_WORDS
 
 
+#: "מהם הרכיבים של Kubernetes?" and "מה הן הפעילויות?": "what are ...", which opens a question and
+#: refers to nothing. The same word later in a question is a pronoun ("כמה מהם היו מיגרציות?").
+_WHAT_ARE = re.compile(r"^\s*ו?(?:מה\s+(?:הם|הן)|מהם|מהן)\s+(?=\S)")
+
+
 def _references_earlier(question: str) -> tuple[bool, bool]:
     """``(refers_back, must_have_context)`` for this question."""
-    padded = f" {question.lower()} "
+    padded = f" {_WHAT_ARE.sub('', question).lower()} "
     strong = any(marker.lower() in padded for marker in _STRONG_REFERENCES)
     weak = any(marker in padded for marker in _WEAK_REFERENCES)
     # A question opening with a conjunction is continuing the last one. "ומה
@@ -315,7 +495,9 @@ def _references_earlier(question: str) -> tuple[bool, bool]:
     return strong or weak or continuing, strong
 
 
-def _resolve_entities(session: Session, question: str) -> tuple[PlanFilters, str]:
+def _resolve_entities(
+    session: Session, question: str, registry: KnowledgeRegistry | None = None
+) -> tuple[PlanFilters, str]:
     """Entity terms to authoritative identities, or a reason to ask.
 
     A term CloudVision cannot map does not quietly disappear. Dropping it would
@@ -338,14 +520,18 @@ def _resolve_entities(session: Session, question: str) -> tuple[PlanFilters, str
     # answer about every team.
     if not teams:
         marker = _TEAM_MARKER.search(question)
-        if marker is not None and not _is_reference(marker.group(1)):
+        if (
+            marker is not None
+            and not _is_reference(marker.group(1))
+            and marker.group(1).split()[0] not in _ROLE_WORDS
+        ):
             named = marker.group(1).strip()
             return PlanFilters(), entities.resolve_team(session, named).clarification
 
     # Services resolve against the catalogue and become a filter. Until the
     # catalogue existed this loop could only ever discard what it found, because
     # the resolver had nothing to return; keeping that shape would have left
-    # "שינויים בשירות MongoDB" answering about every service while looking
+    # "פעילויות בשירות MongoDB" answering about every service while looking
     # exactly like a filtered answer.
     services: list[str] = []
     for resolution in service_found:
@@ -353,11 +539,27 @@ def _resolve_entities(session: Session, question: str) -> tuple[PlanFilters, str
             return PlanFilters(), resolution.clarification
         services.extend(resolution.identities)
 
+    # The reference library's own aliases name catalogue services too: "רדיס" is Redis,
+    # and Redis is a service. Exact name equality only - a technology that merely
+    # resembles a service name is not that service.
+    # Not when the question already named a team: "בבעלות צוות Observability" is the team, and
+    # the library's name for the same word is not a service the question asked about.
+    if not services and not teams and registry is not None:
+        for mention in registry.mentions(question):
+            carried = entities.exact_service(session, mention.technology)
+            if carried.resolved:
+                services.extend(carried.identities)
+                break
+
     # A question that says "שירות X" and matched no catalogue entry is naming a
     # service CloudVision does not know, exactly as with teams above.
+    #
+    # "לכל שירות בספטמבר" is a grouping followed by a period, not a service called
+    # "בספטמבר": the distributive phrase is taken out before looking for a name, and a word
+    # that reads as a time expression is never a name.
     if not services:
-        match = _SERVICE_TERM.search(question)
-        if match and not _is_reference(match.group(1)):
+        match = _SERVICE_TERM.search(_DISTRIBUTIVE_SERVICE.sub(" ", question))
+        if match and not _is_reference(match.group(1)) and not _is_time_word(match.group(1)):
             resolution = entities.resolve_service(session, match.group(1))
             if resolution.needs_clarification:
                 return PlanFilters(), resolution.clarification
@@ -372,12 +574,274 @@ def _resolve_entities(session: Session, question: str) -> tuple[PlanFilters, str
     return PlanFilters(teams=tuple(teams), services=tuple(services)), ""
 
 
+_STATUS_WORDS = re.compile(
+    r"(?:סטטוס|מצב|פועל|פועלת|זמין|זמינה|תקין|תקינה|למטה|נפל|נפלה|עובד\s+כרגע|up|down|available|running)",
+    re.IGNORECASE,
+)
+
+
+def _service_names(identities: tuple[str, ...]) -> tuple[str, ...]:
+    """The readable names among resolved service identities (a sys_id is not one)."""
+    return tuple(
+        value for value in identities if value and not re.fullmatch(r"[0-9a-f]{32}", value)
+    )
+
+
+def _looks_operational(
+    session: Session, normalized: str, context: PlanningContext, registry: KnowledgeRegistry
+) -> bool:
+    """Whether the question asks about *this company's records* rather than about a technology.
+
+    The reference library is consulted only for questions that are not this. A table
+    word alone does not decide it - "מה ההבדל בין טיקט לתקלה?" and "אילו שלבים צריכה
+    לכלול פעילות מתוכננת?" are about concepts - but a count, a time window, or a
+    dataset together with a service, a team or a listing is a question for PostgreSQL.
+    """
+    if vocabulary.wants_average(normalized):
+        return True
+    has_table = bool(_tables_named(normalized))
+    counting = _mentions(normalized, _COUNTING)
+    listing = _mentions(normalized, _LISTING + _ANALYSIS)
+    concept = technical_questions.has_concept_cue(normalized)
+    window = time_ranges.resolve_window(
+        normalized,
+        timezone=context.timezone,
+        now=context.now,
+        default_recent_days=context.default_recent_days,
+    )
+    has_window = window.window is not None or window.is_unresolved
+
+    teams, services = entities.mentions(session, normalized)
+    has_entity = any(r.identities or r.needs_clarification for r in (*teams, *services))
+    if not has_entity:
+        has_entity = any(
+            entities.exact_service(session, mention.technology).resolved
+            for mention in registry.mentions(normalized)
+        )
+
+    if counting and has_table:
+        return True
+    # "אילו שירותים בבעלות צוות Observability?" counts or lists the catalogue. The team's name
+    # is also a technology the library explains, and the question is not about the technology.
+    if (counting or listing) and _CATALOGUE_SUBJECT.search(normalized):
+        return True
+    if counting and has_entity:
+        # "כמה hash slots יש ב-Redis Cluster?" counts a thing in the technology, not the
+        # company's records about it: a counted *term* of the library is no dataset.
+        names_a_term = any(
+            not mention.names_technology for mention in registry.mentions(normalized)
+        )
+        if not names_a_term:
+            return True
+    if has_window and (has_table or has_entity or listing):
+        return True
+    if has_table and listing and not concept:
+        return True
+    if has_table and has_entity:
+        return True
+    return bool(has_entity and _STATUS_WORDS.search(normalized) and not concept)
+
+
+def _other_record_lookups(refs: tuple[RecordRef, ...], first_table: str) -> tuple[ExtraQuery, ...]:
+    """One lookup for every other dataset the question named a record of."""
+    tables = [table for table in dict.fromkeys(ref.table for ref in refs) if table != first_table]
+    return tuple(
+        ExtraQuery(
+            request=StructuredRequest(
+                operation=StructuredOperation.RECORD_LOOKUP,
+                table=table,
+                limit=min(max(sum(1 for ref in refs if ref.table == table), 1), MAX_RESULT_LIMIT),
+            ),
+            filters=PlanFilters(),
+        )
+        for table in tables
+    )
+
+
+#: The answer shapes a change of subject carries over: a count, a listing, a breakdown.
+_SWAPPABLE_OPERATIONS: frozenset[str] = frozenset(
+    {
+        StructuredOperation.COUNT_RECORDS,
+        StructuredOperation.LIST_RECORDS,
+        StructuredOperation.GROUP_COUNT,
+        StructuredOperation.SERVICE_COUNT,
+        StructuredOperation.SERVICE_LIST,
+    }
+)
+
+
+def _structured_swap(
+    session: Session,
+    swap: re.Match[str] | None,
+    inherited: ConversationContext,
+    registry: KnowledgeRegistry,
+    *,
+    exact: bool,
+    timezone: str,
+) -> tuple[bool, str]:
+    """``(is_swap, clarification)`` for a turn that may only change the subject of the last one.
+
+    "ועל Kafka?", "ומה לגבי צוות Network?" - after a count, a listing or a breakdown, and
+    naming something the catalogue holds. Three things are *not* a swap: a period ("ומה לגבי
+    החודש הקודם?"), a technology that only the library knows ("ומה לגבי GraphQL?", a new
+    subject for the library), and a Hebrew refinement word ("ומה לגבי הפתוחות?").
+
+    A name in Latin letters that neither the catalogue nor the library knows is neither a
+    subject to carry over nor one to answer about, and quietly keeping the earlier service
+    would answer about Redis under the name of Zorblax: that is a question back.
+    """
+    if (
+        exact
+        or swap is None
+        or inherited.company_clause
+        # The catalogue is not one of the stored tables, so a count of services leaves none.
+        or (
+            not inherited.source_tables
+            and inherited.operation
+            not in (StructuredOperation.SERVICE_COUNT, StructuredOperation.SERVICE_LIST)
+        )
+        or inherited.operation not in _SWAPPABLE_OPERATIONS
+    ):
+        return False, ""
+    name = swap.group("name").strip()
+    if time_ranges.resolve_window(name, timezone=timezone).window is not None:
+        return False, ""
+    teams, services = entities.mentions(session, name)
+    for resolution in (*teams, *services):
+        if resolution.needs_clarification:
+            return False, resolution.clarification
+    if any(resolution.identities for resolution in (*teams, *services)):
+        return True, ""
+    known = registry.resolve(name)
+    if known is not None:
+        return entities.exact_service(session, known.technology).resolved, ""
+    if re.search(r"[A-Za-z]", name):
+        return False, (
+            f"לא נמצא שירות או צוות בשם '{name}' בקטלוג של CloudVision, "
+            "וגם לא נושא בספריית הידע. על מה התכוונת?"
+        )
+    return False, ""
+
+
+#: A question about the catalogue itself rather than about one service of it: the plural
+#: noun, the construct form ("שירותי אחסון"), or the catalogue by name.
+_CATALOGUE_SUBJECT = re.compile(
+    r"(?<![א-ת\w])[בלמו]?ה?שירותים(?![א-ת\w])|(?<![א-ת\w])שירותי\s+[\w֐-׿]+|"
+    r"קטלוג\s+ה?שירותים|\bservices\b|service\s+catalog(?:ue)?",
+    re.IGNORECASE,
+)
+#: "Which / what are the services" - a listing that does not use one of the listing verbs.
+_CATALOGUE_LISTING = re.compile(
+    r"(?:אילו|איזה|איזו|רשימת|רשימה\s+של|מהם|מה\s+הם|הצג|הראה|תראה\s+לי|מה)\s+(?:ה)?שירותים|"
+    r"which\s+services|list\s+(?:the\s+)?services",
+    re.IGNORECASE,
+)
+
+
+def _catalogue_plan(
+    question: str,
+    normalized: str,
+    filters: PlanFilters,
+    context: PlanningContext,
+    *,
+    exact: bool,
+) -> QuestionPlan | None:
+    """The plan for a count or a listing of the service catalogue, or None when it is not one.
+
+    Only when the question names no dataset and no particular service: "כמה תקלות היו
+    בשירותים של Data?" is about problems, and "מה השירותים הקשורים ל-Redis?" is about one
+    service. A time phrase is refused rather than dropped - a service has no time axis, and
+    answering "which services were added last month" with the whole catalogue would report a
+    broader population under a narrower question.
+    """
+    if exact or filters.services or _tables_named(normalized):
+        return None
+    if not _CATALOGUE_SUBJECT.search(normalized):
+        return None
+    counting = _mentions(normalized, _COUNTING)
+    listing = (
+        _mentions(normalized, _LISTING)
+        or bool(_CATALOGUE_LISTING.search(normalized))
+        or vocabulary.mentions_any(normalized, _SHOW_ALL)
+    )
+    if not (counting or listing):
+        return None
+    window = time_ranges.resolve_window(
+        normalized,
+        timezone=context.timezone,
+        now=context.now,
+        default_recent_days=context.default_recent_days,
+    )
+    if window.window is not None or window.is_unresolved:
+        return _clarify(
+            question,
+            normalized,
+            "קטלוג השירותים מציג את השירותים כפי שהם כרגע ואין לו ציר זמן, ולכן אי אפשר לסנן "
+            "אותו לפי תקופה. אפשר לשאול על השירותים בלי תקופה, "
+            "או על פעילויות, טיקטים ותקלות בתקופה?",
+        )
+    request = StructuredRequest(
+        operation=StructuredOperation.SERVICE_COUNT
+        if counting
+        else StructuredOperation.SERVICE_LIST,
+        table=SERVICE_TABLE,
+        limit=MAX_RESULT_LIMIT,
+    )
+    return QuestionPlan(
+        route=Route.STRUCTURED,
+        question=question,
+        normalized_question=normalized,
+        filters=PlanFilters(teams=filters.teams),
+        structured_request=request,
+    )
+
+
+def _technical_plan(
+    question: str,
+    normalized: str,
+    technical: technical_questions.TechnicalQuestion,
+    *,
+    services: tuple[str, ...] = (),
+) -> QuestionPlan:
+    """The plan for a question about a technology, from names and never from similarity."""
+    return QuestionPlan(
+        route=Route.SEMANTIC,
+        question=question,
+        normalized_question=normalized,
+        filters=PlanFilters(services=services) if services else PlanFilters(),
+        # The question itself, general half only. The old synthetic "מהו X? שימושים
+        # ומגבלות" threw away what was actually asked and retrieved the same passages
+        # for every question about the same product.
+        semantic_query=technical.focus or normalized,
+        # A bare definition is answered from one article, so only that article has to
+        # be current in the index; a deeper question searches every article that bears on it.
+        knowledge_keys=(
+            (technical.primary_key,)
+            if technical.kind == technical_questions.Kind.DEFINITION and technical.primary_key
+            else technical.keys
+        ),
+        technology_subject=technical.subject,
+        company_part=technical.company_part,
+        technical_kind=str(technical.kind),
+        technologies=technical.technologies,
+        unknown_subjects=technical.unknown,
+        suggestions=technical.suggestions,
+        ambiguous_subjects=technical.ambiguous,
+        primary_key=technical.primary_key,
+        service_framed=technical.service_framed,
+        focus=technical.focus,
+        company_clause=technical.company_clause,
+        operational_clause=technical.operational_clause,
+        open_concept=technical.open_concept,
+    )
+
+
 def _as_changes(question: str) -> str:
     """The same question, aimed at ``change_request``.
 
-    Every table word in it becomes "שינויים". This is planner working text and
+    Every table word in it becomes "פעילויות". This is planner working text and
     is never shown or embedded - it exists so that "כן" in answer to "אפשר
-    לשאול את אותה שאלה על שינויים?" has something exact to mean. Agreement is
+    לשאול את אותה שאלה על פעילויות?" has something exact to mean. Agreement is
     not always perfect and does not need to be: nothing reads this but the
     matchers, and they match words rather than parse grammar.
     """
@@ -386,7 +850,7 @@ def _as_changes(question: str) -> str:
         if table == CHANGE_TABLE:
             continue
         for word in sorted(words, key=len, reverse=True):
-            restated = re.sub(word, "שינויים", restated, flags=re.IGNORECASE)
+            restated = re.sub(word, "פעילויות", restated, flags=re.IGNORECASE)
     return restated
 
 
@@ -408,7 +872,7 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
             return (
                 None,
                 (
-                    "אני יודע לחשב ממוצע של משך ביצוע, עיכוב, אחוז חריגה "
+                    "אפשר לחשב ממוצע של משך ביצוע, עיכוב, אחוז חריגה "
                     "או אחוז הזמן שלא נוצל. על איזה מהם התכוונת לשאול?"
                 ),
                 "",
@@ -416,7 +880,10 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
         if table != CHANGE_TABLE:
             return (
                 None,
-                ("המדדים המחושבים האלה קיימים רק על שינויים. אפשר לשאול את אותה שאלה על שינויים?"),
+                (
+                    "המדדים המחושבים האלה קיימים רק על פעילויות. "
+                    "אפשר לשאול את אותה שאלה על פעילויות?"
+                ),
                 _as_changes(question),
             )
         return (
@@ -427,13 +894,24 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
             "",
         )
 
+    # "מספר השירות Redis בקטלוג" and "מה מספר הקטלוג של השירות Redis?" ask for the catalogue
+    # identifier, not for a COUNT - "מספר ה" is also how "the number of" starts. Keep this
+    # distinct from "כמה שירותים" and operational aggregates, which must retain their
+    # structured counting semantics.
+    if _SERVICE_NUMBER.search(question):
+        return (
+            StructuredRequest(operation=StructuredOperation.SERVICE_LOOKUP, table=SERVICE_TABLE),
+            "",
+            "",
+        )
+
     dimension, unrecognised = vocabulary.group_dimension(question)
     if unrecognised:
         return (
             None,
             (
-                f"אינני יודע לפלח לפי '{unrecognised}'. "
-                "אפשר לפלח לפי צוות, סוג שינוי, סטטוס, שירות, לקוח או עדיפות."
+                f"אי אפשר להציג לפי '{unrecognised}'. "
+                "אפשר להציג לפי צוות, מהות הפעילות, סטטוס, שירות, לקוח או עדיפות."
             ),
             "",
         )
@@ -445,7 +923,7 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
                     None,
                     (
                         f"הטבלה שנשאלה עליה אינה נושאת את הממד '{dimension}'. "
-                        "אפשר לנסח את השאלה על שינויים?"
+                        "אפשר לנסח את השאלה על פעילויות?"
                     ),
                     _as_changes(question) if supports_dimension(CHANGE_TABLE, dimension) else "",
                 )
@@ -459,12 +937,25 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
         return StructuredRequest(operation=StructuredOperation.COUNT_RECORDS, table=table), "", ""
 
     if _mentions(question, _LISTING):
-        # The page size only. How many rows actually come back is decided
-        # against the real total at execution, because the planner cannot know
-        # it and guessing would show ten of sixty-five without saying so.
-        limit = MAX_RESULT_LIMIT if _mentions(question, _SHOW_ALL) else DEFAULT_RESULT_LIMIT
+        # One page, always the same size: "show me all of them" is the table's arrows, and the
+        # total travels with the page so ten of sixty-five is never shown as the whole.
         return (
-            StructuredRequest(operation=StructuredOperation.LIST_RECORDS, table=table, limit=limit),
+            StructuredRequest(
+                operation=StructuredOperation.LIST_RECORDS,
+                table=table,
+                limit=DEFAULT_RESULT_LIMIT,
+            ),
+            "",
+            "",
+        )
+
+    if _CONTENT_INTENT_RE.search(question):
+        return (
+            StructuredRequest(
+                operation=StructuredOperation.LIST_RECORDS,
+                table=table,
+                limit=DEFAULT_RESULT_LIMIT,
+            ),
             "",
             "",
         )
@@ -472,7 +963,8 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
     if _mentions(question, _ANALYSIS):
         # The real distribution, not a narrated sample. A dimension the question
         # named would have been caught above; this is the silence, and state is
-        # what an operator means by "how are we doing".
+        # what an operator means by "how are we doing". The records themselves are
+        # listed beside it (see ``plan``): only a "כמה" answers with numbers alone.
         analytical = dimension or GroupDimension.STATE
         if supports_dimension(table, analytical):
             return (
@@ -486,6 +978,93 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
     return None, "", ""
 
 
+def _extra_queries(
+    normalized: str,
+    tables: tuple[str, ...],
+    table: str,
+    structured: StructuredRequest | None,
+    original_services: tuple[str, ...],
+    *,
+    context: PlanningContext,
+    stated_axis: TimeAxis | None,
+    inherited_window: TimeRange | None,
+    base_filters: PlanFilters,
+) -> tuple[ExtraQuery, ...] | QuestionPlan:
+    """The other datasets a question named, each with the request and clock that fit it.
+
+    "אילו טיקטים ותקלות יש לשירות Kafka?" asks about two datasets. Answering the first and
+    saying nothing of the second is an answer to half the question that reads as the whole.
+    Only counts and listings extend to several datasets: a breakdown or an average belongs
+    to one table's columns, and for those the question is asked back.
+    """
+    others = [other for other in tables if other != table and other in SERVICENOW_INDEXED_TABLES]
+    if structured is None or not others:
+        return ()
+    if structured.operation not in (
+        StructuredOperation.COUNT_RECORDS,
+        StructuredOperation.LIST_RECORDS,
+    ):
+        return _clarify(
+            normalized,
+            normalized,
+            "אפשר להציג לפי סטטוס או לחשב ממוצע על סוג רשומות אחד בכל פעם. על איזה מהם התכוונת?",
+        )
+    queries: list[ExtraQuery] = []
+    for other in others:
+        filters = base_filters
+        if original_services:
+            filters = replace(filters, services=original_services, text_terms=())
+            if not supports_dimension(other, GroupDimension.SERVICE):
+                mentioned = _service_names(original_services)
+                filters = replace(
+                    filters, services=(), text_terms=mentioned[:1] if mentioned else ()
+                )
+        states = vocabulary.states(normalized, other)
+        life = None if states else vocabulary.lifecycle(normalized)
+        filters = replace(
+            filters,
+            states=states,
+            lifecycle=life if life is not None and supports_lifecycle(other) else None,
+            change_types=filters.change_types if other == CHANGE_TABLE else (),
+        )
+        axis = (
+            stated_axis
+            if stated_axis and supports_axis(other, stated_axis)
+            else default_axis(other)
+        )
+        resolution = time_ranges.resolve_window(
+            normalized,
+            timezone=context.timezone,
+            axis=axis,
+            now=context.now,
+            default_recent_days=context.default_recent_days,
+        )
+        window = resolution.window
+        if window is None and inherited_window is not None:
+            window = replace(inherited_window, axis=axis)
+        queries.append(
+            ExtraQuery(request=replace(structured, table=other), filters=filters, time_range=window)
+        )
+    return tuple(queries)
+
+
+#: Every word that names a kind of record, for the one search phrase that needs to know ("בשם").
+_RECORD_NOUNS: tuple[str, ...] = tuple(word for words in _TABLE_WORDS.values() for word in words)
+
+
+def _name_search(normalized: str, inherited: ConversationContext) -> name_search.Found:
+    """What the question says about names, only when it is about a kind of record.
+
+    "מה מכיל קובץ ה-YAML של Pod?" has the verb and is a question about technology; a verb alone must
+    never make a search of it. So the question has to name a kind of record, or continue a
+    conversation that was about one ("ואילו מהן מתחילות ב-X?").
+    """
+    refers_back, _ = _references_earlier(normalized)
+    if _tables_named(normalized) or (refers_back and inherited.source_tables):
+        return name_search.extract(normalized, record_nouns=_RECORD_NOUNS)
+    return name_search.Found(matches=(), remaining=normalized)
+
+
 def plan(session: Session, question: str, context: PlanningContext) -> QuestionPlan:
     """The validated decision about this turn.
 
@@ -495,7 +1074,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     and a question typed across two lines should route the same way as one
     typed on a single line.
     """
-    normalized = " ".join(question.split())
+    normalized = textnorm.normalize_question(question)
     inherited = context.inherited
 
     # -- 0. a reply to a clarification --------------------------------------
@@ -510,14 +1089,39 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     # - so the completed text becomes the search text too, while what is stored
     # and shown stays exactly what they wrote.
     semantic_query = completed if completed != normalized else ""
-    normalized = completed
+
+    # -- 0b. a search by name ----------------------------------------------------
+    #
+    # "שמתחילות בהחלפת צומת" is read out of the question first, and the rest is planned: its words
+    # are a name, and must not be read as a service, a team or a period. What the plan keeps as the
+    # question is still the whole of it, so a clarification can be answered with the search intact.
+    searched = _name_search(completed, inherited)
+    planned = _plan_text(
+        session, question, searched.remaining, semantic_query, context, searched.matches
+    )
+    return replace(planned, normalized_question=completed) if searched.matches else planned
+
+
+def _plan_text(
+    session: Session,
+    question: str,
+    normalized: str,
+    semantic_query: str,
+    context: PlanningContext,
+    names: tuple[NameMatch, ...],
+) -> QuestionPlan:
+    """The plan for a question whose clarification reply and name search are already read.
+
+    ``normalized`` is the working copy with the name search taken out; ``names`` is what it said.
+    """
+    inherited = context.inherited
     refers_back, needs_context = _references_earlier(normalized)
 
     if needs_context and inherited.is_empty:
         return _clarify(
             question,
             normalized,
-            "לא הצלחתי להבין למה ההתייחסות מכוונת. אפשר לנסח את השאלה במלואה?",
+            "לא ברור למה ההתייחסות מכוונת. אפשר לנסח את השאלה במלואה?",
         )
 
     # -- 1. exact identifiers ------------------------------------------------
@@ -535,13 +1139,237 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
             unresolved_records=named,
         )
 
+    registry = KnowledgeRegistry.load(session)
+
+    company_subject = technical_questions.direct_company_subject(normalized)
+    if not exact and company_subject:
+        known = registry.resolve(company_subject)
+        subject = known.technology if known is not None else company_subject
+        carried = entities.exact_service(session, subject)
+        return QuestionPlan(
+            route=Route.SEMANTIC,
+            question=question,
+            normalized_question=normalized,
+            technology_subject=subject,
+            company_part=True,
+            company_only=True,
+            company_clause=normalized,
+            # The records half of "who owns it and what are its problems".
+            operational_clause=technical_questions.operational_clause_of(normalized),
+            # The service the question is about, so a follow-up ("ומה הפעילויות שלו?")
+            # inherits it as a filter and not as a word.
+            filters=PlanFilters(services=carried.identities) if carried.resolved else PlanFilters(),
+        )
+
+    # A company-only pronoun follow-up to an established technology does not
+    # need to re-explain the product or guess which catalogue row it denotes.
+    if (
+        not exact
+        and inherited.technology_subject
+        # "איזה צוות אחראי עליו?" asks for one team; "איזה" there is not a request for a list.
+        and not _mentions(
+            re.sub(r"(?:ו?איזה|ו?איזו)\s+צוות", "צוות", normalized),
+            _COUNTING + _LISTING + _ANALYSIS,
+        )
+        and not _tables_named(normalized)
+        and technical_questions.is_company_followup(normalized)
+    ):
+        return QuestionPlan(
+            route=Route.SEMANTIC,
+            question=question,
+            normalized_question=normalized,
+            technology_subject=inherited.technology_subject,
+            company_part=True,
+            company_only=True,
+            company_clause=normalized,
+        )
+
+    # "ועל Redis?" after a question about who owns Kafka: the same company question, asked
+    # of another service. Only when the name is one the catalogue or the library knows -
+    # "ומה לגבי החודש הקודם?" is a window, not a subject.
+    swap = _SUBJECT_SWAP.match(normalized)
+    if not exact and swap is not None and inherited.company_clause:
+        name = swap.group("name").strip()
+        known = registry.resolve(name)
+        subject = known.technology if known is not None else name
+        carried = entities.exact_service(session, subject)
+        if known is not None or carried.resolved:
+            return QuestionPlan(
+                route=Route.SEMANTIC,
+                question=question,
+                normalized_question=normalized,
+                technology_subject=subject,
+                company_part=True,
+                company_only=True,
+                company_clause=inherited.company_clause,
+                filters=PlanFilters(services=carried.identities)
+                if carried.resolved
+                else PlanFilters(),
+            )
+
+    # "ומה לגבי Kafka?" after a count of Redis's activities is the same count asked of Kafka.
+    # The name is a technology the library knows, so without this the turn was read as a
+    # fresh "what is Kafka" and answered with an article - no number, and the question the
+    # conversation had been asking quietly dropped.
+    followup_swap, swap_clarification = _structured_swap(
+        session, swap, inherited, registry, exact=bool(exact), timezone=context.timezone
+    )
+    if swap_clarification:
+        return _clarify(question, normalized, swap_clarification)
+    refers_back = refers_back or followup_swap
+
+    # A definition is about a technology, even when it says "service". Decide
+    # this before a failed company-catalogue resolution can terminate the turn.
+    # An operational count/list never enters this branch: it names a dataset
+    # and continues through the authoritative filter/SQL path below.
+    if not exact:
+        operational = followup_swap or _looks_operational(session, normalized, context, registry)
+        technical = technical_questions.classify(
+            session,
+            normalized,
+            inherited_subject=inherited.technology_subject,
+            operational=operational,
+            registry=registry,
+            # A follow-up's subject is in the turn before it, not in its own words, so the
+            # library is not searched by the words alone. With nothing earlier to refer to
+            # a "follow-up" marker ("זה" in "מה זה snapshot?") refers to nothing.
+            allow_open=not refers_back or inherited.is_empty,
+        )
+        if technical is not None:
+            # The service the question is about, as a filter and not only as a word: the
+            # plan then says which catalogue row it resolved, and a follow-up inherits it.
+            carried = (
+                entities.exact_service(session, technical.subject)
+                if technical.subject and (technical.service_framed or technical.company_part)
+                else None
+            )
+            return _technical_plan(
+                question,
+                normalized,
+                technical,
+                services=carried.identities if carried is not None and carried.resolved else (),
+            )
+
     # -- 2. entity terms -----------------------------------------------------
-    filters, clarification = _resolve_entities(session, normalized)
+    filters, clarification = _resolve_entities(session, normalized, registry)
     if clarification:
         return _clarify(question, normalized, clarification)
+    if names:
+        filters = replace(filters, names=names)
+    if refers_back and not filters.services and inherited.technology_subject:
+        # "ומה הפעילויות שלו?" after "מה זה Redis?": the technology the conversation
+        # established is the service the pronoun means, when the catalogue has one.
+        carried = entities.exact_service(session, inherited.technology_subject)
+        if carried.resolved:
+            filters = replace(filters, services=carried.identities)
+
+    # "ועל צוות Network?" after "כמה שירותים בבעלות צוות Data?": the same catalogue question
+    # about another team. The catalogue is not a dataset of the four, so the dataset path
+    # below would have counted that team's activities - a real number under another question.
+    if (
+        not exact
+        and followup_swap
+        and filters.teams
+        and inherited.operation
+        in (StructuredOperation.SERVICE_COUNT, StructuredOperation.SERVICE_LIST)
+    ):
+        return QuestionPlan(
+            route=Route.STRUCTURED,
+            question=question,
+            normalized_question=normalized,
+            filters=PlanFilters(teams=filters.teams),
+            structured_request=StructuredRequest(
+                operation=StructuredOperation(inherited.operation),
+                table=SERVICE_TABLE,
+                limit=MAX_RESULT_LIMIT,
+            ),
+        )
+
+    # A question that is only a pronoun and a question word ("מה הסטטוס שלו?") with nothing
+    # earlier to refer to has no subject. Searching for it returned whichever records read
+    # most like three common words, and the model was asked to describe them.
+    if (
+        not exact
+        and refers_back
+        and inherited.is_empty
+        and not filters.services
+        and not filters.teams
+        and not _tables_named(normalized)
+        and _is_dangling_pronoun(normalized, registry)
+    ):
+        return _clarify(
+            question,
+            normalized,
+            "לא ברור על מה השאלה - אין בה שירות, רשומה או נושא, ואין שאלה קודמת שאפשר להמשיך. "
+            "אפשר לנסח אותה במלואה?",
+        )
+
+    # -- 2b. one service, all of it --------------------------------------------
+    #
+    # "מה קורה עם Redis לאחרונה?" names a service and no dataset. The honest answer is
+    # the service's whole picture - the catalogue row and what was done around it, by
+    # dataset, in the window asked - and neither a catalogue card nor a count of whatever
+    # dataset the planner happens to default to.
+    if (
+        not exact
+        and filters.services
+        and not _tables_named(normalized)
+        and _mentions(normalized, _OVERVIEW)
+    ):
+        names = _service_names(filters.services)
+        resolution = time_ranges.resolve_window(
+            normalized,
+            timezone=context.timezone,
+            now=context.now,
+            default_recent_days=context.default_recent_days,
+        )
+        if names and not resolution.is_unresolved:
+            return QuestionPlan(
+                route=Route.SEMANTIC,
+                question=question,
+                normalized_question=normalized,
+                technology_subject=names[0],
+                company_part=True,
+                company_only=True,
+                company_clause=normalized,
+                filters=PlanFilters(services=filters.services),
+                time_range=resolution.window,
+                overview=True,
+            )
+
+    # A question about "the state of" something that is neither a dataset nor a service of
+    # this company ("מה מצב הרשת עכשיו?") has no records to read. CloudVision holds a mirror
+    # of ServiceNow and a catalogue; it has no live view of any network, and an answer built
+    # from the nearest dataset would be a confident description of something else.
+    if (
+        not exact
+        and not refers_back
+        and not _tables_named(normalized)
+        and not filters.services
+        and not filters.teams
+        and _LIVE_STATE.search(normalized)
+        and not _mentions(normalized, _COUNTING + _LISTING)
+    ):
+        return _clarify(
+            question,
+            normalized,
+            "אין ל-CloudVision נתוני ניטור חיים, ולכן אי אפשר לקבוע מה המצב של זה כרגע. "
+            "אפשר לשאול על שירות מהקטלוג (הסטטוס שלו בקטלוג), או על פעילויות, טיקטים, "
+            "תקלות ובקשות.",
+        )
+
+    # -- 2d. the catalogue itself --------------------------------------------------
+    #
+    # "כמה שירותים יש בקטלוג?" and "אילו שירותים בבעלות צוות Data?" are about the
+    # catalogue as a population. They name no dataset of the four, so they used to fall to
+    # the default below and were answered with the number of *changes* - a real count
+    # under the wrong question, which is the one failure this module exists to prevent.
+    catalogue = _catalogue_plan(question, normalized, filters, context, exact=bool(exact))
+    if catalogue is not None:
+        return catalogue
 
     # -- 3. table ------------------------------------------------------------
-    named_tables = _tables_named(normalized)
+    named_tables = _tables_in_order(normalized)
     tables = named_tables or tuple(ref.table for ref in exact)
     if not tables and refers_back:
         tables = inherited.source_tables
@@ -554,12 +1382,26 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     if clarification:
         return _clarify(question, normalized, clarification, proposal=proposal)
 
+    # **Only "כמה" is answered with a number.** A question that names a dataset and asks
+    # nothing else - "תן לי את הטיקטים של השבוע האחרון", "פעילויות של צוות Software" - wants to
+    # see the records. A follow-up is left alone: it keeps the shape of the answer on screen.
+    if (
+        structured is None
+        and named_tables
+        and not exact
+        and not refers_back
+        and not wants_narrative_for(normalized)
+    ):
+        structured = StructuredRequest(
+            operation=StructuredOperation.LIST_RECORDS, table=table, limit=DEFAULT_RESULT_LIMIT
+        )
+
     # "תראה לי עוד" continues the listing already on screen. Answering it by
     # running the same query again returns the same ten rows and reads as a
     # product that ignored the request; answering it by searching for the word
     # "עוד" is worse.
     # Word-aware, not substring: "עוד" sits inside "עודכנו", and a plain
-    # containment test turned "כמה שינויים עודכנו החודש?" into a request to
+    # containment test turned "כמה פעילויות עודכנו החודש?" into a request to
     # continue whatever list was last on screen.
     if vocabulary.mentions_any(normalized, _MORE) and inherited.listed_table:
         if not inherited.next_offset:
@@ -602,7 +1444,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
             return _clarify(
                 question,
                 normalized,
-                "סיווג סוג הוא מאפיין של שינויים בלבד. אפשר לשאול את אותה שאלה על שינויים?",
+                "מהות הפעילות היא מאפיין של פעילויות בלבד. אפשר לשאול את אותה שאלה על פעילויות?",
                 proposal=_as_changes(normalized),
             )
 
@@ -621,7 +1463,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         return _clarify(
             question,
             normalized,
-            "אין לטבלה הזו עמודה שמגדירה פתוח או סגור, ולכן לא אענה על זה בקירוב.",
+            "אין לטבלה הזו עמודה שמגדירה פתוח או סגור, ולכן אי אפשר לענות על זה בקירוב.",
         )
 
     # A state word this table cannot express. Refused rather than dropped: the
@@ -640,8 +1482,8 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         return _clarify(
             question,
             normalized,
-            "המצב שציינת לא קיים בסולם המצבים של הטבלה הזו, ולא אתרגם אותו לקוד אחר. "
-            "אפשר לשאול על רשומות פתוחות או סגורות, או לנסח את המצב כפי שהוא מופיע במערכת?",
+            "המצב שציינת לא קיים בסולם המצבים של הטבלה הזו, ואי אפשר לתרגם אותו לקוד אחר. "
+            "אפשר לשאול על רשומות פתוחות או סגורות, או לנסח את המצב כמו שהוא מופיע ב-ServiceNow?",
         )
 
     # A *negated* named state. "אינן בטיפול" has no single complement - the
@@ -652,13 +1494,46 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         return _clarify(
             question,
             normalized,
-            "אני לא יודע לשלול מצב מסוים - היפוך של מצב אחד אינו מצב אחד אחר. "
+            "אי אפשר לשלול מצב מסוים - היפוך של מצב אחד אינו מצב אחד אחר. "
             "אפשר לשאול על רשומות פתוחות או סגורות, או לציין את המצב שכן מעניין אותך?",
         )
 
     filters = replace(filters, states=states, lifecycle=life, change_types=change_types)
     if refers_back:
         filters = filters.inheriting(inherited.filters)
+
+    # "ומה לגבי החודש הקודם?" after a count is the same count in another window. Without
+    # this the service the count was about is the only thing left in the question, and the
+    # catalogue card below answers a question nobody asked.
+    if (
+        structured is None
+        and refers_back
+        and not named_tables
+        and inherited.operation == StructuredOperation.COUNT_RECORDS
+        and time_ranges.resolve_window(
+            normalized,
+            timezone=context.timezone,
+            now=context.now,
+            default_recent_days=context.default_recent_days,
+        ).window
+        is not None
+    ):
+        structured = StructuredRequest(operation=StructuredOperation.COUNT_RECORDS, table=table)
+
+    # The follow-up that only changes the subject keeps the shape of the answer on screen:
+    # the same count, listing or breakdown, over the same window, for the new service.
+    if structured is None and followup_swap:
+        preserved = StructuredOperation(inherited.operation)
+        dimension = GroupDimension(inherited.group_by) if inherited.group_by else None
+        if preserved is not StructuredOperation.GROUP_COUNT or (
+            dimension is not None and supports_dimension(table, dimension)
+        ):
+            structured = StructuredRequest(
+                operation=preserved,
+                table=table,
+                group_by=dimension if preserved is StructuredOperation.GROUP_COUNT else None,
+                limit=DEFAULT_RESULT_LIMIT,
+            )
 
     # A question that names a service and asks nothing else is a catalogue
     # lookup. Answering "מהו שירות MongoDB" with a count of the changes that
@@ -680,7 +1555,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         structured is None
         and filters.services
         and not named_tables
-        and not _mentions(normalized, _NARRATIVE)
+        and not wants_narrative_for(normalized)
     ):
         structured = StructuredRequest(
             operation=StructuredOperation.SERVICE_LOOKUP, table=SERVICE_TABLE
@@ -707,17 +1582,51 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
                 limit=DEFAULT_RESULT_LIMIT,
             )
 
+    mention = _TEXT_MENTION.search(normalized) if structured is not None else None
+    if mention is not None:
+        term = next((part.strip() for part in mention.groups() if part), "")
+        if term:
+            # "tickets mentioning Redis" is not "tickets assigned to Redis".
+            # A separate formal service filter remains when the text term is
+            # different, e.g. "Redis tickets mentioning timeout".
+            named_services = {name.casefold() for name in _service_names(filters.services)}
+            services = () if term.casefold() in named_services else filters.services
+            filters = replace(filters, services=services, text_terms=(term,))
+
+    if mention is None and not filters.services and not filters.teams:
+        topical = _TOPIC_MENTION.search(normalized) if structured is not None else None
+        if topical is not None:
+            term = next((part.strip() for part in topical.groups() if part), "")
+            if term:
+                suffix = normalized[topical.end() :]
+                if re.match(r"^\s+[\w֐-׿]", suffix) and not _TOPIC_TIME_SUFFIX.match(suffix):
+                    return _clarify(
+                        question,
+                        normalized,
+                        "כדי לחפש אזכור של ביטוי בן כמה מילים, אפשר לכתוב אותו במירכאות?",
+                    )
+                filters = replace(filters, text_terms=(term,))
+
+    original_services = filters.services
+
     # A resolved service is only a filter where the table carries the column.
     # ``sc_req_item`` does not, and letting the constraint through would raise
     # at execution; dropping it would answer about every service and look like
     # an answer about the one named.
     if filters.services and not supports_dimension(table, GroupDimension.SERVICE):
-        return _clarify(
-            question,
-            normalized,
-            "הטבלה הזו לא מחזיקה שיוך לשירות, ולכן לא אוכל לסנן אותה לפי שירות. "
-            "אפשר לשאול את אותה שאלה על שינויים, תקלות או בעיות?",
-        )
+        # A dataset with no service column cannot be filtered by service, and pretending
+        # otherwise - or dropping the service - would answer about every service under
+        # the name of one. What *can* be said is which records mention the service by
+        # name; that is a different population, so it is stated as one in the answer.
+        mentioned = _service_names(filters.services)
+        if not mentioned:
+            return _clarify(
+                question,
+                normalized,
+                "הטבלה הזו לא מחזיקה שיוך לשירות, ולכן אי אפשר לסנן אותה לפי שירות. "
+                "אפשר לשאול את אותה שאלה על פעילויות, טיקטים או תקלות?",
+            )
+        filters = replace(filters, services=(), text_terms=mentioned[:1])
 
     # -- 6. time axis and window --------------------------------------------
     stated_axis = vocabulary.time_axis(normalized)
@@ -728,7 +1637,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         return _clarify(
             question,
             normalized,
-            f"אין לטבלה הזו ציר זמן מסוג '{axis}', ולכן לא אענה עליה עם עמודה אחרת.",
+            f"אין לטבלה הזו ציר זמן מסוג '{axis}', ולכן אי אפשר לענות עליה לפי עמודה אחרת.",
         )
     resolution = time_ranges.resolve_window(
         normalized,
@@ -747,7 +1656,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         return _clarify(
             question,
             normalized,
-            f"לא הצלחתי לפרש את טווח הזמן '{resolution.unresolved}'. "
+            f"לא ברור איזה טווח זמן מתכוונים ב-'{resolution.unresolved}'. "
             "אפשר לנסח אותו אחרת - למשל 'בשבוע האחרון', '30 הימים האחרונים', "
             "'בחודש אוגוסט' או 'בין 1/9 ל-10/9'?",
         )
@@ -790,7 +1699,10 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         structured = StructuredRequest(
             operation=StructuredOperation.RECORD_LOOKUP,
             table=subject,
-            limit=min(max(len(effective_exact), 1), MAX_RESULT_LIMIT),
+            limit=min(
+                max(sum(1 for ref in effective_exact if ref.table == subject), 1),
+                MAX_RESULT_LIMIT,
+            ),
         )
         return QuestionPlan(
             route=Route.HYBRID if wants_narrative_for(normalized) else Route.STRUCTURED,
@@ -804,9 +1716,21 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
             time_range=None,
             filters=filters,
             structured_request=structured,
+            # A record of another dataset the question also named is looked up too.
+            # "האם הפעילות CHG… קשורה לתקלה PRB…?" used to show the change and say nothing of
+            # the problem: a named record silently dropped from the answer.
+            extra_queries=_other_record_lookups(effective_exact, subject),
         )
 
-    wants_narrative = _mentions(normalized, _NARRATIVE)
+    wants_narrative = wants_narrative_for(normalized)
+    if (
+        structured is not None
+        and structured.operation is StructuredOperation.LIST_RECORDS
+        and _CONTENT_INTENT_RE.search(normalized)
+    ):
+        # "What did customers report?" is answered by the records themselves, with their
+        # titles. A narrative written over them adds a place for a detail to go wrong.
+        wants_narrative = False
     # One definition, read from the filters themselves. Listing the dimensions
     # again here is how `lifecycle` came to be honoured on the structured path
     # and silently dropped on the semantic one: "מה קרה עם התקלות הפתוחות?"
@@ -827,7 +1751,13 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         # carry it. The count exists so the population is decided in SQL before
         # ranking; without it retrieval would rank the whole corpus.
         route = Route.HYBRID
-        structured = StructuredRequest(operation=StructuredOperation.COUNT_RECORDS, table=table)
+        # "סכם את הפעילויות של צוות X" is answered with the records, not a bare number.
+        # Only "כמה" is a count; every other question about records shows the records.
+        structured = StructuredRequest(
+            operation=StructuredOperation.LIST_RECORDS,
+            table=table,
+            limit=DEFAULT_RESULT_LIMIT,
+        )
     else:
         # Narrative with nothing structured to compute. Retrieval is the whole
         # answer, and synthesising a count nobody asked for would put a number
@@ -848,9 +1778,50 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     looking_up_a_service = (
         structured is not None and structured.operation is StructuredOperation.SERVICE_LOOKUP
     )
+    extras = _extra_queries(
+        normalized,
+        named_tables,
+        table,
+        structured,
+        original_services,
+        context=context,
+        stated_axis=stated_axis,
+        inherited_window=window if refers_back else None,
+        base_filters=filters,
+    )
+    if isinstance(extras, QuestionPlan):
+        return extras
+
+    # **A page of records and how all of them divide by status are one answer.** The table shows
+    # ten; the lines around it say what they are and how the rest are spread. A breakdown nobody
+    # asked to *count* ("מה מצב הטיקטים?") brings the records it was made of, and a listing brings
+    # the breakdown of its whole population - the same two queries, in the order they were asked.
+    if structured is not None and not extras:
+        partner: StructuredRequest | None = None
+        if structured.operation is StructuredOperation.GROUP_COUNT and not _mentions(
+            normalized, _COUNTING
+        ):
+            partner = StructuredRequest(
+                operation=StructuredOperation.LIST_RECORDS,
+                table=structured.table,
+                limit=DEFAULT_RESULT_LIMIT,
+            )
+        elif (
+            structured.operation is StructuredOperation.LIST_RECORDS
+            and structured.offset == 0
+            and supports_dimension(structured.table, GroupDimension.STATE)
+        ):
+            partner = StructuredRequest(
+                operation=StructuredOperation.GROUP_COUNT,
+                table=structured.table,
+                group_by=GroupDimension.STATE,
+            )
+        if partner is not None:
+            extras = (ExtraQuery(request=partner, filters=filters, time_range=window),)
+
     scope: tuple[str, ...] = ()
     if route is not Route.STRUCTURED and not looking_up_a_service:
-        scope = (table,)
+        scope = (table, *(query.request.table for query in extras))
 
     return QuestionPlan(
         route=route,
@@ -862,6 +1833,7 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
         time_range=window,
         filters=filters,
         structured_request=structured,
+        extra_queries=extras,
     )
 
 

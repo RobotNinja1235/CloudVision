@@ -18,8 +18,8 @@ export const TOP_DELAY_TITLE = "הפעילויות עם האיחור הגדול 
 /** Both Top tables name the same column the same way. */
 export const ACTIVITY_NAME_HEADER = "שם הפעילות";
 
-export const TYPES_TITLE = "סוגי הפעילויות לפי צוות";
-export const TYPES_SUBTITLE = "סוג הפעילות נקבע לכל פעילות באמצעות מודל AI ולא נמצא ב-ServiceNow.";
+export const TYPES_TITLE = "מהות הפעילות לפי צוות";
+export const TYPES_SUBTITLE = "מהות הפעילות נקבעת  באמצעות מודל AI ולא מוזנת בServiceNow.";
 
 /**
  * The teams a timing chart can draw: those with a bar.

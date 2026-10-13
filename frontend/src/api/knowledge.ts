@@ -57,8 +57,7 @@ function search(query: string, extra: Record<string, string> = {}): string {
 export function useCustomers(query: string) {
   return useQuery({
     queryKey: [CUSTOMERS_KEY, query.trim()],
-    queryFn: () =>
-      apiFetch<CustomerListResponse>(`/knowledge/customers${search(query)}`),
+    queryFn: () => apiFetch<CustomerListResponse>(`/knowledge/customers${search(query)}`),
     placeholderData: (previous) => previous,
     staleTime: STALE_TIME,
   });
@@ -93,8 +92,7 @@ export function useSaveCustomer() {
 export function useDeleteCustomer() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (id: number) =>
-      apiFetch<void>(`/knowledge/customers/${id}`, { method: "DELETE" }),
+    mutationFn: (id: number) => apiFetch<void>(`/knowledge/customers/${id}`, { method: "DELETE" }),
     onSuccess: () => invalidateGraph(client),
   });
 }
@@ -146,8 +144,7 @@ export function useSaveSystem() {
 export function useDeleteSystem() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (id: number) =>
-      apiFetch<void>(`/knowledge/systems/${id}`, { method: "DELETE" }),
+    mutationFn: (id: number) => apiFetch<void>(`/knowledge/systems/${id}`, { method: "DELETE" }),
     onSuccess: () => invalidateGraph(client),
   });
 }
@@ -272,8 +269,19 @@ export function useRemoveDependency() {
 export function useKnowledgeDocuments(query: string) {
   return useQuery({
     queryKey: [DOCUMENTS_KEY, query.trim()],
-    queryFn: () =>
-      apiFetch<KnowledgeDocumentListResponse>(`/knowledge/documents${search(query)}`),
+    queryFn: async () => {
+      const documents: KnowledgeDocumentListResponse["documents"] = [];
+      let total = 0;
+      do {
+        const page = await apiFetch<KnowledgeDocumentListResponse>(
+          `/knowledge/documents${search(query, { limit: "200", offset: String(documents.length) })}`,
+        );
+        total = page.total;
+        documents.push(...page.documents);
+        if (page.documents.length === 0) break;
+      } while (documents.length < total);
+      return { documents, total };
+    },
     placeholderData: (previous) => previous,
     staleTime: 60_000,
   });

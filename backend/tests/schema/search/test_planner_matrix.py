@@ -36,11 +36,14 @@ from app.models.servicenow import (
 from app.services.assistant import entities, retrieval_adapter
 from app.services.assistant.planner import PlanningContext, plan
 from app.services.assistant.plans import (
+    DEFAULT_RESULT_LIMIT,
     MAX_RESULT_LIMIT,
     AverageField,
     ConversationContext,
     GroupDimension,
     Lifecycle,
+    NameMatch,
+    NameMode,
     PlanFilters,
     Route,
     StructuredOperation,
@@ -50,7 +53,7 @@ from app.services.assistant.plans import (
 )
 from app.services.assistant.rendering import render_fact
 from app.services.assistant.retrieval_adapter import exact_identities_for
-from app.services.assistant.structured_queries import execute
+from app.services.assistant.structured_queries import StructuredFact, execute
 from tests.database_safety import assert_dedicated_test_database
 from tests.schema.search.conftest import NOW, add_change
 
@@ -138,6 +141,44 @@ def _plan(db: Session, question: str, *, inherited: ConversationContext | None =
 
 
 class TestCounting:
+    def test_explicit_mention_is_text_not_service_membership(
+        self, db: Session, services: None
+    ) -> None:
+        result = _plan(db, "כמה טיקטים מזכירים MongoDB?")
+        assert result.structured_request is not None
+        assert result.structured_request.table == "incident"
+        assert result.filters.services == ()
+        assert result.filters.text_terms == ("MongoDB",)
+
+    def test_formal_service_and_different_mention_both_remain(
+        self, db: Session, services: None
+    ) -> None:
+        result = _plan(db, "כמה טיקטים בשירות MongoDB מזכירים timeout?")
+        assert result.filters.services
+        assert result.filters.text_terms == ("timeout",)
+
+    def test_authored_work_note_is_found_without_scanning_unrelated_tables(
+        self, db: Session
+    ) -> None:
+        db.add(
+            Incident(
+                sys_id="f" * 32,
+                number="INC0099999",
+                short_description="בדיקת חיבור",
+                description="בדיקת משתמש",
+                work_notes="בוצעה בדיקת Redis",
+                sys_updated_on=NOW,
+            )
+        )
+        db.commit()
+        result = _plan(db, "כמה טיקטים מזכירים Redis?")
+        assert result.structured_request is not None
+        fact = execute(
+            db, result.structured_request, filters=result.filters, time_range=result.time_range
+        )
+        assert fact.table == "incident"
+        assert fact.value == 1
+
     def test_a_plain_count_is_a_count(self, db: Session) -> None:
         result = _plan(db, "כמה שינויים היו?")
         assert result.route is Route.STRUCTURED
@@ -151,16 +192,9 @@ class TestCounting:
         assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
 
     def test_a_count_scopes_to_the_table_the_question_named(self, db: Session) -> None:
-        """`טיקטים` and `תקלות` are both incidents; `בעיות` are problems.
-
-        `תקלות` sat on `problem` until the product owner ruled otherwise: asked
-        "אילו תקלות פתוחות כרגע", they expect the hundred-row incident dataset,
-        because that is where open tickets live. `בעיה`/`בעיות` keeps `problem`,
-        so the underlying-fault sense still has words of its own and the two
-        datasets stay distinguishable.
-        """
+        """The assistant uses the same nouns as the current dashboard pages."""
         assert _plan(db, "כמה טיקטים היו?").structured_request.table == "incident"  # type: ignore[union-attr]
-        assert _plan(db, "כמה תקלות היו?").structured_request.table == "incident"  # type: ignore[union-attr]
+        assert _plan(db, "כמה תקלות היו?").structured_request.table == "problem"  # type: ignore[union-attr]
         assert _plan(db, "כמה בעיות היו?").structured_request.table == "problem"  # type: ignore[union-attr]
 
 
@@ -310,7 +344,8 @@ class TestStateFilter:
         all - they are not derived from Change's by analogy.
         """
         assert _plan(db, "כמה שינויים שהסתיימו היו?").filters.states == (3,)
-        assert _plan(db, "כמה תקלות נפתרו?").filters.states == (6,)
+        assert _plan(db, "כמה טיקטים נפתרו?").filters.states == (6,)
+        assert _plan(db, "כמה תקלות נפתרו?").filters.states == (106,)
         assert _plan(db, "כמה בעיות נפתרו?").filters.states == (106,)
 
     def test_a_generic_lifecycle_word_is_not_a_ladder_word(self, db: Session) -> None:
@@ -466,18 +501,19 @@ class TestChangeTypeFilter:
 
 class TestTeams:
     def test_a_single_word_team_resolves(self, db: Session, teams: None) -> None:
+        # The name beside the identity: the tickets store the sys_id, and the answer says the name.
         result = _plan(db, "כמה שינויים עשה צוות פלטפורמה?")
-        assert result.filters.teams == (PLATFORM,)
+        assert result.filters.teams == ("פלטפורמה", PLATFORM)
 
     def test_a_multi_word_hebrew_team_resolves_whole(self, db: Session, teams: None) -> None:
         """The name is two words. Capturing one of them constrains to a
         different team, or to none, and nothing in the answer would show it."""
         result = _plan(db, "כמה שינויים עשה צוות תשתיות ליבה?")
-        assert result.filters.teams == (CORE,)
+        assert result.filters.teams == ("תשתיות ליבה", CORE)
 
     def test_a_multi_word_english_team_resolves_whole(self, db: Session, teams: None) -> None:
         result = _plan(db, "how many changes did team Core Storage make?")
-        assert result.filters.teams == (STORAGE,)
+        assert result.filters.teams == ("Core Storage", STORAGE)
 
     def test_an_unknown_team_is_a_clarification(self, db: Session, teams: None) -> None:
         result = _plan(db, "כמה שינויים עשה צוות שאינו קיים?")
@@ -509,12 +545,12 @@ class TestServices:
     @pytest.mark.parametrize(
         "question",
         [
-            "מהו שירות MongoDB",
-            "מהו שירות mongodb",
-            "מהו שירות mongo",
-            "מהו שירות MONGODB",
-            "מהו שירות Mongo DB",
-            "מהו שירות mongo-db",
+            "מה מספר השירות MongoDB בקטלוג?",
+            "מה מספר השירות mongodb בקטלוג?",
+            "מה מספר השירות mongo בקטלוג?",
+            "מה מספר השירות MONGODB בקטלוג?",
+            "מה מספר השירות Mongo DB בקטלוג?",
+            "מה מספר השירות mongo-db בקטלוג?",
             "מה קרה בשירות BSN0001058?",
         ],
     )
@@ -532,7 +568,7 @@ class TestServices:
         change keeps the display name and an incident keeps the sys_id - so the
         lookup has to accept whichever the resolver handed over.
         """
-        plan_ = _plan(db, "מהו שירות MongoDB")
+        plan_ = _plan(db, "מה מספר השירות MongoDB בקטלוג?")
         assert plan_.structured_request is not None
         fact = execute(
             db,
@@ -548,7 +584,7 @@ class TestServices:
     ) -> None:
         """Sparse is sparse. Filling a service answer in from what a model knows
         about the technology describes something other than this deployment."""
-        plan_ = _plan(db, "מהו שירות MongoDB")
+        plan_ = _plan(db, "מה מספר השירות MongoDB בקטלוג?")
         assert plan_.structured_request is not None
         fact = execute(
             db,
@@ -557,16 +593,11 @@ class TestServices:
             time_range=None,
         )
         assert fact.value == []
-        assert "לא מצאתי" in render_fact(fact)
+        assert "לא נמצא" in render_fact(fact)
 
-    def test_asking_what_a_service_is_looks_it_up(self, db: Session, services: None) -> None:
-        """A lookup, not a count and not a search.
-
-        "מהו שירות MongoDB" answered with the number of changes that touched
-        MongoDB answers a different question with a real number; answered from
-        retrieval it describes the technology rather than this deployment.
-        """
-        result = _plan(db, "מהו שירות MongoDB")
+    def test_explicit_catalogue_number_looks_it_up(self, db: Session, services: None) -> None:
+        """A catalogue question stays structured, not a technical definition."""
+        result = _plan(db, "מה מספר השירות MongoDB בקטלוג?")
         assert result.structured_request is not None, result.clarification_question
         assert result.structured_request.operation is StructuredOperation.SERVICE_LOOKUP
         assert result.structured_request.table == "cmdb_ci_service"
@@ -577,7 +608,7 @@ class TestServices:
         """The descriptive half lives in the company's own service profile,
         which is a knowledge document. Scoping to the table this question
         defaulted to would hide the one corpus that can answer it."""
-        result = _plan(db, "מהו שירות MongoDB")
+        result = _plan(db, "מה מספר השירות MongoDB בקטלוג?")
         assert result.source_tables == ()
 
     def test_a_count_that_names_a_service_is_still_a_count(
@@ -587,7 +618,7 @@ class TestServices:
         result = _plan(db, "כמה תקלות היו בשירות MongoDB?")
         assert result.structured_request is not None
         assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
-        assert result.structured_request.table == "incident"
+        assert result.structured_request.table == "problem"
 
     def test_a_service_named_without_the_word_service_still_resolves(
         self, db: Session, services: None
@@ -631,17 +662,22 @@ class TestServices:
         result = _plan(db, "כמה שינויים היו ב-Compute?")
         assert result.route is Route.CLARIFICATION
 
-    def test_a_service_filter_is_refused_where_the_table_lacks_the_column(
+    def test_a_service_filter_where_the_table_lacks_the_column_is_a_stated_mention_search(
         self, db: Session, services: None
     ) -> None:
         """``sc_req_item`` carries no ``business_service``.
 
         Letting the constraint through would raise at execution; dropping it
         would count every request item and present the total as the answer for
-        one service.
+        one service. What the table *can* say is which request items mention the
+        service by name, so that is the population - carried as a text term and
+        not as a service filter, and disclosed in the answer (see
+        ``test_rendering``), never presented as the service's own count.
         """
         result = _plan(db, "כמה בקשות היו בשירות MongoDB?")
-        assert result.route is Route.CLARIFICATION
+        assert result.route is Route.STRUCTURED
+        assert result.filters.services == ()
+        assert result.filters.text_terms == ("MongoDB",)
 
     def test_a_team_name_inside_a_service_name_is_not_also_a_team(
         self, db: Session, services: None
@@ -723,6 +759,24 @@ class TestServices:
         assert result.route is Route.CLARIFICATION
 
 
+class TestServiceMissGuidance:
+    def test_empty_catalog_does_not_suggest_an_unrelated_change_number(self, db: Session) -> None:
+        resolution = entities.resolve_service(db, "Zorblax")
+
+        assert resolution.needs_clarification
+        assert "קטלוג השירותים" in resolution.clarification
+        assert "CHG" not in resolution.clarification
+
+    def test_unknown_service_suggests_a_service_number_not_a_change(
+        self, db: Session, services: None
+    ) -> None:
+        resolution = entities.resolve_service(db, "Zorblax")
+
+        assert resolution.needs_clarification
+        assert "מספר שירות" in resolution.clarification
+        assert "CHG" not in resolution.clarification
+
+
 class TestStructuredQuestionsDoNotNeedRetrieval:
     """A count PostgreSQL already computed must not depend on the index.
 
@@ -739,7 +793,7 @@ class TestStructuredQuestionsDoNotNeedRetrieval:
             "כמה שינויים היו החודש?",
             "אילו תקלות פתוחות כרגע?",
             "כמה תקלות לפי סטטוס?",
-            "מהו שירות MongoDB",
+            "מה מספר השירות MongoDB בקטלוג?",
         ],
     )
     def test_a_fully_structured_question_stays_structured(
@@ -818,6 +872,28 @@ class TestTeamIdentities:
         result = _plan(db, "כמה תקלות של צוות Data?")
         assert "7" * 32 in result.filters.teams
 
+    def test_a_team_known_only_by_its_sys_id_is_still_named(self, db: Session) -> None:
+        """The tickets store the sys_id, and the answer still has to say which team it is about.
+
+        Without the name an empty listing read "no open tickets" - about everybody - in answer to
+        a question about one team.
+        """
+        db.add(SysUserGroup(sys_id="7" * 32, name="Compute", sys_updated_on=NOW))
+        db.commit()
+
+        result = _plan(db, "אילו טיקטים פתוחים של צוות Compute?")
+
+        assert result.filters.teams == ("Compute", "7" * 32)
+        empty = StructuredFact(
+            evidence_id="Q1",
+            operation=StructuredOperation.LIST_RECORDS,
+            table="incident",
+            value=[],
+            unit="records",
+            filters=result.filters,
+        )
+        assert render_fact(empty) == "לא נמצאו טיקטים פתוחים של צוות Compute."
+
     def test_both_stored_forms_come_back_together(self, db: Session) -> None:
         """The sys_id for the ticket tables, the name for Change. A
         32-character identity never equals a team name, so the form that does
@@ -847,7 +923,7 @@ class TestConversationalReferences:
         """ "מי הצוות שלו?" captures "שלו" after the word צוות. Looking that up
         produced "לא מצאתי צוות בשם 'שלו'" - a confident refusal to answer a
         question whose subject the conversation had just established."""
-        asked = _plan(db, "מהו שירות MongoDB")
+        asked = _plan(db, "מה מספר השירות MongoDB בקטלוג?")
         answered = _plan(db, "מי הצוות שלו?", inherited=asked.context)
 
         assert answered.route is not Route.CLARIFICATION, answered.clarification_question
@@ -864,11 +940,11 @@ class TestConversationalReferences:
 
         asked = _plan(db, "תראה לי את התקלות של צוות Data")
         assert asked.structured_request is not None
-        assert asked.structured_request.table == "incident"
+        assert asked.structured_request.table == "problem"
 
         followed = _plan(db, "ומה מהשבוע האחרון?", inherited=asked.context)
         assert followed.structured_request is not None
-        assert followed.structured_request.table == "incident", "the dataset was lost"
+        assert followed.structured_request.table == "problem", "the dataset was lost"
         assert "7" * 32 in followed.filters.teams, "the team was lost"
         assert followed.time_range is not None
 
@@ -901,7 +977,7 @@ class TestFollowUpsReplaceRatherThanAccumulate:
     def test_a_ladder_state_is_replaced_by_a_lifecycle_answer_too(self, db: Session) -> None:
         """The two spellings are one group whichever way round they arrive."""
         resolved = _plan(db, "כמה תקלות נפתרו?")
-        assert resolved.filters.states == (6,)
+        assert resolved.filters.states == (106,)
 
         opened = _plan(db, "וכמה פתוחות?", inherited=resolved.context)
         assert opened.filters.lifecycle is Lifecycle.OPEN
@@ -1099,18 +1175,42 @@ class TestListing:
         assert result.structured_request is not None
         assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
 
-    def test_show_all_lifts_the_page_size(self, db: Session) -> None:
-        """An explicit request for everything is still bounded.
+    def test_a_table_is_always_one_page_of_ten(self, db: Session) -> None:
+        """Asking for everything does not lift the page: the table has arrows for the rest.
 
-        "All" is a request, not a promise: the cap stands and the total travels
-        with the page, so a capped list can say it was capped.
+        The total travels with the page, so ten of sixty-five is never shown as the whole.
         """
         default = _plan(db, "הצג את התקלות של החודש")
         everything = _plan(db, "הצג את כל הרשומות של התקלות החודש")
         assert default.structured_request is not None
         assert everything.structured_request is not None
-        assert everything.structured_request.limit > default.structured_request.limit
+        assert default.structured_request.limit == DEFAULT_RESULT_LIMIT == 10
+        assert everything.structured_request.limit == DEFAULT_RESULT_LIMIT
         assert everything.structured_request.limit <= MAX_RESULT_LIMIT
+
+    def test_a_listing_brings_the_breakdown_of_its_whole_population(self, db: Session) -> None:
+        """The table shows ten; the summary after it says how all of them divide by status."""
+        result = _plan(db, "אילו תקלות פתוחות כרגע?")
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.LIST_RECORDS
+        (breakdown,) = result.extra_queries
+        assert breakdown.request.operation is StructuredOperation.GROUP_COUNT
+        assert breakdown.request.group_by is GroupDimension.STATE
+        assert breakdown.request.table == result.structured_request.table
+        assert breakdown.filters == result.filters
+        assert breakdown.time_range == result.time_range
+
+    def test_the_next_page_of_a_listing_does_not_repeat_the_summary(self, db: Session) -> None:
+        listed = ConversationContext(
+            source_tables=("problem",),
+            filters=PlanFilters(lifecycle=Lifecycle.OPEN),
+            listed_table="problem",
+            next_offset=10,
+        )
+        later = _plan(db, "תראה לי עוד", inherited=listed)
+        assert later.structured_request is not None
+        assert later.structured_request.offset == 10
+        assert later.extra_queries == ()
 
 
 class TestAnalysis:
@@ -1139,11 +1239,246 @@ class TestAnalysis:
         assert result.structured_request.operation is StructuredOperation.GROUP_COUNT
         assert result.structured_request.group_by is GroupDimension.STATE
 
+    @pytest.mark.parametrize(
+        ("question", "table"),
+        [
+            ("מה המצב של התקלות?", "problem"),
+            ("מה מצב הבקשות בשבוע האחרון?", "sc_req_item"),
+            ("מה מצב הטיקטים של הלקוחות בשבוע האחרון?", "incident"),
+        ],
+    )
+    def test_the_breakdown_comes_with_the_records_it_was_made_of(
+        self, db: Session, question: str, table: str
+    ) -> None:
+        """Only "כמה" is answered with numbers alone."""
+        result = _plan(db, question)
+        assert result.structured_request is not None, result.clarification_question
+        assert result.structured_request.table == table
+        (listing,) = result.extra_queries
+        assert listing.request.operation is StructuredOperation.LIST_RECORDS
+        assert listing.request.table == table
+        assert listing.time_range == result.time_range
+        assert listing.filters == result.filters
+
+    def test_counting_a_breakdown_is_numbers_alone(self, db: Session) -> None:
+        result = _plan(db, "כמה טיקטים של הלקוחות נפתחו בשבוע האחרון לפי סטטוס?")
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.GROUP_COUNT
+        assert result.extra_queries == ()
+
     def test_a_named_dimension_is_not_replaced_by_the_default(self, db: Session) -> None:
         """The default fills a silence; it never overrides what was asked."""
         result = _plan(db, "תמונת מצב של השינויים לפי צוות")
         assert result.structured_request is not None
         assert result.structured_request.group_by is GroupDimension.TEAM
+
+
+class TestWhatAreIsNotAReference:
+    """ "מהם הרכיבים של Kubernetes?" opens with a word that is also a pronoun.
+
+    Read as the pronoun it was a reference to an earlier answer that does not exist, and the
+    question came back as "לא ברור למה ההתייחסות מכוונת".
+    """
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "מהם הרכיבים של Kubernetes?",
+            "מהן הפעילויות של צוות Software?",
+            "מה הם הרכיבים של Kubernetes?",
+            "ומהם הרכיבים של Kubernetes?",
+        ],
+    )
+    def test_the_opening_is_a_question_and_not_a_pronoun(self, db: Session, question: str) -> None:
+        result = _plan(db, question)
+        assert result.route is not Route.CLARIFICATION, result.clarification_question
+
+    def test_later_in_a_question_it_still_refers_back(self, db: Session) -> None:
+        result = _plan(db, "וכמה מהם היו מיגרציות?")
+        assert result.route is Route.CLARIFICATION
+
+
+class TestSearchByName:
+    """ "שמתחילות ב", "שנגמרות ב", "שמכילות": a search over the name, in every way it is asked.
+
+    The words of the search are a name. They must not also be read as a service, a team or a
+    period - "הפעילויות שמכילות MongoDB" is not a question about the service MongoDB.
+    """
+
+    def test_an_activity_that_starts_with(self, db: Session) -> None:
+        result = _plan(db, "אני רוצה שתמצא לי את הפעילות שמתחילה בהחלפת צומת")
+        request = result.structured_request
+        assert request is not None, result.clarification_question
+        assert request.operation is StructuredOperation.LIST_RECORDS
+        assert request.table == "change_request"
+        assert result.route is Route.STRUCTURED
+        assert result.filters.names == (NameMatch(NameMode.STARTS, "החלפת צומת"),)
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "אני רוצה שתמצא לי את הפעילויות שמכילות את החלפת צומת",
+            "אני רוצה שתמצא לי את הפעילויות שמכילות החלפת צומת",
+            "תמצא לי פעילויות מכילות החלפת צומת",
+            "אילו פעילויות מכילות החלפת צומת?",
+        ],
+    )
+    def test_activities_that_contain_with_or_without_the_article(
+        self, db: Session, question: str
+    ) -> None:
+        result = _plan(db, question)
+        assert result.structured_request is not None, result.clarification_question
+        assert result.structured_request.operation is StructuredOperation.LIST_RECORDS
+        assert result.filters.names == (NameMatch(NameMode.CONTAINS, "החלפת צומת"),)
+
+    def test_the_question_that_was_asked_is_kept_whole(self, db: Session) -> None:
+        question = "אני רוצה שתמצא לי את הפעילויות שמכילות החלפת צומת"
+        assert _plan(db, question).normalized_question == question
+
+    def test_how_many_counts_them(self, db: Session) -> None:
+        result = _plan(db, "כמה פעילויות מתחילות בהחלפת צומת?")
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
+        assert result.filters.names == (NameMatch(NameMode.STARTS, "החלפת צומת"),)
+
+    def test_a_listing_brings_the_breakdown_of_the_same_records(self, db: Session) -> None:
+        result = _plan(db, "הפעילויות שמכילות החלפת צומת")
+        (breakdown,) = result.extra_queries
+        assert breakdown.request.operation is StructuredOperation.GROUP_COUNT
+        assert breakdown.filters.names == result.filters.names
+
+    def test_the_words_are_not_a_service(self, db: Session, services: None) -> None:
+        result = _plan(db, "הפעילויות שמכילות MongoDB")
+        assert result.filters.names == (NameMatch(NameMode.CONTAINS, "MongoDB"),)
+        assert result.filters.services == ()
+
+    def test_the_words_are_not_a_team(self, db: Session, teams: None) -> None:
+        result = _plan(db, "הפעילויות שמתחילות בפלטפורמה")
+        assert result.filters.names == (NameMatch(NameMode.STARTS, "פלטפורמה"),)
+        assert result.filters.teams == ()
+
+    def test_the_words_are_not_a_period(self, db: Session) -> None:
+        result = _plan(db, "הפעילויות שנגמרות בשבוע")
+        assert result.filters.names == (NameMatch(NameMode.ENDS, "שבוע"),)
+        assert result.time_range is None
+
+    def test_a_search_still_takes_a_team_and_a_period(self, db: Session) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Software", sys_updated_on=NOW))
+        db.commit()
+
+        result = _plan(db, "הפעילויות שמכילות החלפת צומת של צוות Software בשבוע האחרון")
+
+        assert result.filters.names == (NameMatch(NameMode.CONTAINS, "החלפת צומת"),)
+        assert "7" * 32 in result.filters.teams
+        assert result.time_range is not None
+        assert result.time_range.label == "7 הימים האחרונים"
+
+    def test_not_containing(self, db: Session) -> None:
+        result = _plan(db, "הפעילויות שלא מכילות Redis")
+        assert result.filters.names == (NameMatch(NameMode.CONTAINS, "Redis", negate=True),)
+
+    def test_tickets_and_requests_and_problems_too(self, db: Session) -> None:
+        for question, table in (
+            ("הטיקטים שנגמרים ב-DNS", "incident"),
+            ("התקלות שמתחילות ב-CPU", "problem"),
+            ("הבקשות שמכילות Redis", "sc_req_item"),
+        ):
+            result = _plan(db, question)
+            assert result.structured_request is not None, question
+            assert result.structured_request.table == table, question
+            assert result.filters.names, question
+
+    def test_a_verb_alone_is_not_a_search(self, db: Session) -> None:
+        """A question about technology has the verb too, and names no kind of record."""
+        result = _plan(db, "מה מכיל קובץ ה-YAML של Pod?")
+        assert result.filters.names == ()
+
+    def test_a_follow_up_keeps_the_search(self, db: Session) -> None:
+        first = _plan(db, "הפעילויות שמכילות החלפת צומת")
+        refined = _plan(db, "ומה בשבוע האחרון?", inherited=first.context)
+        assert refined.filters.names == first.filters.names
+        assert refined.time_range is not None
+
+    def test_a_follow_up_can_name_a_new_search(self, db: Session) -> None:
+        first = _plan(db, "הפעילויות שמכילות החלפת צומת")
+        refined = _plan(db, "ואילו מהן מתחילות ב-בדיקה?", inherited=first.context)
+        assert refined.filters.names == (NameMatch(NameMode.STARTS, "בדיקה"),)
+
+    def test_a_clarification_keeps_the_whole_question(self, db: Session) -> None:
+        """Answering "which team?" must find the search still there."""
+        question = "הפעילויות שמכילות החלפת צומת של צוות Foo"
+        result = _plan(db, question)
+        assert result.route is Route.CLARIFICATION
+        assert result.normalized_question == question
+
+    def test_the_filters_survive_being_stored(self, db: Session) -> None:
+        result = _plan(db, "הפעילויות שמתחילות בבדיקה ונגמרות ב-DNS")
+        assert PlanFilters.from_dict(result.filters.as_dict()) == result.filters
+        assert len(result.filters.names) == 2
+
+
+class TestAPrefixedTeamIsStillATeam:
+    """ "לצוות Foo" names a team as surely as "צוות Foo" does, and an unknown one is asked about."""
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "כמה פעילויות היו לצוות Foo?",
+            "כמה פעילויות יש בצוות Foo?",
+            "אילו פעילויות ביצעו מצוות Foo?",
+        ],
+    )
+    def test_an_unknown_team_is_never_dropped(self, db: Session, question: str) -> None:
+        result = _plan(db, question)
+        assert result.route is Route.CLARIFICATION
+        assert "Foo" in result.clarification_question
+
+    def test_the_article_is_not_a_team_marker(self, db: Session) -> None:
+        result = _plan(db, "כמה פעילויות הצוות ביצע?")
+        assert result.route is not Route.CLARIFICATION, result.clarification_question
+
+
+class TestOnlyHowManyCounts:
+    """A question that does not say "כמה" is answered with the records themselves."""
+
+    @pytest.mark.parametrize(
+        ("question", "table"),
+        [
+            ("תן לי את הטיקטים של השבוע האחרון", "incident"),
+            ("תקלות של השבוע", "problem"),
+            ("הבקשות של החודש", "sc_req_item"),
+        ],
+    )
+    def test_a_dataset_named_and_nothing_else_is_listed(
+        self, db: Session, question: str, table: str
+    ) -> None:
+        result = _plan(db, question)
+        assert result.structured_request is not None, result.clarification_question
+        assert result.structured_request.operation is StructuredOperation.LIST_RECORDS
+        assert result.structured_request.table == table
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "סכם לי את הפעילויות של צוות Software בשבוע האחרון",
+            "פעילויות של צוות Software",
+        ],
+    )
+    def test_a_team_summary_is_listed_not_counted(self, db: Session, question: str) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Software", sys_updated_on=NOW))
+        change = add_change(db, "8" * 32, number="CHG0077777")
+        change.assignment_group = "Software"
+        db.commit()
+
+        result = _plan(db, question)
+        assert result.structured_request is not None, result.clarification_question
+        assert result.structured_request.operation is StructuredOperation.LIST_RECORDS
+        assert result.structured_request.table == "change_request"
+
+    def test_how_many_still_counts(self, db: Session) -> None:
+        result = _plan(db, "כמה טיקטים של הלקוחות נפתחו בשבוע האחרון?")
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
 
 
 class TestClarificationReplies:
@@ -1404,3 +1739,402 @@ class TestInheritance:
         unanswerable one - these words are too ordinary to block on."""
         result = _plan(db, "מה קרה בזה?")
         assert result.route is not Route.CLARIFICATION
+
+    def test_a_pronoun_and_a_question_word_alone_have_no_subject(self, db: Session) -> None:
+        """ "מה הסטטוס שלו?" with nothing before it was searched for as three common words,
+        and the model was asked to describe whichever records read most like them."""
+        result = _plan(db, "מה הסטטוס שלו?")
+        assert result.route is Route.CLARIFICATION
+        assert result.structured_request is None
+
+    def test_the_same_pronoun_question_inherits_when_there_is_something_to_inherit(
+        self, db: Session
+    ) -> None:
+        earlier = ConversationContext(source_tables=("change_request",))
+        assert _plan(db, "מה הסטטוס שלו?", inherited=earlier).route is not Route.CLARIFICATION
+
+
+class TestTheServiceCatalogueAsAPopulation:
+    """ "כמה שירותים יש בקטלוג?" names no dataset, and used to be answered with a count of changes.
+
+    A real number, computed correctly, under the heading of a question nobody asked - the
+    failure this whole planner exists to refuse. The catalogue is a population of its own:
+    it can be counted, listed and narrowed to the team that owns each service.
+    """
+
+    @pytest.fixture
+    def owned(self, db: Session, services: None) -> None:
+        db.add(SysUserGroup(sys_id="8" * 32, name="Storage", sys_updated_on=NOW))
+        for sys_id, owner in (
+            (MONGO, "Data"),
+            (OBJECT_STORAGE, "Storage"),
+            (BLOCK_STORAGE, "Storage"),
+            (FILE_STORAGE, "Storage"),
+        ):
+            db.execute(
+                text("UPDATE cmdb_ci_service SET assignment_group = :owner WHERE sys_id = :id"),
+                {"owner": owner, "id": sys_id},
+            )
+        db.commit()
+
+    def _run(self, db: Session, question: str):
+        result = _plan(db, question)
+        assert result.structured_request is not None, result.clarification_question
+        fact = execute(
+            db, result.structured_request, filters=result.filters, time_range=result.time_range
+        )
+        return result, fact
+
+    def test_how_many_services_counts_the_catalogue_and_not_the_changes(
+        self, db: Session, owned: None
+    ) -> None:
+        result, fact = self._run(db, "כמה שירותים יש בקטלוג?")
+
+        assert result.route is Route.STRUCTURED
+        assert result.structured_request.operation is StructuredOperation.SERVICE_COUNT  # type: ignore[union-attr]
+        assert result.structured_request.table == "cmdb_ci_service"  # type: ignore[union-attr]
+        assert fact.value == 5
+        rendered = render_fact(fact)
+        assert "5 שירותים" in rendered
+        assert "פעילויות" not in rendered
+
+    def test_services_owned_by_a_team_are_listed_by_name(self, db: Session, owned: None) -> None:
+        result, fact = self._run(db, "אילו שירותים בבעלות צוות Storage?")
+
+        assert result.structured_request.operation is StructuredOperation.SERVICE_LIST  # type: ignore[union-attr]
+        assert sorted(row["name"] for row in fact.value) == [
+            "Block Storage",
+            "File Storage",
+            "Object Storage",
+        ], result.filters
+        rendered = render_fact(fact)
+        assert "בבעלות צוות Storage" in rendered
+        assert "BSN0001064" in rendered
+        assert "MongoDB" not in rendered
+
+    def test_a_team_narrows_the_count_too(self, db: Session, owned: None) -> None:
+        _, fact = self._run(db, "כמה שירותים בבעלות צוות Storage?")
+
+        assert fact.value == 3
+
+    def test_a_team_with_no_services_is_said_so(self, db: Session, owned: None) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Observability", sys_updated_on=NOW))
+        db.commit()
+        _, fact = self._run(db, "כמה שירותים בבעלות צוות Observability?")
+
+        assert fact.value == 0
+        assert "לא נמצאו שירותים" in render_fact(fact)
+
+    def test_a_time_phrase_is_refused_rather_than_dropped(self, db: Session, owned: None) -> None:
+        """A service has no time axis; answering "which were added this month" with the whole
+        catalogue would report a broader population under a narrower question."""
+        result = _plan(db, "אילו שירותים נוספו החודש?")
+
+        assert result.route is Route.CLARIFICATION
+        assert "ציר זמן" in result.clarification_question
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "כמה תקלות היו בשירותים של צוות Storage?",
+            "כמה פעילויות יש ל-MongoDB?",
+            "מהו שירות MongoDB?",
+        ],
+    )
+    def test_a_question_that_names_a_dataset_or_a_service_is_not_the_catalogue(
+        self, db: Session, owned: None, question: str
+    ) -> None:
+        result = _plan(db, question)
+
+        request = result.structured_request
+        assert request is None or request.operation not in (
+            StructuredOperation.SERVICE_COUNT,
+            StructuredOperation.SERVICE_LIST,
+        )
+
+    def test_the_catalogue_is_not_queryable_by_any_other_operation(self) -> None:
+        with pytest.raises(ValueError, match="catalogue"):
+            StructuredRequest(operation=StructuredOperation.SERVICE_COUNT, table="incident")
+        with pytest.raises(ValueError):
+            StructuredRequest(
+                operation=StructuredOperation.GROUP_COUNT,
+                table="cmdb_ci_service",
+                group_by=GroupDimension.TEAM,
+            )
+
+
+class TestPerServiceBreakdowns:
+    """ "לכל שירות בספטמבר" is a grouping followed by a period, not a service called "בספטמבר"."""
+
+    def test_for_each_service_is_a_breakdown_by_service(self, db: Session, services: None) -> None:
+        result = _plan(db, "כמה טיקטים נפתחו לכל שירות בספטמבר 2026?")
+
+        assert result.route is Route.STRUCTURED
+        request = result.structured_request
+        assert request is not None
+        assert request.operation is StructuredOperation.GROUP_COUNT
+        assert request.group_by is GroupDimension.SERVICE
+        assert request.table == "incident"
+        assert result.filters.services == (), "the grouping was taken for a service filter"
+        assert result.time_range is not None
+        assert result.time_range.label == "חודש ספטמבר 2026"
+
+    def test_the_breakdown_names_services_and_does_not_print_their_ids(
+        self, db: Session, services: None
+    ) -> None:
+        """The incident mirror stores the service's sys_id; a column of hexadecimal ids beside
+        correct counts is an answer nobody can read."""
+        from datetime import UTC, datetime
+
+        for index, sys_id in enumerate((MONGO, MONGO, OBJECT_STORAGE)):
+            db.add(
+                Incident(
+                    sys_id=f"{index:032d}",
+                    number=f"INC009000{index}",
+                    short_description="x",
+                    sys_updated_on=NOW,
+                    sys_created_on=NOW,
+                    opened_at=datetime(2026, 9, 10, 12, 0, tzinfo=UTC),
+                    business_service=sys_id,
+                    state=2,
+                )
+            )
+        db.commit()
+        result = _plan(db, "כמה טיקטים נפתחו לכל שירות בספטמבר 2026?")
+        fact = execute(
+            db,
+            result.structured_request,
+            filters=result.filters,
+            time_range=result.time_range,  # type: ignore[arg-type]
+        )
+
+        assert fact.value == {"MongoDB": 2, "Object Storage": 1}
+        rendered = render_fact(fact)
+        assert "MongoDB: 2" in rendered
+        assert MONGO not in rendered
+
+    def test_for_all_is_the_ordinary_preposition_and_not_a_grouping(self) -> None:
+        from app.services.assistant import vocabulary
+
+        assert vocabulary.group_dimension("האם יש תוכנית חזרה לאחור לכל הפעילויות?") == (None, "")
+        assert vocabulary.group_dimension("כמה פעילויות יש לכל צוות?")[0] is GroupDimension.TEAM
+
+
+class TestAFollowUpThatOnlyChangesTheSubject:
+    """ "ומה לגבי Kafka?" after a count of Redis's activities is the same count for Kafka."""
+
+    def test_the_count_and_the_window_stay_and_the_service_changes(
+        self, db: Session, services: None
+    ) -> None:
+        first = _plan(db, "כמה פעילויות יש ל-MongoDB בספטמבר 2026?")
+        second = _plan(db, "ומה לגבי Object Storage?", inherited=first.context)
+
+        assert second.route is Route.STRUCTURED
+        assert second.structured_request == first.structured_request
+        assert second.time_range == first.time_range
+        assert (
+            OBJECT_STORAGE in second.filters.services or "Object Storage" in second.filters.services
+        )
+        assert not set(first.filters.services) & set(second.filters.services)
+
+    def test_a_listing_stays_a_listing(self, db: Session, services: None) -> None:
+        first = _plan(db, "אילו תקלות פתוחות יש ל-MongoDB?")
+        second = _plan(db, "ועל Object Storage?", inherited=first.context)
+
+        assert second.structured_request is not None
+        assert second.structured_request.operation is StructuredOperation.LIST_RECORDS
+        assert second.structured_request.table == "problem"
+        assert second.filters.lifecycle is Lifecycle.OPEN
+
+    def test_a_team_can_be_the_new_subject(self, db: Session, teams: None) -> None:
+        first = _plan(db, "כמה פעילויות היו בצוות פלטפורמה השבוע?")
+        second = _plan(db, "ומה לגבי צוות תשתיות ליבה?", inherited=first.context)
+
+        assert second.structured_request == first.structured_request
+        assert CORE in second.filters.teams
+
+    def test_a_name_nothing_knows_is_asked_about_and_not_replaced_by_the_earlier_service(
+        self, db: Session, services: None
+    ) -> None:
+        """Keeping MongoDB would answer about MongoDB under the name of Zorblax."""
+        first = _plan(db, "כמה פעילויות יש ל-MongoDB בספטמבר 2026?")
+        second = _plan(db, "ומה לגבי Zorblax?", inherited=first.context)
+
+        assert second.route is Route.CLARIFICATION
+        assert "Zorblax" in second.clarification_question
+
+    def test_a_period_is_a_refinement_and_not_a_new_subject(
+        self, db: Session, services: None
+    ) -> None:
+        first = _plan(db, "כמה פעילויות יש ל-MongoDB בספטמבר 2026?")
+        second = _plan(db, "ומה לגבי החודש הקודם?", inherited=first.context)
+
+        assert second.route is Route.STRUCTURED
+        assert second.filters.services == first.filters.services
+        assert second.time_range is not None
+
+
+class TestTwoNamedRecordsAreBothAnswered:
+    """ "האם יש קשר בין הפעילות CHG… לתקלה PRB…?" has two subjects, and showed one."""
+
+    @pytest.fixture
+    def pair(self, db: Session) -> None:
+        add_change(db, "c" * 32, number="CHG0070001", title="עדכון Redis")
+        db.add(
+            Problem(
+                sys_id="p" * 32,
+                number="PRB0070001",
+                short_description="Latency ב-Redis",
+                sys_updated_on=NOW,
+                sys_created_on=NOW,
+                opened_at=NOW,
+                state=101,
+            )
+        )
+        db.commit()
+
+    def test_the_second_record_is_looked_up_too(self, db: Session, pair: None) -> None:
+        result = _plan(db, "האם יש קשר בין הפעילות CHG0070001 לתקלה PRB0070001?")
+
+        assert result.structured_request is not None
+        assert result.structured_request.table == "change_request"
+        assert [(q.request.operation, q.request.table) for q in result.extra_queries] == [
+            (StructuredOperation.RECORD_LOOKUP, "problem")
+        ]
+        extra = result.extra_queries[0]
+        fact = execute(
+            db,
+            extra.request,
+            filters=extra.filters,
+            time_range=extra.time_range,
+            identities=exact_identities_for(result, "problem"),
+        )
+        assert [row["number"] for row in fact.value] == ["PRB0070001"]
+
+    def test_records_of_one_dataset_need_no_extra_lookup(self, db: Session, pair: None) -> None:
+        assert _plan(db, "הצג את CHG0070001").extra_queries == ()
+
+
+class TestATeamWordThatContinuesAServiceName:
+    """ "בקשה ל-MongoDB Database" names one thing, and the second word is also a team.
+
+    The service pass blanks "MongoDB", and what was left - "Database" - matched the team of that
+    name, so the question was answered about requests *of the Database team*: a constraint nobody
+    stated, which made the one matching request disappear.
+    """
+
+    @pytest.fixture
+    def database_team(self, db: Session) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Database", sys_updated_on=NOW))
+        db.commit()
+
+    def test_the_word_after_a_service_name_is_part_of_the_phrase(
+        self, db: Session, services: None, database_team: None
+    ) -> None:
+        result = _plan(db, "מי ביקש להקים MongoDB Database למערכת Documents?")
+
+        assert result.filters.teams == ()
+        assert result.structured_request is not None
+        assert result.structured_request.table == "sc_req_item"
+        assert "MongoDB" in result.filters.text_terms
+
+    def test_a_team_said_as_a_team_still_filters(
+        self, db: Session, services: None, database_team: None
+    ) -> None:
+        result = _plan(db, "כמה תקלות יש ב-MongoDB של צוות Database?")
+
+        assert "7" * 32 in result.filters.teams
+        assert "MongoDB" in result.filters.services
+
+    def test_the_team_alone_still_filters(
+        self, db: Session, services: None, database_team: None
+    ) -> None:
+        assert "7" * 32 in _plan(db, "כמה תקלות של צוות Database?").filters.teams
+
+
+class TestTopicalRelationsDoNotBecomeUnfilteredLists:
+    def test_unknown_topic_is_a_literal_mention_population(self, db: Session) -> None:
+        result = _plan(db, "אילו בקשות קשורות ל-ScaleRedisToken2026?")
+
+        assert result.route is Route.STRUCTURED
+        assert result.structured_request is not None
+        assert result.structured_request.table == "sc_req_item"
+        assert result.filters.text_terms == ("ScaleRedisToken2026",)
+
+    def test_quoted_multiword_topic_is_kept_whole(self, db: Session) -> None:
+        result = _plan(db, 'אילו טיקטים קשורים ל"memory pressure"?')
+
+        assert result.filters.text_terms == ("memory pressure",)
+
+    def test_generic_topic_noun_is_not_the_search_term(self, db: Session) -> None:
+        result = _plan(db, "אילו בקשות קשורות למערכת Redis?")
+
+        assert result.filters.text_terms == ("Redis",)
+
+    def test_unquoted_multiword_topic_is_not_silently_shortened(self, db: Session) -> None:
+        result = _plan(db, "אילו בקשות קשורות ל-memory pressure?")
+
+        assert result.route is Route.CLARIFICATION
+
+    def test_time_window_does_not_become_part_of_the_topic(self, db: Session) -> None:
+        result = _plan(db, "אילו בקשות קשורות ל-ScaleRedisToken2026 השבוע?")
+
+        assert result.filters.text_terms == ("ScaleRedisToken2026",)
+        assert result.time_range is not None
+
+    def test_known_service_keeps_its_authoritative_filter(
+        self, db: Session, services: None
+    ) -> None:
+        result = _plan(db, "אילו טיקטים קשורים ל-MongoDB?")
+
+        assert "MongoDB" in result.filters.services
+        assert result.filters.text_terms == ()
+
+
+class TestTheCatalogueNumberOfOneService:
+    """ "מספר ה" begins "the number of" - and also "the number of the catalogue entry"."""
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "מה מספר הקטלוג של השירות MongoDB?",
+            "מה מספר השירות MongoDB בקטלוג?",
+            "מה מספר הקטלוג של MongoDB?",
+        ],
+    )
+    def test_it_is_a_lookup_of_the_service_not_a_count(
+        self, db: Session, services: None, question: str
+    ) -> None:
+        result = _plan(db, question)
+
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.SERVICE_LOOKUP
+        assert result.structured_request.table == "cmdb_ci_service"
+        assert "MongoDB" in result.filters.services
+
+    def test_the_answer_is_the_number_the_catalogue_holds(
+        self, db: Session, services: None
+    ) -> None:
+        result = _plan(db, "מה מספר הקטלוג של השירות MongoDB?")
+        assert result.structured_request is not None
+
+        fact = execute(db, result.structured_request, filters=result.filters, time_range=None)
+
+        assert "BSN0001058" in render_fact(fact)
+
+    def test_how_many_services_there_are_is_still_a_count(
+        self, db: Session, services: None
+    ) -> None:
+        result = _plan(db, "מה מספר השירותים בקטלוג?")
+
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.SERVICE_COUNT
+
+    def test_the_number_of_activities_of_a_service_is_still_a_count(
+        self, db: Session, services: None
+    ) -> None:
+        result = _plan(db, "מה מספר הפעילויות בשירות MongoDB?")
+
+        assert result.structured_request is not None
+        assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
+        assert result.structured_request.table == "change_request"

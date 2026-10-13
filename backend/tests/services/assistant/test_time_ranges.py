@@ -239,12 +239,82 @@ class TestMalformedTimeIsRefused:
         )
         assert resolution.is_unresolved
 
-    @pytest.mark.parametrize("question", ["מה קרה בחודש הבא?", "מה קרה לפני שבוע?"])
+    @pytest.mark.parametrize("question", ["מה קרה לפני שבוע?", "מה קרה בשנה הבאה?"])
     def test_a_direction_with_no_defined_semantics_is_refused(self, question: str) -> None:
         """Both fell through to the bare calendar matcher and came back as the
         *current* period - the opposite of what was asked."""
         resolution = time_ranges.resolve_window(question, timezone=TZ, now=NOW)
         assert resolution.is_unresolved, f"{question} was answered as something else"
+
+
+class TestTheFuture:
+    """Planned activities are about the future, so a window ahead of now resolves."""
+
+    def test_next_month_is_the_following_calendar_month(self) -> None:
+        window = _resolve("מה מתוכנן בחודש הבא?")
+        assert window is not None
+        assert (window.start.month, window.start.day) == ((NOW.month % 12) + 1, 1)
+
+    def test_the_coming_week_runs_from_now(self) -> None:
+        window = _resolve("אילו פעילויות מתוכננות בשבוע הקרוב?")
+        assert window is not None
+        assert (window.end - window.start).days == 7
+        assert window.start.astimezone(UTC) == NOW
+
+    def test_tomorrow_is_the_next_day(self) -> None:
+        window = _resolve("מה מתוכנן מחר?")
+        assert window is not None
+        assert (window.end - window.start).days == 1
+        assert window.start.date() > NOW.astimezone(window.start.tzinfo).date()
+
+
+class TestNumbersWrittenAsWords:
+    """A quarter is "שלושת החודשים האחרונים", and nobody types a digit for it."""
+
+    @pytest.mark.parametrize(
+        ("question", "months"),
+        [
+            ("אילו פעילויות היו בשלושת החודשים האחרונים?", 3),
+            ("מה קרה בשלושה חודשים האחרונים?", 3),
+            ("מה קרה בחודשיים האחרונים?", 2),
+            ("מה קרה בשישה החודשים האחרונים?", 6),
+        ],
+    )
+    def test_a_worded_count_of_months_is_a_calendar_window(
+        self, question: str, months: int
+    ) -> None:
+        window = _resolve(question)
+        assert window is not None
+        assert window.label == f"{months} החודשים האחרונים"
+
+    def test_worded_hours_and_days_look_back(self) -> None:
+        hours = _resolve("מה קרה בשלוש השעות האחרונות?")
+        days = _resolve("מה קרה בארבעת הימים האחרונים?")
+        assert hours is not None and days is not None
+        assert (hours.end - hours.start).total_seconds() == 3 * 3600
+        assert (days.end - days.start).days == 4
+
+    def test_a_comparison_is_not_a_time_phrase(self) -> None:
+        """ "בין" opens a time range only beside something date-like."""
+        resolution = time_ranges.resolve_window(
+            "מה ההבדל בין RDB ל-AOF ב-Redis?", timezone=TZ, now=NOW
+        )
+        assert not resolution.is_unresolved
+        assert resolution.window is None
+
+
+class TestMonthSpans:
+    def test_a_span_of_named_months_covers_both_ends(self) -> None:
+        window = _resolve("כמה פעילויות בוטלו בין אוגוסט לנובמבר 2026?")
+        assert window is not None
+        assert (window.start.year, window.start.month, window.start.day) == (2026, 8, 1)
+        assert (window.end.year, window.end.month, window.end.day) == (2026, 12, 1)
+
+    def test_dotted_dates_are_dates(self) -> None:
+        window = _resolve("כמה טיקטים נפתחו בין 1.9.2026 ל-30.9.2026?")
+        assert window is not None
+        assert window.start.date().isoformat() == "2026-09-01"
+        assert (window.end - window.start).days == 30
 
 
 class TestOneClock:

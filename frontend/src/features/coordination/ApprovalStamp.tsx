@@ -3,8 +3,7 @@ import { useEffect, useRef } from "react";
 import { useApprovalMutations } from "@/api/coordination";
 import type { Approval } from "@/types/coordination";
 
-import { fullDateTime } from "./calendar";
-import { approvalLabel, formatInstant } from "./text";
+import { APPROVED_LABEL, formatInstant } from "./text";
 
 /**
  * The coordination meeting's approval of an activity, drawn three ways.
@@ -19,12 +18,9 @@ import { approvalLabel, formatInstant } from "./text";
  *   meeting opens an activity, agrees, and stamps it there. They are small - a
  *   button's worth of the corner, not a row of their own.
  *
- * What the stamp says comes from the server. An approval whose activity has been
- * rescheduled since is *stale* - the meeting agreed to a different plan - and the
- * page shows that as its own state ("approved for the earlier schedule") and offers
- * to approve again, rather than letting a green stamp go on vouching for a plan
- * nobody agreed to. Whether it is stale is the server's `plan_changed`; nothing
- * here compares two windows.
+ * An approval has one state and does not depend on the schedule: once the meeting
+ * has approved an activity it stays approved - whatever happens to its dates
+ * afterwards - until somebody withdraws the approval.
  *
  * The approval is CloudVision's own record. It is never written to ServiceNow.
  */
@@ -45,32 +41,20 @@ function CheckIcon({ className }: { className?: string }) {
 }
 
 /** The small round mark that sits beside a card's title. */
-export function ApprovalMark({ approval }: { approval: Approval }) {
+export function ApprovalMark() {
   return (
-    <span
-      className={`coord-stamp${approval.plan_changed ? " coord-stamp--stale" : ""}`}
-      title={approvalLabel(approval)}
-      aria-hidden="true"
-    >
-      {approval.plan_changed ? "!" : <CheckIcon className="coord-stamp__icon" />}
+    <span className="coord-stamp" title={APPROVED_LABEL} aria-hidden="true">
+      <CheckIcon className="coord-stamp__icon" />
     </span>
   );
 }
 
 /** The status in the record's header: a word, a glyph, and nothing to press. */
-export function ApprovalChip({ approval }: { approval: Approval }) {
+export function ApprovalChip() {
   return (
-    <span
-      className={`coord-approval-chip${approval.plan_changed ? " coord-approval-chip--stale" : ""}`}
-    >
-      {approval.plan_changed ? (
-        <span className="coord-approval-chip__bang" aria-hidden="true">
-          !
-        </span>
-      ) : (
-        <CheckIcon className="coord-approval-chip__icon" />
-      )}
-      {approvalLabel(approval)}
+    <span className="coord-approval-chip">
+      <CheckIcon className="coord-approval-chip__icon" />
+      {APPROVED_LABEL}
     </span>
   );
 }
@@ -80,8 +64,7 @@ export function ApprovalChip({ approval }: { approval: Approval }) {
  *
  * Small on purpose. The status is not said twice - the header's chip already says
  * "approved" - so what stands beside the buttons is only what the chip cannot say:
- * when the approval was given and, for an activity that has been rescheduled since,
- * the plan the meeting agreed to.
+ * when the approval was given.
  */
 export function ApprovalControls({
   sysId,
@@ -113,7 +96,7 @@ export function ApprovalControls({
   // way to "withdraw" - and a keyboard user's focus would fall to the page behind
   // the dialog. So when a press has changed what the controls say, focus stays
   // inside them, on the first button that is left.
-  const standing = approval ? (approval.plan_changed ? "stale" : "approved") : "none";
+  const standing = approval ? "approved" : "none";
   useEffect(() => {
     if (!awaitingResult.current) return;
     awaitingResult.current = false;
@@ -124,13 +107,6 @@ export function ApprovalControls({
   }, [standing, approval?.approved_at]);
 
   const given = approval ? formatInstant(approval.approved_at, timeZone) : null;
-  const plan =
-    approval?.plan_changed && approval.planned_start && approval.planned_end
-      ? `${fullDateTime(Date.parse(approval.planned_start), timeZone)} - ${fullDateTime(
-          Date.parse(approval.planned_end),
-          timeZone,
-        )}`
-      : null;
 
   return (
     <section
@@ -139,7 +115,7 @@ export function ApprovalControls({
       aria-label="אישור בתיאום"
     >
       <div className="coord-approval__actions">
-        {!approval || approval.plan_changed ? (
+        {!approval ? (
           <button
             type="button"
             className="coord-approval__button coord-approval__button--primary"
@@ -147,10 +123,9 @@ export function ApprovalControls({
             onClick={() => press(approve)}
           >
             <CheckIcon className="coord-approval__button-icon" />
-            {approve.isPending ? "שומר…" : approval ? "אישור מחדש" : "מאושר"}
+            {approve.isPending ? "שומר…" : APPROVED_LABEL}
           </button>
-        ) : null}
-        {approval ? (
+        ) : (
           <button
             type="button"
             className="coord-approval__button"
@@ -159,31 +134,15 @@ export function ApprovalControls({
           >
             {revoke.isPending ? "שומר…" : "ביטול אישור"}
           </button>
-        ) : null}
+        )}
       </div>
 
       <div className="coord-approval__text" role="status">
         {approval ? (
-          <>
-            <p>
-              {"אושרה בתיאום ב-"}
-              <bdi dir="ltr">{given}</bdi>
-            </p>
-            {approval.plan_changed ? (
-              <p className="coord-approval__warning">
-                {"התזמון של הפעילות השתנה מאז האישור"}
-                {plan ? (
-                  <>
-                    {". האישור ניתן לתזמון "}
-                    <bdi dir="ltr" className="coord-approval__plan">
-                      {plan}
-                    </bdi>
-                  </>
-                ) : null}
-                {"."}
-              </p>
-            ) : null}
-          </>
+          <p>
+            {"אושרה בתיאום ב-"}
+            <bdi dir="ltr">{given}</bdi>
+          </p>
         ) : (
           // Said to a screen reader; to everyone else the button says it.
           <p className="visually-hidden">הפעילות טרם אושרה בתיאום</p>

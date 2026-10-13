@@ -213,17 +213,6 @@ body {
   color: var(--color-text-muted);
 }
 
-/* ---------------------------------------------------------------------------
-   AI/Home
-   ---------------------------------------------------------------------------
-   Scoped under .page--ai so the Hebrew RTL assistant does not restyle the rest
-   of the application, which is still English and left-to-right.
-
-   Technical identifiers get an explicit `dir="ltr"` in the markup; the
-   `.technical` class only supplies the monospace face and the isolation that
-   keeps a change number from being reordered by the surrounding Hebrew.
-   --------------------------------------------------------------------------- */
-
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -236,7 +225,65 @@ body {
   border: 0;
 }
 
+.page__header {
+  text-align: center;
+}
+
+.technical {
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  unicode-bidi: isolate;
+}
+
+/* ---------------------------------------------------------------------------
+   The AI page
+   ---------------------------------------------------------------------------
+   Scoped under .page--ai so the Hebrew RTL assistant does not restyle the rest
+   of the application, which is still English and left-to-right.
+
+   Technical identifiers get an explicit `dir="ltr"` in the markup; the
+   `.technical` class only supplies the monospace face and the isolation that
+   keeps a change number from being reordered by the surrounding Hebrew.
+
+   The direction is `visual-references/page-ai3.png`, which replaced the
+   wallpaper-and-glass design of Phases 16.1 and 17.1. What it asks for, and
+   what this block does about it:
+
+   - The conversation is the page. Nothing decorative sits behind the text: the
+     surface is white and calm, and the only colour is the accent blue - on the
+     avatars, the question, the figures and the actions - so the eye goes to the
+     words and not to the picture behind them.
+   - An open layout rather than a stack of panels. A round avatar starts every
+     turn, the question is a pale bubble, and the answer is text on the page. The
+     boxes that remain are the ones that hold something separate from the prose:
+     the table of records, the notice and the sources.
+   - One reading column, centred, with a measure the eye can follow. Prose is
+     held to --ai-prose; the table and the cards take the column's full width.
+   - Type sized to be read for a working day. The product's root is 12.8px, so
+     the sizes here are stated against that: answer text is 1.17rem (15px), the
+     lead line 1.4rem (18px), the table's name column 1.1rem (14px) in bold.
+   - The dock is the call to action: the example questions as a row of pills
+     above a single rounded composer with the send button on it.
+
+   Nothing here reads the user's reduced-motion setting, on purpose: the motion
+   on this page - the dots while an answer is on its way, the pill arrows, the
+   hover on a row - is part of how it feels, and the owner asked for it to run.
+
+   --------------------------------------------------------------------------- */
+
 .page--ai {
+  --ai-surface: #ffffff;
+  --ai-surface-soft: #f7f9fd;
+  --ai-line: #e4eaf4;
+  --ai-line-strong: #d3dcea;
+  --ai-tint: #eaf2fe;
+  --ai-tint-line: #cfe1fb;
+  --ai-ink: #172036;
+  --ai-ink-soft: #66738a;
+  /* The reading column and the longest line of prose inside it. */
+  --ai-column: 80rem;
+  --ai-prose: 56rem;
+  --ai-avatar: 2.4rem;
+
   /*
    * Two columns, and the sidebar is explicitly placed in the second.
    * Under `dir="rtl"` the first grid column is the rightmost, so DOM order
@@ -244,7 +291,7 @@ body {
    * reference, and of every chat product a reader has used.
    */
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 18rem;
+  grid-template-columns: minmax(0, 1fr) 19.5rem;
   /* Stretch, not start: both columns have to fill the frame so each can own a
      scrollbar. Sized to their content instead, the conversation pane ends
      where the conversation does and its dock floats halfway up the page. */
@@ -253,6 +300,8 @@ body {
   max-width: none;
   padding: 0;
   text-align: right;
+  background-color: var(--ai-surface);
+  color: var(--ai-ink);
   /* The shell's header is the only chrome above this, and its height is a
      token so the two cannot drift apart.
 
@@ -264,66 +313,124 @@ body {
   overflow: hidden;
 }
 
+.page--ai :focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 .ai-main {
   grid-column: 1;
   grid-row: 1;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
   min-width: 0;
   /* `min-height: 0` so the flex child may shrink below its content and the
      transcript's own scrollbar is the one that appears. Without it the column
      grows to fit the conversation and the dock is pushed off the screen. */
   min-height: 0;
-  padding: 1.5rem 2rem 1.25rem 1.5rem;
+  padding: 0 1.5rem;
+  /* The soft pastel wash behind the conversation (the owner's ai-background-new.jpg). The
+     history column beside it stays a solid pale panel. */
+  background: var(--ai-surface) url("../assets/backgrounds/ai-background.jpg") center / cover no-repeat;
 }
 
-.page__header {
-  text-align: center;
+.ai-main > .ai-readiness {
+  width: 100%;
+  max-width: var(--ai-column);
+  margin: 0.9rem auto 0;
 }
 
-.technical {
-  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
-  unicode-bidi: isolate;
-}
+/* --- the conversation ----------------------------------------------------- */
 
 .chat {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
   flex: 1;
   min-height: 0;
 }
 
 /* The one scrolling region. The dock below is a sibling, so a message cannot
-   end up underneath it however long the conversation gets. */
+   end up underneath it however long the conversation gets.
+
+   The reading column is made by the padding, not by a width on each child: the
+   inline padding is whatever is left either side of --ai-column, so every turn
+   - and the progress line, and an error - is centred and bounded without a rule
+   of its own. */
 .chat__transcript {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 1.7rem;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  /* Room for the last message to clear the dock's shadow, and for the
-     scrollbar not to sit on the text. */
-  padding: 0 0.35rem 0.6rem 0;
+  padding: 1.5rem max(0px, calc((100% - var(--ai-column)) / 2)) 1.5rem;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #c3cde0 transparent;
 }
 
-.chat__empty,
+.chat__transcript > * {
+  flex: none;
+}
+
 .chat__pending {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
   margin: 0;
-  padding: 1rem 0;
-  color: var(--color-text-muted);
-  text-align: center;
+  /* In line with the answer it is about to become: past the avatar's column. */
+  margin-inline-start: calc(var(--ai-avatar) + 0.9rem);
+  padding: 0.55rem 1.15rem;
+  border: 1px solid var(--ai-line);
+  border-radius: 999px;
+  background-color: var(--ai-surface);
+  color: var(--ai-ink-soft);
+  font-size: 1.05rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.chat__dots {
+  display: inline-flex;
+  gap: 0.28rem;
+}
+
+.chat__dots span {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background-color: var(--color-accent);
+  animation: chat-dot 1.1s ease-in-out infinite;
+}
+
+.chat__dots span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.chat__dots span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes chat-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    translate: 0 0;
+  }
+
+  40% {
+    opacity: 1;
+    translate: 0 -0.28rem;
+  }
 }
 
 .chat__error {
   border: 1px solid var(--color-error);
   background-color: var(--color-error-surface);
   color: var(--color-error);
-  border-radius: 0.75rem;
-  padding: 0.75rem 1rem;
+  border-radius: 0.9rem;
+  padding: 0.8rem 1.1rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -336,158 +443,472 @@ body {
 
 .chat__retry {
   border: 1px solid var(--color-error);
-  background-color: var(--color-surface);
+  background-color: var(--ai-surface);
   color: var(--color-error);
-  border-radius: 0.5rem;
-  padding: 0.4rem 0.9rem;
+  border-radius: 0.6rem;
+  padding: 0.4rem 1rem;
   cursor: pointer;
   font: inherit;
+  font-weight: 600;
 }
+
+/* The empty page: a landing, not a conversation. The greeting, the examples and the composer sit
+   together in the middle of the pane, which is where somebody about to ask looks. */
+.chat--empty {
+  /* A narrower column than a conversation's: three cards and a bar read as one composition. */
+  --ai-column: 54rem;
+
+  justify-content: center;
+  gap: 1.6rem;
+  padding-bottom: 2.5rem;
+}
+
+.chat--empty .chat__transcript {
+  flex: none;
+  overflow: visible;
+  padding-block: 0;
+}
+
+/* --- the greeting --------------------------------------------------------- */
+
+.ai-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ai-hero__banner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.ai-hero__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.9rem;
+  height: 3.9rem;
+  margin-bottom: 1rem;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #3b8df5 0%, #1558c9 100%);
+  color: #ffffff;
+  font-size: 2rem;
+  box-shadow: 0 16px 30px -14px rgba(22, 104, 220, 0.85);
+}
+
+.ai-hero__title {
+  margin: 0 0 0.5rem;
+  font-size: 2.6rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--color-heading);
+}
+
+.ai-hero__lead {
+  margin: 0 0 0.4rem;
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: var(--ai-ink);
+}
+
+.ai-hero__sub {
+  margin: 0;
+  font-size: 1.1rem;
+  color: var(--ai-ink-soft);
+}
+
+/* --- a turn --------------------------------------------------------------- */
 
 .chat-message {
-  border-radius: 0.9rem;
-  padding: 0.9rem 1.1rem;
-  border: 1px solid var(--color-border);
-  background-color: var(--color-surface);
-  max-width: 90%;
+  display: grid;
+  grid-template-columns: var(--ai-avatar) minmax(0, 1fr);
+  column-gap: 0.9rem;
+  align-items: start;
+  /* Where a turn lands when the page scrolls it into view. */
+  scroll-margin-top: 1rem;
 }
 
-/* Pale rather than saturated, as in the reference. A solid accent block is
-   the loudest thing on a page whose point is the *answer*, and it forces
-   white-on-blue body text that reads worse than the assistant's. */
-.chat-message--user {
-  align-self: flex-start;
-  background-color: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-  color: var(--color-text);
+/* A hairline between one exchange and the next, so a long conversation has joints. */
+.chat-message--assistant + .chat-message--user {
+  margin-top: 0.3rem;
+  padding-top: 1.7rem;
+  border-top: 1px solid var(--ai-line);
 }
 
-.chat-message--assistant {
-  align-self: stretch;
-  max-width: 100%;
+.chat-message__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ai-avatar);
+  height: var(--ai-avatar);
+  border-radius: 50%;
+  background-color: var(--color-accent);
+  color: #ffffff;
+  font-size: 1.3rem;
 }
 
+.chat-message--user .chat-message__avatar {
+  background-color: #4a90f2;
+}
+
+.chat-message--assistant .chat-message__avatar {
+  background: linear-gradient(145deg, #3b8df5 0%, #1558c9 100%);
+  box-shadow: 0 8px 18px -10px rgba(22, 104, 220, 0.9);
+}
+
+.chat-message__content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* The question: a pale bubble beside its avatar, on the avatar's side of the page. */
+.chat-message--user .chat-message__content {
+  align-items: flex-start;
+}
+
+.chat-message__bubble {
+  max-width: min(100%, 46rem);
+  padding: 0.7rem 1.2rem;
+  border-radius: 1.3rem;
+  border-end-start-radius: 0.4rem;
+  background-color: var(--ai-tint);
+  color: var(--ai-ink);
+  font-size: 1.17rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-message__time {
+  margin-top: 0.4rem;
+  font-size: 0.88rem;
+  color: var(--ai-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The answer's label sits on the avatar's own line. */
 .chat-message__header {
   display: flex;
-  align-items: baseline;
-  gap: 0.6rem;
-  margin-bottom: 0.35rem;
-  font-size: 0.8rem;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: var(--ai-avatar);
 }
 
 .chat-message__role {
-  font-weight: 600;
-  opacity: 0.85;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--color-accent);
 }
 
-.chat-message__route {
-  color: var(--color-text-muted);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  padding: 0.05rem 0.55rem;
+/* --- the words of an answer ------------------------------------------------ */
+
+.answer-text {
+  max-width: var(--ai-prose);
+  color: var(--ai-ink);
+  font-size: 1.17rem;
+  line-height: 1.85;
 }
 
-.chat-message__body {
-  white-space: pre-wrap;
-  line-height: 1.7;
+.answer-text > * + * {
+  margin-top: 0.7rem;
 }
 
-.chat-message__notice {
-  margin: 0.75rem 0 0;
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.5rem;
-  font-size: 0.9rem;
+.chat-message__header + .answer-text {
+  margin-top: 0.1rem;
 }
 
-.chat-message__notice--warn {
-  background-color: var(--color-warn-surface);
-  color: var(--color-warn);
+/* What is said after a table is the summary of it, and it has to clear the table's card. */
+.assistant-record-results + .answer-text {
+  margin-top: 1.1rem;
 }
 
-/* A partial answer is still an answer: the number is authoritative, only the
-   narrative half is missing. Styling it as a failure would understate it. */
-.chat-message__notice--info {
-  background-color: var(--color-background);
-  color: var(--color-text-muted);
-  border: 1px solid var(--color-border);
+.answer-text p {
+  margin: 0;
+  /* Single line breaks in the text are kept; runs of spaces are not. */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
-.chat-message__sources {
-  margin-top: 1rem;
-  border-top: 1px solid var(--color-border);
-  padding-top: 0.75rem;
+/* The line that presents a table: the first thing read, so the largest. */
+.answer-text--lead p {
+  font-size: 1.4rem;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--color-heading);
 }
 
-.chat-message__sources-title {
-  margin: 0 0 0.5rem;
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--color-text-muted);
-}
-
-.source-list {
+.answer-text ul {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.3rem;
+}
+
+.answer-text li {
+  position: relative;
+  padding-inline-start: 1.35rem;
+}
+
+.answer-text li::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0.3rem;
+  top: 0.92em;
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 50%;
+  background-color: var(--color-accent);
+}
+
+/* A breakdown - "חדש: 2" - is a row of labelled counts rather than a list. */
+.answer-text ul:has(> .answer-text__tally) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.answer-text li.answer-text__tally {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.28rem;
+  padding-inline-start: 0.95rem;
+  border: 1px solid var(--ai-tint-line);
+  border-radius: 999px;
+  background-color: var(--ai-tint);
+  font-size: 1.05rem;
+  line-height: 1.4;
+}
+
+.answer-text li.answer-text__tally::before {
+  display: none;
+}
+
+/* The numbers of a computed answer: the answer itself, in the accent so they are found at a glance. */
+.answer-text__figure {
+  font-weight: 700;
+  color: var(--color-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.answer-text__label {
+  font-weight: 600;
+  color: var(--color-heading);
+}
+
+.answer-text__count {
+  min-width: 1.8rem;
+  padding: 0.08rem 0.55rem;
+  border-radius: 999px;
+  background-color: var(--color-accent);
+  color: #ffffff;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- a notice -------------------------------------------------------------- */
+
+/* A callout rather than a line of grey print: an answer that is partial, or that rests on nothing,
+   is the one thing on the page a reader must not skip. */
+.chat-message__notice {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 1rem;
+  padding: 0.8rem 1.1rem;
+  border: 1px solid var(--ai-tint-line);
+  border-radius: 0.95rem;
+  background-color: var(--ai-tint);
+  color: var(--ai-ink);
+}
+
+.chat-message__notice p {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.6;
+}
+
+.chat-message__notice-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background-color: #ffffff;
+  color: var(--color-accent);
+  font-size: 1.25rem;
+}
+
+/* "This is not a complete answer" is warm; "this is an answer, with a caveat" stays blue. */
+.chat-message__notice--warn {
+  border-color: #f1dca8;
+  background-color: var(--color-warn-surface);
+}
+
+.chat-message__notice--warn .chat-message__notice-icon {
+  color: var(--color-warn);
+}
+
+/* --- the sources ----------------------------------------------------------- */
+
+.answer-sources {
+  margin-top: 1rem;
+}
+
+.answer-sources__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 999px;
+  background-color: var(--ai-surface);
+  color: var(--ai-ink-soft);
+  font-size: 0.98rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.answer-sources__summary::-webkit-details-marker {
+  display: none;
+}
+
+.answer-sources__summary:hover {
+  border-color: var(--color-accent-border);
+  color: var(--color-heading);
+}
+
+.answer-sources__icon {
+  font-size: 1.2rem;
+  color: var(--color-accent);
+}
+
+.answer-sources__chevron {
+  font-size: 0.95rem;
+  transition: rotate 0.18s ease;
+}
+
+.answer-sources[open] .answer-sources__chevron {
+  rotate: -90deg;
+}
+
+.source-list {
+  list-style: none;
+  margin: 0.85rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(24rem, 1fr));
+  gap: 0.85rem;
 }
 
 .source-card {
-  border: 1px solid var(--color-border);
-  border-radius: 0.6rem;
-  background-color: var(--color-background);
-  padding: 0.5rem 0.7rem;
+  min-width: 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 1rem;
+  background-color: var(--ai-surface);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.source-card:hover {
+  border-color: #b7c9e4;
+  box-shadow: 0 10px 22px -16px rgba(20, 50, 100, 0.55);
 }
 
 .source-card__summary {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.65rem;
   width: 100%;
-  background: none;
-  border: 0;
   padding: 0;
+  border: 0;
+  background: none;
   cursor: pointer;
   font: inherit;
   color: inherit;
   text-align: inherit;
-  flex-wrap: wrap;
 }
 
-.source-card__id {
-  font-weight: 700;
+.source-card__icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 0.7rem;
+  background-color: var(--ai-tint);
   color: var(--color-accent);
-}
-
-.source-card__kind,
-.source-card__table {
-  font-size: 0.8rem;
-  color: var(--color-text-muted);
+  font-size: 1.2rem;
 }
 
 /* Where the evidence came from. Company records read like reference pages once
    excerpted, so the origin is stated rather than left to be inferred. */
 .source-card__origin {
-  font-size: 0.75rem;
-  padding: 0.05rem 0.4rem;
-  border-radius: 0.35rem;
-  border: 1px solid var(--color-border);
-  color: var(--color-text-muted);
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--color-heading);
   white-space: nowrap;
 }
 
 /* General reference material, marked apart from everything that describes this
    deployment. It explains a technology; it does not report a local fact. */
 .source-card__origin--general {
-  border-color: var(--color-warn);
+  padding: 0.05rem 0.6rem;
+  border: 1px solid var(--color-warn);
+  border-radius: 999px;
   background-color: var(--color-warn-surface);
   color: var(--color-warn);
+  font-size: 0.9rem;
+}
+
+.source-card__kind,
+.source-card__table {
+  padding: 0.04rem 0.6rem;
+  border-radius: 999px;
+  background-color: var(--ai-surface-soft);
+  font-size: 0.9rem;
+  color: var(--ai-ink-soft);
 }
 
 .source-card__value {
   font-weight: 700;
+  color: var(--color-accent);
+}
+
+.source-card__chevron {
+  margin-inline-start: auto;
+  display: inline-flex;
+  font-size: 1rem;
+  color: var(--ai-ink-soft);
+  transition: rotate 0.18s ease;
+}
+
+.source-card__chevron--open {
+  rotate: -90deg;
+}
+
+.source-card__title {
+  margin: 0.55rem 0 0;
+  font-size: 1rem;
+  color: var(--ai-ink);
 }
 
 /* Structured rows: the records or the breakdown a card is standing on.
@@ -495,19 +916,19 @@ body {
    "[object Object]" where the answer should have been. */
 .source-card__rows {
   list-style: none;
-  margin: 0.35rem 0 0;
+  margin: 0.45rem 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  font-size: 0.85rem;
+  gap: 0.25rem;
+  font-size: 0.95rem;
 }
 
 .source-card__row {
   display: flex;
   align-items: baseline;
-  gap: 0.5rem;
-  color: var(--color-text-muted);
+  gap: 0.6rem;
+  color: var(--ai-ink-soft);
 }
 
 .source-card__row-text {
@@ -520,32 +941,22 @@ body {
   font-style: italic;
 }
 
-.source-card__chevron {
-  margin-inline-start: auto;
-  color: var(--color-text-muted);
-}
-
-.source-card__title {
-  margin: 0.35rem 0 0;
-  font-size: 0.9rem;
-}
-
 .source-card__detail {
-  margin-top: 0.5rem;
-  border-top: 1px dashed var(--color-border);
-  padding-top: 0.5rem;
+  margin-top: 0.6rem;
+  border-top: 1px dashed var(--ai-line-strong);
+  padding-top: 0.6rem;
 }
 
 .source-card__facts {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 0.25rem 0.75rem;
+  gap: 0.3rem 0.85rem;
   margin: 0;
-  font-size: 0.85rem;
+  font-size: 0.95rem;
 }
 
 .source-card__facts dt {
-  color: var(--color-text-muted);
+  color: var(--ai-ink-soft);
 }
 
 .source-card__facts dd {
@@ -553,57 +964,1093 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* --- the table of records --------------------------------------------------- */
+
+.assistant-record-results {
+  min-width: 0;
+  margin-top: 0.9rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 1rem;
+  background: var(--ai-surface);
+  overflow: hidden;
+}
+
+.assistant-record-results__summary {
+  margin: 0;
+  padding: 0.7rem 1.1rem;
+  border-bottom: 1px solid var(--ai-line);
+  background: var(--ai-surface-soft);
+  color: var(--color-heading);
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.assistant-record-results__scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.assistant-record-results__table {
+  width: 100%;
+  min-width: 46rem;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 1.02rem;
+}
+
+.assistant-record-results__table th,
+.assistant-record-results__table td {
+  padding: 0.75rem 0.85rem;
+  border-bottom: 1px solid var(--ai-line);
+  vertical-align: middle;
+  text-align: start;
+}
+
+.assistant-record-results__table th {
+  color: var(--ai-ink-soft);
+  font-size: 0.9rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.assistant-record-results__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.assistant-record-results__table tbody tr {
+  transition: background-color 0.12s ease;
+}
+
+.assistant-record-results__table tbody tr:hover {
+  background: #f4f8fe;
+}
+
+/* The number: at most 11 characters (RITM0010080), flush to the right edge, and the way into
+   ServiceNow. */
+.assistant-record-results__table th.assistant-record-results__number,
+.assistant-record-results__table td.assistant-record-results__number {
+  width: 1%;
+  min-width: 11ch;
+  padding-inline-start: 1.1rem;
+  padding-inline-end: 0.6rem;
+  white-space: nowrap;
+  font-weight: 700;
+  text-align: start;
+}
+
+.assistant-record-results__table td.assistant-record-results__number {
+  direction: ltr;
+  text-align: right;
+}
+
+.assistant-record-results__number a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.assistant-record-results__number a:hover {
+  text-decoration: underline;
+}
+
+/* The name is what a record is called, and the only text a row has to read: bold, and large
+   enough to scan down a column. */
+.assistant-record-results__table td.assistant-record-results__name {
+  min-width: 15rem;
+  max-width: 34rem;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.assistant-record-results__name strong {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--ai-ink);
+}
+
+/* What a name search matched. */
+.assistant-record-results__match {
+  padding: 0.02rem 0.15rem;
+  border-radius: 0.25rem;
+  background-color: #ffe9a8;
+  color: inherit;
+}
+
+.assistant-record-results__table th.assistant-record-results__label,
+.assistant-record-results__table td.assistant-record-results__label {
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.assistant-record-results__table th.assistant-record-results__status-column,
+.assistant-record-results__table td.assistant-record-results__status-column {
+  white-space: nowrap;
+}
+
+/* The status as the dashboards say it. A request has no verified names, so its number is shown
+   as the number it is, in the quieter style. */
+.assistant-record-results__status {
+  display: inline-block;
+  padding: 0.12rem 0.75rem;
+  border: 1px solid var(--ai-tint-line);
+  border-radius: 999px;
+  background: var(--ai-tint);
+  color: var(--color-heading);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.assistant-record-results__status--raw {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-muted);
+  color: var(--ai-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A date: the day, then the hour in a quieter tone, on one line and read left to right - so a
+   row stays one line tall and more of them fit on the screen. */
+.assistant-record-results__table td.assistant-record-results__date {
+  white-space: nowrap;
+}
+
+.assistant-record-results__when {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.assistant-record-results__day {
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.assistant-record-results__hour {
+  font-size: 0.88rem;
+  color: var(--ai-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.assistant-record-results__none {
+  color: var(--ai-ink-soft);
+}
+
+.assistant-record-results[aria-busy="true"] .assistant-record-results__scroll {
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.assistant-record-results__pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  padding: 0.6rem 1rem;
+  border-top: 1px solid var(--ai-line);
+  background: var(--ai-surface-soft);
+}
+
+.assistant-record-results__pager button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 999px;
+  background: var(--ai-surface);
+  color: var(--color-heading);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    translate 0.15s ease;
+}
+
+.assistant-record-results__pager button:hover:not(:disabled) {
+  background: var(--ai-tint);
+  border-color: var(--color-accent-border);
+}
+
+.assistant-record-results__pager button:active:not(:disabled) {
+  translate: 0 1px;
+}
+
+.assistant-record-results__pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.assistant-record-results__page {
+  min-width: 8rem;
+  text-align: center;
+  font-size: 0.95rem;
+  color: var(--ai-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- the dock: examples above the composer ---------------------------------- */
+
+/* Flex-none, so it keeps its height while the transcript above it takes the
+   rest. Sticky or fixed positioning would both work visually and both would
+   put it over the scrolling content; a sibling cannot overlap what it sits
+   beside, which is the property that matters. It is centred in the same column
+   as the conversation, by the same padding. */
+.ai-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  padding: 0.3rem max(0px, calc((100% - var(--ai-column)) / 2)) 1.3rem;
+}
+
+/* Once a conversation is under way the examples are a row of pills: they stay in reach and cost a
+   line of the page, not the three the invitation takes. The heading stays for assistive
+   technology - the section keeps its name - and is only taken out of the picture. */
+.ai-suggestions__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ai-ink-soft);
+}
+
+.chat--active .ai-suggestions__title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ai-suggestions__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ai-suggestions__card {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.6rem 0.4rem 0.85rem;
+  border: 1px solid #cddcf2;
+  border-radius: 999px;
+  background-color: #f5f8fe;
+  color: var(--color-heading);
+  font: inherit;
+  font-size: 0.96rem;
+  font-weight: 600;
+  text-align: right;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease,
+    translate 0.15s ease;
+}
+
+.ai-suggestions__card:hover:enabled {
+  border-color: var(--color-accent);
+  background-color: var(--ai-tint);
+  translate: 0 -1px;
+}
+
+.ai-suggestions__card:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ai-suggestions__icon {
+  display: none;
+}
+
+.ai-suggestions__chevron {
+  flex: none;
+  font-size: 0.9rem;
+  color: var(--color-accent);
+  transition: translate 0.15s ease;
+}
+
+.ai-suggestions__card:hover:enabled .ai-suggestions__chevron {
+  translate: -0.15rem 0;
+}
+
+/* On the empty page they are an invitation: cards, with a drawing each. */
+.chat--empty .ai-suggestions__title {
+  margin-bottom: 0.8rem;
+  text-align: center;
+}
+
+/* Three to a row and the last row centred, so five cards read as an arrangement and not as a
+   grid with a hole in it. */
+.chat--empty .ai-suggestions__list {
+  justify-content: center;
+  gap: 0.85rem;
+}
+
+.chat--empty .ai-suggestions__list > li {
+  flex: 0 1 calc((100% - 1.7rem) / 3);
+  min-width: 14rem;
+}
+
+.chat--empty .ai-suggestions__card {
+  width: 100%;
+  height: 100%;
+  gap: 0.8rem;
+  padding: 0.85rem 1rem;
+  border-color: var(--ai-line-strong);
+  border-radius: 1rem;
+  background-color: var(--ai-surface);
+  font-size: 1.02rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.chat--empty .ai-suggestions__card:hover:enabled {
+  box-shadow: 0 12px 24px -16px rgba(20, 50, 100, 0.6);
+}
+
+.chat--empty .ai-suggestions__icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 0.75rem;
+  background-color: var(--ai-tint);
+  color: var(--color-accent);
+  font-size: 1.3rem;
+}
+
+.chat--empty .ai-suggestions__label {
+  flex: 1;
+}
+
+/* --- the composer ----------------------------------------------------------- */
+
+/* One rounded bar. The send button is at the start of the line, beside where the words begin, and
+   the text area takes the rest; `row-reverse` puts them there while the text area stays first in
+   the reading order, so Tab still lands in it before the button. */
 .composer {
   display: flex;
-  gap: 0.6rem;
+  flex-direction: row-reverse;
   align-items: flex-end;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background-color: var(--color-surface);
-  padding: 0.6rem;
-  box-shadow: var(--shadow-md);
+  gap: 0.6rem;
+  padding: 0.5rem 0.55rem 0.5rem 1.1rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 2rem;
+  background-color: var(--ai-surface);
+  box-shadow:
+    0 14px 32px -18px rgba(20, 50, 100, 0.4),
+    0 2px 6px rgba(20, 50, 100, 0.06);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .composer:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
+  box-shadow:
+    0 14px 32px -18px rgba(20, 50, 100, 0.4),
+    0 0 0 3px rgba(22, 104, 220, 0.16);
 }
 
 .composer__input {
   flex: 1;
-  resize: vertical;
+  min-width: 0;
+  min-height: 2.9rem;
+  max-height: 9rem;
+  padding: 0.6rem 0.4rem;
+  resize: none;
   border: 0;
   outline: none;
   background: transparent;
   color: inherit;
   font: inherit;
+  font-size: 1.15rem;
   line-height: 1.6;
-  padding: 0.35rem;
+  /* Grows with what is typed, up to the cap. Where the browser has no such property the box keeps
+     one line and scrolls, which still works. */
+  field-sizing: content;
+}
+
+.composer__input:focus-visible {
+  outline: none;
+}
+
+.composer__input::placeholder {
+  color: var(--ai-ink-soft);
 }
 
 .composer__send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 2.9rem;
+  padding: 0 1.6rem;
   border: 0;
-  border-radius: 0.6rem;
+  border-radius: 999px;
   background-color: var(--color-accent);
   color: #ffffff;
-  padding: 0.55rem 1.2rem;
   cursor: pointer;
   font: inherit;
-  font-weight: 600;
+  font-size: 1.12rem;
+  font-weight: 700;
+  box-shadow: 0 10px 18px -10px rgba(22, 104, 220, 0.85);
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease,
+    translate 0.15s ease;
 }
 
+.composer__send:hover:not(:disabled) {
+  background-color: var(--color-accent-strong);
+}
+
+.composer__send:active:not(:disabled) {
+  translate: 0 1px;
+}
+
+/* Still blue, so the bar keeps its one obvious action - only paler, which is how it says "not yet". */
 .composer__send:disabled {
-  background-color: var(--color-border);
-  color: var(--color-text-muted);
+  background-color: #a9c6f3;
+  color: #ffffff;
+  box-shadow: none;
   cursor: not-allowed;
 }
 
-@media (max-width: 40rem) {
+.composer__send-icon {
+  font-size: 1.25rem;
+}
+
+/* --- the history ------------------------------------------------------------ */
+
+.ai-sidebar {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  /* Its own scroll, inside the page frame. The foot is kept clear for the control that sits there. */
+  height: 100%;
+  min-height: 0;
+  padding: 1.2rem 1.1rem 4.8rem;
+  background-color: var(--ai-surface-soft);
+  border-inline-start: 1px solid var(--ai-line);
+}
+
+.ai-sidebar__new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 2.65rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 0.7rem;
+  background-color: var(--color-accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 10px 18px -12px rgba(22, 104, 220, 0.85);
+  transition:
+    background-color 0.15s ease,
+    translate 0.15s ease;
+}
+
+.ai-sidebar__new:hover {
+  background-color: var(--color-accent-strong);
+}
+
+.ai-sidebar__new:active {
+  translate: 0 1px;
+}
+
+.ai-sidebar__new-icon {
+  font-size: 1.15rem;
+}
+
+.ai-sidebar__search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.65rem;
+  padding: 0 0.85rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 0.7rem;
+  background-color: var(--ai-surface);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.ai-sidebar__search:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgba(22, 104, 220, 0.14);
+}
+
+.ai-sidebar__search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 1.02rem;
+  color: inherit;
+}
+
+.ai-sidebar__search-input:focus,
+.ai-sidebar__search-input:focus-visible {
+  outline: none;
+}
+
+.ai-sidebar__search-input::placeholder {
+  color: var(--ai-ink-soft);
+}
+
+.ai-sidebar__search-icon {
+  flex: none;
+  font-size: 1.15rem;
+  color: var(--ai-ink-soft);
+}
+
+.ai-sidebar__title {
+  margin: 0.35rem 0 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--color-heading);
+}
+
+.ai-sidebar__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* The scrollbar sits at the pane's edge, not on the rows. */
+  margin-inline: -0.4rem;
+  padding-inline: 0.4rem;
+  scrollbar-width: thin;
+  scrollbar-color: #c3cde0 transparent;
+}
+
+.ai-sidebar__note {
+  margin: 0;
+  padding: 0.5rem 0.25rem;
+  color: var(--ai-ink-soft);
+  font-size: 0.95rem;
+}
+
+.ai-sidebar__group-title {
+  margin: 0 0 0.3rem;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ai-ink-soft);
+}
+
+.ai-sidebar__rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.ai-sidebar__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 0.75rem;
+  transition: background-color 0.12s ease;
+}
+
+.ai-sidebar__row:hover {
+  background-color: #edf2fa;
+}
+
+.ai-sidebar__row--active,
+.ai-sidebar__row--active:hover {
+  background-color: var(--ai-tint);
+}
+
+.ai-sidebar__open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.4rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: transparent;
+  font: inherit;
+  color: var(--ai-ink);
+  text-align: right;
+  cursor: pointer;
+}
+
+.ai-sidebar__row-icon {
+  flex: none;
+  font-size: 1.2rem;
+  color: #5d7aa6;
+}
+
+.ai-sidebar__row--active .ai-sidebar__row-icon {
+  color: var(--color-accent);
+}
+
+.ai-sidebar__row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+/* Keep the title on one line all the way to the row's left edge, under the
+   actions overlay; the full name remains available in the button tooltip. */
+.ai-sidebar__row-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+  container-type: inline-size;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-heading);
+  /* A title that begins in English is still set against the right edge. */
+  unicode-bidi: plaintext;
+  text-align: right;
+}
+
+.ai-sidebar__row-title-content {
+  display: block;
+  width: max-content;
+  transition: transform 1.8s ease-in-out;
+}
+
+/* In RTL the hidden end is on the left. Leave room for the actions button
+   when the final characters come into view. */
+.ai-sidebar__open:hover .ai-sidebar__row-title:dir(rtl) .ai-sidebar__row-title-content {
+  transform: translateX(max(0px, calc(100% - 100cqw + 2.8rem)));
+  transition-delay: 0.25s;
+}
+
+/* Latin titles start on the left and reveal their hidden end to the right. */
+.ai-sidebar__row-title:dir(ltr) {
+  box-sizing: border-box;
+  padding-left: 2.8rem;
+  text-align: left;
+}
+
+.ai-sidebar__open:hover .ai-sidebar__row-title:dir(ltr) .ai-sidebar__row-title-content {
+  transform: translateX(min(0px, calc(100cqw - 100%)));
+  transition-delay: 0.25s;
+}
+
+/* The title uses the full row; fade only its left (RTL trailing) edge while
+   the overlaid actions button is visible. */
+.ai-sidebar__row:hover .ai-sidebar__row-title,
+.ai-sidebar__row:focus-within .ai-sidebar__row-title {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 2.8rem);
+  mask-image: linear-gradient(to right, transparent, #000 2.8rem);
+}
+
+.ai-sidebar__row-time {
+  font-size: 0.88rem;
+  color: var(--ai-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-sidebar__rename {
+  flex: 1;
+  min-width: 0;
+  margin: 0.35rem 0.5rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-accent);
+  border-radius: 0.6rem;
+  font: inherit;
+  font-size: 1.02rem;
+}
+
+.ai-sidebar__menu-button {
+  position: absolute;
+  inset-inline-end: 0.3rem;
+  top: 0.7rem;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--ai-ink-soft);
+  font-size: 1.1rem;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.12s ease,
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.ai-sidebar__row:hover .ai-sidebar__menu-button,
+.ai-sidebar__row:focus-within .ai-sidebar__menu-button,
+.ai-sidebar__menu-button:focus-visible,
+.ai-sidebar__menu-button[aria-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .ai-sidebar__menu-button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .ai-sidebar__row-title {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 2.8rem);
+    mask-image: linear-gradient(to right, transparent, #000 2.8rem);
+  }
+}
+
+.ai-sidebar__menu-button:hover {
+  background-color: rgba(22, 104, 220, 0.1);
+  color: var(--color-accent);
+}
+
+.ai-sidebar__menu,
+.ai-sidebar__confirm {
+  position: absolute;
+  inset-inline-end: 0.4rem;
+  top: calc(100% - 0.2rem);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.4rem;
+  min-width: 9.5rem;
+  background-color: var(--ai-surface);
+  border: 1px solid var(--ai-line);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-lg);
+}
+
+.ai-sidebar__confirm p {
+  margin: 0.15rem 0.3rem;
+  font-size: 0.95rem;
+}
+
+.ai-sidebar__menu button,
+.ai-sidebar__confirm button {
+  padding: 0.5rem 0.7rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--ai-ink);
+  font: inherit;
+  font-size: 1rem;
+  text-align: right;
+  cursor: pointer;
+}
+
+.ai-sidebar__menu button:hover,
+.ai-sidebar__confirm button:hover {
+  background-color: #edf2fa;
+}
+
+.ai-sidebar__menu button.ai-sidebar__danger,
+.ai-sidebar__confirm button.ai-sidebar__danger {
+  color: var(--color-error);
+}
+
+.ai-sidebar__menu button.ai-sidebar__danger:hover,
+.ai-sidebar__confirm button.ai-sidebar__danger:hover {
+  background-color: var(--color-error-surface);
+}
+
+/* General reference library, in the sidebar foot and opened as a full dialog. */
+.ai-library {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: end;
+  z-index: 25;
+  margin: 0 1.1rem 1.2rem;
+}
+
+.ai-library__trigger {
+  width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 0.7rem;
+  background: var(--ai-surface);
+  color: var(--color-heading);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ai-library__trigger:hover {
+  border-color: var(--color-accent);
+  background: var(--ai-tint);
+}
+
+.ai-library__overlay {
+  --ai-line-strong: #ced9e9;
+  --ai-surface-soft: #f7f9fd;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: rgba(15, 29, 52, 0.58);
+}
+
+.ai-library__dialog {
+  position: relative;
+  width: min(76rem, 100%);
+  max-height: calc(100dvh - 2.5rem);
+  overflow-y: auto;
+  border-radius: 1.1rem;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+  padding: 2rem;
+}
+
+.ai-library__close {
+  position: absolute;
+  top: 1rem;
+  inset-inline-end: 1rem;
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.65rem;
+  background: var(--color-surface);
+  color: var(--color-heading);
+  font: inherit;
+  font-size: 1.6rem;
+  cursor: pointer;
+}
+
+.ai-library__dialog .knowledge-panel {
+  border: 0;
+  padding: 0;
+}
+
+.ai-library__dialog .knowledge-panel__title {
+  margin: 0 0 0.5rem;
+  padding-inline-end: 3rem;
+  font-size: 1.6rem;
+}
+
+.ai-library__dialog .knowledge-note--general {
+  max-width: 72ch;
+  line-height: 1.75;
+}
+
+.ai-library__dialog .knowledge-list {
+  gap: 0.8rem;
+}
+
+.ai-library__dialog .knowledge-list__item {
+  border-color: var(--ai-line-strong);
+  border-radius: 0.8rem;
+  padding: 1rem 1.2rem;
+  background: var(--ai-surface-soft);
+}
+
+.ai-library__dialog .knowledge-list__main {
+  align-items: center;
+  width: 100%;
+  font-size: 1rem;
+}
+
+.ai-library__dialog .knowledge-list__name {
+  font-size: 1.15rem;
+}
+
+.ai-library__dialog .knowledge-provenance {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: 0.35rem 0.65rem;
+  margin-top: 0.85rem;
+  line-height: 1.55;
+}
+
+.ai-library__dialog .knowledge-body {
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+
+.ai-library__dialog .knowledge-body__text {
+  max-width: 76ch;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-family: inherit;
+  font-size: 1.02rem;
+  line-height: 1.9;
+}
+
+.ai-library__dialog .knowledge-body__text :is(h1, h2, h3, h4) {
+  margin: 1.3em 0 0.4em;
+  color: var(--color-heading);
+  line-height: 1.35;
+}
+
+.ai-library__dialog .knowledge-body__text h1 {
+  font-size: 1.45rem;
+}
+
+.ai-library__dialog .knowledge-body__text h2 {
+  font-size: 1.23rem;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 0.3rem;
+}
+
+.ai-library__dialog .knowledge-body__text :is(p, ul, ol) {
+  margin: 0.6em 0 1em;
+}
+
+.ai-library__dialog .knowledge-body__text :is(ul, ol) {
+  padding-inline-start: 1.5rem;
+}
+
+.ai-library__dialog .knowledge-body__text li {
+  margin-block: 0.3rem;
+}
+
+.ai-library__dialog .knowledge-body__text code {
+  direction: ltr;
+  unicode-bidi: isolate;
+  border-radius: 0.25rem;
+  background: #eaf0f8;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.9em;
+}
+
+.ai-library__dialog .knowledge-body__text pre,
+.ai-library__dialog .knowledge-body__text table {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.ai-library__dialog .knowledge-body__text table {
+  display: block;
+  border-collapse: collapse;
+  margin-block: 1rem;
+}
+
+.ai-library__dialog .knowledge-body__text :is(th, td) {
+  border: 1px solid var(--color-border);
+  padding: 0.4rem 0.65rem;
+  text-align: start;
+}
+
+.ai-library__dialog .knowledge-body__text th {
+  background: #eaf0f8;
+}
+
+/* --- narrow screens ----------------------------------------------------------- */
+
+@media (max-width: 60rem) {
+  /* One column, and the page itself scrolls: the conversation first, the history after it, the
+     dock held to the foot of the screen so a question can always be asked. */
   .page--ai {
-    padding: 1.5rem 1rem;
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: calc(100vh - var(--header-height));
+    overflow: visible;
+  }
+
+  .ai-main {
+    grid-column: 1;
+    grid-row: 1;
+    min-height: calc(100vh - var(--header-height));
+    padding: 0 1rem;
+  }
+
+  .chat__transcript {
+    flex: none;
+    overflow: visible;
+  }
+
+  .ai-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--ai-surface) 1.2rem);
+  }
+
+  .ai-sidebar {
+    grid-column: 1;
+    grid-row: 2;
+    height: auto;
+    padding-bottom: 1.2rem;
+    border-inline-start: 0;
+    border-top: 1px solid var(--ai-line);
+  }
+
+  .ai-library {
+    grid-column: 1;
+    grid-row: 3;
+    align-self: auto;
+    margin: 0 1.1rem 1.2rem;
+  }
+
+  .ai-library__dialog {
+    padding: 1.2rem;
+  }
+
+  .ai-library__dialog .knowledge-provenance {
+    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .chat-message {
-    max-width: 100%;
+    column-gap: 0.65rem;
+  }
+
+  .chat--empty {
+    justify-content: flex-start;
+    padding-top: 1.5rem;
+  }
+
+  /* Five pills stacked would take a third of a phone's screen: they become one row that scrolls
+     sideways, still in reach. */
+  .chat--active .ai-suggestions__list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chat--active .ai-suggestions__list > li {
+    flex: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  /* One card to a row, as wide as the screen allows. */
+  .chat--empty .ai-suggestions__list > li {
+    flex: 1 1 100%;
+    min-width: 0;
   }
 }
 
@@ -2207,7 +3654,7 @@ body {
    above the table - close enough that it read as the table's first row rather
    than as the chart's footer. */
 .chart__caption {
-  margin: 0.35rem 0 0;
+  margin: -0.3rem 0 0;
   text-align: center;
   font-size: 0.85rem;
   font-weight: 600;
@@ -2890,320 +4337,6 @@ body {
   color: var(--color-error);
 }
 
-/* ---------------------------------------------------------------------------
-   Phase 15.2 - chat history, the AI hero, and knowledge-source status.
-
-   Scoped under their own block classes for the same reason the shell is: a
-   bare descendant selector here would reach into message content and the LTR
-   identifier spans the assistant relies on.
-   --------------------------------------------------------------------------- */
-
-.ai-sidebar {
-  grid-column: 2;
-  grid-row: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  padding: 1.25rem 1rem;
-  background-color: var(--color-surface);
-  border-inline-start: 1px solid var(--color-border);
-  min-height: calc(100vh - 4rem);
-  position: sticky;
-  top: 0;
-}
-
-.ai-sidebar__new {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.7rem 1rem;
-  border: 0;
-  border-radius: 0.6rem;
-  background-color: #1d4ed8;
-  color: #ffffff;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.ai-sidebar__new:hover {
-  background-color: #1e40af;
-}
-
-.ai-sidebar__search {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.6rem;
-  background-color: var(--color-background);
-}
-
-.ai-sidebar__search-icon {
-  color: var(--color-text-muted);
-}
-
-.ai-sidebar__search-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-}
-
-.ai-sidebar__search-input:focus {
-  outline: none;
-}
-
-.ai-sidebar__list {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  overflow-y: auto;
-}
-
-.ai-sidebar__note {
-  margin: 0;
-  padding: 0.5rem 0.25rem;
-  color: var(--color-text-muted);
-  font-size: 0.85rem;
-}
-
-.ai-sidebar__group-title {
-  margin: 0 0 0.35rem;
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--color-accent-strong);
-}
-
-.ai-sidebar__rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
-.ai-sidebar__row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  border-radius: 0.5rem;
-}
-
-.ai-sidebar__row--active {
-  background-color: #eff6ff;
-  box-shadow: inset -3px 0 0 0 #1d4ed8;
-}
-
-.ai-sidebar__open {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.6rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  text-align: right;
-  cursor: pointer;
-}
-
-.ai-sidebar__open:hover {
-  background-color: var(--color-background);
-}
-
-.ai-sidebar__row-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.88rem;
-}
-
-.ai-sidebar__row-time {
-  flex: none;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.ai-sidebar__rename {
-  flex: 1;
-  min-width: 0;
-  padding: 0.45rem 0.6rem;
-  border: 1px solid #1d4ed8;
-  border-radius: 0.5rem;
-  font: inherit;
-}
-
-.ai-sidebar__menu-button {
-  flex: none;
-  padding: 0.35rem 0.35rem;
-  border: 0;
-  border-radius: 0.4rem;
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.ai-sidebar__menu-button:hover {
-  background-color: var(--color-background);
-  color: var(--color-text);
-}
-
-.ai-sidebar__menu,
-.ai-sidebar__confirm {
-  position: absolute;
-  inset-inline-start: 0.25rem;
-  top: 100%;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.4rem;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
-  box-shadow: 0 8px 20px rgba(15, 37, 87, 0.14);
-  min-width: 9rem;
-}
-
-.ai-sidebar__confirm p {
-  margin: 0 0 0.15rem;
-  font-size: 0.85rem;
-}
-
-.ai-sidebar__menu button,
-.ai-sidebar__confirm button {
-  padding: 0.4rem 0.5rem;
-  border: 0;
-  border-radius: 0.35rem;
-  background: transparent;
-  font: inherit;
-  font-size: 0.85rem;
-  text-align: right;
-  cursor: pointer;
-}
-
-.ai-sidebar__menu button:hover,
-.ai-sidebar__confirm button:hover {
-  background-color: var(--color-background);
-}
-
-.ai-sidebar__danger {
-  color: var(--color-error);
-}
-
-/* --- the hero and its suggestions --- */
-
-.ai-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-}
-
-.ai-hero__banner {
-  padding: 2.25rem 1.5rem;
-  border-radius: var(--radius-lg);
-  background:
-    radial-gradient(120% 140% at 85% 0%, #ffffff 0%, rgba(255, 255, 255, 0) 55%),
-    linear-gradient(180deg, #f2f8ff 0%, #e6f0ff 100%);
-  border: 1px solid var(--color-accent-border);
-  text-align: center;
-}
-
-.ai-hero__title {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.6rem;
-  margin: 0 0 0.75rem;
-  font-size: 2.5rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--color-heading);
-}
-
-.ai-hero__sparkle {
-  color: #1d4ed8;
-}
-
-.ai-hero__lead {
-  margin: 0 0 0.35rem;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: #12356b;
-}
-
-.ai-hero__sub {
-  margin: 0;
-  color: var(--color-text-muted);
-}
-
-.ai-suggestions__title {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin: 0 0 0.6rem;
-  font-size: 0.95rem;
-  color: var(--color-text);
-}
-
-.ai-suggestions__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  gap: 0.75rem;
-}
-
-.ai-suggestions__card {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background-color: var(--color-surface);
-  box-shadow: var(--shadow-sm);
-  font: inherit;
-  font-size: 0.88rem;
-  text-align: right;
-  cursor: pointer;
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.ai-suggestions__card:hover:enabled {
-  border-color: var(--color-accent);
-  box-shadow: var(--shadow-md);
-}
-
-.ai-suggestions__card:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.ai-suggestions__icon {
-  flex: none;
-}
-
 /* --- knowledge sources --- */
 
 .knowledge {
@@ -3472,32 +4605,6 @@ body {
 
 .knowledge__status--not_connected {
   color: var(--color-text-muted);
-}
-
-@media (max-width: 60rem) {
-  .page--ai {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ai-sidebar,
-  .ai-main {
-    grid-column: 1;
-  }
-
-  /* The conversation comes first on a narrow screen; the history follows it
-     rather than pushing it below the fold. */
-  .ai-main {
-    grid-row: 1;
-    padding: 1rem;
-  }
-
-  .ai-sidebar {
-    grid-row: 2;
-    min-height: 0;
-    position: static;
-    border-inline-start: 0;
-    border-top: 1px solid var(--color-border);
-  }
 }
 
 /* --- knowledge management (Phase 15.5) ---
@@ -4506,6 +5613,24 @@ body {
   padding-inline: 0.6rem;
 }
 
+/* A card with the range alone (Big Project): no team field to share the row with,
+   so it takes the width its own parts need - the select and, for a custom range,
+   the two date fields beside it - and not the 44rem the other dashboards use. */
+.stats-header__controls--compact {
+  flex: 0 1 26rem;
+  max-width: 26rem;
+}
+
+.stats-header__controls--compact:has(.time-range__custom) {
+  flex-basis: 43rem;
+  max-width: 43rem;
+}
+
+.stats-header__controls--compact .stats-filters:has(.time-range__custom) {
+  grid-template-columns: max-content minmax(0, 1fr);
+  max-width: none;
+}
+
 @media (max-width: 72rem) {
   /* Below this the three columns have no room; the date pair wraps onto its
      own full-width row rather than squeezing the two main fields. */
@@ -4516,160 +5641,6 @@ body {
   .stats-filters .time-range__custom {
     order: 0;
     grid-column: 1 / -1;
-  }
-}
-
-/* ---------------------------------------------------------------------------
-   AI page atmosphere and bottom dock (Phase 16.1, artwork replaced in 17.1)
-   ---------------------------------------------------------------------------
-   The background is now the owner-approved artwork itself:
-   `visual-references/new-background-ai.png`, copied byte-for-byte to
-   `src/assets/backgrounds/ai-background.png`.
-
-   Phase 16.1 built this wash out of five stacked gradients because the previous
-   reference was smooth colour with no texture in it, and a few radial stops
-   describe that more cheaply than a download. That reasoning does not survive
-   the owner supplying a specific image: an approximation is only as good as the
-   sampling behind it, and this phase exists partly because the last one drifted
-   - the review had to measure the pane centre at rgb(200,194,238) against a
-   reference's rgb(128,129,239) to notice. There is no drift to measure when the
-   file on the page is the file that was approved.
-
-   `cover` with a centred anchor and `no-repeat`, so the artwork fills the pane
-   at any viewport with no tiled seam, cropping rather than stretching. The
-   `background-color` beneath it is sampled from the artwork's own foot, so the
-   pane is never white for the moment before the image decodes and never shows a
-   pale band if a very tall viewport outruns the crop. Nothing is layered over
-   the image: a translucent wash on top would mute exactly the colours the owner
-   picked. The hero and dock below remain soft white surfaces *on* it. */
-.page--ai {
-  /* The artwork's deepest tone, for the pre-decode paint and any overscroll. */
-  background-color: #4b3f8f;
-  background-image: url("../assets/backgrounds/ai-background.png");
-  background-size: cover;
-  background-position: center center;
-  background-repeat: no-repeat;
-  /* `scroll`, not `local`: the pane scrolls its own content, and `local` would
-     anchor the artwork to that content and slide it away, leaving the flat
-     fallback colour under the dock. `scroll` anchors it to the pane itself, so
-     it stays put behind whatever is scrolling. */
-  background-attachment: scroll;
-}
-
-/* The hero, as a translucent soft-white surface rather than an opaque card:
-   the wash has to stay visible through it, which is what keeps the page one
-   atmosphere instead of a card sitting on a picture. */
-.ai-hero__banner {
-  background-color: rgba(255, 255, 255, 0.46);
-  border: 1px solid rgba(255, 255, 255, 0.6);
-  border-radius: 1.15rem;
-  padding: 2.4rem 2rem 2.1rem;
-  text-align: center;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 18px 40px -28px rgba(49, 46, 129, 0.5);
-}
-
-.ai-hero__title {
-  color: #1e3a8a;
-}
-
-.ai-hero__lead {
-  color: #1f2d5c;
-}
-
-.ai-hero__sub {
-  color: #4b5578;
-}
-
-/* --- the dock ------------------------------------------------------------ */
-
-/* Flex-none, so it keeps its height while the transcript above it takes the
-   rest. Sticky or fixed positioning would both work visually and both would
-   put it over the scrolling content; a sibling cannot overlap what it sits
-   beside, which is the property that matters. */
-.ai-dock {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  padding-top: 0.2rem;
-}
-
-.ai-dock .composer {
-  background-color: rgba(255, 255, 255, 0.96);
-  border-color: rgba(255, 255, 255, 0.75);
-  box-shadow: 0 16px 34px -26px rgba(30, 41, 99, 0.65);
-}
-
-/* --- the history sidebar ------------------------------------------------- */
-
-/* Pale lavender, translucent, and part of the same wash rather than a white
-   panel cut out of it. The rows are deliberately low-contrast - they are a
-   list of things already said - while the group headings and the active row
-   are not, because those are how a reader navigates it. */
-.ai-sidebar {
-  background-color: rgba(244, 233, 243, 0.78);
-  border-inline-start: 1px solid rgba(255, 255, 255, 0.55);
-  backdrop-filter: blur(12px);
-  /* Its own scroll, inside the page frame. */
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  position: static;
-}
-
-.ai-sidebar__list {
-  min-height: 0;
-  flex: 1;
-}
-
-.ai-sidebar__search {
-  background-color: rgba(255, 255, 255, 0.78);
-  border-color: rgba(255, 255, 255, 0.9);
-}
-
-.ai-sidebar__group-title {
-  color: #3730a3;
-  font-size: 0.8rem;
-}
-
-/* Readable over the wash without competing with it: indigo on a barely-there
-   ground, which is the reference's own relationship between the two. */
-.ai-sidebar__open {
-  color: #29306b;
-}
-
-.ai-sidebar__row:hover {
-  background-color: rgba(255, 255, 255, 0.55);
-}
-
-.ai-sidebar__row--active {
-  background-color: rgba(255, 255, 255, 0.82);
-  box-shadow: inset -3px 0 0 0 #4338ca;
-}
-
-/* --- the suggestion cards ------------------------------------------------ */
-
-/* White, because this heading is the one piece of text that sits directly on
-   the wash rather than on a card - and the foot of the wash is now the deep
-   blue the reference has there. `page-ai2.png` sets it in white over exactly
-   that blue; dark navy on it measured 1.29:1, which is not a contrast so much
-   as a rumour of one. */
-.ai-suggestions__title {
-  color: #ffffff;
-  text-shadow: 0 1px 2px rgba(8, 34, 96, 0.34);
-}
-
-.ai-suggestions__card {
-  background-color: rgba(255, 255, 255, 0.95);
-  border-color: rgba(255, 255, 255, 0.8);
-}
-
-/* Narrower than the desktop row can hold: the cards wrap rather than shrink to
-   an unreadable width, and the dock keeps its place at the foot of the pane. */
-@media (max-width: 64rem) {
-  .ai-suggestions__list {
-    flex-wrap: wrap;
   }
 }
 
@@ -5183,7 +6154,7 @@ body {
   overflow-wrap: normal;
 }
 
-.bp-table__type {
+.bp-table__nature {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -5251,8 +6222,9 @@ body {
   --coord-approved-surface: #e3f6ec;
   --coord-approved-border: #86d3a9;
   --coord-stale: #8f3300;
-  --coord-stale-surface: #ffe9da;
-  --coord-stale-border: #ea8a45;
+  /* Today: a soft warm tint - not a team colour, not the weekend grey. */
+  --coord-today: #fff6dc;
+  --coord-today-edge: #e8a317;
 }
 
 .coord-page {
@@ -5272,6 +6244,243 @@ body {
   gap: 1rem;
   min-height: 4.25rem;
   margin-bottom: 0.6rem;
+}
+
+/* The search: every field of every activity. The list opens over the board, under the box. */
+/* Under the toolbar: the search at the start (right) edge, under the view buttons, and how far
+   the meeting has got at the end (left) edge, under the week presets. */
+.coord-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.25rem;
+  margin-bottom: 0.6rem;
+}
+
+/* The search, then the one quiet line about the files, side by side at the start edge. */
+.coord-subbar__start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  min-width: 0;
+}
+
+.coord-files-status {
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.coord-files-status--problem {
+  color: var(--color-warn);
+  font-weight: 600;
+}
+
+.coord-subbar .coord-progress {
+  margin: 0;
+}
+
+.coord-search {
+  position: relative;
+  z-index: 30;
+  flex: 0 1 31.5rem;
+  min-width: min(16rem, 100%);
+}
+
+.coord-search__field {
+  position: relative;
+  display: block;
+}
+
+.coord-search__icon {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0.8rem;
+  display: flex;
+  align-items: center;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.coord-search__input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 2rem;
+  padding-block: 0;
+  padding-inline: 2.5rem 2.2rem;
+  border: 1px solid #d6e0ed;
+  border-radius: 0.4rem;
+  background-color: #ffffff;
+  color: var(--coord-ink);
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+.coord-search__input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.coord-search__input:hover {
+  border-color: #b9cbe3;
+}
+
+.coord-search__input:focus-visible {
+  border-color: var(--coord-active);
+  outline: 3px solid #8fbfff;
+  outline-offset: 1px;
+}
+
+.coord-search__input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.coord-search__clear {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0.35rem;
+  width: 1.8rem;
+  border: 0;
+  border-radius: 0.3rem;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.coord-search__clear:hover {
+  color: var(--coord-ink);
+  background-color: var(--color-surface-muted);
+}
+
+.coord-search__panel {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + 0.3rem);
+  max-height: min(34rem, 70vh);
+  overflow-y: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 0.5rem;
+  background-color: var(--color-surface);
+  box-shadow: 0 12px 32px rgba(15, 47, 107, 0.18);
+  animation: coord-search-in 140ms ease-out;
+}
+
+@keyframes coord-search-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.coord-search__note,
+.coord-search__count {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  font-size: 0.88rem;
+  color: var(--color-text-muted);
+}
+
+.coord-search__note--error {
+  color: var(--color-error);
+}
+
+.coord-search__count {
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-surface-muted);
+}
+
+.coord-search__list,
+.coord-search__matches {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.coord-search__hit {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+
+.coord-search__hit:last-child {
+  border-bottom: 0;
+}
+
+.coord-search__hit--active,
+.coord-search__hit:hover {
+  background-color: var(--color-accent-soft);
+}
+
+.coord-search__headline {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.coord-search__number {
+  flex: none;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-accent-strong);
+}
+
+.coord-search__title {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--coord-ink);
+  overflow-wrap: anywhere;
+}
+
+.coord-search__meta {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+.coord-search__matches {
+  display: grid;
+  gap: 0.15rem;
+  margin-top: 0.15rem;
+}
+
+.coord-search__matches li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+
+.coord-search__where {
+  flex: none;
+  padding: 0.05rem 0.4rem;
+  border-radius: 0.25rem;
+  background-color: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 0.74rem;
+}
+
+.coord-search__snippet {
+  min-width: 0;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.coord-search__mark {
+  padding: 0 0.1rem;
+  border-radius: 0.15rem;
+  background-color: #ffe58a;
+  color: #17203a;
 }
 
 .coord-toolbar__group {
@@ -5342,7 +6551,7 @@ body {
 
 .coord-toolbar__subtitle {
   margin: 0.05rem 0 0;
-  font-size: 0.9rem;
+  font-size: 1.1rem;
   color: #33406a;
 }
 
@@ -5657,10 +6866,6 @@ body {
   transition: width 320ms ease;
 }
 
-.coord-progress__outdated {
-  color: var(--coord-stale);
-}
-
 /* The records being loaded behind the board: said, but never loudly. */
 .coord-progress__loading {
   font-weight: 500;
@@ -5752,12 +6957,6 @@ body {
 .coord-stamp__icon {
   width: 74%;
   height: 74%;
-}
-
-/* Approved for a schedule the activity no longer has. */
-.coord-stamp--stale {
-  background-color: var(--coord-stale-border);
-  color: #3b1700;
 }
 
 /* A card one narrow date wide - a Friday or Saturday on a three-week board -
@@ -5999,46 +7198,147 @@ body {
 }
 
 .coord-dialog {
-  width: min(100%, clamp(51.75rem, 61.6vw, 70rem));
+  width: min(100%, clamp(54rem, 74vw, 92rem));
   color: var(--color-text);
   font-family: inherit;
+  /* The record is shown a tenth smaller, like a zoomed-out page; the height limit is
+     widened by the same factor so the dialog still fills the screen. */
+  zoom: 0.84;
+  max-height: calc((100vh - 4.6rem) / 0.84);
 }
 
-/* Title on the physical left, status and close on the right, as in the
-   reference; the title still comes first for a screen reader. */
+/* The title is centred in the dialog - the status and the close button are at the
+   physical right, an empty column balances them at the left - and it still comes
+   first in the source, so a screen reader reads it first. */
 .coord-dialog__header {
-  display: flex;
-  flex-direction: row-reverse;
+  display: grid;
+  grid-template-columns: minmax(15rem, 1fr) minmax(0, 3fr) minmax(15rem, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 1rem;
-  padding: 0.6rem 1rem;
+  padding: 0.85rem 1.4rem;
   border-bottom: 1px solid var(--color-border);
 }
 
 .coord-dialog__title {
+  grid-column: 2;
+  grid-row: 1;
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.55rem;
+  line-height: 1.3;
   font-weight: 700;
+  text-align: center;
   color: var(--coord-ink);
   outline: none;
 }
 
 .coord-dialog__actions {
+  grid-column: 1;
+  grid-row: 1;
   display: flex;
-  flex-direction: row-reverse;
   align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
   gap: 0.75rem;
+}
+
+.coord-dialog__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--coord-ink);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.coord-dialog__back:hover {
+  background-color: #eef3fa;
 }
 
 .coord-dialog__close {
   display: inline-flex;
-  padding: 0.3rem;
+  padding: 0.4rem;
   border: 0;
   border-radius: 0.4rem;
   background: none;
   color: var(--coord-ink);
   cursor: pointer;
+}
+
+/* The approval beside the position: the chip on the right of "2 / 3", the pair
+   against the dialog's left edge. */
+.coord-dialog__meta {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.coord-dialog__position {
+  color: var(--coord-muted);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+/* The arrows stand at the two sides of the page, outside the dialog, level with its
+   middle: the one on the right goes to the previous activity, the one on the left to
+   the next, as a reader of Hebrew turns pages. */
+.coord-dialog {
+  position: relative;
+}
+
+.coord-dialog__side {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.2rem;
+  height: 3.2rem;
+  padding: 0;
+  line-height: 0;
+  border: 0;
+  border-radius: 50%;
+  background-color: #ffffff;
+  color: var(--coord-ink);
+  box-shadow: 0 6px 18px rgba(9, 28, 66, 0.3);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.coord-dialog__side--previous {
+  right: -4.4rem;
+}
+
+.coord-dialog__side--next {
+  left: -4.4rem;
+}
+
+.coord-dialog__side:hover:not(:disabled) {
+  background-color: #eef3fa;
+}
+
+.coord-dialog__side:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+@media (max-width: 900px) {
+  .coord-dialog__side--previous {
+    right: 0.4rem;
+  }
+
+  .coord-dialog__side--next {
+    left: 0.4rem;
+  }
 }
 
 .coord-dialog__close:hover {
@@ -6048,8 +7348,8 @@ body {
 .coord-dialog__body {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.65rem 1rem;
+  gap: 1rem;
+  padding: 1.1rem 1.4rem 1.3rem;
   overflow-y: auto;
 }
 
@@ -6066,13 +7366,13 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.45rem 1rem;
-  font-size: 0.85rem;
+  padding: 0.7rem 1.4rem;
+  font-size: 1rem;
   border-top: 1px solid var(--color-border);
 }
 
 .coord-dialog__fetched {
-  font-size: 0.75rem;
+  font-size: 0.9rem;
   color: var(--coord-muted);
 }
 
@@ -6083,6 +7383,12 @@ body {
   font-weight: 600;
   color: var(--color-accent);
   text-decoration: none;
+  font-size: 1rem;
+}
+
+.coord-source-link__icon {
+  width: 1.25rem;
+  height: 1.25rem;
 }
 
 .coord-source-link:hover {
@@ -6095,11 +7401,11 @@ body {
 }
 
 .coord-note {
-  padding: 0.6rem 0.85rem;
+  padding: 0.8rem 1rem;
   border: 1px solid var(--color-border);
   border-radius: 0.45rem;
   background-color: var(--color-surface-muted);
-  font-size: 0.88rem;
+  font-size: 1rem;
 }
 
 .coord-note p {
@@ -6108,10 +7414,10 @@ body {
 
 .coord-freshness {
   margin: 0;
-  padding: 0.45rem 0.8rem;
+  padding: 0.6rem 0.9rem;
   border-radius: 0.4rem;
   background-color: var(--color-warn-surface);
-  font-size: 0.85rem;
+  font-size: 0.98rem;
   color: var(--color-warn);
 }
 
@@ -6122,12 +7428,12 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.15rem 0.7rem;
+  padding: 0.2rem 0.85rem;
   border: 1px solid var(--coord-approved-border);
   border-radius: 999px;
   background-color: var(--coord-approved-surface);
   color: var(--coord-approved);
-  font-size: 0.85rem;
+  font-size: 1rem;
   font-weight: 700;
   animation: coord-chip-in 320ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
@@ -6152,25 +7458,6 @@ body {
   height: 1rem;
 }
 
-.coord-approval-chip__bang {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1rem;
-  height: 1rem;
-  border-radius: 999px;
-  background-color: var(--coord-stale);
-  color: #ffffff;
-  font-size: 0.75rem;
-  line-height: 1;
-}
-
-.coord-approval-chip--stale {
-  border-color: var(--coord-stale-border);
-  background-color: var(--coord-stale-surface);
-  color: var(--coord-stale);
-}
-
 /* The approval's controls: the button that gives it, the one that takes it back,
    and a short line saying when. A button's worth of the record's top corner - the
    status itself is the header's chip, so nothing here is a panel of its own. */
@@ -6192,14 +7479,14 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  height: 2rem;
-  padding-inline: 0.85rem;
+  height: 2.45rem;
+  padding-inline: 1.1rem;
   border: 1px solid var(--color-border-strong);
   border-radius: 0.45rem;
   background-color: #ffffff;
   color: var(--coord-ink);
   font: inherit;
-  font-size: 0.88rem;
+  font-size: 1rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -6240,20 +7527,8 @@ body {
 
 .coord-approval__text p {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: 0.92rem;
   color: var(--coord-muted);
-}
-
-/* The interval is one thing: it moves to the next line whole rather than
-   breaking after the dash. */
-.coord-approval__plan {
-  white-space: nowrap;
-}
-
-.coord-approval__text .coord-approval__warning {
-  margin-top: 0.1rem;
-  color: var(--coord-stale);
-  font-weight: 600;
 }
 
 .coord-approval__error {
@@ -6284,7 +7559,7 @@ body {
   align-items: center;
   gap: 0.4rem;
   margin-inline-start: auto;
-  font-size: 0.8rem;
+  font-size: 0.98rem;
   font-weight: 600;
   color: var(--coord-muted);
   cursor: pointer;
@@ -6292,8 +7567,8 @@ body {
 }
 
 .coord-names-toggle input {
-  width: 1rem;
-  height: 1rem;
+  width: 1.15rem;
+  height: 1.15rem;
   margin: 0;
   accent-color: var(--coord-active);
   cursor: pointer;
@@ -6309,72 +7584,16 @@ body {
   outline-offset: 2px;
 }
 
-/* --- the form fields --- */
-
-.coord-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.65rem 0.85rem;
-  border: 1px solid #e3ecf7;
-  border-radius: 0.5rem;
-  background-color: #f8fbff;
-}
-
-.coord-facts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.6rem 1.1rem;
-  margin: 0;
-}
-
-.coord-fact dt,
-.coord-text-field h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.1rem 0.45rem;
-  margin: 0 0 0.12rem;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--coord-muted);
-}
-
-.coord-fact dd {
-  margin: 0;
-  font-size: 0.86rem;
-  font-weight: 700;
-  color: var(--coord-ink);
-  overflow-wrap: anywhere;
-}
-
-.coord-text-field {
-  padding-top: 0.5rem;
-  border-top: 1px solid #e3ecf7;
-}
-
-.coord-text-field p {
-  margin: 0;
-  font-size: 0.82rem;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.coord-text-field[data-field="short_description"] p {
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: var(--coord-ink);
-}
+/* --- the form fields: hero, schedule, facts (see the record section below) --- */
 
 /* The ServiceNow technical name, beside a label when the reader asked for it. */
 .coord-tech {
-  padding: 0.02rem 0.35rem;
+  padding: 0.05rem 0.4rem;
   border: 1px solid #cfdcee;
   border-radius: 0.3rem;
   background-color: #eef4fc;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.68rem;
+  font-size: 0.78rem;
   font-weight: 500;
   color: #36507a;
   direction: ltr;
@@ -6384,28 +7603,29 @@ body {
 .coord-value--empty {
   font-weight: 400;
   color: #8a96ab;
+  font-style: normal;
 }
 
 .coord-team {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.5rem;
 }
 
 .coord-team__dot {
-  width: 0.55rem;
-  height: 0.55rem;
+  width: 0.75rem;
+  height: 0.75rem;
   border-radius: 50%;
 }
 
 .coord-state {
   display: inline-flex;
   align-items: center;
-  padding: 0.08rem 0.6rem;
+  padding: 0.15rem 0.8rem;
   border: 1px solid #d5dbe5;
   border-radius: 999px;
   background-color: #f2f4f7;
-  font-size: 0.74rem;
+  font-size: 0.88rem;
   font-weight: 700;
   color: var(--coord-muted);
 }
@@ -6428,37 +7648,25 @@ body {
   color: #0f4fb0;
 }
 
+.coord-state--scheduled,
 .coord-state--done {
   border-color: #9ed8b9;
   background-color: #e6f6ee;
   color: #147a4a;
 }
 
-/* Four full-width sections, then total rollback (narrow, physical left) and
-   risk management (wide, physical right) sharing the last row. */
+/* The related tables: one card each, one under the other. The rollback total is not a card
+   of its own - it is drawn inside the rollback steps' card, after a divider. */
 .coord-related-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  grid-auto-flow: row dense;
-  gap: 0.45rem;
-}
-
-.coord-related--full {
-  grid-column: 1 / -1;
-}
-
-.coord-related--wide {
-  grid-column: 1;
-}
-
-.coord-related--narrow {
-  grid-column: 2;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
 }
 
 .coord-related {
   min-width: 0;
   border: 1px solid #d9e5f3;
-  border-radius: 0.45rem;
+  border-radius: 0.6rem;
   overflow: hidden;
 }
 
@@ -6469,9 +7677,9 @@ body {
 .coord-related__head button {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
+  gap: 0.9rem;
   width: 100%;
-  padding: 0.28rem 0.65rem;
+  padding: 0.55rem 0.9rem;
   border: 0;
   background-color: #eaf2fc;
   color: var(--coord-ink);
@@ -6481,19 +7689,19 @@ body {
 }
 
 .coord-related__label {
-  font-size: 0.76rem;
+  font-size: 1.08rem;
   font-weight: 700;
 }
 
 .coord-related__count {
-  font-size: 0.7rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--coord-muted);
 }
 
 .coord-related__technical {
   flex: 1;
-  font-size: 0.7rem;
+  font-size: 0.82rem;
   color: var(--coord-muted);
   text-align: start;
 }
@@ -6512,8 +7720,8 @@ body {
   align-items: center;
   gap: 0.75rem;
   margin: 0;
-  padding: 0.45rem 0.7rem;
-  font-size: 0.76rem;
+  padding: 0.75rem 0.95rem;
+  font-size: 1rem;
   color: var(--coord-muted);
 }
 
@@ -6534,27 +7742,88 @@ body {
 .coord-related__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.72rem;
+  font-size: 1rem;
+  line-height: 1.45;
 }
 
 .coord-related__table th {
-  padding: 0.22rem 0.55rem;
+  padding: 0.5rem 0.7rem;
   border-bottom: 1px solid #e3ecf7;
   background-color: #f7f9fc;
   font-weight: 600;
+  font-size: 0.95rem;
+  line-height: 1.3;
   text-align: start;
-  white-space: nowrap;
+  vertical-align: bottom;
+  /* A header wraps at its words - it is never the reason a column is wide, and it is never
+     cut off by the edge of the card. */
+  white-space: normal;
+  text-wrap: balance;
 }
 
 .coord-related__table td {
-  padding: 0.22rem 0.55rem;
+  padding: 0.5rem 0.7rem;
   border-bottom: 1px solid #eef2f8;
   vertical-align: top;
-  overflow-wrap: anywhere;
+}
+
+.coord-related__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.coord-related__table tbody tr:hover td {
+  background-color: #f9fbfe;
 }
 
 .coord-related__table th .coord-tech {
-  margin-inline-start: 0.4rem;
+  display: block;
+  margin-top: 0.2rem;
+  margin-inline-start: 0;
+}
+
+/* A column is set by what it holds (see columnShape in relatedRows.ts). A figure: centred, on one line, as
+   narrow as the figure and its header allow. */
+.coord-related__col--number {
+  width: 1%;
+  min-width: 3.4rem;
+  text-align: center !important;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A word or two - a status, a team, a type: one line, so a word is never broken in half. */
+.coord-related__col--short {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.coord-related__table th.coord-related__col--short {
+  white-space: normal;
+  min-width: 4.6rem;
+}
+
+/* A sentence: room to read, wrapped at word boundaries, and the width the rest leave. */
+.coord-related__col--text {
+  min-width: 11rem;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+/* The rollback total, under the steps it adds up: the same card, a dashed line between. */
+.coord-related__divider {
+  height: 0;
+  margin: 0.25rem 0.9rem;
+  border: 0;
+  border-top: 1px dashed #c9d4e3;
+}
+
+.coord-related__attached {
+  min-width: 0;
+}
+
+.coord-related__technical--attached {
+  margin: 0;
+  padding: 0.3rem 0.9rem 0;
 }
 
 /* --- files --- */
@@ -6564,13 +7833,13 @@ body {
   align-items: baseline;
   gap: 0.7rem;
   margin: 0;
-  padding: 0.28rem 0.65rem;
+  padding: 0.55rem 0.9rem;
   background-color: #eaf2fc;
   color: var(--coord-ink);
 }
 
 .coord-files__body {
-  padding: 0.45rem 0.65rem 0.6rem;
+  padding: 0.7rem 0.9rem 0.85rem;
 }
 
 .coord-files__groups {
@@ -6585,21 +7854,21 @@ body {
   align-items: baseline;
   gap: 0.1rem 0.45rem;
   margin: 0 0 0.3rem;
-  font-size: 0.76rem;
+  font-size: 1.02rem;
   font-weight: 700;
   color: var(--coord-ink);
 }
 
 .coord-files__empty {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: 0.98rem;
   color: #8a96ab;
 }
 
 .coord-files__list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-  gap: 0.45rem;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 27rem));
+  gap: 0.6rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -6610,7 +7879,7 @@ body {
   align-items: center;
   gap: 0.6rem;
   min-width: 0;
-  padding: 0.4rem 0.55rem;
+  padding: 0.55rem 0.7rem;
   border: 1px solid #d9e5f3;
   border-radius: 0.45rem;
   background-color: #ffffff;
@@ -6622,8 +7891,8 @@ body {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 3.4rem;
-  height: 3.4rem;
+  width: 4.2rem;
+  height: 4.2rem;
   border-radius: 0.35rem;
   overflow: hidden;
   background-color: #eef4fc;
@@ -6645,7 +7914,7 @@ body {
 }
 
 .coord-file__name {
-  font-size: 0.82rem;
+  font-size: 1.05rem;
   font-weight: 700;
   color: var(--color-accent);
   text-decoration: none;
@@ -6657,8 +7926,32 @@ body {
 }
 
 .coord-file__details {
-  font-size: 0.7rem;
+  font-size: 0.88rem;
   color: var(--coord-muted);
+}
+
+/* A file that is not simply "stored and current": one short line saying what is true. */
+.coord-file__note {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.coord-file__note--info {
+  color: var(--coord-muted);
+}
+
+.coord-file__note--warn {
+  color: var(--color-warn);
+}
+
+/* A file with no stored bytes has a name and a reason, not a link that leads nowhere. */
+.coord-file__name--static {
+  color: var(--coord-ink);
+  cursor: default;
+}
+
+.coord-file__name--static:hover {
+  text-decoration: none;
 }
 
 .coord-file__download {
@@ -6684,9 +7977,698 @@ body {
   display: flex;
   align-items: center;
   gap: 1rem;
-  padding: 0.2rem 0.65rem;
-  font-size: 0.7rem;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.92rem;
   color: var(--coord-muted);
+}
+
+/* ---------------------------------------------------------------------------
+   The record, second design: the hero, the schedule, the facts
+   --------------------------------------------------------------------------- */
+
+/* The number, the short description and the description. The description is what
+   the meeting reads, so it is the largest running text in the dialog and set with
+   room to read: 1.3rem, a generous line height, no clipping. */
+.coord-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  padding: 1.1rem 1.3rem 1.2rem;
+  border: 1px solid #dfe9f6;
+  border-radius: 0.8rem;
+  background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%);
+}
+
+.coord-hero__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.4rem;
+}
+
+.coord-hero__number {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 0.35rem;
+  align-items: flex-start;
+}
+
+.coord-hero__title-block,
+.coord-hero__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.coord-hero__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-number {
+  display: inline-block;
+  padding: 0.25rem 0.8rem;
+  border: 1px solid #c9dcf5;
+  border-radius: 0.5rem;
+  background-color: #eaf3ff;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #0f4fb0;
+}
+
+.coord-hero__title {
+  margin: 0;
+  font-size: 1.6rem;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--coord-ink);
+  overflow-wrap: anywhere;
+}
+
+.coord-hero__body {
+  padding-top: 0.9rem;
+  border-top: 1px dashed #d3e0f1;
+}
+
+.coord-hero__text {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.75;
+  color: var(--color-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- the schedule ----------------------------------------------------------- */
+
+/* Start on the reading side, end opposite, the length and the ruler between. */
+.coord-sched {
+  display: grid;
+  grid-template-columns: minmax(10rem, auto) minmax(0, 1fr) minmax(10rem, auto);
+  align-items: center;
+  gap: 1.4rem;
+  padding: 1.1rem 1.4rem;
+  border: 1px solid #cfe0f6;
+  border-radius: 0.8rem;
+  background:
+    radial-gradient(120% 140% at 100% 0%, #eaf3ff 0%, rgba(234, 243, 255, 0) 55%),
+    linear-gradient(180deg, #ffffff, #f4f9ff);
+}
+
+.coord-sched__point {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.coord-sched__point--end {
+  align-items: flex-end;
+  text-align: end;
+}
+
+.coord-sched__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-sched__point--end .coord-sched__caption {
+  justify-content: flex-end;
+}
+
+.coord-sched__time {
+  font-size: 2.3rem;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--coord-ink);
+}
+
+.coord-sched__weekday {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: #36507a;
+}
+
+.coord-sched__date {
+  font-size: 1.1rem;
+  color: #36507a;
+}
+
+.coord-sched__track {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.55rem;
+  min-width: 0;
+  text-align: center;
+}
+
+.coord-sched__track > .coord-sched__caption {
+  justify-content: center;
+}
+
+/* The length, in a pill centred over the line that joins the two ends. */
+.coord-sched__pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 0.5rem;
+  padding: 0.35rem 1.1rem;
+  border: 1px solid #b7d2f5;
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 79, 176, 0.12);
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: #0f4fb0;
+}
+
+.coord-sched__pill::before,
+.coord-sched__pill::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 4rem;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(15, 79, 176, 0), rgba(15, 79, 176, 0.45));
+}
+
+.coord-sched__pill::before {
+  inset-inline-start: 100%;
+  margin-inline-start: 0.4rem;
+}
+
+.coord-sched__pill::after {
+  inset-inline-end: 100%;
+  margin-inline-end: 0.4rem;
+  transform: scaleX(-1);
+}
+
+.coord-sched__pill-icon {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+/* The ruler: the days the activity touches, to scale, with the activity marked. */
+.coord-sched__ruler {
+  padding-top: 0.2rem;
+}
+
+.coord-sched__days {
+  position: relative;
+  display: flex;
+  height: 1.7rem;
+  border: 1px solid #cddcf0;
+  border-radius: 0.45rem;
+  background-color: #f1f6fc;
+  overflow: hidden;
+}
+
+.coord-sched__day {
+  position: relative;
+  flex-grow: 0;
+  flex-shrink: 0;
+  border-inline-start: 1px solid #cddcf0;
+  /* Quarter marks: 00, 06, 12 and 18 o'clock. */
+  background-image: repeating-linear-gradient(
+    to left,
+    transparent 0,
+    transparent calc(25% - 1px),
+    rgba(120, 150, 190, 0.35) calc(25% - 1px),
+    rgba(120, 150, 190, 0.35) 25%
+  );
+}
+
+.coord-sched__day:first-child {
+  border-inline-start: 0;
+}
+
+.coord-sched__day-label {
+  position: absolute;
+  inset-block-end: 0.1rem;
+  inset-inline-start: 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #5d7396;
+}
+
+.coord-sched__window {
+  position: absolute;
+  inset-block: 0.2rem;
+  min-width: 0.4rem;
+  border-radius: 0.35rem;
+  background: linear-gradient(90deg, #1d73e8, #4aa3ff);
+  box-shadow: 0 1px 6px rgba(29, 115, 232, 0.45);
+}
+
+.coord-sched__now {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background-color: #d63a3a;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7);
+}
+
+.coord-sched__standing {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-sched__standing--upcoming {
+  color: #0f4fb0;
+}
+
+.coord-sched__standing--running {
+  color: #147a4a;
+}
+
+/* What should have happened by now and has not: an unapproved activity past its start, an
+   approved one that has not begun. */
+.coord-sched__standing--late {
+  color: var(--coord-stale);
+}
+
+.coord-sched__live {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background-color: #1fa463;
+  animation: coord-live 1.4s ease-in-out infinite;
+}
+
+@keyframes coord-live {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(31, 164, 99, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 0.5rem rgba(31, 164, 99, 0);
+  }
+}
+
+.coord-sched__warn {
+  align-self: center;
+  font-size: 0.9rem;
+  color: var(--coord-stale);
+}
+
+/* --- the facts -------------------------------------------------------------- */
+
+.coord-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.coord-fact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 0.8rem;
+  row-gap: 0.2rem;
+  align-items: center;
+  padding: 0.85rem 1rem;
+  border: 1px solid #dde8f5;
+  border-radius: 0.7rem;
+  background-color: #ffffff;
+}
+
+.coord-fact__icon {
+  grid-row: 1 / span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.7rem;
+  height: 2.7rem;
+  border-radius: 0.75rem;
+  background-color: #eaf3ff;
+  color: #1d5fc1;
+}
+
+.coord-fact__icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.coord-fact dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.5rem;
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-fact dd {
+  margin: 0;
+  grid-column: 2;
+  font-size: 1.22rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+  overflow-wrap: anywhere;
+}
+
+.coord-fact__note {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--coord-muted);
+}
+
+.coord-state--large {
+  padding: 0.25rem 0.95rem;
+  font-size: 1.08rem;
+}
+
+/* The two fields CloudVision makes itself carry a violet name, not the blue one. */
+.coord-tech--own {
+  border-color: #d9cbf3;
+  background-color: #f3edfd;
+  color: #5b34a8;
+}
+
+/* --- the nature, and the mark that a model decided it ----------------------------- */
+
+.coord-nature {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.coord-nature__swatch {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 50%;
+}
+
+.coord-ai {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.12rem 0.65rem 0.12rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background:
+    linear-gradient(#ffffff, #ffffff) padding-box,
+    linear-gradient(120deg, #7c4dff, #1d9bf0, #19c3a6, #7c4dff) border-box;
+  background-size:
+    100% 100%,
+    300% 100%;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #5b34a8;
+  cursor: help;
+  animation: coord-ai-border 5s linear infinite;
+}
+
+@keyframes coord-ai-border {
+  to {
+    background-position:
+      0 0,
+      300% 0;
+  }
+}
+
+.coord-ai__spark {
+  width: 1rem;
+  height: 1rem;
+  color: #7c4dff;
+  animation: coord-ai-twinkle 2.6s ease-in-out infinite;
+}
+
+@keyframes coord-ai-twinkle {
+  0%,
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.78) rotate(20deg);
+    opacity: 0.7;
+  }
+}
+
+.coord-ai--default {
+  background: #f2f4f7;
+  border-color: #d5dbe5;
+  color: var(--coord-muted);
+  animation: none;
+}
+
+.coord-ai:focus-visible {
+  outline: 3px solid #1668dc;
+  outline-offset: 2px;
+}
+
+.coord-ai__tip {
+  position: absolute;
+  inset-block-start: calc(100% + 0.55rem);
+  inset-inline-start: 0;
+  z-index: 5;
+  display: none;
+  flex-direction: column;
+  gap: 0.25rem;
+  width: max-content;
+  max-width: 22rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid #d9cbf3;
+  border-radius: 0.6rem;
+  background-color: #ffffff;
+  box-shadow: 0 10px 28px rgba(60, 30, 120, 0.22);
+  font-size: 0.92rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-text);
+  white-space: normal;
+}
+
+.coord-ai:hover .coord-ai__tip,
+.coord-ai:focus .coord-ai__tip,
+.coord-ai:focus-within .coord-ai__tip {
+  display: flex;
+}
+
+/* --- "were there similar activities lately?" ----------------------------------------- */
+
+.coord-similar-value {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.coord-similar-value__answer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.coord-similar-value--yes .coord-similar-value__answer {
+  color: #8a5300;
+}
+
+.coord-similar-value--no .coord-similar-value__answer {
+  color: #3b4453;
+}
+
+.coord-similar-value--unknown {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-similar-value__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.9rem;
+  height: 1.9rem;
+  padding-inline: 0.45rem;
+  border-radius: 999px;
+  background-color: #ffe9b8;
+  font-size: 1rem;
+  color: #6b4200;
+}
+
+.coord-similar__head {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin: 0;
+  padding: 0.55rem 0.9rem;
+  background-color: #fff4d9;
+  color: #5c3b00;
+}
+
+.coord-similar__icon {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.coord-similar {
+  border-color: #f0dba5;
+}
+
+.coord-similar__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.coord-similar__row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) 9rem 10.5rem 7.5rem;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.6rem 0.9rem;
+  border-top: 1px solid #f3e7c4;
+  font-size: 1.02rem;
+}
+
+.coord-similar__row > .coord-state {
+  justify-self: end;
+}
+
+.coord-similar__row:first-child {
+  border-top: 0;
+}
+
+.coord-similar__number {
+  /* The number never has more to say than this: it hugs the right edge and leaves the
+     room to the name and the team. */
+  justify-self: start;
+  white-space: nowrap;
+}
+
+.coord-similar__team {
+  /* Fixed columns, one grid per row: the team, the date and the state sit at the same place
+     in every row, whatever their text. */
+  justify-self: start;
+  max-width: 100%;
+}
+
+.coord-similar__number a {
+  font-weight: 700;
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.coord-similar__number a:hover {
+  text-decoration: underline;
+}
+
+.coord-similar__title {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.coord-similar__title:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.coord-similar__title:focus-visible {
+  outline: 3px solid #1668dc;
+  outline-offset: 2px;
+  border-radius: 0.3rem;
+}
+
+.coord-similar__when {
+  justify-self: start;
+  font-size: 0.95rem;
+  color: var(--coord-muted);
+}
+
+.coord-similar__more {
+  margin: 0;
+  padding: 0.45rem 0.9rem;
+  border-top: 1px solid #f3e7c4;
+  font-size: 0.9rem;
+  color: var(--coord-muted);
+}
+
+/* No files: one short word in the top bar, not a row. */
+.coord-files-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.25rem 0.8rem;
+  border-radius: 999px;
+  background-color: #f2f5fa;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-files-note__icon {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.coord-files-note--problem {
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+}
+
+/* --- today, on the board --------------------------------------------------------------- */
+
+.coord-dayhead--today,
+.coord-cell--today {
+  background-color: var(--coord-today);
+}
+
+.coord-dayhead--today {
+  box-shadow: inset 0 -3px 0 var(--coord-today-edge);
+}
+
+.coord-month__date--today {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  background-color: var(--coord-today-edge);
+  color: #ffffff;
+}
+
+.coord-day--today .coord-day__area {
+  background-color: var(--coord-today);
 }
 
 /* --- narrower screens --- */
@@ -6710,6 +8692,40 @@ body {
 
   .coord-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .coord-sched {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.9rem;
+  }
+
+  .coord-sched__point--end {
+    align-items: flex-start;
+    text-align: start;
+  }
+
+  .coord-similar__row {
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+  }
+
+  .coord-dialog__header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .coord-dialog__title {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .coord-dialog__actions {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .coord-dialog__meta {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
   }
 }
 
@@ -6735,14 +8751,13 @@ body {
     max-height: calc(100vh - 1rem);
   }
 
-  .coord-related-grid,
   .coord-facts {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .coord-related--wide,
-  .coord-related--narrow {
-    grid-column: 1;
+  .coord-hero__head {
+    flex-direction: column;
+    gap: 0.8rem;
   }
 }
 
@@ -8682,4 +10697,40 @@ body {
     margin-inline-start: 0;
     flex-basis: 100%;
   }
+}
+
+/* A status is one line, always. Every chip, pill and badge that names a state
+   keeps its words on one line and never gives up width to a neighbour: when the
+   row is short of room the row wraps its chips, not the words inside one. */
+.badge,
+.coord-state,
+.coord-approval-chip,
+.coord-sched__pill,
+.coord-ai,
+.coord-files-note,
+.coord-similar-value__count,
+.ai-readiness__chip,
+.knowledge-chip,
+.knowledge-state,
+.knowledge__status,
+.bp-message__tag,
+.dci-chip,
+.dci-ratio,
+.dci-pill,
+.dci-type,
+.dci-continuity,
+.dci-outage__tag,
+.dci-family__chip,
+.dci-metrics__item {
+  white-space: nowrap;
+}
+
+.coord-state,
+.coord-approval-chip,
+.coord-ai,
+.coord-files-note,
+.dci-pill,
+.dci-type,
+.dci-continuity {
+  flex-shrink: 0;
 }

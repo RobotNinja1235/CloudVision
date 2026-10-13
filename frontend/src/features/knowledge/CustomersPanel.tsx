@@ -157,7 +157,7 @@ export function CustomersPanel({
 
       {customers.isError ? (
         <p className="knowledge-note knowledge-note--error" role="status">
-          לא הצלחתי לטעון את רשימת הלקוחות.
+          לא ניתן לטעון את רשימת הלקוחות.
         </p>
       ) : null}
 

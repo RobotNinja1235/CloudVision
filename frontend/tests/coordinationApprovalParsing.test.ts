@@ -14,17 +14,12 @@ import {
   parseApproval,
   parseRecord,
 } from "@/api/coordination";
-import { accessibleName, approvalLabel } from "@/features/coordination/text";
+import { APPROVED_LABEL, accessibleName } from "@/features/coordination/text";
 import type { Approval, CoordinationActivity } from "@/types/coordination";
 
 import { SYS, recordPayload, without } from "./coordinationFixtures";
 
-const APPROVAL = {
-  approved_at: "2026-10-01T09:30:00+00:00",
-  planned_start: "2026-10-05T06:00:00+00:00",
-  planned_end: "2026-10-05T08:00:00+00:00",
-  plan_changed: false,
-};
+const APPROVAL = { approved_at: "2026-10-01T09:30:00+00:00" };
 
 function item(extra: Record<string, unknown> = {}) {
   return {
@@ -83,33 +78,26 @@ describe("an activity's approval on the board", () => {
     expect(parsed?.approval).toBeNull();
   });
 
-  it("keeps what the server says about the plan, in both directions", () => {
-    const [changed, same] = parseActivities(
+  it("reads only when the approval was given, whatever else an older server adds", () => {
+    const [parsed] = parseActivities(
       board([
-        item({ sys_id: "b".repeat(32), approval: { ...APPROVAL, plan_changed: true } }),
-        item({ sys_id: "c".repeat(32), approval: { ...APPROVAL, plan_changed: false } }),
+        item({
+          approval: {
+            ...APPROVAL,
+            planned_start: "2026-01-01T00:00:00+00:00",
+            planned_end: "2026-01-02T00:00:00+00:00",
+            plan_changed: true,
+          },
+        }),
       ]),
     ).items;
 
-    expect(changed?.approval?.plan_changed).toBe(true);
-    expect(same?.approval?.plan_changed).toBe(false);
-  });
-
-  it("accepts an approval given for no plan at all", () => {
-    const [parsed] = parseActivities(
-      board([item({ approval: { ...APPROVAL, planned_start: null, planned_end: null } })]),
-    ).items;
-
-    expect(parsed?.approval?.planned_start).toBeNull();
-    expect(parsed?.approval?.planned_end).toBeNull();
+    expect(parsed?.approval).toEqual(APPROVAL);
   });
 
   it.each([
     ["a missing time", { ...APPROVAL, approved_at: undefined }],
     ["a time that is not a time", { ...APPROVAL, approved_at: "yesterday" }],
-    ["a plan flag that is not a boolean", { ...APPROVAL, plan_changed: "no" }],
-    ["a plan flag that is absent", { ...APPROVAL, plan_changed: undefined }],
-    ["a planned start that is not a time", { ...APPROVAL, planned_start: "soon" }],
     ["a body that is not an object", "approved"],
   ])("refuses an approval with %s, rather than drawing half a stamp", (_label, bad) => {
     expect(() => parseActivities(board([item({ approval: bad })]))).toThrow(
@@ -136,9 +124,7 @@ describe("the answer to approving or withdrawing", () => {
   });
 
   it("refuses a half-described approval", () => {
-    expect(() => parseApproval({ approval: { approved_at: APPROVAL.approved_at } })).toThrow(
-      CoordinationResponseError,
-    );
+    expect(() => parseApproval({ approval: {} })).toThrow(CoordinationResponseError);
   });
 });
 
@@ -155,18 +141,17 @@ describe("an activity's approval in the record", () => {
   });
 
   it("is refused when it is not whole", () => {
-    expect(() => parseRecord(record({ approval: { plan_changed: true } }))).toThrow(
+    expect(() => parseRecord(record({ approval: { approved_at: "yesterday" } }))).toThrow(
       CoordinationResponseError,
     );
   });
 });
 
 describe("what an approval is called", () => {
-  const approval = (plan_changed: boolean): Approval => ({ ...APPROVAL, plan_changed });
+  const approval: Approval = APPROVAL;
 
-  it("has one word for each state, wherever it is shown", () => {
-    expect(approvalLabel(approval(false))).toBe("מאושר");
-    expect(approvalLabel(approval(true))).toBe("אושרה לתזמון קודם");
+  it("has one word for an approval, wherever it is shown", () => {
+    expect(APPROVED_LABEL).toBe("מאושר");
   });
 
   it("is said at the end of a card's accessible name, and only when there is one", () => {
@@ -175,12 +160,7 @@ describe("what an approval is called", () => {
     };
 
     expect(accessibleName(base, "Asia/Jerusalem")).not.toMatch(/מאושר|אושרה/);
-    expect(accessibleName({ ...base, approval: approval(false) }, "Asia/Jerusalem")).toMatch(
-      /, מאושר$/,
-    );
-    expect(accessibleName({ ...base, approval: approval(true) }, "Asia/Jerusalem")).toMatch(
-      /, אושרה לתזמון קודם$/,
-    );
+    expect(accessibleName({ ...base, approval }, "Asia/Jerusalem")).toMatch(/, מאושר$/);
   });
 
   it("keeps the approval after the position the card is drawn in", () => {

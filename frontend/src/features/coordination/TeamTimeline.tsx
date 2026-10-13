@@ -19,7 +19,8 @@ import {
   type DateSegment,
 } from "./layout";
 import { PRESET_LABELS, type WeekOffset } from "./selection";
-import { NO_TEAM_LABEL, paletteFor, teamKey } from "./teamPalette";
+import { NO_TEAM_LABEL, teamKey, type TeamPalette } from "./teamPalette";
+import { usePaletteFor } from "./teamPaletteContext";
 import { dayOfWeek, type ZonedDate } from "@/features/time-range/zonedTime";
 
 /**
@@ -44,6 +45,9 @@ import { dayOfWeek, type ZonedDate } from "@/features/time-range/zonedTime";
 
 const GUTTER = "minmax(9.75rem, 10.5rem)";
 
+const sameDate = (a: ZonedDate, b: ZonedDate) =>
+  a.year === b.year && a.month === b.month && a.day === b.day;
+
 interface Band {
   key: string;
   label: string;
@@ -52,7 +56,11 @@ interface Band {
   cards: { activity: CoordinationActivity; segment: DateSegment; lane: number }[];
 }
 
-function buildBands(activities: CoordinationActivity[], bounds: number[]): Band[] {
+function buildBands(
+  activities: CoordinationActivity[],
+  bounds: number[],
+  paletteFor: (team: string | null) => TeamPalette,
+): Band[] {
   const byTeam = new Map<
     string,
     { label: string | null; items: { activity: CoordinationActivity; segment: DateSegment }[] }
@@ -106,6 +114,8 @@ export interface TeamTimelineProps {
   onSelectWeek?: (week: WeekOffset) => void;
   /** A date header was clicked: show that day. */
   onSelectDay?: (date: ZonedDate) => void;
+  /** The date that is today, in the application zone; its column is tinted. */
+  today?: ZonedDate | null;
 }
 
 export function TeamTimeline({
@@ -118,10 +128,12 @@ export function TeamTimeline({
   loading,
   onSelectWeek,
   onSelectDay,
+  today = null,
 }: TeamTimelineProps) {
   const dates = range.dates;
   const bounds = dayBoundaries(dates, timeZone);
-  const bands = loading ? [] : buildBands(activities, bounds);
+  const paletteFor = usePaletteFor();
+  const bands = loading ? [] : buildBands(activities, bounds, paletteFor);
   const gutterColumn = dates.length + 1;
   const style = {
     "--coord-cols": gridTemplate(dates, GUTTER),
@@ -131,6 +143,7 @@ export function TeamTimeline({
     [
       base,
       isWeekend(date) ? `${base}--weekend` : "",
+      today && sameDate(date, today) ? `${base}--today` : "",
       index > 0 && dayOfWeek(date) === 0 ? `${base}--week-start` : "",
     ]
       .filter(Boolean)
