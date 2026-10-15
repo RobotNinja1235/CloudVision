@@ -141,11 +141,20 @@ class TestOnlyChangeAsksForDisplayValues:
     def test_change_is_fetched_in_display_all_mode(self) -> None:
         assert display_value_mode("change_request") == "all"
 
-    @pytest.mark.parametrize("table", ["incident", "problem", "sc_req_item"])
-    def test_the_other_mirrors_are_unchanged(self, table: str) -> None:
-        """Their contract is not what this realignment is about, and leaving
-        their fetch mode alone is what keeps that true."""
-        assert display_value_mode(table) is False
+    def test_problem_is_unchanged(self) -> None:
+        """Its contract is not what this realignment is about, and leaving
+        its fetch mode alone is what keeps that true."""
+        assert display_value_mode("problem") is False
+        assert display_value_fields("problem") == frozenset()
+
+    @pytest.mark.parametrize("table", ["incident", "sc_req_item"])
+    def test_incident_and_request_item_ask_for_both_sides_but_keep_the_raw_one(
+        self, table: str
+    ) -> None:
+        """Their Project reference arrives with its display text in the same response, so the
+        read asks for both sides - and still *keeps* the raw side of every field: the display text
+        goes to a companion column of its own, never in place of an identity."""
+        assert display_value_mode(table) == "all"
         assert display_value_fields(table) == frozenset()
 
 

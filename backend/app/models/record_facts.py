@@ -17,6 +17,11 @@ nothing the source cannot give back.
     What a request item's catalogue form said, read as variables: whether it is an urgent
     production issue, the project and the resources it asks for. Written only by the
     request-variables step.
+``sla_definitions``, ``incident_slas``, ``incident_sla_checks``
+    Which SLA definitions exist (by name) and which of them each ticket carries, read from
+    ``contract_sla`` and ``task_sla``. Written only by the SLA step. They are what the False Urgent
+    card counts from; the check row says a ticket was looked at, so "carries none" and "not looked
+    at yet" are different facts.
 """
 
 from __future__ import annotations
@@ -140,7 +145,8 @@ class RequestItemVariables(Base):
     object_storage_tb: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
     block_storage_tb: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
     memory_gb: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
-    cpu_vcpu: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    #: The owner's CPU figure, in GB - the one unit every value of it is read in.
+    cpu_gb: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
     resources_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     planned_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     #: Every variable the form carried, by name, exactly as read. The evidence for the columns
@@ -153,10 +159,70 @@ class RequestItemVariables(Base):
     checked_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
 
 
+class RecordFactStep(Base):
+    """How the last run of each record-facts step ended: ``ok``, ``failed`` (and why) or
+    ``disabled``. A card that cannot be computed reads it to say *why* - the instance could not be
+    reached, the integration user may not read the table, or the step has simply not run - instead
+    of guessing from an empty table."""
+
+    __tablename__ = "record_fact_steps"
+
+    step: Mapped[str] = mapped_column(String(32), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    finished_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+
+
+class SlaDefinition(Base):
+    """An SLA definition (``contract_sla``): its identity and name, nothing else."""
+
+    __tablename__ = "sla_definitions"
+
+    sys_id: Mapped[str] = mapped_column(String(SYS_ID_LENGTH), primary_key=True)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+
+
+class IncidentSla(Base):
+    """One SLA a ticket carries (a ``task_sla`` row): which definition it is an instance of."""
+
+    __tablename__ = "incident_slas"
+    __table_args__ = (Index("ix_incident_slas_sla_incident", "sla_sys_id", "incident_sys_id"),)
+
+    task_sla_sys_id: Mapped[str] = mapped_column(String(SYS_ID_LENGTH), primary_key=True)
+    incident_sys_id: Mapped[str] = mapped_column(
+        String(SYS_ID_LENGTH),
+        ForeignKey(f"{INCIDENT_TABLE}.sys_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    #: The definition, as ``task_sla.sla`` references it. Deliberately not a foreign key to
+    #: ``sla_definitions``: a ticket's SLA can be read before the definitions table is.
+    sla_sys_id: Mapped[str] = mapped_column(String(SYS_ID_LENGTH), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+
+
+class IncidentSlaCheck(Base):
+    """A ticket's SLAs were read at this moment, as the ticket was at ``source_updated_at``."""
+
+    __tablename__ = "incident_sla_checks"
+
+    incident_sys_id: Mapped[str] = mapped_column(
+        String(SYS_ID_LENGTH),
+        ForeignKey(f"{INCIDENT_TABLE}.sys_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    source_updated_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+
+
 __all__ = [
     "CLASSIFICATION_STATUSES",
     "REQUEST_FACT_SOURCES",
     "IncidentFirstResponse",
+    "IncidentSla",
+    "IncidentSlaCheck",
     "RecordClassification",
+    "RecordFactStep",
     "RequestItemVariables",
+    "SlaDefinition",
 ]

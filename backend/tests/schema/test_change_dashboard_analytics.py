@@ -436,8 +436,9 @@ class TestTheTopTablePopulation:
         db.add_all(rows)
         db.flush()
 
-    def test_a_zero_metric_is_ranked_rather_than_dropped(self, db: Session) -> None:
-        """Finishing exactly on plan is a measurement of zero, not an absence."""
+    def test_an_activity_with_nothing_late_or_over_is_not_listed(self, db: Session) -> None:
+        """Finishing exactly on plan is a real zero - and a table of the biggest delays and
+        overruns is not the place for it (the owner asked for it to be left out)."""
         self.populate(
             db,
             [
@@ -449,18 +450,13 @@ class TestTheTopTablePopulation:
         delayed = change_dashboard.top_delayed(db, RANGE)
         overrun = change_dashboard.top_overrun(db, RANGE)
 
-        assert [row.delay_seconds for row in delayed] == [18000.0, 0.0]
-        assert [float(row.db_actual_percents_exceeded) for row in overrun] == [50.0, 0.0]
+        assert [row.delay_seconds for row in delayed] == [18000.0]
+        assert [float(row.db_actual_percents_exceeded) for row in overrun] == [50.0]
 
     def test_the_table_fills_to_ten_when_ten_are_eligible(self, db: Session) -> None:
-        """The defect, stated as the property it violated.
-
-        Fourteen eligible activities of which only nine carried an overrun
-        figure produced a table of nine rows. Ten eligible activities must
-        produce ten rows whatever the measure says about them.
-        """
+        """Twelve activities that really were late and over: ten rows, the limit."""
         rows = [
-            change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded=None)
+            change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded="5")
             for index in range(12)
         ]
         self.populate(db, rows)
@@ -470,21 +466,16 @@ class TestTheTopTablePopulation:
 
     def test_fewer_than_ten_eligible_shows_them_all(self, db: Session) -> None:
         rows = [
-            change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded=None)
+            change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded="5")
             for index in range(4)
         ]
         self.populate(db, rows)
 
         assert len(change_dashboard.top_overrun(db, RANGE)) == 4
 
-    def test_an_unmeasured_activity_sorts_last_and_stays_unmeasured(self, db: Session) -> None:
-        """NULL fills the lower slots; it never becomes a zero.
-
-        `exceeded_percent` returns NULL when the plan or the actual duration is
-        missing, which is not the same claim as "overran by nothing". Coercing
-        it would put a fabricated 0.00 % beside activities that really did
-        finish on plan.
-        """
+    def test_an_unmeasured_activity_is_not_listed_and_not_made_a_zero(self, db: Session) -> None:
+        """NULL (the plan or the actual duration is missing) has nothing to rank by: it is left
+        out, and never coerced into a 0.00 % that would claim the activity finished on plan."""
         self.populate(
             db,
             [
@@ -497,9 +488,7 @@ class TestTheTopTablePopulation:
         rows = change_dashboard.top_overrun(db, RANGE)
         values = [row.db_actual_percents_exceeded for row in rows]
 
-        assert values[0] == Decimal("70.00")
-        assert values[1] == Decimal("0.00")
-        assert values[2] is None, "an unavailable measure was coerced to a number"
+        assert values == [Decimal("70.00")]
 
     def test_canceled_never_appears_even_when_it_would_rank_first(self, db: Session) -> None:
         """Excluded by the population, not trimmed after ranking.
@@ -582,11 +571,11 @@ class TestTheTopTablePopulation:
         assert [row.number for row in rows] == ["CHG2222222", "CHG1111111"]
 
     def test_both_tables_rank_the_same_population(self, db: Session) -> None:
-        """Different measures, one eligible set."""
+        """Different measures, one eligible set (here every activity is both late and over)."""
         self.populate(
             db,
             [
-                change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded=None)
+                change(f"{index:032x}", team="Data", u_state=3, delay_hours=1, exceeded="5")
                 for index in range(6)
             ],
         )

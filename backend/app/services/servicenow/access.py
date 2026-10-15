@@ -78,6 +78,9 @@ PURPOSE_FIRST_RESPONSE = "first_response"
 #: The catalogue variables of request items whose form has not been read or has changed (the
 #: Requests dashboard's urgent flag, project and resources).
 PURPOSE_REQUEST_VARIABLES = "request_variables"
+#: The SLAs attached to tickets (`task_sla`) and the names of the definitions (`contract_sla`),
+#: read to tell which tickets carry the SLA the False Urgent card is about.
+PURPOSE_SLA_MATCHES = "sla_matches"
 
 
 @dataclass(frozen=True)
@@ -250,6 +253,7 @@ __all__ = [
     "PURPOSE_PARENT_REFRESH",
     "PURPOSE_RECONCILIATION",
     "PURPOSE_REQUEST_VARIABLES",
+    "PURPOSE_SLA_MATCHES",
     "PURPOSE_SCHEMA",
     "PURPOSE_VERSION_REVALIDATION",
     "ServiceNowPolicyViolation",

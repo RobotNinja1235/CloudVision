@@ -496,6 +496,32 @@ describe("paging a table of records", () => {
     expect(init?.body).toBeUndefined();
   });
 
+  it("keeps the page it was showing until the next one arrives, so the page below does not move", async () => {
+    let release: (value: Response) => void = () => undefined;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    renderPaged(fetchMock);
+
+    await user.click(screen.getByRole("button", { name: "העמוד הבא" }));
+
+    // Waiting for the server: the ten rows are still there and the table is marked busy.
+    expect(screen.getAllByRole("row")).toHaveLength(11);
+    expect(screen.getByText("מוצגות 1–10 מתוך 25 טיקטים")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "רשימת טיקטים" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+
+    release(jsonResponse({ rows: pageOf(4, 10, 6, "נפתר"), offset: 10, page_size: 10, total: 25 }));
+    expect(await screen.findByText("מוצגות 11–20 מתוך 25 טיקטים")).toBeInTheDocument();
+    expect(screen.getAllByRole("row")).toHaveLength(11);
+  });
+
   it("goes back to the answer's own page without asking again", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({ rows: pageOf(4, 10, 6, "נפתר"), offset: 10, page_size: 10, total: 25 }),

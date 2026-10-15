@@ -1,21 +1,30 @@
+import { useState } from "react";
+
 import { useBoard, useProblemDuration, useProblemNature } from "@/api/dashboards";
 import { useUiConfig } from "@/api/uiConfig";
-import { BarsIcon } from "@/features/changes/icons";
+import { BarsIcon, ClockIcon } from "@/features/changes/icons";
+import { AiMark } from "@/features/coordination/AiMark";
 import { HorizontalBars, NatureStack } from "@/features/dashboards/charts";
 import { ChartTableCard } from "@/features/dashboards/ChartTableCard";
 import { DashboardHeader } from "@/features/dashboards/DashboardHeader";
+import { useDashboardUrl } from "@/features/dashboards/useDashboardUrl";
+import { useRangeParam } from "@/features/dashboards/useRangeParam";
 import { durationBars } from "@/features/dashboards/durations";
-import { formatChipDuration, formatStamp } from "@/features/dashboards/format";
-import { InfoIcon } from "@/features/dashboards/icons";
+import { formatChipDuration, formatShortStamp } from "@/features/dashboards/format";
 import { DurationChip } from "@/features/dashboards/Pills";
 import { RankingTable, type RankingColumn } from "@/features/dashboards/RankingTable";
+import { PROBLEM_STAGE_DIALOG } from "@/features/dashboards/recordsDialogParams";
+import { useRecordsDialog } from "@/features/dashboards/useRecordsDialog";
+import { useUrlRecordsDialog } from "@/features/dashboards/useUrlRecordsDialog";
+import { NATURE_COLOURS, SHAPE_COLOURS, readableInk } from "@/features/dashboards/constants";
+import { RecordDetailDialog } from "@/features/dashboards/RecordDetail";
+import { BarRecordsDialog, StatusRecordsDialog } from "@/features/dashboards/RecordsDialogs";
 import { PairRail } from "@/features/dashboards/StatusRail";
 import { ChartPanel, RecordNumber } from "@/features/statistics/panels";
 import { buildStatisticsRecordUrl } from "@/features/statistics/serviceNowTables";
 import { useTeamParam } from "@/features/statistics/useTeamParam";
 import { resolveTeamLabel } from "@/features/teams/identity";
-import { useTimeRange } from "@/features/time-range/timeRangeState";
-import type { DurationRecord, DurationResponse } from "@/types/dashboards";
+import type { DurationRecord, DurationResponse, StageKey, TeamDuration } from "@/types/dashboards";
 
 /**
  * The Problems dashboard.
@@ -34,6 +43,10 @@ import type { DurationRecord, DurationResponse } from "@/types/dashboards";
  * still open has been open - a running figure, from when it was opened, because the instance
  * records no moment an investigation began.
  *
+ * Each charts the five teams that matter most (the longest averages), and the tables write their
+ * dates without the year - the year is the same on every row and costs the column room. Each shape
+ * of the rail opens the list of the problems it counts.
+ *
  * The nature of a problem is chosen by a model from its title and description, one value from a
  * closed list, stored here and never written back to ServiceNow. A problem the model has not
  * placed is counted in the card and drawn in no bar.
@@ -41,12 +54,37 @@ import type { DurationRecord, DurationResponse } from "@/types/dashboards";
 
 const TITLE_ID = "problems-title";
 
+/** How many teams a chart draws: the five with the longest average. */
+const TEAMS_SHOWN = 5;
+
 export function ProblemsPage() {
-  const { range, error: rangeError } = useTimeRange();
+  const rangeState = useRangeParam();
+  const { range, error: rangeError } = rangeState;
   const { team, setTeam } = useTeamParam();
+  useDashboardUrl();
   const { data: config } = useUiConfig();
   const baseUrl = config?.servicenow_base_url ?? null;
   const timezone = range?.timezone ?? "";
+  const dialog = useUrlRecordsDialog<StageKey>(PROBLEM_STAGE_DIALOG);
+  const barDialog = useRecordsDialog<BarSelection>();
+  const [detail, setDetail] = useState<{ sysId: string; number: string | null } | null>(null);
+  const openRow = (record: DurationRecord) =>
+    setDetail({ sysId: record.sys_id, number: record.number });
+  const teamTitle = (bar: TeamDuration) =>
+    bar.team_id === null ? "ללא צוות משויך" : resolveTeamLabel(bar);
+  const openBar =
+    (panelName: string, title: string, teams: readonly TeamDuration[]) => (index: number) => {
+      const bar = teams[index];
+      if (!bar) return;
+      barDialog.open({
+        params: { panel: panelName, group: bar.team_id ?? "none" },
+        title: `${title} · ${teamTitle(bar)}`,
+        header: title,
+        // The two duration panels are about problems still being investigated or just resolved:
+        // their lists wear the investigation's own orange.
+        colour: SHAPE_COLOURS.investigating,
+      });
+    };
 
   const board = useBoard("problems", range, team);
   const resolution = useProblemDuration("resolution-duration", range, team);
@@ -78,7 +116,7 @@ export function ProblemsPage() {
       key: "opened",
       header: "תאריך פתיחה",
       width: "17%",
-      cell: (record) => <bdi>{formatStamp(record.opened_at, timezone)}</bdi>,
+      cell: (record) => <bdi>{formatShortStamp(record.opened_at, timezone)}</bdi>,
     },
   ];
 
@@ -88,13 +126,15 @@ export function ProblemsPage() {
       key: "resolved",
       header: "תאריך פתרון",
       width: "17%",
-      cell: (record) => <bdi>{formatStamp(record.ended_at, timezone)}</bdi>,
+      cell: (record) => <bdi>{formatShortStamp(record.ended_at, timezone)}</bdi>,
     },
     {
       key: "duration",
       header: "משך טיפול",
       width: "12%",
-      cell: (record) => <DurationChip>{formatChipDuration(record.duration_seconds)}</DurationChip>,
+      cell: (record) => (
+        <DurationChip tone="orange">{formatChipDuration(record.duration_seconds)}</DurationChip>
+      ),
     },
   ];
 
@@ -104,7 +144,9 @@ export function ProblemsPage() {
       key: "age",
       header: "זמן בתחקור",
       width: "14%",
-      cell: (record) => <DurationChip>{formatChipDuration(record.duration_seconds)}</DurationChip>,
+      cell: (record) => (
+        <DurationChip tone="orange">{formatChipDuration(record.duration_seconds)}</DurationChip>
+      ),
     },
   ];
 
@@ -113,8 +155,9 @@ export function ProblemsPage() {
       <DashboardHeader
         titleId={TITLE_ID}
         title="תקלות"
-        lead="מעקב ותחקור תקלות בשירותי הענן המדווחות להנהלה"
+        lead="מעקב ותחקור תקלות בשירותי הענן"
         source="problems"
+        rangeState={rangeState}
         teamSource="problems"
         team={team}
         onTeam={setTeam}
@@ -128,58 +171,77 @@ export function ProblemsPage() {
             isPending={board.isPending}
             isError={board.isError}
             onRetry={() => void board.refetch()}
+            onSelect={dialog.open}
           />
 
           <div className="ops-grid">
             <ChartTableCard
-              title="גיל ממוצע של תקלות בתחקור לפי צוות"
-              subtitle="הזמן שחלף מפתיחת התקלה ועד עכשיו, בתקלות שעדיין בתחקור. זה גיל נוכחי, לא משך שהושלם."
-              icon={<InfoIcon className="panel__mark" />}
+              title="זמן ממוצע של תקלות בתחקור לפי צוות"
+              subtitle="הזמן שחלף מפתיחת התקלה ועד עכשיו, בתקלות שעדיין בתחקור."
+              icon={<ClockIcon className="panel__mark" />}
               isPending={investigation.isPending}
               isError={investigation.isError}
               onRetry={() => void investigation.refetch()}
               isEmpty={(investigation.data?.measured_count ?? 0) === 0}
               emptyMessage="אין תקלות בתחקור שנפתחו בטווח שנבחר."
-              chart={<Chart data={investigation.data} title="גיל ממוצע" of="התקלות בתחקור" />}
+              chart={
+                <Chart
+                  data={investigation.data}
+                  title="זמן ממוצע"
+                  onSelect={openBar(
+                    "investigation",
+                    "זמן בתחקור",
+                    (investigation.data?.teams ?? []).slice(0, TEAMS_SHOWN),
+                  )}
+                />
+              }
               tableTitle="התקלות הוותיקות ביותר בתחקור"
               table={
                 <RankingTable
                   rows={investigation.data?.records ?? []}
                   columns={investigationColumns}
                   caption="התקלות הוותיקות ביותר בתחקור"
+                  onRowClick={openRow}
                 />
               }
             />
 
             <ChartTableCard
-              title="משך ממוצע עד פתרון לפי צוות"
-              subtitle="משך הזמן הממוצע מרגע פתיחת התקלה ועד לפתרונה, לפי צוות, בתקלות שנפתחו בטווח ונפתרו."
-              icon={<InfoIcon className="panel__mark" />}
+              title="זמן ממוצע עד פתרון לפי צוות"
+              subtitle="משך הזמן הממוצע מרגע פתיחת התקלה ועד לפתרונה."
+              icon={<ClockIcon className="panel__mark" />}
               isPending={resolution.isPending}
               isError={resolution.isError}
               onRetry={() => void resolution.refetch()}
               isEmpty={(resolution.data?.measured_count ?? 0) === 0}
               emptyMessage={resolutionEmpty(resolution.data)}
-              chart={<Chart data={resolution.data} title="משך ממוצע" of="התקלות שנפתרו" />}
+              chart={
+                <Chart
+                  data={resolution.data}
+                  title="זמן ממוצע"
+                  onSelect={openBar(
+                    "resolution",
+                    "משך עד פתרון",
+                    (resolution.data?.teams ?? []).slice(0, TEAMS_SHOWN),
+                  )}
+                />
+              }
               tableTitle="התקלות עם משך הטיפול הארוך ביותר עד לפתרון"
               table={
                 <RankingTable
                   rows={resolution.data?.records ?? []}
                   columns={resolutionColumns}
                   caption="התקלות עם משך הטיפול הארוך ביותר עד לפתרון"
+                  onRowClick={openRow}
                 />
               }
             />
           </div>
 
           <ChartPanel
-            title="מהות התקלות לפי צוות"
-            titleMark={
-              <span className="ops-ai" dir="ltr">
-                AI ✦
-              </span>
-            }
-            subtitle="התפלגות מהות התקלות לפי צוות, בהתבסס על ניתוח כותרת ותיאור התקלה באמצעות מודל AI."
+            title="מהות התקלה לפי צוות"
+            titleMark={<AiMark />}
+            subtitle="מהות הפעילות לא מוזנת בServiceNow, מתבססת על פרטי התקלה ונקבעת באמצעות מודל AI."
             icon={<BarsIcon className="panel__mark" />}
             isLoading={nature.isPending}
             isError={nature.isError}
@@ -189,46 +251,129 @@ export function ProblemsPage() {
           >
             {nature.data ? (
               <>
-                <NatureStack teams={nature.data.teams} natures={nature.data.natures} />
-                {nature.data.unclassified_count > 0 ? (
-                  <p className="ops-coverage">
-                    {`${nature.data.classified_count} מתוך ${
-                      nature.data.classified_count + nature.data.unclassified_count
-                    } תקלות סווגו; האחרות טרם סווגו ואינן מופיעות בגרף.`}
-                  </p>
-                ) : null}
+                <NatureStack
+                  teams={nature.data.teams}
+                  natures={nature.data.natures}
+                  onSelectTeam={(teamIndex) => {
+                    const bar = nature.data?.teams[teamIndex];
+                    if (!bar) return;
+                    barDialog.open({
+                      params: { panel: "nature", group: bar.team_id ?? "none" },
+                      title: bar.team_id === null ? "ללא צוות משויך" : resolveTeamLabel(bar),
+                      header: "מהות",
+                    });
+                  }}
+                  onSelect={(teamIndex, natureKey) => {
+                    const bar = nature.data?.teams[teamIndex];
+                    const label = nature.data?.natures.find(
+                      (item) => item.key === natureKey,
+                    )?.label;
+                    if (!bar) return;
+                    barDialog.open({
+                      params: {
+                        panel: "nature",
+                        group: bar.team_id ?? "none",
+                        nature: natureKey,
+                      },
+                      title: `${label ?? natureKey} · ${
+                        bar.team_id === null ? "ללא צוות משויך" : resolveTeamLabel(bar)
+                      }`,
+                      header: "מהות",
+                      // The segment's own colour, as the legend draws that nature.
+                      colour: segmentColour(natureKey),
+                    });
+                  }}
+                />
               </>
             ) : null}
           </ChartPanel>
+
+          {dialog.selected ? (
+            <StatusRecordsDialog
+              page="problems"
+              stage={dialog.selected}
+              board={board.data}
+              offset={dialog.offset}
+              onOffset={dialog.setOffset}
+              onClose={dialog.close}
+              range={range}
+              team={team}
+              baseUrl={baseUrl}
+              noun="תקלות"
+            />
+          ) : null}
+
+          {barDialog.selected ? (
+            <BarRecordsDialog
+              page="problems"
+              params={barDialog.selected.params}
+              colour={barDialog.selected.colour?.fill}
+              ink={barDialog.selected.colour?.ink}
+              title={barDialog.selected.title}
+              noun="תקלות"
+              measureHeader={barDialog.selected.header}
+              offset={barDialog.offset}
+              onOffset={barDialog.setOffset}
+              onClose={barDialog.close}
+              range={range}
+              team={team}
+              baseUrl={baseUrl}
+            />
+          ) : null}
+
+          {detail ? (
+            <RecordDetailDialog
+              page="problems"
+              sysId={detail.sysId}
+              number={detail.number}
+              onClose={() => setDetail(null)}
+              timezone={timezone}
+              recordUrl={(sysId) => buildStatisticsRecordUrl(baseUrl, "problems", sysId)}
+            />
+          ) : null}
         </>
       )}
     </main>
   );
 }
 
+/** A nature's colour as the legend draws it, and the ink its title is readable in on that fill. */
+function segmentColour(natureKey: string): { fill: string; ink: string } {
+  const fill = NATURE_COLOURS[natureKey] ?? NATURE_COLOURS.other ?? "#94a3b8";
+  return { fill, ink: readableInk(fill) };
+}
+
+/** What a clicked bar opens: the panel, the team and (for a nature) the segment. */
+interface BarSelection {
+  /** The badge of the list: the shape's fill and ink. Absent for the neutral blue. */
+  colour?: { fill: string; ink: string };
+  params: Record<string, string>;
+  title: string;
+  header: string;
+}
+
 function Chart({
   data,
   title,
-  of,
+  onSelect,
 }: {
   data: DurationResponse | undefined;
   /** What the figure is, for the caption and the tooltip; the unit is added from the data. */
   title: string;
-  of: string;
+  onSelect: (index: number) => void;
 }) {
   if (!data) return null;
-  const { bars, axis } = durationBars(data.teams, true);
+  // The server sorts the longest first; the chart shows the first five.
+  const { bars, axis } = durationBars(data.teams.slice(0, TEAMS_SHOWN), true);
   return (
     <>
       <HorizontalBars
         bars={bars}
         name={title}
         caption={`${title} (${axis})`}
-        barSize={16}
-        rowHeight={28}
         decimals
+        onSelect={onSelect}
       />
-      <p className="ops-coverage">{`${data.measured_count} מתוך ${data.population_count} ${of} נמדדו.`}</p>
     </>
   );
 }

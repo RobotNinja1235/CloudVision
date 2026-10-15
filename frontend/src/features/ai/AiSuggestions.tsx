@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 import { SUGGESTIONS, type SuggestionIcon } from "./AiHero";
+import type { TurnOrigin } from "./motion";
 import { AlertIcon, ChevronIcon, CloudIcon, DocumentIcon, HelmIcon, TeamIcon } from "./icons";
 
 /**
@@ -38,7 +39,8 @@ export function AiSuggestions({
   onAsk,
   busy,
 }: {
-  onAsk: (question: string) => void;
+  /** `origin` is the card pressed, so the question can travel from it. */
+  onAsk: (question: string, origin?: TurnOrigin) => void;
   busy: boolean;
 }) {
   return (
@@ -53,7 +55,12 @@ export function AiSuggestions({
               type="button"
               className="ai-suggestions__card"
               disabled={busy}
-              onClick={() => onAsk(suggestion.question)}
+              onClick={(event) =>
+                onAsk(suggestion.question, {
+                  kind: "suggestion",
+                  rect: event.currentTarget.getBoundingClientRect(),
+                })
+              }
             >
               <span className="ai-suggestions__icon" aria-hidden="true">
                 {DRAWINGS[suggestion.icon]()}

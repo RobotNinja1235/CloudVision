@@ -365,6 +365,28 @@
             "Dashboard status: the instance's custom new-status choice, raw value"
           ],
           "raw_shape": null
+        },
+        "closed_at": {
+          "logical_name": "closed_at",
+          "internal_name": "closed_at",
+          "label": "Closed",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "glide_date_time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "closed_at"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
         }
       },
       "state_field": "state",
@@ -1307,6 +1329,50 @@
             "Closure time"
           ],
           "raw_shape": null
+        },
+        "project": {
+          "logical_name": "project",
+          "internal_name": "u_project",
+          "label": "Project",
+          "internal_type": "reference",
+          "internal_type_label": "reference",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_project"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
+        },
+        "first_response_at": {
+          "logical_name": "first_response_at",
+          "internal_name": "u_first_response_at",
+          "label": "First response at",
+          "internal_type": "glide_date_time",
+          "internal_type_label": "glide_date_time",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_first_response_at"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
         }
       },
       "state_field": "state",
@@ -1812,6 +1878,116 @@
           ],
           "notes": [
             "Dashboard status: the instance's custom new-status choice, raw value"
+          ],
+          "raw_shape": null
+        },
+        "project": {
+          "logical_name": "project",
+          "internal_name": "u_project",
+          "label": "Project",
+          "internal_type": "reference",
+          "internal_type_label": "reference",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_project"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
+        },
+        "cpu": {
+          "logical_name": "cpu",
+          "internal_name": "u_cpu",
+          "label": "CPU",
+          "internal_type": "decimal",
+          "internal_type_label": "decimal",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_cpu"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
+        },
+        "memory": {
+          "logical_name": "memory",
+          "internal_name": "u_memory",
+          "label": "Memory",
+          "internal_type": "decimal",
+          "internal_type_label": "decimal",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_memory"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
+        },
+        "object_storage": {
+          "logical_name": "object_storage",
+          "internal_name": "u_object",
+          "label": "Object",
+          "internal_type": "decimal",
+          "internal_type_label": "decimal",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_object"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
+          ],
+          "raw_shape": null
+        },
+        "block_storage": {
+          "logical_name": "block_storage",
+          "internal_name": "u_block",
+          "label": "Block",
+          "internal_type": "decimal",
+          "internal_type_label": "decimal",
+          "reference": null,
+          "reference_label": null,
+          "max_length": null,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "u_block"
+          ],
+          "evidence": [
+            "fixture"
+          ],
+          "notes": [
+            "Test fixture: the type the owner's list view shows."
           ],
           "raw_shape": null
         }

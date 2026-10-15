@@ -15,6 +15,8 @@ import type { NatureTeam, NatureValue } from "@/types/dashboards";
 import { resolveTeamLabel } from "@/features/teams/identity";
 
 import { niceAxis } from "./axis";
+import { readableLabel } from "./format";
+import { BAR_SIZE, ROW_HEIGHT, useAxisTick, useBarShape, useSegmentShapes } from "./barButtons";
 import { NATURE_COLOURS } from "./constants";
 
 /**
@@ -59,35 +61,50 @@ function ChartData({
   columns: readonly string[];
   rows: readonly (readonly (string | number)[])[];
 }) {
+  // Wrapped, not classed on the table itself: a table ignores `overflow` and `clip`, so a hidden
+  // table kept its full height at the foot of the page and stretched the scrollable area past the
+  // background, which painted as a blank band under the last card.
   return (
-    <table className="visually-hidden">
-      <caption>{caption}</caption>
-      <thead>
-        <tr>
-          {columns.map((column) => (
-            <th key={column} scope="col">
-              {column}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row, index) => (
-          <tr key={`${row[0]}-${index}`}>
-            {row.map((cell, cellIndex) =>
-              cellIndex === 0 ? (
-                <th key={cellIndex} scope="row">
-                  {cell}
-                </th>
-              ) : (
-                <td key={cellIndex}>{cell}</td>
-              ),
-            )}
+    <div className="visually-hidden">
+      <table>
+        <caption>{caption}</caption>
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column} scope="col">
+                {column}
+              </th>
+            ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={`${row[0]}-${index}`}>
+              {row.map((cell, cellIndex) =>
+                cellIndex === 0 ? (
+                  <th key={cellIndex} scope="row">
+                    {cell}
+                  </th>
+                ) : (
+                  <td key={cellIndex}>{cell}</td>
+                ),
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
+}
+
+/**
+ * How much room the category labels need: the longest label's width, within bounds. A team called
+ * `Compute-Switch-CTS` was cut to `mpute-Switch-CTS` by a width that suited `Network`; the labels
+ * are the bars' names and are never abbreviated.
+ */
+function labelWidthFor(labels: readonly string[]): number {
+  const longest = Math.max(0, ...labels.map((label) => label.length));
+  return Math.min(220, Math.max(104, Math.ceil(longest * 8.2) + 16));
 }
 
 export function HorizontalBars({
@@ -95,11 +112,12 @@ export function HorizontalBars({
   caption,
   name,
   colour = BAR_BLUE,
-  barSize = 28,
-  rowHeight = 52,
-  labelWidth = 110,
+  barSize = BAR_SIZE,
+  rowHeight = ROW_HEIGHT,
+  labelWidth,
   decimals = false,
   tickFormat,
+  onSelect,
 }: {
   bars: BarDatum[];
   /** What the numeric axis is measured in, said in words under the plot. */
@@ -110,14 +128,22 @@ export function HorizontalBars({
   barSize?: number;
   /** The height of one category's row, bar and gap together. */
   rowHeight?: number;
-  /** Wide enough for a real label; the chart grows rather than truncating it. */
+  /** Wide enough for the longest label (by default, measured from the labels themselves). */
   labelWidth?: number;
   /** Whether the axis may show fractions - for a scale of 0-3 hours it must. */
   decimals?: boolean;
   tickFormat?: (value: number) => string;
+  /**
+   * Makes every bar a button that opens what it counts - the tickets behind a team's number.
+   * Reachable by keyboard (Tab, then Enter or Space) as well as by pointer.
+   */
+  onSelect?: (index: number) => void;
 }) {
   const data = bars.map((bar) => ({ ...bar, text: bar.text ?? String(bar.value) }));
+  const barShape = useBarShape(data, onSelect);
+  const axisTick = useAxisTick(onSelect);
   const axis = niceAxis(Math.max(...data.map((bar) => bar.value), 0));
+  const labelSpace = labelWidth ?? labelWidthFor(data.map((bar) => bar.label));
   return (
     <div className="chart ops-chart">
       <div className="chart__plot" style={{ height: data.length * rowHeight + 44 }}>
@@ -142,18 +168,31 @@ export function HorizontalBars({
               dataKey="label"
               tickLine={false}
               axisLine={{ stroke: GRID }}
-              width={labelWidth}
+              width={labelSpace}
               interval={0}
+              tick={axisTick}
             />
             <Tooltip
               cursor={{ fill: "rgba(22, 104, 220, 0.06)" }}
               formatter={(_value, _name, item) => (item?.payload as { text?: string })?.text}
             />
-            <Bar {...chartMotion()} dataKey="value" name={name} fill={colour} barSize={barSize}>
+            <Bar
+              {...chartMotion()}
+              dataKey="value"
+              name={name}
+              fill={colour}
+              barSize={barSize}
+              shape={barShape}
+            >
               {data.map((bar, index) => (
                 <Cell key={`${bar.label}-${index}`} fill={colour} />
               ))}
-              <LabelList dataKey="text" position="right" className="chart__value" />
+              <LabelList
+                dataKey="text"
+                position="right"
+                className="chart__value"
+                formatter={readableLabel}
+              />
             </Bar>
           </BarChart>
         </ResponsiveContainer>
@@ -175,12 +214,30 @@ export function HorizontalBars({
  * keeps its colour whichever teams have it. The legend is a list a screen reader can read - the
  * bars are not the only place the categories are named.
  */
-export function NatureStack({ teams, natures }: { teams: NatureTeam[]; natures: NatureValue[] }) {
+export function NatureStack({
+  teams,
+  natures,
+  onSelect,
+  onSelectTeam,
+}: {
+  teams: NatureTeam[];
+  natures: NatureValue[];
+  /** Makes every coloured segment a button: the problems of that team with that nature. */
+  onSelect?: (teamIndex: number, natureKey: string) => void;
+  /** Makes a team's name a button: all that team's classified problems, whatever the nature. */
+  onSelectTeam?: (teamIndex: number) => void;
+}) {
   const rows = teams.map((team) => ({
     label: resolveTeamLabel(team),
     ...Object.fromEntries(team.natures.map((nature) => [nature.key, nature.count])),
   }));
   const stackAxis = niceAxis(Math.max(...teams.map((team) => team.total), 1));
+  const axisTick = useAxisTick(onSelectTeam);
+  const segmentShapes = useSegmentShapes(
+    rows.map((row) => row.label),
+    natures,
+    onSelect,
+  );
 
   return (
     <div className="ops-nature">
@@ -202,7 +259,7 @@ export function NatureStack({ teams, natures }: { teams: NatureTeam[]; natures: 
       </ul>
 
       <div className="chart ops-chart ops-nature__chart">
-        <div className="chart__plot" style={{ height: rows.length * 30 + 52 }}>
+        <div className="chart__plot" style={{ height: rows.length * ROW_HEIGHT + 52 }}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart
               data={rows}
@@ -223,8 +280,9 @@ export function NatureStack({ teams, natures }: { teams: NatureTeam[]; natures: 
                 dataKey="label"
                 tickLine={false}
                 axisLine={{ stroke: GRID }}
-                width={110}
+                width={labelWidthFor(rows.map((row) => row.label))}
                 interval={0}
+                tick={axisTick}
               />
               <Tooltip cursor={{ fill: "rgba(22, 104, 220, 0.06)" }} />
               {natures.map((nature) => (
@@ -235,7 +293,8 @@ export function NatureStack({ teams, natures }: { teams: NatureTeam[]; natures: 
                   name={nature.label}
                   stackId="nature"
                   fill={NATURE_COLOURS[nature.key] ?? NATURE_COLOURS.other}
-                  barSize={16}
+                  barSize={BAR_SIZE}
+                  shape={segmentShapes[nature.key]}
                 />
               ))}
             </BarChart>
@@ -243,7 +302,7 @@ export function NatureStack({ teams, natures }: { teams: NatureTeam[]; natures: 
         </div>
         <p className="chart__caption">מספר תקלות</p>
         <ChartData
-          caption="מהות התקלות לפי צוות"
+          caption="מהות התקלה לפי צוות"
           columns={["צוות", ...natures.map((nature) => nature.label)]}
           rows={teams.map((team) => [
             resolveTeamLabel(team),

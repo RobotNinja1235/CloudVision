@@ -272,5 +272,11 @@ class TestArtifactLoading:
         from app.services.servicenow.source_schema import DEFAULT_OVERRIDES_PATH
 
         assert DEFAULT_OVERRIDES_PATH.exists()
-        # Fully commented out, so it parses to an empty mapping.
-        assert load_overrides(DEFAULT_OVERRIDES_PATH) == {}
+        # Only the owner's approved *types* for the fields added on 2026-10-14 (no discovery run
+        # was made for them): no table, no credential, no field remapping.
+        overrides = load_overrides(DEFAULT_OVERRIDES_PATH)
+        assert set(overrides) == {"incidents", "problems", "request_items"}
+        for section in overrides.values():
+            assert set(section) == {"field_types"}
+        assert overrides["request_items"]["field_types"]["u_cpu"] == "decimal"
+        assert overrides["incidents"]["field_types"]["u_first_response_at"] == "glide_date_time"

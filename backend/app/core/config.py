@@ -442,6 +442,22 @@ class Settings(BaseSettings):
     #: Below this a model's choice of a problem's nature is recorded and not used: a problem in
     #: the wrong bar is worse than a problem in none.
     problem_nature_min_confidence: Decimal = Decimal("0.70")
+    #: The name of the group whose children are the *supporters* on the Requests dashboard. A
+    #: request is a supporter's when its assignment group's parent is this group, and a customer's
+    #: when it has a group whose parent is something else. Compared by name, case-sensitively.
+    support_parent_group_name: str = "Compute-Switch-CTS"
+    #: The stored value of "Urgent" in ``incident.impact``, when the instance has such a choice.
+    #: The standard choices are 1 High, 2 Medium, 3 Low and nothing is Urgent, so unset means no
+    #: ticket is Urgent. Read the instance's own choice list (``sys_choice`` for ``task.impact``)
+    #: before setting it; it is never guessed.
+    incident_impact_urgent_value: int | None = None
+    #: The SLA definition the False Urgent card is about, by name. The card counts the tickets
+    #: that carry it and whose Impact is not Urgent; there is no date condition.
+    false_urgent_sla_name: str = "Priority Critical"
+    #: The exact ``sys_id`` of that definition on *this* instance (NP, PREP and PROD each have their
+    #: own). When set it is the identity, and the name is only what the card calls it: a name can be
+    #: shared by two definitions or edited, an id cannot.
+    false_urgent_sla_sys_id: str | None = None
 
     #: Whether the activity children synchronisation (the six tables and the
     #: files' metadata) runs on the ServiceNow cycle's own schedule.

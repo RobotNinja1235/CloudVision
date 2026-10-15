@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
-import { BarsIcon } from "@/features/changes/icons";
+import { SLA_FIRST_RESPONSE } from "./constants";
 
 /**
  * The Impact filter: a multi-select that shows what it holds.
@@ -23,6 +23,59 @@ import { BarsIcon } from "@/features/changes/icons";
 export interface ImpactOption {
   value: string;
   label: string;
+}
+
+/**
+ * A grey circle with a "?" beside the field's name. Hovering it - or focusing it - shows how long a first answer
+ * may take for each SLA before it turns yellow and before it turns red. On Requests only the two
+ * levels a request has are listed, with the same times.
+ */
+function SlaInfo({ levels }: { levels: readonly string[] }) {
+  const tipId = useId();
+  const rows = SLA_FIRST_RESPONSE.filter((row) => levels.includes(row.value));
+  return (
+    <span
+      className="ops-sla-info"
+      tabIndex={0}
+      role="note"
+      aria-label="זמני תגובה ראשונה לפי SLA"
+      aria-describedby={tipId}
+    >
+      <span className="ops-sla-info__mark" aria-hidden="true">
+        ?
+      </span>
+      <span id={tipId} role="tooltip" className="ops-sla-info__tip">
+        <strong className="ops-sla-info__title">זמן תגובה ראשונה לפי SLA</strong>
+        <table className="ops-sla-info__table">
+          <thead>
+            <tr>
+              <th scope="col">SLA</th>
+              <th scope="col">
+                <span className="ops-sla-info__dot" data-state="warn" aria-hidden="true" />
+                הופך לצהוב אחרי
+              </th>
+              <th scope="col">
+                <span className="ops-sla-info__dot" data-state="late" aria-hidden="true" />
+                הופך לאדום אחרי
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.value}>
+                <th scope="row">
+                  <span className="ops-impact__dot" data-level={row.value} aria-hidden="true" />
+                  {row.label}
+                </th>
+                <td>{row.yellow}</td>
+                <td>{row.red}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </span>
+    </span>
+  );
 }
 
 export function ImpactFilter({
@@ -92,16 +145,21 @@ export function ImpactFilter({
   }
 
   return (
-    <div className="stats-filters__field ops-impact" ref={root}>
-      <span id={labelId} className="stats-filters__label ops-impact__label">
-        <BarsIcon className="ops-impact__mark" />
-        Impact
+    <div
+      className={`stats-filters__field ops-impact${options.length >= 4 ? " ops-impact--four" : ""}`}
+      ref={root}
+    >
+      <span className="ops-impact__heading">
+        <span id={labelId} className="stats-filters__label ops-impact__label">
+          SLA
+        </span>
+        <SlaInfo levels={options.map((option) => option.value)} />
       </span>
 
       <div className="ops-impact__control" data-open={open}>
         <ul className="ops-impact__chips" aria-label="רמות Impact שנבחרו">
           {chosen.map((option) => (
-            <li key={option.value} className="ops-impact__chip">
+            <li key={option.value} className="ops-impact__chip" data-level={option.value}>
               <span>{option.label}</span>
               <button
                 type="button"
@@ -161,6 +219,7 @@ export function ImpactFilter({
                 <span className="ops-impact__check" aria-hidden="true">
                   {isSelected ? "✓" : ""}
                 </span>
+                <span className="ops-impact__dot" data-level={option.value} aria-hidden="true" />
                 {option.label}
               </li>
             );

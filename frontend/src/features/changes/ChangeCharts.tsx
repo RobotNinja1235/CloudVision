@@ -1,3 +1,6 @@
+import { useState } from "react";
+
+import { ActivityDialog } from "@/features/coordination/ActivityDialog";
 import { AiMark } from "@/features/coordination/AiMark";
 import {
   Bar,
@@ -21,6 +24,8 @@ import {
   type TopActivity,
 } from "@/api/changeDashboard";
 import { useUiConfig } from "@/api/uiConfig";
+import { ChangeBarRecordsDialog } from "@/features/dashboards/RecordsDialogs";
+import { useRecordsDialog } from "@/features/dashboards/useRecordsDialog";
 
 import {
   ACTIVITY_NAME_HEADER,
@@ -35,7 +40,6 @@ import {
   formatDateTime,
   formatDayMonthTime,
   formatDuration,
-  formatHours,
   formatPercent,
   emptyTimingMessage,
   teamsWithBar,
@@ -45,6 +49,21 @@ import { colourForType } from "./palette";
 import { buildServiceNowRecordUrl } from "./serviceNowLinks";
 import type { ChangeFilters } from "./useChangeFilters";
 import { chartMotion } from "@/features/analytics/motion";
+import { readableInk } from "@/features/dashboards/constants";
+import {
+  UNIT_AXIS,
+  formatBarDuration,
+  inUnit,
+  pickUnit,
+  readableLabel,
+} from "@/features/dashboards/format";
+import {
+  BAR_SIZE,
+  ROW_HEIGHT,
+  useAxisTick,
+  useBarShape,
+  useSegmentShapes,
+} from "@/features/dashboards/barButtons";
 import {
   ChartPanel,
   Description,
@@ -87,7 +106,9 @@ function Stamp({ iso, timezone }: { iso: string | null; timezone: string }) {
 
 /** What the Top tables say when their own request fails or returns nothing. */
 const TOP_ERROR = "לא ניתן לטעון את רשימת הפעילויות.";
-const TOP_EMPTY = "אין פעילויות שהסתיימו בטווח שנבחר.";
+/** The tables list only what really was late or over, so an empty one is good news, said as such. */
+const TOP_DELAY_EMPTY = "אין פעילויות עם איחור בטווח שנבחר.";
+const TOP_OVERRUN_EMPTY = "אין פעילויות עם חריגה בטווח שנבחר.";
 
 /** The activity's number, as a link into its ServiceNow form. */
 function ActivityNumber({ row, baseUrl }: { row: TopActivity; baseUrl: string | null }) {
@@ -107,14 +128,22 @@ function TeamBarChart({
   data,
   caption,
   tickFormat,
+  onSelect,
 }: {
   data: TeamBar[];
   caption: string;
   tickFormat: (value: number) => string;
+  /** Makes every bar a button that opens the activities behind it. */
+  onSelect?: (index: number) => void;
 }) {
+  const barShape = useBarShape(
+    data.map((bar) => ({ label: bar.team, text: bar.label })),
+    onSelect,
+  );
+  const axisTick = useAxisTick(onSelect);
   return (
     <div className="chart">
-      <div className="chart__plot" style={{ height: data.length * 42 + 46 }}>
+      <div className="chart__plot" style={{ height: data.length * ROW_HEIGHT + 46 }}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
             data={data}
@@ -136,16 +165,28 @@ function TeamBarChart({
               // Wide enough for a real team name; the chart grows rather than
               // truncating the label that identifies the bar.
               width={104}
+              tick={axisTick}
             />
             <Tooltip
               cursor={{ fill: "rgba(22, 104, 220, 0.06)" }}
               formatter={(_value, _name, item) => (item?.payload as TeamBar | undefined)?.label}
             />
-            <Bar {...chartMotion()} dataKey="axis" fill={BAR_COLOUR} barSize={24}>
+            <Bar
+              {...chartMotion()}
+              dataKey="axis"
+              fill={BAR_COLOUR}
+              barSize={BAR_SIZE}
+              shape={barShape}
+            >
               {/* The exact value, beside the bar. The axis gives a magnitude;
                   this gives the number, in the units the rest of the page
                   writes them in. */}
-              <LabelList dataKey="label" position="right" className="chart__value" />
+              <LabelList
+                dataKey="label"
+                position="right"
+                className="chart__value"
+                formatter={readableLabel}
+              />
             </Bar>
           </BarChart>
         </ResponsiveContainer>
@@ -162,6 +203,8 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
   const baseUrl = config?.servicenow_base_url ?? null;
   const all = query.data?.teams ?? [];
   const teams = teamsWithBar(all);
+  const dialog = useRecordsDialog<BarSelection>();
+  const [open, setOpen] = useState<TopActivity | null>(null);
 
   return (
     <ChartPanel
@@ -176,10 +219,11 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
         <TopPanel title={TOP_OVERRUN_TITLE}>
           <TopSection
             variant="overrun"
+            onRowClick={setOpen}
             isPending={top.isPending}
             isError={top.isError}
             errorMessage={TOP_ERROR}
-            emptyMessage={TOP_EMPTY}
+            emptyMessage={TOP_OVERRUN_EMPTY}
             rows={top.data?.activities ?? []}
             columns={[
               { header: "מספר", cell: (row) => <ActivityNumber row={row} baseUrl={baseUrl} /> },
@@ -207,6 +251,23 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
         }))}
         caption="חריגה מהמתוכנן (%)"
         tickFormat={(value) => `${Math.round(value)}%`}
+        onSelect={(index) => {
+          const team = teams[index];
+          if (team) {
+            dialog.open({
+              params: { measure: "overrun", group: team.team },
+              title: `חריגה · ${team.team}`,
+              header: "חריגה",
+            });
+          }
+        }}
+      />
+      <BarDialog dialog={dialog} filters={filters} baseUrl={baseUrl} />
+      <ActivityRecord
+        row={open}
+        onClose={() => setOpen(null)}
+        filters={filters}
+        baseUrl={baseUrl}
       />
     </ChartPanel>
   );
@@ -219,6 +280,9 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
   const baseUrl = config?.servicenow_base_url ?? null;
   const all = query.data?.teams ?? [];
   const teams = teamsWithBar(all);
+  const delayUnit = pickUnit(Math.max(0, ...teams.map((team) => team.value ?? 0)));
+  const dialog = useRecordsDialog<BarSelection>();
+  const [open, setOpen] = useState<TopActivity | null>(null);
 
   return (
     <ChartPanel
@@ -233,10 +297,11 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
         <TopPanel title={TOP_DELAY_TITLE}>
           <TopSection
             variant="delay"
+            onRowClick={setOpen}
             isPending={top.isPending}
             isError={top.isError}
             errorMessage={TOP_ERROR}
-            emptyMessage={TOP_EMPTY}
+            emptyMessage={TOP_DELAY_EMPTY}
             rows={top.data?.activities ?? []}
             columns={[
               { header: "מספר", cell: (row) => <ActivityNumber row={row} baseUrl={baseUrl} /> },
@@ -269,11 +334,30 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
       <TeamBarChart
         data={teams.map((team) => ({
           team: team.team,
-          axis: team.value === null ? null : team.value / 3600,
-          label: formatHours(team.value),
+          axis: team.value === null ? null : inUnit(team.value, delayUnit),
+          // Each bar in its own unit, as on every other page: 16.3 days, not 391.5 hours.
+          label:
+            team.value === null ? "—" : formatBarDuration(team.value, pickUnit(team.value), true),
         }))}
-        caption="איחור ממוצע (שעות)"
+        caption={`איחור ממוצע (${UNIT_AXIS[delayUnit]})`}
         tickFormat={(value) => String(Math.round(value * 10) / 10)}
+        onSelect={(index) => {
+          const team = teams[index];
+          if (team) {
+            dialog.open({
+              params: { measure: "delay", group: team.team },
+              title: `איחור · ${team.team}`,
+              header: "איחור",
+            });
+          }
+        }}
+      />
+      <BarDialog dialog={dialog} filters={filters} baseUrl={baseUrl} />
+      <ActivityRecord
+        row={open}
+        onClose={() => setOpen(null)}
+        filters={filters}
+        baseUrl={baseUrl}
       />
     </ChartPanel>
   );
@@ -281,11 +365,41 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
 
 export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
   const query = useTypesByTeam(filters.range, filters.team);
+  const { data: config } = useUiConfig();
+  const baseUrl = config?.servicenow_base_url ?? null;
+  const dialog = useRecordsDialog<BarSelection>();
+  const onSelectTeam = (teamIndex: number) => {
+    const team = query.data?.teams[teamIndex];
+    if (team) {
+      dialog.open({
+        params: { measure: "nature", group: team.team },
+        title: team.team,
+        header: "סוג",
+      });
+    }
+  };
+  const onSelect = (teamIndex: number, label: string) => {
+    const team = query.data?.teams[teamIndex];
+    if (team) {
+      dialog.open({
+        params: { measure: "nature", group: team.team, change_type: label },
+        title: `${label} · ${team.team}`,
+        header: "סוג",
+        colour: colourForType(label),
+      });
+    }
+  };
   const labels = query.data?.labels ?? [];
   const rows = (query.data?.teams ?? []).map((team) => ({
     team: team.team,
     ...team.counts,
   }));
+  const axisTick = useAxisTick((teamIndex: number) => onSelectTeam(teamIndex));
+  const segmentShapes = useSegmentShapes(
+    rows.map((row) => row.team),
+    labels.map((label) => ({ key: label, label })),
+    (teamIndex, label) => onSelect(teamIndex, label),
+  );
 
   return (
     <ChartPanel
@@ -320,7 +434,7 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
           ))}
         </ul>
         <div className="chart chart--stacked">
-          <div className="chart__plot" style={{ height: rows.length * 32 + 50 }}>
+          <div className="chart__plot" style={{ height: rows.length * ROW_HEIGHT + 50 }}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={rows}
@@ -340,6 +454,7 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                   tickLine={false}
                   axisLine={{ stroke: GRID_COLOUR }}
                   width={104}
+                  tick={axisTick}
                 />
                 <Tooltip
                   cursor={{ fill: "rgba(22, 104, 220, 0.06)" }}
@@ -360,8 +475,9 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
                     dataKey={label}
                     stackId="types"
                     name={label}
-                    barSize={18}
+                    barSize={BAR_SIZE}
                     fill={colourForType(label)}
+                    shape={segmentShapes[label]}
                   >
                     {rows.map((row) => (
                       <Cell key={`${label}-${row.team}`} />
@@ -373,6 +489,78 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
           </div>
         </div>
       </div>
+      <BarDialog dialog={dialog} filters={filters} baseUrl={baseUrl} />
     </ChartPanel>
+  );
+}
+
+/**
+ * One activity, in full: the coordination page's own record dialog - the same fields, files and
+ * related lists - without the meeting's approval, which is decided there and not here.
+ */
+function ActivityRecord({
+  row,
+  onClose,
+  filters,
+  baseUrl,
+}: {
+  row: TopActivity | null;
+  onClose: () => void;
+  filters: ChangeFilters;
+  baseUrl: string | null;
+}) {
+  const [current, setCurrent] = useState<{ sysId: string; title: string | null } | null>(null);
+  const shown = current ?? (row ? { sysId: row.sys_id, title: row.short_description } : null);
+  if (!shown) return null;
+  return (
+    <ActivityDialog
+      key={shown.sysId}
+      sysId={shown.sysId}
+      timeZone={filters.timezone}
+      serviceNowBaseUrl={baseUrl}
+      fallbackTitle={shown.title}
+      onClose={() => {
+        setCurrent(null);
+        onClose();
+      }}
+      onOpenActivity={(sysId) => setCurrent({ sysId, title: null })}
+      approval={false}
+    />
+  );
+}
+
+/** What a clicked bar (or segment) opens: the measure and the team, in the endpoint's words. */
+interface BarSelection {
+  params: Record<string, string>;
+  title: string;
+  header: string;
+  /** A type's own colour, for the badge of the list its segment opens. */
+  colour?: string;
+}
+
+function BarDialog({
+  dialog,
+  filters,
+  baseUrl,
+}: {
+  dialog: ReturnType<typeof useRecordsDialog<BarSelection>>;
+  filters: ChangeFilters;
+  baseUrl: string | null;
+}) {
+  if (!dialog.selected) return null;
+  return (
+    <ChangeBarRecordsDialog
+      params={dialog.selected.params}
+      title={dialog.selected.title}
+      measureHeader={dialog.selected.header}
+      colour={dialog.selected.colour}
+      ink={dialog.selected.colour ? readableInk(dialog.selected.colour) : undefined}
+      offset={dialog.offset}
+      onOffset={dialog.setOffset}
+      onClose={dialog.close}
+      range={filters.range}
+      team={filters.team}
+      baseUrl={baseUrl}
+    />
   );
 }

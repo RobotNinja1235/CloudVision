@@ -1,7 +1,7 @@
 {
   "discovery_schema_version": 1,
   "source_mapping_version": 1,
-  "generated_at": "2026-10-13T19:43:52.110218Z",
+  "generated_at": "2026-10-14T01:45:24.763287Z",
   "instance_host": "dev285329.service-now.com",
   "connection_ok": true,
   "tables": {
@@ -2176,6 +2176,29 @@
             "The authoritative group name. Required: a mirror of this table that resolved no name would have no reason to exist, and would leave every unresolved team silently unresolved."
           ],
           "raw_shape": "display_string"
+        },
+        "parent": {
+          "logical_name": "parent",
+          "internal_name": "parent",
+          "label": "Parent",
+          "internal_type": "reference",
+          "internal_type_label": "Reference",
+          "reference": "sys_user_group",
+          "reference_label": "Group",
+          "max_length": 32,
+          "required": false,
+          "status": "verified",
+          "candidates": [
+            "parent"
+          ],
+          "evidence": [
+            "dictionary",
+            "sample"
+          ],
+          "notes": [
+            "The group this one sits under. Read for one consumer: the Requests dashboard separates the requests of the support group's children from every other team's."
+          ],
+          "raw_shape": null
         }
       },
       "state_field": null,

@@ -150,6 +150,87 @@ DISPLAY_VALUE_FIELDS_BY_TABLE: dict[str, frozenset[str]] = {
 }
 
 
+#: Columns that hold the *display text* of a reference whose identity another column holds, by
+#: table: ``{table: {reference column: companion column}}``. The one response already carries
+#: both sides (``sysparm_display_value=all``); the identity stays the authority for grouping,
+#: filtering and linking, and the companion is what is shown. No further read is made for it.
+DISPLAY_COMPANIONS: dict[str, dict[str, str]] = {
+    "incident": {"u_project": "u_project_name"},
+    "sc_req_item": {"u_project": "u_project_name"},
+}
+
+#: Mirror columns that are not a ServiceNow field of their own name, and the field the existing
+#: read asks for in their place. ``urgent_production_issue_raw`` is the request's catalogue
+#: variable, asked for through the same ``sysparm_fields`` of the same ``sc_req_item`` read.
+REQUESTED_AS: dict[str, dict[str, str]] = {
+    "sc_req_item": {"urgent_production_issue_raw": "variables.is_an_urgent_production_issue"},
+}
+
+#: The type of those columns, which no discovery of a *field* can supply: both hold text.
+VIRTUAL_COLUMN_TYPES: dict[str, str] = {
+    "u_project_name": "string",
+    "urgent_production_issue_raw": "string",
+}
+
+
+#: The owner's added fields, by table. A response that *returned* one empty clears the stored value
+#: (the key is there, holding ``None``); a response that did not return it at all says nothing, so
+#: the stored value is left alone. The API ignores a field name it does not know, so "not returned"
+#: is what an instance without the field - or a variable it does not define - looks like, and
+#: wiping stored values for it would turn a missing field into data loss.
+KEEP_WHEN_NOT_RETURNED: dict[str, frozenset[str]] = {
+    "incident": frozenset({"u_project", "u_project_name", "u_first_response_at"}),
+    "problem": frozenset({"closed_at"}),
+    "sc_req_item": frozenset(
+        {
+            "u_project",
+            "u_project_name",
+            "u_cpu",
+            "u_memory",
+            "u_object",
+            "u_block",
+            "urgent_production_issue_raw",
+        }
+    ),
+}
+
+
+def writable_columns(
+    table_name: str, columns: list[str], rows: list[dict[str, object]]
+) -> list[str]:
+    """The columns an upsert of ``rows`` may overwrite.
+
+    Every importable column, except an added field that some row of the page did not carry: that
+    one is left out of the update (and filled with ``None`` for a *new* row, so the insert has one
+    shape), which is how "not returned" is told from "returned empty".
+    """
+    kept = KEEP_WHEN_NOT_RETURNED.get(table_name, frozenset())
+    update: list[str] = []
+    for column in columns:
+        if column in kept and not all(column in row for row in rows):
+            for row in rows:
+                row.setdefault(column, None)
+            continue
+        update.append(column)
+    return update
+
+
+def companion_columns(table_name: str) -> frozenset[str]:
+    """The columns of a table that are filled from another field's display text."""
+    return frozenset(DISPLAY_COMPANIONS.get(table_name, {}).values())
+
+
+def requested_fields(table_name: str, columns: list[str]) -> list[str]:
+    """The ServiceNow field names to ask for, given the mirror columns to fill.
+
+    A companion is not a field (it is the display side of one already asked for), and a column
+    that stands for a dotted variable is asked for by that name. Everything else is its own name.
+    """
+    skipped = companion_columns(table_name)
+    renamed = REQUESTED_AS.get(table_name, {})
+    return [renamed.get(column, column) for column in columns if column not in skipped]
+
+
 def display_value_fields(table_name: str) -> frozenset[str]:
     """Fields of this table stored as display text rather than raw value."""
     return DISPLAY_VALUE_FIELDS_BY_TABLE.get(table_name, frozenset())
@@ -163,7 +244,8 @@ def display_value_mode(table_name: str) -> bool | str:
     raw one remains the authority for everything not declared above. ``False``
     for tables that need none, so nothing changes for them.
     """
-    return "all" if display_value_fields(table_name) else False
+    wants_display = display_value_fields(table_name) or DISPLAY_COMPANIONS.get(table_name)
+    return "all" if wants_display else False
 
 
 #: What every mirror shares, with Change's candidates narrowed to the contract.
@@ -336,6 +418,16 @@ INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("opened_at", ("opened_at",), required=True, description="Ticket open time"),
     FieldSpec("resolved_at", ("resolved_at", "closed_at"), description="Resolution time"),
     FieldSpec("closed_at", ("closed_at",), description="Closure time"),
+    FieldSpec(
+        "project",
+        ("u_project",),
+        description="Project, a reference; identity and display text from one response",
+    ),
+    FieldSpec(
+        "first_response_at",
+        ("u_first_response_at",),
+        description="When the ticket was first answered, as the instance records it",
+    ),
     FieldSpec("caller", ("caller_id", "opened_by"), description="Reporting person"),
     FieldSpec("company", ("company", "account"), description="Customer"),
     FieldSpec(
@@ -356,6 +448,7 @@ INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
 PROBLEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("opened_at", ("opened_at",), description="Report time"),
     FieldSpec("resolved_at", ("resolved_at", "closed_at"), description="Resolution time"),
+    FieldSpec("closed_at", ("closed_at",), description="Closure time, when there is one"),
     FieldSpec("cause_notes", ("cause_notes", "fix_notes"), description="Root cause narrative"),
     FieldSpec(
         "service",
@@ -375,6 +468,15 @@ REQUEST_ITEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("company", ("company",), description="Customer organisation"),
     FieldSpec("catalog_item", ("cat_item", "u_cat_item"), description="Requested catalogue item"),
     FieldSpec("parent_request", ("request",), description="Parent request, when modelled"),
+    FieldSpec(
+        "project",
+        ("u_project",),
+        description="Project, a reference; identity and display text from one response",
+    ),
+    FieldSpec("cpu", ("u_cpu",), description="CPU requested (GB), its own column"),
+    FieldSpec("memory", ("u_memory",), description="Memory requested (GB), its own column"),
+    FieldSpec("object_storage", ("u_object",), description="Object storage requested (TB)"),
+    FieldSpec("block_storage", ("u_block",), description="Block storage requested (TB)"),
     NEW_STATUS_FIELD,
 )
 
@@ -427,7 +529,7 @@ SERVICE_FIELDS: tuple[FieldSpec, ...] = (
 )
 
 
-#: What CloudVision asks `sys_user_group` for. Three fields, and no more.
+#: What CloudVision asks `sys_user_group` for. Four fields, and no more.
 #:
 #: Deliberately *not* built from :data:`CORE_FIELDS`, for the same reason
 #: :data:`SERVICE_FIELDS` is not: that tuple requires `state` and asks for
@@ -459,6 +561,14 @@ USER_GROUP_FIELDS: tuple[FieldSpec, ...] = (
             "The authoritative group name. Required: a mirror of this table "
             "that resolved no name would have no reason to exist, and would "
             "leave every unresolved team silently unresolved."
+        ),
+    ),
+    FieldSpec(
+        "parent",
+        ("parent",),
+        description=(
+            "The group this one sits under. Read for one consumer: the Requests dashboard "
+            "separates the requests of the support group's children from every other team's."
         ),
     ),
 )
@@ -555,6 +665,13 @@ __all__ = [
     "SERVICE_DISPLAY_VALUE_FIELDS",
     "SERVICE_FIELDS",
     "DISPLAY_VALUE_FIELDS_BY_TABLE",
+    "DISPLAY_COMPANIONS",
+    "KEEP_WHEN_NOT_RETURNED",
+    "REQUESTED_AS",
+    "VIRTUAL_COLUMN_TYPES",
+    "companion_columns",
+    "requested_fields",
+    "writable_columns",
     "display_value_fields",
     "display_value_mode",
     "CHANGE_CORE_FIELDS",

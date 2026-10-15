@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 
 import { useRecordPage } from "@/api/assistant";
 import type { AssistantSource, NameFilter } from "@/types/assistant";
@@ -166,12 +166,29 @@ function PagedRecordResults({
   );
 
   const page = localPage ? undefined : query.data;
-  const rows = localPage ? storedRows : (page?.rows.slice(0, RECORD_PAGE_SIZE) ?? []);
-  const shownOffset = localPage ? offset : (page?.offset ?? offset);
-  const knownTotal = page?.total ?? total;
+  // The first page beyond the answer's own has nothing to keep on screen while it loads - the
+  // query that was showing the stored rows was never fetched - so a table that drew only what
+  // had arrived collapsed to its header, the conversation below it got shorter, and the browser
+  // moved the reader up the page to fit. The page that was showing stays until the next is here.
+  const settled = useRef<{ rows: Record<string, unknown>[]; offset: number; total: number }>({
+    rows: storedRows,
+    offset,
+    total,
+  });
+  const loading = !localPage && page === undefined && !query.isError;
+  const current = {
+    rows: localPage ? storedRows : (page?.rows.slice(0, RECORD_PAGE_SIZE) ?? []),
+    offset: localPage ? offset : (page?.offset ?? offset),
+    total: page?.total ?? total,
+  };
+  if (!loading) settled.current = current;
+  const shown = loading ? settled.current : current;
+  const rows = shown.rows;
+  const shownOffset = shown.offset;
+  const knownTotal = shown.total;
   const pageSize = RECORD_PAGE_SIZE;
   const pages = Math.max(1, Math.ceil(knownTotal / pageSize));
-  const busy = !localPage && (query.isFetching || query.isPlaceholderData);
+  const busy = !localPage && (loading || query.isFetching || query.isPlaceholderData);
   const pager: Pager = {
     page: Math.floor(shownOffset / pageSize) + 1,
     pages,
@@ -194,7 +211,7 @@ function PagedRecordResults({
   );
 }
 
-function PagerArrow({ direction }: { direction: "previous" | "next" }) {
+export function PagerArrow({ direction }: { direction: "previous" | "next" }) {
   // Hebrew reads right to left: "back" points right and "forward" points left.
   return (
     <svg

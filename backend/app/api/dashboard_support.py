@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.schemas.analytics import AppliedRange
 from app.schemas.time_range import TimeRange
+from app.services.dashboards.vocabulary import KIND_ALL, REQUESTER_KINDS
 
 
 def applied_range(window: TimeRange) -> AppliedRange:
@@ -59,4 +60,37 @@ def impacts_dependency(levels: tuple[str, ...]) -> Any:
     return Depends(read)
 
 
-__all__ = ["applied_range", "impacts_dependency"]
+def requester_dependency() -> Any:
+    """A ``Depends`` that reads the Requests page's type-of-requester narrowing.
+
+    ``all`` (or nothing) is no narrowing. An unknown word is a rejected request: a filter that
+    quietly matched nothing would draw an empty page that looks like a quiet period.
+    """
+
+    def read(
+        requester: Annotated[
+            str,
+            Query(
+                description=f"Narrow to one kind of requester: {', '.join(REQUESTER_KINDS)}.",
+            ),
+        ] = KIND_ALL,
+    ) -> str:
+        chosen = requester.strip().lower() or KIND_ALL
+        if chosen not in REQUESTER_KINDS:
+            raise RequestValidationError(
+                [
+                    {
+                        "type": "enum",
+                        "loc": ("query", "requester"),
+                        "msg": (
+                            "unknown requester kind; expected one of " + ", ".join(REQUESTER_KINDS)
+                        ),
+                    }
+                ]
+            )
+        return chosen
+
+    return Depends(read)
+
+
+__all__ = ["applied_range", "impacts_dependency", "requester_dependency"]

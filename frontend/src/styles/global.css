@@ -331,7 +331,8 @@ body {
   padding: 0 1.5rem;
   /* The soft pastel wash behind the conversation (the owner's ai-background-new.jpg). The
      history column beside it stays a solid pale panel. */
-  background: var(--ai-surface) url("../assets/backgrounds/ai-background.jpg") center / cover no-repeat;
+  background: var(--ai-surface) url("../assets/backgrounds/ai-background.jpg") center / cover
+    no-repeat;
 }
 
 .ai-main > .ai-readiness {
@@ -3489,6 +3490,18 @@ body {
   position: relative;
   z-index: 2;
   margin-inline-start: calc(-1 * var(--terminal-overlap));
+}
+
+/* The Activities strip's terminal circle ("completed") stands out of the chain with a soft glow, as
+   the closed circle of the Tickets and Requests rails does, in the slate of its own stage colour. */
+.lifecycle__shape--circle[data-u-state] {
+  box-shadow:
+    0 0 0 0.35rem rgba(71, 85, 105, 0.14),
+    0 0.55rem 1.6rem rgba(71, 85, 105, 0.4);
+}
+
+.lifecycle__shape--circle[data-u-state] .lifecycle__count {
+  font-size: 2.1rem;
 }
 
 /* The approved stage colours, addressed by the state the backend reports so a

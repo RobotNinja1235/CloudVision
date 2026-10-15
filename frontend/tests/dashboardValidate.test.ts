@@ -3,12 +3,25 @@ import { describe, expect, it } from "vitest";
 import {
   validateBoard,
   validateDuration,
+  validateFalseUrgent,
   validateNature,
+  validateRecordDetail,
   validateResource,
+  validateStatusRecords,
 } from "@/api/dashboardValidate";
 import { MalformedResponseError } from "@/api/validate";
 
-import { NATURE, PROBLEM_BOARD, TICKET_BOARD, duration, resource } from "./dashboardKit";
+import {
+  NATURE,
+  PROBLEM_BOARD,
+  TICKET_BOARD,
+  duration,
+  falseUrgent,
+  manyRecords,
+  resource,
+  statusRecords,
+  team,
+} from "./dashboardKit";
 
 /**
  * A response that cannot be rendered is rejected at the boundary and becomes one panel's error
@@ -122,14 +135,15 @@ describe("a resource panel", () => {
   it.each([
     ["a resource there is not", { ...resource("memory", "GB"), resource: "gpu" }],
     ["a unit there is not", { ...resource("memory", "GB"), unit: "MB" }],
+    ["the retired processor-count unit", { ...resource("cpu", "GB"), unit: "vCPU" }],
     [
       "a negative quantity",
       {
-        ...resource("cpu", "vCPU"),
-        requests: [{ ...(resource("cpu", "vCPU").requests[0] as object), quantity: -4 }],
+        ...resource("cpu", "GB"),
+        requests: [{ ...(resource("cpu", "GB").requests[0] as object), quantity: -4 }],
       },
     ],
-    ["more requests asked than there were", resource("cpu", "vCPU", { measured_count: 50 })],
+    ["more requests asked than there were", resource("cpu", "GB", { measured_count: 50 })],
   ])("rejects %s", (_name, body) => {
     expect(() => validateResource(body)).toThrow(MalformedResponseError);
   });
@@ -158,5 +172,188 @@ describe("the nature panel", () => {
     ["a negative classified count", { ...NATURE, classified_count: -1 }],
   ])("rejects %s", (_name, body) => {
     expect(() => validateNature(body)).toThrow(MalformedResponseError);
+  });
+});
+
+describe("a page of the records behind a status", () => {
+  it("accepts what the API sends", () => {
+    const parsed = validateStatusRecords(statusRecords({ total: 25, records: manyRecords(10) }));
+
+    expect(parsed.records).toHaveLength(10);
+    expect(parsed.total).toBe(25);
+    expect(parsed.date_kind).toBe("opened");
+  });
+
+  it("accepts the three kinds of date and a card that said it is unavailable", () => {
+    for (const kind of ["opened", "created", "planned_start"]) {
+      expect(validateStatusRecords(statusRecords({ date_kind: kind })).date_kind).toBe(kind);
+    }
+    const unavailable = validateStatusRecords(
+      statusRecords({ total: 0, records: [], status: "unavailable", reason: "sla_data_not_read" }),
+    );
+    expect(unavailable.reason).toBe("sla_data_not_read");
+  });
+
+  it.each([
+    [
+      "more records than the page holds",
+      statusRecords({ total: 30, limit: 5, records: manyRecords(6) }),
+    ],
+    [
+      "a page that runs past the total",
+      statusRecords({ total: 3, offset: 2, records: manyRecords(3) }),
+    ],
+    ["a negative offset", statusRecords({ offset: -10 })],
+    ["a date kind there is not", statusRecords({ date_kind: "closed" })],
+    ["records that are not a list", { ...statusRecords(), records: {} }],
+    [
+      "a record with no identity",
+      statusRecords({ records: [{ ...manyRecords(1)[0], sys_id: null }] }),
+    ],
+  ])("rejects %s", (_name, body) => {
+    expect(() => validateStatusRecords(body)).toThrow(MalformedResponseError);
+  });
+});
+
+describe("the False Urgent card", () => {
+  it("accepts what the API sends", () => {
+    const parsed = validateFalseUrgent(falseUrgent());
+
+    expect(parsed.teams).toHaveLength(2);
+    expect(parsed.status).toBe("available");
+  });
+
+  it("accepts a figure that is partial, and one that is unavailable with its reason", () => {
+    expect(validateFalseUrgent(falseUrgent({ status: "partial", checked_count: 3 })).status).toBe(
+      "partial",
+    );
+    const unavailable = validateFalseUrgent(
+      falseUrgent({
+        status: "unavailable",
+        reason: "sla_definition_not_found",
+        teams: [],
+        total: 0,
+      }),
+    );
+    expect(unavailable.reason).toBe("sla_definition_not_found");
+  });
+
+  it.each([
+    ["a state there is not", falseUrgent({ status: "maybe" })],
+    ["a total that is not the sum of the teams", falseUrgent({ total: 99 })],
+    ["more tickets read than there were", falseUrgent({ checked_count: 50, population_count: 20 })],
+    [
+      "a team with a negative count",
+      falseUrgent({ teams: [{ ...(falseUrgent().teams[0] as object), count: -1 }], total: -1 }),
+    ],
+  ])("rejects %s", (_name, body) => {
+    expect(() => validateFalseUrgent(body)).toThrow(MalformedResponseError);
+  });
+});
+
+describe("one record in full", () => {
+  const detail = (overrides: Record<string, unknown> = {}) => ({
+    ...team("Network"),
+    kind: "request",
+    sys_id: "q1",
+    number: "RITM0010081",
+    short_description: "בקשה",
+    description: null,
+    status_key: null,
+    status_label: null,
+    status_value: null,
+    impact: null,
+    impact_label: null,
+    urgent: null,
+    service: null,
+    project: null,
+    project_id: null,
+    opened_at: null,
+    resolved_at: null,
+    closed_at: null,
+    first_response_at: null,
+    first_response_minutes: null,
+    resources: [
+      { key: "cpu", unit: "GB", value: 0 },
+      { key: "memory", unit: "GB", value: null },
+    ],
+    created_at: null,
+    updated_at: null,
+    ...overrides,
+  });
+
+  it("keeps zero, not-asked-for and unknown apart", () => {
+    const record = validateRecordDetail(detail());
+
+    expect(record.resources.map((resource) => resource.value)).toEqual([0, null]);
+    expect(record.urgent).toBeNull();
+    expect(validateRecordDetail(detail({ urgent: false })).urgent).toBe(false);
+  });
+
+  it("rejects an urgent answer that is not true, false or null", () => {
+    expect(() => validateRecordDetail(detail({ urgent: "false" }))).toThrow(MalformedResponseError);
+  });
+
+  it("rejects a kind it does not know and a negative first-response time", () => {
+    expect(() => validateRecordDetail(detail({ kind: "change" }))).toThrow(MalformedResponseError);
+    expect(() => validateRecordDetail(detail({ first_response_minutes: -1 }))).toThrow(
+      MalformedResponseError,
+    );
+  });
+
+  it("rejects a resource in a unit it does not know", () => {
+    expect(() =>
+      validateRecordDetail(detail({ resources: [{ key: "cpu", unit: "MB", value: 1 }] })),
+    ).toThrow(MalformedResponseError);
+  });
+});
+
+describe("the records behind a bar", () => {
+  it("accepts what a bar measured, and a completed-activities date", () => {
+    const page = validateStatusRecords(
+      statusRecords({
+        date_kind: "completed",
+        records: [
+          {
+            ...team("Network"),
+            sys_id: "s1",
+            number: "CHG1",
+            short_description: "x",
+            impact: null,
+            impact_label: null,
+            date: null,
+            duration_seconds: 3600,
+            quantity: 12.5,
+            unit: "percent",
+            nature_label: "תחזוקה",
+          },
+        ],
+      }),
+    );
+
+    expect(page.date_kind).toBe("completed");
+    expect(page.records[0]?.duration_seconds).toBe(3600);
+    expect(page.records[0]?.unit).toBe("percent");
+  });
+
+  it("rejects a negative measure", () => {
+    expect(() =>
+      validateStatusRecords(
+        statusRecords({
+          records: [
+            {
+              ...team("Network"),
+              sys_id: "s1",
+              number: "x",
+              short_description: "x",
+              impact: null,
+              impact_label: null,
+              date: null,
+              duration_seconds: -5,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(MalformedResponseError);
   });
 });

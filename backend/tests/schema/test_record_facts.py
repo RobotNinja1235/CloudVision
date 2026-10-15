@@ -25,8 +25,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.jobs.domains.record_facts_job import RecordFactsDomainJob, disabled_step
 from app.models.record_facts import (
     IncidentFirstResponse,
+    IncidentSla,
+    IncidentSlaCheck,
     RecordClassification,
+    RecordFactStep,
     RequestItemVariables,
+    SlaDefinition,
 )
 from app.models.servicenow import Incident, Problem, RequestItem
 from app.services.change_classification.exceptions import ClassificationModelUnavailableError
@@ -36,8 +40,12 @@ from app.services.record_facts.first_response import FirstResponseService
 from app.services.record_facts.forms import FormMapping
 from app.services.record_facts.problem_nature import ProblemNatureService
 from app.services.record_facts.request_variables import RequestVariablesService
-from app.services.record_facts.results import STEP_FAILED, StepResult
-from app.services.servicenow.exceptions import ServiceNowConnectionError
+from app.services.record_facts.results import STEP_FAILED, StepResult, record_step_outcome
+from app.services.record_facts.sla import SlaMatchesService
+from app.services.servicenow.exceptions import (
+    ServiceNowAuthorizationError,
+    ServiceNowConnectionError,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -56,7 +64,9 @@ def _clean(schema_engine: Engine) -> Iterator[None]:
             connection.execute(
                 text(
                     "TRUNCATE incident, problem, sc_req_item, record_classifications, "
-                    "incident_first_responses, request_item_variables RESTART IDENTITY CASCADE"
+                    "incident_first_responses, request_item_variables, sla_definitions, "
+                    "record_fact_steps "
+                    "RESTART IDENTITY CASCADE"
                 )
             )
 
@@ -81,7 +91,12 @@ def db(factory: sessionmaker[Session]) -> Iterator[Session]:
 class FakeServiceNow:
     """GET-only, and it counts. ``tables`` is ``{table: [record, ...]}``."""
 
-    def __init__(self, tables: dict[str, list[dict[str, Any]]], *, fail: bool = False) -> None:
+    def __init__(
+        self,
+        tables: dict[str, list[dict[str, Any]]],
+        *,
+        fail: bool | Exception = False,
+    ) -> None:
         self.tables = tables
         self.fail = fail
         self.requests: list[tuple[str, str]] = []
@@ -97,12 +112,18 @@ class FakeServiceNow:
     ) -> Iterator[dict[str, Any]]:
         del fields, page_size, max_records
         if self.fail:
-            raise ServiceNowConnectionError("down")
+            raise (
+                self.fail if isinstance(self.fail, Exception) else ServiceNowConnectionError("down")
+            )
         self.requests.append((table, query or ""))
         rows = list(self.tables.get(table, []))
         for condition in (query or "").split("^"):
+            at_least = re.fullmatch(r"(\w+)>=(.*)", condition)
             match = re.fullmatch(r"(\w+)IN(.*)", condition)
-            if match:
+            if at_least:
+                field, bound = at_least.group(1), at_least.group(2)
+                rows = [row for row in rows if str(_plain(row.get(field)) or "") >= bound]
+            elif match:
                 field, values = match.group(1), set(match.group(2).split(","))
                 rows = [row for row in rows if _plain(row.get(field)) in values]
             elif "=" in condition and not condition.startswith("ORDERBY"):
@@ -411,6 +432,114 @@ class TestRequestVariables:
         assert rows["b" * 32].urgent_production_issue is False
         assert rows["c" * 32].urgent_production_issue is None
 
+    def test_a_yes_no_word_is_not_a_checkboxs_answer(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        request_item(db, "a" * 32)
+        request_item(db, "b" * 32)
+        client = FakeServiceNow(
+            self.merged(
+                self.form("a" * 32, is_an_urgent_production_issue="yes"),
+                self.form("b" * 32, is_an_urgent_production_issue="on"),
+            )
+        )
+
+        self.service(factory, client).run()
+
+        rows = {row.request_item_sys_id: row for row in db.scalars(select(RequestItemVariables))}
+        assert rows["a" * 32].urgent_production_issue is None
+        assert rows["b" * 32].urgent_production_issue is None
+
+    def test_a_request_with_no_stored_answer_is_not_read_as_unchecked(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """Only an answer that says unchecked is Normal: a request made outside the form (a
+        script, an import) carries no answers at all, and nothing proves it would have said
+        false."""
+        request_item(db, "a" * 32)
+        request_item(db, "b" * 32)
+        client = FakeServiceNow(
+            self.merged(self.form("b" * 32, is_an_urgent_production_issue="false"))
+        )
+
+        self.service(factory, client).run()
+
+        rows = {row.request_item_sys_id: row for row in db.scalars(select(RequestItemVariables))}
+        assert rows["a" * 32].urgent_production_issue is None
+        assert rows["b" * 32].urgent_production_issue is False
+
+    def test_a_box_ticked_after_the_form_was_read_is_noticed_without_the_request_moving(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """The answer is its own record: ticking the box moves its ``sys_updated_on`` and not the
+        request's, so the stored fact would have stayed stale forever."""
+        request_item(db, "a" * 32, u_new_status="closed")
+        client = FakeServiceNow(
+            self.merged(self.form("a" * 32, is_an_urgent_production_issue="false"))
+        )
+        self.service(factory, client).run()
+        assert db.get(RequestItemVariables, "a" * 32).urgent_production_issue is False  # type: ignore[union-attr]
+
+        # The box is ticked a day later; the request item itself is untouched.
+        later = NOW + timedelta(days=1)
+        client.tables["sc_item_option"][0]["value"] = "true"
+        client.tables["sc_item_option"][0]["sys_updated_on"] = later.strftime("%Y-%m-%d %H:%M:%S")
+        client.requests.clear()
+        second = self.service(factory, client, now=later + timedelta(minutes=5)).run()
+
+        db.expire_all()
+        assert second.detail["answers_changed"] == 1
+        assert db.get(RequestItemVariables, "a" * 32).urgent_production_issue is True  # type: ignore[union-attr]
+
+    def test_an_answer_that_did_not_change_costs_no_re_read_of_a_closed_request(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        request_item(db, "a" * 32, u_new_status="closed")
+        client = FakeServiceNow(
+            self.merged(self.form("a" * 32, is_an_urgent_production_issue="true"))
+        )
+        self.service(factory, client).run()
+        client.requests.clear()
+
+        again = self.service(factory, client, now=NOW + timedelta(days=2)).run()
+
+        assert again.considered == 0
+        assert again.detail["answers_changed"] == 0
+        assert client.count("sc_item_option_mtom") == 0
+
+    def test_a_variable_of_a_variable_set_is_read_through_the_same_three_tables(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """A variable inherited through a variable set has no catalogue item of its own, and its
+        answer is linked to the request exactly as a direct one is - so reading the links covers
+        both, and nothing hardcodes the item the variable was first created on."""
+        request_item(db, "a" * 32)
+        form = self.form("a" * 32, is_an_urgent_production_issue="true")
+        question = form["item_option_new"][0]
+        question["variable_set"] = {"value": "9" * 32}
+        question["cat_item"] = ""
+        client = FakeServiceNow(self.merged(form))
+
+        self.service(factory, client).run()
+
+        row = db.get(RequestItemVariables, "a" * 32)
+        assert row is not None and row.urgent_production_issue is True
+
+    def test_only_the_technical_name_identifies_the_urgent_question(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """A question that merely *says* the same thing - same displayed text, another technical
+        name - is another question, and is never taken for the urgent one."""
+        request_item(db, "a" * 32)
+        form = self.form("a" * 32, is_this_urgent_too="true")
+        form["item_option_new"][0]["question_text"] = "Is this an urgent production issue?"
+        client = FakeServiceNow(self.merged(form))
+
+        self.service(factory, client).run()
+
+        row = db.get(RequestItemVariables, "a" * 32)
+        assert row is not None and row.urgent_production_issue is None
+
     def test_a_form_with_no_variables_is_unanswered_and_never_normal(
         self, db: Session, factory: sessionmaker[Session]
     ) -> None:
@@ -435,10 +564,12 @@ class TestRequestVariables:
 
         self.service(factory, client, batch_size=50).run()
 
+        # Thirty requests, one batch: one read of the links, one of the answers, one of the
+        # questions - and the answer-change poll's own two (the question's identity, and the
+        # answers changed lately), which do not grow with the number of requests.
         assert client.count("sc_item_option_mtom") == 1
-        assert client.count("sc_item_option") == 1
-        # Thirty answers, one question: the definition is read once and remembered.
-        assert client.count("item_option_new") == 1
+        assert client.count("sc_item_option") == 2
+        assert client.count("item_option_new") == 2
 
     def test_resources_come_from_the_explicit_description_block(
         self, db: Session, factory: sessionmaker[Session]
@@ -455,7 +586,7 @@ class TestRequestVariables:
         assert row is not None
         assert row.object_storage_tb == Decimal("10.000")
         assert row.memory_gb == Decimal("32.000")
-        assert row.cpu_vcpu == Decimal("8.000")
+        assert row.cpu_gb == Decimal("8.000")
         assert row.block_storage_tb is None
         assert row.resources_source == "description"
         assert (row.project, row.project_source) == ("Atlas", "title")
@@ -792,3 +923,389 @@ class TestTheJob:
         outcome = job.restricted_to({"b"}).run_once(trigger="manual")
 
         assert [step["step"] for step in outcome.detail["steps"]] == ["b"]
+
+
+class TestSlaMatches:
+    def service(
+        self, factory: sessionmaker[Session], client: FakeServiceNow, **kw: Any
+    ) -> SlaMatchesService:
+        now = kw.pop("now", NOW)
+        return SlaMatchesService(
+            client,  # type: ignore[arg-type]
+            factory,
+            lookback_days=400,
+            batch_size=kw.pop("batch_size", 50),
+            clock=lambda: now,
+        )
+
+    DEFINITIONS = [
+        {"sys_id": "d" * 32, "name": "Priority Critical"},
+        {"sys_id": "e" * 32, "name": "Priority 1 response (15 minutes)"},
+    ]
+
+    def task_sla(self, ticket_id: str, definition: str, index: int = 0) -> dict[str, Any]:
+        return {
+            "sys_id": f"s{ticket_id[:19]}{index:012d}",
+            "task": {"value": ticket_id},
+            "sla": {"value": definition},
+        }
+
+    def test_the_slas_a_ticket_carries_and_the_definitions_names_are_stored(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32)
+        client = FakeServiceNow(
+            {
+                "contract_sla": self.DEFINITIONS,
+                "task_sla": [
+                    self.task_sla("a" * 32, "d" * 32),
+                    self.task_sla("a" * 32, "e" * 32, 1),
+                ],
+            }
+        )
+
+        result = self.service(factory, client).run()
+
+        assert result.status == "ok"
+        assert {row.name for row in db.scalars(select(SlaDefinition))} == {
+            "Priority Critical",
+            "Priority 1 response (15 minutes)",
+        }
+        carried = {row.sla_sys_id for row in db.scalars(select(IncidentSla))}
+        assert carried == {"d" * 32, "e" * 32}
+        check = db.get(IncidentSlaCheck, "a" * 32)
+        assert check is not None and check.checked_at == NOW
+
+    def test_a_ticket_that_carries_none_is_still_marked_as_looked_at(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32)
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+
+        self.service(factory, client).run()
+
+        assert db.scalars(select(IncidentSla)).all() == []
+        assert db.get(IncidentSlaCheck, "a" * 32) is not None
+
+    def test_a_batch_is_one_read_of_the_slas_not_one_per_ticket(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        for index in range(30):
+            ticket(db, f"{index:032d}")
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+
+        self.service(factory, client, batch_size=50).run()
+
+        # One read of the SLAs for thirty tickets, plus the run's own one for newly attached rows.
+        assert client.count("task_sla") == 2
+        assert client.count("contract_sla") == 1
+
+    def test_the_definitions_are_not_read_again_within_hours(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32)
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+        service = self.service(factory, client)
+        service.run()
+        service.run()
+
+        assert client.count("contract_sla") == 1
+
+    def test_a_ticket_is_read_again_when_it_changed_and_its_slas_are_replaced_as_a_set(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        row = ticket(db, "a" * 32)
+        client = FakeServiceNow(
+            {
+                "contract_sla": self.DEFINITIONS,
+                "task_sla": [self.task_sla("a" * 32, "d" * 32)],
+            }
+        )
+        self.service(factory, client).run()
+
+        row.sys_updated_on = NOW + timedelta(hours=3)
+        db.commit()
+        client.tables["task_sla"] = [self.task_sla("a" * 32, "e" * 32, 1)]
+        again = self.service(factory, client, now=NOW + timedelta(hours=4)).run()
+
+        assert again.considered == 1
+        db.expire_all()
+        assert {r.sla_sys_id for r in db.scalars(select(IncidentSla))} == {"e" * 32}
+
+    def test_an_unchanged_ticket_is_not_read_again(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32, opened_at=NOW - timedelta(days=5))
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+        self.service(factory, client).run()
+        client.requests.clear()
+
+        again = self.service(factory, client, now=NOW + timedelta(days=1)).run()
+
+        assert again.considered == 0
+        # Only the run's look for newly attached SLAs: no ticket is read.
+        assert client.count("task_sla") == 1
+
+    def test_a_ticket_is_looked_at_again_until_a_look_has_been_made_an_hour_after_it_opened(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """The SLA engine attaches a ticket's first SLAs a little after it exists, so a look at
+        the second it was created would find none and be believed."""
+        ticket(db, "a" * 32, opened_at=NOW)
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+        self.service(factory, client).run()
+        client.tables["task_sla"] = [self.task_sla("a" * 32, "d" * 32)]
+
+        settled = self.service(factory, client, now=NOW + timedelta(hours=2)).run()
+        quiet = self.service(factory, client, now=NOW + timedelta(hours=3)).run()
+
+        assert settled.considered == 1
+        assert {row.sla_sys_id for row in db.scalars(select(IncidentSla))} == {"d" * 32}
+        assert quiet.considered == 0
+
+    def test_a_ticket_older_than_the_lookback_is_left_alone(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32, opened_at=LONG_AGO)
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+
+        assert self.service(factory, client).run().considered == 0
+
+    def test_an_unreachable_instance_fails_the_step_and_writes_no_ticket(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32)
+
+        result = self.service(factory, FakeServiceNow({}, fail=True)).run()
+
+        assert result.status == STEP_FAILED
+        assert result.reason == "servicenow_unavailable"
+        assert db.scalars(select(IncidentSlaCheck)).all() == []
+
+    def test_it_asks_only_the_two_sla_tables(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32)
+        client = FakeServiceNow({"contract_sla": self.DEFINITIONS, "task_sla": []})
+
+        self.service(factory, client).run()
+
+        assert {table for table, _ in client.requests} == {"contract_sla", "task_sla"}
+
+
+class TestSlaDiagnosis:
+    """The step finds a definition made after its last read, and names the failure it met."""
+
+    DEFINITIONS = [{"sys_id": "d" * 32, "name": "Priority 1 response"}]
+
+    def service(
+        self, factory: sessionmaker[Session], client: FakeServiceNow, **kw: Any
+    ) -> SlaMatchesService:
+        now = kw.pop("now", NOW)
+        return SlaMatchesService(
+            client,  # type: ignore[arg-type]
+            factory,
+            lookback_days=400,
+            batch_size=50,
+            wanted_name=kw.pop("wanted_name", "Priority Critical"),
+            wanted_sys_id=kw.pop("wanted_sys_id", None),
+            clock=lambda: now,
+        )
+
+    def test_a_definition_created_after_the_last_read_is_found_on_the_next_run(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """The reported fault: the definitions were read once and not again for hours, so a
+        definition created in between was called "not found" by a table that was merely old."""
+        client = FakeServiceNow({"contract_sla": list(self.DEFINITIONS), "task_sla": []})
+        service = self.service(factory, client)
+        service.run()
+        assert {row.name for row in db.scalars(select(SlaDefinition))} == {"Priority 1 response"}
+
+        client.tables["contract_sla"] = [
+            *self.DEFINITIONS,
+            {"sys_id": "c" * 32, "name": "Priority Critical"},
+        ]
+        service.run()
+
+        db.expire_all()
+        assert {row.name for row in db.scalars(select(SlaDefinition))} == {
+            "Priority 1 response",
+            "Priority Critical",
+        }
+
+    def test_the_list_is_not_read_again_while_the_wanted_definition_is_held(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        client = FakeServiceNow(
+            {
+                "contract_sla": [
+                    *self.DEFINITIONS,
+                    {"sys_id": "c" * 32, "name": "Priority Critical"},
+                ],
+                "task_sla": [],
+            }
+        )
+        service = self.service(factory, client)
+        service.run()
+        service.run()
+        service.run()
+
+        assert client.count("contract_sla") == 1
+
+    def test_a_missing_definition_costs_one_small_read_per_run_until_it_appears(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        client = FakeServiceNow({"contract_sla": list(self.DEFINITIONS), "task_sla": []})
+        service = self.service(factory, client)
+        service.run()
+        service.run()
+
+        assert client.count("contract_sla") == 2
+
+    def test_an_sla_attached_to_a_ticket_after_it_was_read_is_found_though_the_ticket_did_not_move(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        """The reported fault: the SLA engine inserts a `task_sla` row and leaves the ticket's own
+        `sys_updated_on` alone, so a ticket read before the SLA existed stayed 'without it'."""
+        ticket(db, "a" * 32, opened_at=NOW - timedelta(days=5))
+        client = FakeServiceNow(
+            {"contract_sla": [{"sys_id": "c" * 32, "name": "Priority Critical"}], "task_sla": []}
+        )
+        self.service(factory, client).run()
+        assert db.scalars(select(IncidentSla)).all() == []
+
+        later = NOW + timedelta(hours=6)
+        client.tables["task_sla"] = [
+            {
+                "sys_id": "s" * 32,
+                "task": {"value": "a" * 32},
+                "sla": {"value": "c" * 32},
+                "sys_created_on": (NOW + timedelta(hours=5)).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        ]
+        result = self.service(factory, client, now=later).run()
+
+        db.expire_all()
+        assert result.detail["attached_since_read"] == 1
+        assert {row.sla_sys_id for row in db.scalars(select(IncidentSla))} == {"c" * 32}
+
+    def test_a_ticket_with_nothing_newly_attached_is_not_read_again(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32, opened_at=NOW - timedelta(days=5))
+        client = FakeServiceNow({"contract_sla": list(self.DEFINITIONS), "task_sla": []})
+        self.service(factory, client).run()
+        client.requests.clear()
+
+        again = self.service(factory, client, now=NOW + timedelta(hours=6)).run()
+
+        assert again.considered == 0
+        assert again.detail["attached_since_read"] == 0
+
+    def test_an_attachment_older_than_the_read_does_not_cost_a_re_read(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        ticket(db, "a" * 32, opened_at=NOW - timedelta(days=5))
+        client = FakeServiceNow(
+            {
+                "contract_sla": list(self.DEFINITIONS),
+                "task_sla": [
+                    {
+                        "sys_id": "s" * 32,
+                        "task": {"value": "a" * 32},
+                        "sla": {"value": "d" * 32},
+                        "sys_created_on": (NOW - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                ],
+            }
+        )
+        self.service(factory, client).run()
+
+        again = self.service(factory, client, now=NOW + timedelta(hours=6)).run()
+
+        assert again.detail["attached_since_read"] == 0
+
+    def test_the_wanted_id_is_what_is_looked_for_when_one_is_configured(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        client = FakeServiceNow(
+            {
+                "contract_sla": [
+                    *self.DEFINITIONS,
+                    {"sys_id": "c" * 32, "name": "Something renamed"},
+                ],
+                "task_sla": [],
+            }
+        )
+        service = self.service(factory, client, wanted_sys_id="c" * 32)
+        service.run()
+        service.run()
+
+        assert client.count("contract_sla") == 1
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (ServiceNowAuthorizationError("403"), "servicenow_forbidden"),
+            (ServiceNowConnectionError("down"), "servicenow_unavailable"),
+        ],
+    )
+    def test_a_failure_says_whether_it_was_permission_or_the_connection(
+        self,
+        db: Session,
+        factory: sessionmaker[Session],
+        error: Exception,
+        reason: str,
+    ) -> None:
+        ticket(db, "a" * 32)
+
+        result = self.service(factory, FakeServiceNow({}, fail=error)).run()
+
+        assert result.status == STEP_FAILED
+        assert result.reason == reason
+
+    def test_an_outcome_is_remembered_and_replaced_by_the_next(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        record_step_outcome(
+            factory,
+            StepResult(step="sla_matches", status=STEP_FAILED, reason="servicenow_forbidden"),
+            NOW,
+        )
+        record_step_outcome(factory, StepResult(step="sla_matches"), NOW + timedelta(hours=1))
+
+        rows = db.scalars(select(RecordFactStep)).all()
+        assert [(row.step, row.status, row.reason) for row in rows] == [("sla_matches", "ok", None)]
+
+    def test_the_job_records_how_each_step_ended(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        seen: list[StepResult] = []
+        job = RecordFactsDomainJob(
+            [
+                (
+                    "sla_matches",
+                    lambda: StepResult(step="sla_matches", status=STEP_FAILED, reason="x"),
+                )
+            ],
+            on_result=seen.append,
+        )
+
+        job.run_once(trigger="test")
+
+        assert [(item.step, item.status) for item in seen] == [("sla_matches", STEP_FAILED)]
+
+    def test_a_recorder_that_fails_does_not_fail_the_job(
+        self, db: Session, factory: sessionmaker[Session]
+    ) -> None:
+        def broken(_: StepResult) -> None:
+            raise RuntimeError("database gone")
+
+        job = RecordFactsDomainJob(
+            [("sla_matches", lambda: StepResult(step="sla_matches"))], on_result=broken
+        )
+
+        outcome = job.run_once(trigger="test")
+
+        assert outcome.status == "ok"

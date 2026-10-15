@@ -5,17 +5,19 @@ description, say whether it is an urgent production issue, which project it is f
 resources it asks for - and *where each answer came from*, so a number nobody expects can be
 traced to the line that produced it.
 
-**Nothing here guesses.** A boolean is true or false only when it says so in a recognised
-spelling; anything else is unanswered. A quantity is a number with a unit this module can
-convert exactly, or it is not a quantity. A resource named twice with two answers is ambiguous
-and dropped, never averaged. Unlike units are never added: every resource is converted into its
-one canonical unit at the door, which is how the dashboard can sum a project's requests at all.
+**Nothing here guesses.** A checkbox is checked or unchecked only when it says so in the
+spelling ServiceNow stores a checkbox in; anything else is unanswered. A quantity is a number
+with a unit this module can convert exactly, or it is not a quantity. A resource named twice
+with two answers is ambiguous and dropped, never averaged. Unlike units are never added: every
+resource is converted into its one canonical unit at the door, which is how the dashboard can sum
+a project's requests at all.
 
 The sources, in order of authority:
 
 ``variables``
-    The form's own catalogue variables. ``is_an_urgent_production_issue`` is the product's
-    definition of an urgent request. Quantity, project and date variables are read by the names
+    The form's own catalogue variables. ``is_an_urgent_production_issue`` - a *checkbox* -
+    is the product's definition of an urgent request: checked is Urgent, unchecked is
+    Normal, no answer is neither. Quantity, project and date variables are read by the names
     in :class:`FormMapping`, which a deployment extends in ``config/request_form_variables.toml``
     - the instance is the only place that knows what its catalogue items call them.
 ``description``
@@ -25,7 +27,7 @@ The sources, in order of authority:
         Object Storage: 10 TB
         Block Storage: 2 TB
         Memory: 32 GB
-        CPU: 8 vCPU
+        CPU: 8 GB
 
     A header line and ``Label: number unit`` lines under it. Text that merely *mentions* storage
     is not read. It is deterministic, and a model is never asked to supply a quantity.
@@ -55,10 +57,10 @@ RESOURCES: dict[str, str] = {
     "object_storage": "TB",
     "block_storage": "TB",
     "memory": "GB",
-    "cpu": "vCPU",
+    "cpu": "GB",
 }
 
-#: The product's definition of an urgent request: this catalogue variable, true or false.
+#: The product's definition of an urgent request: this catalogue variable, a checkbox.
 URGENT_VARIABLE = "is_an_urgent_production_issue"
 
 DEFAULT_MAPPING_PATH = REPO_ROOT / "config" / "request_form_variables.toml"
@@ -82,13 +84,19 @@ _BYTES: dict[str, int] = {
 }
 _CANONICAL_BYTES: dict[str, int] = {"TB": 10**12, "GB": 10**9}
 
+#: Words a form uses after a CPU figure without meaning a different unit. The owner's CPU
+#: numbers are gigabytes ("vCPU" was the dashboard's own word for them, not a processor count), so
+#: these read the number as it stands; a byte unit (``512 MB``, ``1 TB``) is converted to GB.
 _CPU_UNITS = frozenset({"vcpu", "vcpus", "cpu", "cpus", "core", "cores", "vcore", "vcores"})
 
 _NUMBER = r"[0-9][0-9,]*(?:\.[0-9]+)?"
 _QUANTITY = re.compile(rf"^\s*({_NUMBER})\s*([A-Za-z]+)?\s*$")
 
-_TRUE = frozenset({"true", "1", "yes", "y", "on", "כן"})
-_FALSE = frozenset({"false", "0", "no", "n", "off", "לא"})
+#: How ServiceNow stores a checkbox: the string ``true``, or ``false`` (``1`` and ``0`` are the
+#: same two states in the database's own spelling). Nothing else is a checkbox's answer - not
+#: ``yes``, not ``on``, not a non-empty string - so a stray value is unanswered, never true.
+_CHECKED = frozenset({"true", "1"})
+_UNCHECKED = frozenset({"false", "0"})
 
 _BLOCK_HEADER = re.compile(
     r"^\s*(?:משאבים\s+מבוקשים|requested\s+resources)\s*:?\s*$", re.IGNORECASE
@@ -161,20 +169,22 @@ def load_mapping(path: Path | None = None) -> FormMapping:
     )
 
 
-def parse_boolean(raw: object) -> bool | None:
-    """True or False when the value says so in a recognised spelling, else None.
+def parse_checkbox(raw: object) -> bool | None:
+    """True (checked) or False (unchecked) when the value says so, else None.
 
-    ``None`` is *unanswered*, and an unanswered form is not a normal one: the dashboard keeps the
-    two apart.
+    ``None`` is *unanswered*: no stored answer, an empty one, or one that is not a checkbox's
+    spelling. An unanswered form is not a normal one - the absence of an answer is not proof the
+    box was left unchecked, because a request created outside the form (a script, an import)
+    carries no answers at all - so the dashboard keeps the two apart.
     """
     if isinstance(raw, bool):
         return raw
     if raw is None:
         return None
     cleaned = str(raw).strip().lower()
-    if cleaned in _TRUE:
+    if cleaned in _CHECKED:
         return True
-    if cleaned in _FALSE:
+    if cleaned in _UNCHECKED:
         return False
     return None
 
@@ -195,9 +205,7 @@ def convert_quantity(resource: str, number: str, unit: str | None) -> Decimal | 
 
     canonical = RESOURCES[resource]
     cleaned = (unit or "").strip().lower()
-    if resource == "cpu":
-        if cleaned and cleaned not in _CPU_UNITS:
-            return None
+    if resource == "cpu" and (not cleaned or cleaned in _CPU_UNITS):
         return value.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
 
     if not cleaned:
@@ -302,7 +310,7 @@ def read_form(
 
     ``variables`` are keyed by lower-cased variable name.
     """
-    urgent = parse_boolean(_first(variables, mapping.urgent))
+    urgent = parse_checkbox(_first(variables, mapping.urgent))
 
     project = _first(variables, mapping.project)
     project_source = SOURCE_VARIABLES if project else None
@@ -344,7 +352,7 @@ __all__ = [
     "FormMapping",
     "convert_quantity",
     "load_mapping",
-    "parse_boolean",
+    "parse_checkbox",
     "parse_date",
     "parse_description_resources",
     "parse_project_from_title",

@@ -59,11 +59,15 @@ ENDPOINTS = [
 DASHBOARD_ENDPOINTS = [
     f"{PREFIX}/teams",
     f"{PREFIX}/lifecycle",
+    # The activities behind one shape of the strip (a page of ten), by the strip's own filter.
+    f"{PREFIX}/lifecycle/records",
     f"{PREFIX}/completed/delay-by-team",
     f"{PREFIX}/completed/overrun-by-team",
     f"{PREFIX}/completed/top-delay",
     f"{PREFIX}/completed/top-overrun",
     f"{PREFIX}/completed/types-by-team",
+    # The activities behind one bar of a chart (delay, overrun, type), by the chart's own filter.
+    f"{PREFIX}/completed/bar-records",
 ]
 
 ALL_CHANGE_ENDPOINTS = [*ENDPOINTS, *DASHBOARD_ENDPOINTS]

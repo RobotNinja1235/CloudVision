@@ -236,6 +236,7 @@ nothing.
 |---|---|---|
 | `first_response` | the customer-visible journal (`sys_journal_field`) of tickets opened in the lookback, one batched query per page | `incident_first_responses` |
 | `request_variables` | `sc_item_option_mtom`, `sc_item_option`, `item_option_new` for a page of request items at once | `request_item_variables` |
+| `sla_matches` | `contract_sla` (the definitions' names, a few times a day) and `task_sla` (a batch of tickets at once) | `sla_definitions`, `incident_slas`, `incident_sla_checks` |
 | `problem_nature` | nothing - it reads the mirrored problem and asks the classifier model | `record_classifications` |
 
 Every request is a GET inside the access policy's `scheduled` context under its own purpose
@@ -249,7 +250,24 @@ RECORD_FACTS_LOOKBACK_DAYS=400
 RECORD_FACTS_BATCH_SIZE=50
 RECORD_FACTS_CLASSIFIER_CONCURRENCY=4
 PROBLEM_NATURE_MIN_CONFIDENCE=0.70
+SUPPORT_PARENT_GROUP_NAME=Compute-Switch-CTS
+# INCIDENT_IMPACT_URGENT_VALUE=
+FALSE_URGENT_SLA_NAME=Priority Critical
+# FALSE_URGENT_SLA_SYS_ID=
 ```
+
+`SUPPORT_PARENT_GROUP_NAME` is the group whose children are the *supporters* on the Requests dashboard
+(every other team is a customer's). `INCIDENT_IMPACT_URGENT_VALUE` is the stored value of "Urgent" in
+`incident.impact`, when the instance has one - read its own choice list (`sys_choice`, table `task`,
+element `impact`) and never guess it. The False Urgent card counts the tickets that carry the SLA named
+`FALSE_URGENT_SLA_NAME` and whose Impact is not Urgent - there is no date condition - and says so
+when that SLA is not in ServiceNow, when the read failed (instance unreachable) or was
+refused (the integration user cannot read `contract_sla` / `task_sla`), or when two definitions share
+the name. `FALSE_URGENT_SLA_SYS_ID` names the definition by its exact id, per environment (NP, PREP
+and PROD each have their own); it wins over the name. A new `task_sla` row does not change its
+ticket, so each run also looks for `task_sla` rows created in the last three days. The urgent checkbox is also re-read when its *answer* changed (the answer has its
+own `sys_updated_on`), by a poll of the last three days of answers: two small GET reads, none when
+nothing changed.
 
 `config/request_form_variables.toml` says what this instance calls the catalogue variables a
 request's facts come from; `is_an_urgent_production_issue` is the product's definition of an urgent
@@ -257,6 +275,19 @@ request. By hand: `python -m app.jobs.refresh_record_facts [--only first_respons
 request_variables|problem_nature]` (exit 0 every step finished, 1 one failed, 2 nothing can run
 here). With the classifier unreachable, `problem_nature` records `model_unavailable` and the
 dashboard says how many problems it could not place; nothing is guessed.
+
+### 3.x The owner's updated fields travel on the existing reads
+
+The incident, problem and request-item reads of a cycle ask for the owner's added fields - the
+incident's `u_project` and `u_first_response_at`, the problem's `closed_at`, the request item's
+`u_project`, `u_cpu`, `u_memory`, `u_object`, `u_block` and the catalogue variable
+`variables.is_an_urgent_production_issue` - by being **in the `sysparm_fields` of the read that is
+already made** (and with `sysparm_display_value=all` on the incident and request-item reads, so a
+reference arrives as identity and display text together). No read is added, none per record, project
+or variable, no reference link is followed and no cycle runs more often. An empty value returned
+clears the stored one; a field the response did not contain leaves it alone; a failed cycle changes
+nothing. Records synchronised before the change hold NULL until they are read again. The mapping and
+the inventory of reads: [`../servicenow/FIELD_MAPPING.md`](../servicenow/FIELD_MAPPING.md).
 
 ## 4. Failure isolation
 

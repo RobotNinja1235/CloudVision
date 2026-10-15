@@ -75,8 +75,12 @@ from app.models.organization import (
 from app.models.presence import ClientPresence
 from app.models.record_facts import (
     IncidentFirstResponse,
+    IncidentSla,
+    IncidentSlaCheck,
     RecordClassification,
+    RecordFactStep,
     RequestItemVariables,
+    SlaDefinition,
 )
 from app.models.search import SearchChunk, SearchDocument, SearchIndexGeneration
 from app.models.servicenow import (
@@ -161,9 +165,13 @@ __all__ = [
     "KnowledgeImport",
     "Person",
     "Problem",
+    "IncidentSla",
+    "IncidentSlaCheck",
     "RecordClassification",
+    "RecordFactStep",
     "RequestItem",
     "RequestItemVariables",
+    "SlaDefinition",
     "SearchChunk",
     "SearchDocument",
     "SearchIndexGeneration",

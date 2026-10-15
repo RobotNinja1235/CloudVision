@@ -42,6 +42,8 @@ export interface StageCount {
 export interface BoardResponse {
   applied_range: AppliedRange;
   impacts: string[];
+  /** The type-of-requester narrowing in force; absent on the pages that have none. */
+  requester?: string | null;
   stages: StageCount[];
   total: number;
   unclassified_count: number;
@@ -53,6 +55,8 @@ export interface TeamDuration extends TeamRef {
   count: number;
 }
 
+export type SlaState = "ok" | "warn" | "late";
+
 export interface DurationRecord extends TeamRef {
   sys_id: string;
   number: string | null;
@@ -60,6 +64,12 @@ export interface DurationRecord extends TeamRef {
   impact: string | null;
   impact_label: string | null;
   opened_at: string;
+  /** The first answer against the ticket's SLA: ok, warn (past yellow) or late (past red). */
+  sla_state?: SlaState | null;
+  /** The business service's name and the project, on the pages whose records have them. */
+  service?: string | null;
+  project?: string | null;
+  project_id?: string | null;
   /** Where the measured interval ends, when it ends at a recorded moment. */
   ended_at: string | null;
   duration_seconds: number;
@@ -75,9 +85,12 @@ export interface DurationResponse {
 }
 
 export type ResourceKey = "object_storage" | "block_storage" | "memory" | "cpu";
-export type ResourceUnit = "TB" | "GB" | "vCPU";
+export type ResourceUnit = "TB" | "GB";
 
 export interface ProjectTotal {
+  /** The project's identity - what the bar is grouped by; null for requests naming none. */
+  project_id: string | null;
+  /** Its display text. */
   project: string | null;
   total: number;
   request_count: number;
@@ -87,10 +100,14 @@ export interface ResourceRequest extends TeamRef {
   sys_id: string;
   number: string | null;
   short_description: string | null;
+  project_id: string | null;
   project: string | null;
+  /** The request's SLA: Urgent, or Normal for everything else. */
+  impact: string | null;
+  impact_label: string | null;
   quantity: number;
-  /** `YYYY-MM-DD`. */
-  planned_date: string | null;
+  /** When the request was opened (the page has no planned date: ServiceNow holds none). */
+  opened_at: string | null;
   status_key: StageKey | null;
   status_label: string | null;
   status_value: string | null;
@@ -99,12 +116,111 @@ export interface ResourceRequest extends TeamRef {
 export interface ResourceResponse {
   applied_range: AppliedRange;
   impacts: string[];
+  requester?: string;
   resource: ResourceKey;
   unit: ResourceUnit;
   projects: ProjectTotal[];
   requests: ResourceRequest[];
   measured_count: number;
   population_count: number;
+}
+
+/** One record in the dialog behind a rail shape, or behind a False Urgent bar. */
+export interface StatusRecord extends TeamRef {
+  sys_id: string;
+  number: string | null;
+  short_description: string | null;
+  impact: string | null;
+  impact_label: string | null;
+  /** When it was opened - or created, or planned to start; `date_kind` says which. */
+  date: string | null;
+  service?: string | null;
+  project?: string | null;
+  project_id?: string | null;
+  /** What the bar being opened measured for this record. */
+  duration_seconds?: number | null;
+  quantity?: number | null;
+  unit?: string | null;
+  nature_label?: string | null;
+}
+
+export type RecordsDateKind = "opened" | "created" | "planned_start" | "completed";
+
+export interface ResourceValue {
+  key: ResourceKey;
+  unit: ResourceUnit;
+  /** Null is "not asked for"; zero is zero. */
+  value: number | null;
+}
+
+/** One ticket, request or problem in full, for the dialog a table row opens. */
+export interface RecordDetail extends TeamRef {
+  kind: "incident" | "request" | "problem";
+  sys_id: string;
+  number: string | null;
+  short_description: string | null;
+  description: string | null;
+  status_key: string | null;
+  status_label: string | null;
+  status_value: string | null;
+  impact: string | null;
+  impact_label: string | null;
+  /** Requests only. Null is unknown (missing or unreadable) and is not false. */
+  urgent: boolean | null;
+  service: string | null;
+  project: string | null;
+  project_id: string | null;
+  opened_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  first_response_at: string | null;
+  first_response_minutes: number | null;
+  first_response_state: SlaState | null;
+  /** A problem's nature, chosen by a model; null until it has been classified. */
+  nature_label: string | null;
+  resources: ResourceValue[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** A page of the records behind one number on a page. `total` is the whole stage. */
+export interface StatusRecordsResponse {
+  applied_range: AppliedRange;
+  impacts: string[];
+  requester: string | null;
+  status_key: string;
+  status_label: string;
+  total: number;
+  offset: number;
+  limit: number;
+  date_kind: RecordsDateKind;
+  records: StatusRecord[];
+  /** Only the cards that can be unavailable set these, and return no records then. */
+  status: string | null;
+  reason: string | null;
+}
+
+export type FalseUrgentState = "available" | "partial" | "unavailable";
+
+export interface FalseUrgentTeam extends TeamRef {
+  count: number;
+}
+
+export interface FalseUrgentResponse {
+  applied_range: AppliedRange;
+  impacts: string[];
+  status: FalseUrgentState;
+  reason: string | null;
+  sla_name: string;
+  /** The exact id the card was told to use, when it was. */
+  sla_sys_id: string | null;
+  definition_count: number;
+  /** Names that merely resemble the wanted one: shown for diagnosis, never chosen. */
+  similar_definitions: { sys_id: string; name: string | null }[];
+  teams: FalseUrgentTeam[];
+  total: number;
+  population_count: number;
+  checked_count: number;
 }
 
 export interface NatureValue {

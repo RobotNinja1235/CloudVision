@@ -294,7 +294,13 @@ class TestSurface:
         }
         # The redesigned dashboard's routes (the board and one per resource, spelled out in the
         # schema as {resource}) sit beside these nine; tests/schema/test_dashboards.py owns them.
-        dashboard = {f"{PREFIX}/board", f"{PREFIX}/resources/{{resource}}"}
+        dashboard = {
+            f"{PREFIX}/board",
+            f"{PREFIX}/status-records",
+            f"{PREFIX}/bar-records",
+            f"{PREFIX}/record/{{sys_id}}",
+            f"{PREFIX}/resources/{{resource}}",
+        }
         assert found - dashboard == set(ENDPOINTS)
         assert dashboard <= found
         assert len(ENDPOINTS) == 9
@@ -323,8 +329,8 @@ class TestSurface:
             "/api/analytics/changes/longest-delayed",
         } <= set(paths)
         incident_routes = {p for p in paths if p.startswith("/api/analytics/incidents")}
-        # Nine of its own, plus the redesigned dashboard's three (counted by its own suite).
-        assert len(incident_routes) == 9 + 3
+        # Nine of its own, plus the redesigned dashboard's eight (counted by its own suite).
+        assert len(incident_routes) == 9 + 8
 
 
 class TestTimeContract:

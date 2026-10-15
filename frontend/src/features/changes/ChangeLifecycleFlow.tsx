@@ -1,8 +1,9 @@
 import { useChangeLifecycle } from "@/api/changeDashboard";
 import { useUiConfig } from "@/api/uiConfig";
+import { useRecordsDialog } from "@/features/dashboards/useRecordsDialog";
+import { LifecycleRecordsDialog } from "@/features/dashboards/RecordsDialogs";
 import { LifecycleStrip, type LifecycleStage } from "@/features/statistics/LifecycleStrip";
 
-import { buildServiceNowListUrl } from "./serviceNowLinks";
 import type { ChangeFilters } from "./useChangeFilters";
 
 /**
@@ -21,6 +22,10 @@ import type { ChangeFilters } from "./useChangeFilters";
  *
  * Canceled is absent. It is an exit from the path rather than a stage on it,
  * and drawing it as a sixth shape would suggest activities pass through it.
+ *
+ * A shape that counts something is a button: it opens the list of those activities, ten to a page,
+ * filtered exactly as the strip was. (It used to be a link to the same list in ServiceNow; each
+ * activity in the dialog still links there.) A shape that counts none is plain.
  */
 
 /**
@@ -42,23 +47,18 @@ const SEQUENCE = [
   { uState: -2, label: "ממתין לאישור", tone: "approve" },
   { uState: -3, label: "ממתין לביצוע", tone: "execute" },
   { uState: -1, label: "בביצוע", tone: "progress" },
-  { uState: 3, label: "הסתיימו", tone: "done", terminal: true },
+  { uState: 3, label: 'סה"כ הסתיימו', tone: "done", terminal: true },
 ] as const;
 
 export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
   const lifecycle = useChangeLifecycle(filters.range, filters.team);
   const { data: config } = useUiConfig();
 
+  const dialog = useRecordsDialog<number>();
+
   const counts = new Map(
     (lifecycle.data?.statuses ?? []).map((status) => [status.u_state, status.count]),
   );
-  // The field the backend counted on, so the link and the count agree.
-  const dateField = lifecycle.data?.axis_field ?? "start_date";
-  // The resolved instants, handed on unchanged. Converting them to the
-  // source's datetime form is the link builder's job, next to the operators
-  // that have to agree with them.
-  const from = filters.range?.from;
-  const to = filters.range?.to;
 
   const stages: LifecycleStage[] = SEQUENCE.map((stage) => {
     const count = counts.get(stage.uState) ?? 0;
@@ -70,26 +70,38 @@ export function ChangeLifecycleFlow({ filters }: { filters: ChangeFilters }) {
       footnote: "footnote" in stage ? stage.footnote : undefined,
       terminal: "terminal" in stage && stage.terminal,
       dataState: stage.uState,
-      href: buildServiceNowListUrl({
-        baseUrl: config?.servicenow_base_url ?? null,
-        uState: stage.uState,
-        team: filters.team,
-        from,
-        to,
-        timezone: filters.timezone,
-        dateField,
-      }),
-      linkLabel: `${stage.label}: ${count} פעילויות. פתיחה ב-ServiceNow`,
+      ...(count > 0
+        ? {
+            onSelect: () => dialog.open(stage.uState),
+            selectLabel: `${stage.label}: ${count} פעילויות. פתיחת הרשימה`,
+          }
+        : {}),
     };
   });
 
+  const selected = SEQUENCE.find((stage) => stage.uState === dialog.selected);
+
   return (
-    <LifecycleStrip
-      label="מצב הפעילויות"
-      title={LIFECYCLE_TITLE || undefined}
-      stages={stages}
-      isError={lifecycle.isError}
-      errorMessage="לא ניתן לטעון את מצב הפעילויות."
-    />
+    <>
+      <LifecycleStrip
+        label="מצב הפעילויות"
+        title={LIFECYCLE_TITLE || undefined}
+        stages={stages}
+        isError={lifecycle.isError}
+        errorMessage="לא ניתן לטעון את מצב הפעילויות."
+      />
+      {selected ? (
+        <LifecycleRecordsDialog
+          uState={selected.uState}
+          label={selected.label}
+          offset={dialog.offset}
+          onOffset={dialog.setOffset}
+          onClose={dialog.close}
+          range={filters.range}
+          team={filters.team}
+          baseUrl={config?.servicenow_base_url ?? null}
+        />
+      ) : null}
+    </>
   );
 }

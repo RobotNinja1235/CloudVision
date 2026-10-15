@@ -6,9 +6,12 @@ import {
   buildStatisticsTableUrl,
 } from "@/features/statistics/serviceNowTables";
 import type { TeamOptionsSource } from "@/api/teamOptions";
+import type { TimeRangeState } from "@/features/time-range/timeRangeState";
 
 import { PRESET_LABELS } from "./constants";
 import { ImpactFilter, type ImpactOption } from "./ImpactFilter";
+import { RequesterFilter } from "./RequesterFilter";
+import type { Requester } from "@/api/dashboards";
 
 /**
  * The header of the Tickets, Requests and Problems pages.
@@ -27,16 +30,20 @@ export function DashboardHeader({
   lead,
   source,
   teamSource,
+  rangeState,
   team,
   onTeam,
   baseUrl,
   impact,
+  requester,
 }: {
   titleId: string;
   title: string;
   lead: string;
   source: StatisticsSource;
   teamSource: TeamOptionsSource;
+  /** The page's range, which lives in its address. */
+  rangeState: TimeRangeState;
   team: string | null;
   onTeam: (team: string | null) => void;
   baseUrl: string | null;
@@ -45,6 +52,8 @@ export function DashboardHeader({
     selected: readonly string[];
     onChange: (levels: readonly string[]) => void;
   };
+  /** Requests only: all of them, the customers', or the supporters'. */
+  requester?: { value: Requester; onChange: (kind: Requester) => void };
 }) {
   return (
     <StatisticsHeader
@@ -54,6 +63,7 @@ export function DashboardHeader({
       sourceUrl={buildStatisticsTableUrl(baseUrl, source)}
       sourceLabel={STATISTICS_SOURCE_LABELS[source]}
       wide
+      rangeState={rangeState}
       presetLabels={PRESET_LABELS}
       team={
         <StatsTeamFilter
@@ -63,7 +73,20 @@ export function DashboardHeader({
           onChange={onTeam}
         />
       }
-      filters={impact ? <ImpactFilter {...impact} /> : undefined}
+      filters={
+        impact || requester ? (
+          <>
+            {requester ? (
+              <RequesterFilter
+                id={`${titleId}-requester`}
+                value={requester.value}
+                onChange={requester.onChange}
+              />
+            ) : null}
+            {impact ? <ImpactFilter {...impact} /> : null}
+          </>
+        ) : undefined
+      }
     />
   );
 }

@@ -64,9 +64,9 @@ describe("the Impact filter", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness initial={["low"]} />);
 
-    await user.click(screen.getByRole("button", { name: "Impact" }));
+    await user.click(screen.getByRole("button", { name: "SLA" }));
 
-    const list = screen.getByRole("listbox", { name: "Impact" });
+    const list = screen.getByRole("listbox", { name: "SLA" });
     expect(list).toHaveAttribute("aria-multiselectable", "true");
     const options = within(list).getAllByRole("option");
     expect(options.map((option) => option.getAttribute("aria-selected"))).toEqual([
@@ -80,7 +80,7 @@ describe("the Impact filter", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness initial={["low"]} />);
 
-    await user.click(screen.getByRole("button", { name: "Impact" }));
+    await user.click(screen.getByRole("button", { name: "SLA" }));
     await user.click(screen.getByRole("option", { name: /High/ }));
     expect(screen.getByTestId("selected")).toHaveTextContent("low,high");
 
@@ -92,7 +92,7 @@ describe("the Impact filter", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness initial={["low"]} />);
 
-    const toggle = screen.getByRole("button", { name: "Impact" });
+    const toggle = screen.getByRole("button", { name: "SLA" });
     await user.click(toggle);
     const list = screen.getByRole("listbox");
     expect(list).toHaveFocus();
@@ -116,7 +116,7 @@ describe("the Impact filter", () => {
       </>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Impact" }));
+    await user.click(screen.getByRole("button", { name: "SLA" }));
     expect(screen.getByRole("listbox")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "elsewhere" }));
 
@@ -127,7 +127,7 @@ describe("the Impact filter", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness />);
 
-    const toggle = screen.getByRole("button", { name: "Impact" });
+    const toggle = screen.getByRole("button", { name: "SLA" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");

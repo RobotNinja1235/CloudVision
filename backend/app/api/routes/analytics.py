@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.deps import SessionDep
 from app.schemas.analytics import (
@@ -46,6 +46,7 @@ from app.schemas.analytics import (
     VolumeBucket,
     VolumeResponse,
 )
+from app.schemas.dashboards import StatusRecordsResponse
 from app.schemas.time_range import TimeRange, TimeRangeDep
 from app.services.analytics import change_activity, change_dashboard
 
@@ -134,6 +135,69 @@ def read_lifecycle(
             for item in counts
         ],
     )
+
+
+@router.get(
+    "/lifecycle/records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the activities in one lifecycle status",
+)
+def read_lifecycle_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    u_state: Annotated[int, Query(description="The lifecycle status's stored `u_state` value")],
+    team: TeamQuery = None,
+    offset: Annotated[int, Query(ge=0, description="Rows to skip")] = 0,
+    limit: Annotated[int, Query(ge=1, le=50, description="Rows in the page")] = 10,
+) -> StatusRecordsResponse:
+    """The rows behind a shape of the lifecycle strip: the same filter that counted it."""
+    selected = _team(team)
+    try:
+        page = change_dashboard.lifecycle_records(
+            session, window, selected, u_state=u_state, offset=offset, limit=limit
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StatusRecordsResponse(applied_range=_applied(window), date_kind="planned_start", **page)
+
+
+@router.get(
+    "/completed/bar-records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the completed activities behind one bar of a chart",
+)
+def read_bar_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    measure: Annotated[str, Query(description="`delay`, `overrun` or `nature`")],
+    team: TeamQuery = None,
+    group: Annotated[
+        str | None,
+        Query(description="A bar: the team's stored name, or `none`. Absent is every bar."),
+    ] = None,
+    change_type: Annotated[
+        str | None, Query(description="A type segment's label; only for `nature`")
+    ] = None,
+    offset: Annotated[int, Query(ge=0, description="Rows to skip")] = 0,
+    limit: Annotated[int, Query(ge=1, le=50, description="Rows in the page")] = 10,
+) -> StatusRecordsResponse:
+    selected = _team(team)
+    try:
+        page = change_dashboard.bar_records(
+            session,
+            window,
+            selected,
+            measure=measure,
+            group=group,
+            change_type=change_type,
+            offset=offset,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StatusRecordsResponse(applied_range=_applied(window), date_kind="completed", **page)
 
 
 def _averages(

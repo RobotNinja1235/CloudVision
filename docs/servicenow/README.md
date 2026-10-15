@@ -43,3 +43,7 @@ The Phase 03 mirror schema was generated from this artifact.
 
 Discovery results are never written by hand. An artifact in this directory
 always reflects what a real instance reported.
+
+The per-field mapping of the owner's updated incident, problem and request-item fields, and the
+inventory of every read CloudVision makes (so it can be seen that the fields were added by editing
+existing reads, not by adding any), are in [`FIELD_MAPPING.md`](FIELD_MAPPING.md).

@@ -67,9 +67,13 @@ export const SUGGESTIONS: readonly Suggestion[] = [
   },
 ] as const;
 
-export function AiHero() {
+export function AiHero({ leaving = false }: { leaving?: boolean }) {
   return (
-    <div className="ai-hero">
+    <div
+      className={leaving ? "ai-hero ai-hero--leaving" : "ai-hero"}
+      // The greeting on its way out is a picture of what was there, not content to read again.
+      aria-hidden={leaving ? true : undefined}
+    >
       <section className="ai-hero__banner" aria-labelledby="ai-hero-title">
         <span className="ai-hero__badge" aria-hidden="true">
           <SparkIcon />

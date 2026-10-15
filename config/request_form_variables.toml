@@ -6,9 +6,10 @@
 # variables' technical names (`item_option_new.name`), compared case-insensitively. Everything
 # is optional; delete what you do not need.
 #
-# `urgent_production_issue` is the product's definition of an urgent request - a Boolean
-# catalogue variable, true is Urgent and false is Normal. A form without it, or with an answer
-# that is neither, is unclassified: never Normal.
+# `urgent_production_issue` is the product's definition of an urgent request - a *checkbox*
+# catalogue variable (ServiceNow stores `true` or `false`): checked is Urgent, unchecked is Normal.
+# A form without it, a request made outside the form (it stores no answers at all), or an answer
+# that is neither, is unclassified: never Normal. A missing answer is not an unchecked box.
 #
 # The resources and the project are read from variables when a name is given here, and
 # otherwise from the explicit block in the request's description:
@@ -17,12 +18,12 @@
 #     Object Storage: 10 TB
 #     Block Storage: 2 TB
 #     Memory: 32 GB
-#     CPU: 8 vCPU
+#     CPU: 8 GB
 #
 # (a project is also read from a title of the form "... לפרויקט <name> - ..."). A variable named
-# here always wins over the description. Values may carry a unit ("50 TB", "512 GB", "8 vCPU");
-# CloudVision converts each resource to its one canonical unit - TB for storage, GB for memory,
-# vCPU for processors - and never adds unlike units. Never put a URL, username, password or token
+# here always wins over the description. Values may carry a unit ("50 TB", "512 GB");
+# CloudVision converts each resource to its one canonical unit - TB for storage, GB for memory and
+# for the CPU figure - and never adds unlike units. Never put a URL, username, password or token
 # in this file.
 
 [variables]

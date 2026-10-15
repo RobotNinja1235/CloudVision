@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 STEP_OK = "ok"
@@ -34,4 +35,30 @@ class StepResult:
         return out
 
 
-__all__ = ["STEP_DISABLED", "STEP_FAILED", "STEP_OK", "StepResult"]
+def record_step_outcome(session_factory: Any, result: StepResult, now: datetime) -> None:
+    """Remember how a step ended, for the cards that need to say why they have no figure.
+
+    One row per step, replaced each run. Imported inside: the result type is used by services that
+    must not import the models at load time.
+    """
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models.record_facts import RecordFactStep
+
+    values = {
+        "step": result.step,
+        "status": result.status,
+        "reason": result.reason,
+        "finished_at": now,
+    }
+    with session_factory() as session, session.begin():
+        statement = pg_insert(RecordFactStep).values(values)
+        session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[RecordFactStep.step],
+                set_={key: getattr(statement.excluded, key) for key in values if key != "step"},
+            )
+        )
+
+
+__all__ = ["STEP_DISABLED", "STEP_FAILED", "STEP_OK", "StepResult", "record_step_outcome"]

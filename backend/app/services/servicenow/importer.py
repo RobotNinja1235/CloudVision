@@ -49,7 +49,13 @@ from app.services.servicenow.conversion import (
     # the parser it mirrors.
     format_servicenow_timestamp,
 )
-from app.services.servicenow.datasets import display_value_fields, display_value_mode
+from app.services.servicenow.datasets import (
+    VIRTUAL_COLUMN_TYPES,
+    display_value_fields,
+    display_value_mode,
+    requested_fields,
+    writable_columns,
+)
 from app.services.servicenow.exceptions import (
     ServiceNowError,
     ServiceNowSchemaMismatchError,
@@ -389,7 +395,7 @@ class InitialServiceNowImporter:
             page = self._client.get_records(
                 resolved.internal_name,
                 query=query,
-                fields=list(columns),
+                fields=requested_fields(resolved.internal_name, list(columns)),
                 limit=self._page_size,
                 display_value=display_value_mode(resolved.internal_name),
             )
@@ -477,7 +483,7 @@ class InitialServiceNowImporter:
             page = self._client.get_records(
                 resolved.internal_name,
                 query=query,
-                fields=list(columns),
+                fields=requested_fields(resolved.internal_name, list(columns)),
                 limit=self._page_size,
                 offset=offset,
                 display_value=display_value_mode(resolved.internal_name),
@@ -515,7 +521,7 @@ class InitialServiceNowImporter:
         types: dict[str, str] = {}
         unknown: list[str] = []
         for column in self._source_columns(resolved):
-            servicenow_type = resolved.field_types.get(column)
+            servicenow_type = resolved.field_types.get(column) or VIRTUAL_COLUMN_TYPES.get(column)
             if servicenow_type is None:
                 unknown.append(column)
             else:
@@ -549,7 +555,7 @@ class InitialServiceNowImporter:
                 mirror,
                 rows,
                 conflict_columns=["sys_id"],
-                update_columns=source_columns,
+                update_columns=writable_columns(resolved.internal_name, list(source_columns), rows),
                 only_if_newer_column="sys_updated_on",
                 at_same_version=self._refresh_existing,
             )
@@ -647,7 +653,9 @@ __all__ = [
     "build_initial_import_query",
     "format_servicenow_timestamp",
     "display_value_fields",
+    "VIRTUAL_COLUMN_TYPES",
     "display_value_mode",
+    "requested_fields",
     "get_importable_source_columns",
     "register_source_record_identities",
     "resolve_initial_import_window",

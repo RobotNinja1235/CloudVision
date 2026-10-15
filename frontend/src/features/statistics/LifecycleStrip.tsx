@@ -128,9 +128,6 @@ export function LifecycleStrip({
               <>
                 <span className="lifecycle__count">{isLoading ? "…" : stage.count}</span>
                 <span className="lifecycle__label">{stage.label}</span>
-                {stage.percent && !isLoading ? (
-                  <span className="lifecycle__percent">{stage.percent}</span>
-                ) : null}
                 {stage.footnote ? (
                   <span className="lifecycle__footnote">{stage.footnote}</span>
                 ) : null}

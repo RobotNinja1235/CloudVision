@@ -24,8 +24,11 @@ import {
   TEAM_OPTIONS,
   UI_CONFIG,
   duration,
+  manyRecords,
   params,
+  statusRecords,
   stubApi,
+  team,
 } from "./dashboardKit";
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
@@ -187,6 +190,58 @@ describe("the rail", () => {
   });
 });
 
+describe("the rail's segments", () => {
+  it("open the list of the problems in a stage, and ask for it with the page's team", async () => {
+    const user = userEvent.setup();
+    const api = stubApi(
+      routes({
+        "/analytics/problems/status-records": statusRecords({
+          status_key: "resolved",
+          status_label: "נפתר",
+          total: 13,
+          records: manyRecords(10),
+        }),
+      }),
+    );
+    renderWithProviders(<App />, { route: `${ROUTE}?team=${"n".repeat(32)}` });
+
+    const region = await screen.findByRole("region", { name: "מצב התקלות" });
+    await waitFor(() => expect(region.querySelector(".ops-pair__count")?.textContent).toBe("7"));
+    await user.click(within(region).getByRole("button", { name: /נפתר: 13 רשומות/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent("נפתר");
+    expect(await within(dialog).findByText("עמוד 1 מתוך 2")).toBeInTheDocument();
+    const asked = params(api.to("/analytics/problems/status-records").slice(-1)[0] as string);
+    expect(asked.get("status")).toBe("resolved");
+    expect(asked.get("team")).toBe("n".repeat(32));
+    // Problems have no Impact, so the list is asked for none.
+    expect(asked.has("impact")).toBe(false);
+  });
+
+  it("are plain when nothing is in them", async () => {
+    stubApi(
+      routes({
+        "/analytics/problems/board": {
+          ...PROBLEM_BOARD,
+          stages: [
+            { key: "investigating", label: "בתחקור", count: 0, share: 0 },
+            { key: "resolved", label: "נפתר", count: 13, share: 1 },
+          ],
+          total: 13,
+        },
+      }),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const region = await screen.findByRole("region", { name: "מצב התקלות" });
+    await waitFor(() => expect(region.querySelector(".ops-pair__count")?.textContent).toBe("0"));
+
+    expect(within(region).queryByRole("button", { name: /בתחקור:/ })).not.toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: /נפתר: 13/ })).toBeInTheDocument();
+  });
+});
+
 describe("the two duration cards", () => {
   it("put age in investigation on the right and time to resolution on the left", async () => {
     renderWithProviders(<App />, { route: ROUTE });
@@ -195,8 +250,8 @@ describe("the two duration cards", () => {
     const cards = Array.from(document.querySelectorAll(".ops-grid > .panel"));
     await waitFor(() => expect(cards.length).toBe(2));
     expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
-      "גיל ממוצע של תקלות בתחקור לפי צוות",
-      "משך ממוצע עד פתרון לפי צוות",
+      "זמן ממוצע של תקלות בתחקור לפי צוות",
+      "זמן ממוצע עד פתרון לפי צוות",
     ]);
   });
 
@@ -204,7 +259,7 @@ describe("the two duration cards", () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     const card = within(
-      await screen.findByRole("region", { name: "גיל ממוצע של תקלות בתחקור לפי צוות" }),
+      await screen.findByRole("region", { name: "זמן ממוצע של תקלות בתחקור לפי צוות" }),
     );
 
     expect(
@@ -212,34 +267,30 @@ describe("the two duration cards", () => {
         "הזמן שחלף מפתיחת התקלה ועד עכשיו, בתקלות שעדיין בתחקור. זה גיל נוכחי, לא משך שהושלם.",
       ),
     ).toBeInTheDocument();
-    expect((await card.findAllByText("גיל ממוצע (שעות)")).length).toBeGreaterThan(0);
+    expect((await card.findAllByText("זמן ממוצע (שעות)")).length).toBeGreaterThan(0);
   });
 
   it("call resolution a completed interval over the problems that were resolved", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
-    const card = within(await screen.findByRole("region", { name: "משך ממוצע עד פתרון לפי צוות" }));
+    const card = within(await screen.findByRole("region", { name: "זמן ממוצע עד פתרון לפי צוות" }));
 
-    expect(
-      card.getByText(
-        "משך הזמן הממוצע מרגע פתיחת התקלה ועד לפתרונה, לפי צוות, בתקלות שנפתחו בטווח ונפתרו.",
-      ),
-    ).toBeInTheDocument();
+    expect(card.getByText("משך הזמן הממוצע מרגע פתיחת התקלה ועד לפתרונה.")).toBeInTheDocument();
   });
 
   it("write every duration in hours with one decimal, as the design does", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
-    const card = within(await screen.findByRole("region", { name: "משך ממוצע עד פתרון לפי צוות" }));
+    const card = within(await screen.findByRole("region", { name: "זמן ממוצע עד פתרון לפי צוות" }));
     const data = (await card.findAllByRole("table"))[0] as HTMLElement;
 
-    expect(within(data).getByText("12.4 ש'")).toBeInTheDocument();
+    expect(within(data).getByText("ש׳ 12.4")).toBeInTheDocument();
   });
 
   it("list the records, resolved ones with the date they were resolved on", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
-    const card = within(await screen.findByRole("region", { name: "משך ממוצע עד פתרון לפי צוות" }));
+    const card = within(await screen.findByRole("region", { name: "זמן ממוצע עד פתרון לפי צוות" }));
     const table = await card.findByRole("table", {
       name: "התקלות עם משך הטיפול הארוך ביותר עד לפתרון",
     });
@@ -248,16 +299,56 @@ describe("the two duration cards", () => {
       "href",
       "https://example.service-now.com/problem.do?sys_id=r1",
     );
-    expect(within(table).getByText("04/10/2026 19:13")).toBeInTheDocument();
+    // The day, the month and the time: the year is the same on every row, and costs the column.
+    expect(within(table).getByText("04/10 19:13")).toBeInTheDocument();
+    expect(table.textContent).not.toMatch(/\/2026/);
     expect(within(table).getByText("4.5 ש'")).toBeInTheDocument();
     expect(within(table).getByRole("columnheader", { name: "תאריך פתרון" })).toBeInTheDocument();
+  });
+
+  it("write the dates of both tables without the year", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    for (const [card, table] of [
+      ["זמן ממוצע עד פתרון לפי צוות", "התקלות עם משך הטיפול הארוך ביותר עד לפתרון"],
+      ["זמן ממוצע של תקלות בתחקור לפי צוות", "התקלות הוותיקות ביותר בתחקור"],
+    ] as const) {
+      const region = within(await screen.findByRole("region", { name: card }));
+      const rows = await region.findByRole("table", { name: table });
+      expect(rows.textContent, table).not.toMatch(/\d{2}\/\d{2}\/\d{4}/);
+      expect(rows.textContent, table).toMatch(/\d{2}\/\d{2} \d{2}:\d{2}/);
+    }
+  });
+
+  it("draw the five teams with the longest averages, and no more", async () => {
+    const teams = Array.from({ length: 7 }, (_, index) => ({
+      ...team(`Team ${index + 1}`),
+      average_seconds: (70 - index * 10) * 3600,
+      count: 2,
+    }));
+    stubApi(
+      routes({
+        "/analytics/problems/resolution-duration": duration({ teams }),
+        "/analytics/problems/investigation-duration": duration({ teams }),
+      }),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    for (const name of ["זמן ממוצע עד פתרון לפי צוות", "זמן ממוצע של תקלות בתחקור לפי צוות"]) {
+      const card = within(await screen.findByRole("region", { name }));
+      const data = (await card.findAllByRole("table"))[0] as HTMLElement;
+      const rowheaders = within(data)
+        .getAllByRole("rowheader")
+        .map((node) => node.textContent);
+      expect(rowheaders, name).toEqual(["Team 1", "Team 2", "Team 3", "Team 4", "Team 5"]);
+    }
   });
 
   it("list investigated ones with no resolution date at all", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     const card = within(
-      await screen.findByRole("region", { name: "גיל ממוצע של תקלות בתחקור לפי צוות" }),
+      await screen.findByRole("region", { name: "זמן ממוצע של תקלות בתחקור לפי צוות" }),
     );
     const table = await card.findByRole("table", { name: "התקלות הוותיקות ביותר בתחקור" });
 
@@ -302,9 +393,14 @@ describe("the nature of the problems", () => {
   it("is a full-width card with the AI mark, after the two duration cards", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
-    const card = await screen.findByRole("region", { name: "מהות התקלות לפי צוות" });
+    const card = await screen.findByRole("region", { name: "מהות התקלה לפי צוות" });
 
-    expect(within(card).getByText("AI ✦")).toBeInTheDocument();
+    // The same animated badge the Activities nature chart wears, not a copy of it.
+    const mark = card.querySelector(".coord-ai");
+    expect(mark).not.toBeNull();
+    expect(mark).toHaveTextContent("AI");
+    expect(mark?.querySelector(".coord-ai__spark")).not.toBeNull();
+    expect(mark?.querySelector('[role="tooltip"]')).not.toBeNull();
     expect(card.closest(".ops-grid")).toBeNull();
   });
 
@@ -360,8 +456,8 @@ describe("the nature of the problems", () => {
   it("gives screen readers the counts behind the bars", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
-    const card = within(await screen.findByRole("region", { name: "מהות התקלות לפי צוות" }));
-    const table = await card.findByRole("table", { name: "מהות התקלות לפי צוות" });
+    const card = within(await screen.findByRole("region", { name: "מהות התקלה לפי צוות" }));
+    const table = await card.findByRole("table", { name: "מהות התקלה לפי צוות" });
 
     const row = within(table).getByRole("row", { name: /Network/ });
     expect(
@@ -423,7 +519,7 @@ describe("the nature of the problems", () => {
     stubApi(routes({ "/analytics/problems/nature": broken }));
     renderWithProviders(<App />, { route: ROUTE });
 
-    const card = await screen.findByRole("region", { name: "מהות התקלות לפי צוות" });
+    const card = await screen.findByRole("region", { name: "מהות התקלה לפי צוות" });
     expect(await within(card).findByRole("alert")).toBeInTheDocument();
   });
 
@@ -431,10 +527,10 @@ describe("the nature of the problems", () => {
     stubApi(routes({ "/analytics/problems/nature": () => jsonResponse({ detail: "boom" }, 500) }));
     renderWithProviders(<App />, { route: ROUTE });
 
-    const failed = await screen.findByRole("region", { name: "מהות התקלות לפי צוות" });
+    const failed = await screen.findByRole("region", { name: "מהות התקלה לפי צוות" });
     expect(await within(failed).findByRole("alert")).toBeInTheDocument();
-    const fine = screen.getByRole("region", { name: "משך ממוצע עד פתרון לפי צוות" });
-    expect((await within(fine).findAllByText("משך ממוצע (שעות)")).length).toBeGreaterThan(0);
+    const fine = screen.getByRole("region", { name: "זמן ממוצע עד פתרון לפי צוות" });
+    expect((await within(fine).findAllByText("זמן ממוצע (שעות)")).length).toBeGreaterThan(0);
   });
 });
 

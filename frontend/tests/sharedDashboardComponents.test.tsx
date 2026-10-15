@@ -152,7 +152,8 @@ describe("the lifecycle strip", () => {
     const done = renderWithProviders(
       <LifecycleStrip label="x" stages={withShare} isError={false} errorMessage="x" />,
     );
-    expect(done.container.querySelectorAll(".lifecycle__percent")).toHaveLength(2);
+    // The owner took the share off the shapes; a stage that carries one still draws none.
+    expect(done.container.querySelectorAll(".lifecycle__percent")).toHaveLength(0);
     done.unmount();
 
     const loading = renderWithProviders(

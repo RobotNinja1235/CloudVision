@@ -15,9 +15,10 @@ import { formatInstant } from "./text";
  * card on hover or focus saying what it is: made by a model, how sure it was, when,
  * and that ServiceNow does not hold it.
  *
- * The badge is only there when a model really did decide it. An activity nobody has
- * classified yet carries the default category, and says "ברירת מחדל" instead: calling
- * a default "determined by AI" would be the quiet kind of wrong.
+ * The badge is always there, whatever the source: the owner asked for the mark to stand beside the
+ * nature every time, and never for the words "ברירת מחדל". What the card says on hover still
+ * depends on what is known - how sure the model was and when, if it has decided; that the record
+ * has not been read yet, if it has not.
  */
 
 const DEFAULT_NOTE =
@@ -27,6 +28,7 @@ const UNKNOWN_NOTE = "המהות שמורה ב-CloudVision, אך אין סיוו
 function AiBadge({ nature, timeZone }: { nature: RecordNature; timeZone: string }) {
   const tipId = useId();
   const decided = formatInstant(nature.classified_at, timeZone);
+  const settled = nature.source === "ai";
   const sure = nature.confidence === null ? null : `${Math.round(nature.confidence * 100)}%`;
   return (
     <span className="coord-ai" tabIndex={0} aria-describedby={tipId} data-source="ai">
@@ -35,6 +37,7 @@ function AiBadge({ nature, timeZone }: { nature: RecordNature; timeZone: string 
       <span id={tipId} role="tooltip" className="coord-ai__tip">
         <strong>נקבעה אוטומטית באמצעות מודל AI</strong>
         <span>המהות אינה שדה ב-ServiceNow ואינה מוזנת ידנית.</span>
+        {settled ? null : <span>{nature.source === "default" ? DEFAULT_NOTE : UNKNOWN_NOTE}</span>}
         {sure ? <span>{`רמת ביטחון: ${sure}`}</span> : null}
         {decided ? (
           <span>
@@ -54,7 +57,6 @@ function AiBadge({ nature, timeZone }: { nature: RecordNature; timeZone: string 
 }
 
 export function NatureValue({ nature, timeZone }: { nature: RecordNature; timeZone: string }) {
-  const tipId = useId();
   return (
     <span className="coord-nature" data-source={nature.source}>
       <span
@@ -63,23 +65,7 @@ export function NatureValue({ nature, timeZone }: { nature: RecordNature; timeZo
         aria-hidden="true"
       />
       <span className="coord-nature__value">{nature.value}</span>
-      {nature.source === "ai" ? <AiBadge nature={nature} timeZone={timeZone} /> : null}
-      {nature.source === "default" ? (
-        <span className="coord-ai coord-ai--default" tabIndex={0} aria-describedby={tipId}>
-          <span className="coord-ai__text">ברירת מחדל</span>
-          <span id={tipId} role="tooltip" className="coord-ai__tip">
-            <span>{DEFAULT_NOTE}</span>
-          </span>
-        </span>
-      ) : null}
-      {nature.source === "unknown" ? (
-        <span className="coord-ai coord-ai--default" tabIndex={0} aria-describedby={tipId}>
-          <span className="coord-ai__text">לא מאומת</span>
-          <span id={tipId} role="tooltip" className="coord-ai__tip">
-            <span>{UNKNOWN_NOTE}</span>
-          </span>
-        </span>
-      ) : null}
+      <AiBadge nature={nature} timeZone={timeZone} />
     </span>
   );
 }

@@ -19,7 +19,8 @@ export const TOP_DELAY_TITLE = "הפעילויות עם האיחור הגדול 
 export const ACTIVITY_NAME_HEADER = "שם הפעילות";
 
 export const TYPES_TITLE = "מהות הפעילות לפי צוות";
-export const TYPES_SUBTITLE = "מהות הפעילות נקבעת  באמצעות מודל AI ולא מוזנת בServiceNow.";
+export const TYPES_SUBTITLE =
+  "מהות הפעילות לא מוזנת בServiceNow, מתבססת על פרטי הפעילות ונקבעת באמצעות מודל AI.";
 
 /**
  * The teams a timing chart can draw: those with a bar.
@@ -77,7 +78,9 @@ export function formatDuration(seconds: number | null): string {
  */
 export function formatHours(seconds: number | null): string {
   if (seconds === null) return "—";
-  return `${(Math.round((seconds / 3600) * 10) / 10).toFixed(1)} ש׳`;
+  // The unit first, then the number: at the end of a bar in a left-to-right plot a Hebrew
+  // label then reads the Hebrew way, the number on the reader's right.
+  return `ש׳ ${(Math.round((seconds / 3600) * 10) / 10).toFixed(1)}`;
 }
 
 export function formatPercent(value: string | number | null): string {

@@ -7,6 +7,7 @@ import {
   formatChipDuration,
   formatQuantity,
   formatShare,
+  formatShortStamp,
   formatStamp,
   formatTableDuration,
   inUnit,
@@ -40,18 +41,19 @@ describe("the unit a chart draws all its bars in", () => {
 
 describe("a bar's value", () => {
   it.each([
-    [110 * MIN, "minutes", "110 דק'"],
-    [42 * HOUR, "hours", "42 שעות"],
-    [3.5 * HOUR, "hours", "3.5 שעות"],
-    [36 * HOUR, "days", "1.5 ימים"],
+    [110 * MIN, "minutes", "דק' 110"],
+    [42 * HOUR, "hours", "שעות 42"],
+    [3.5 * HOUR, "hours", "שעות 3.5"],
+    [36 * HOUR, "days", "ימים 1.5"],
   ] as const)("%d seconds in %s reads %s", (seconds, unit, text) => {
     expect(formatBarDuration(seconds, unit)).toBe(text);
   });
 
-  it("is short on the Problems charts: 12.4 ש'", () => {
-    expect(formatBarDuration(12.4 * HOUR, "hours", true)).toBe("12.4 ש'");
-    expect(formatBarDuration(8 * MIN, "minutes", true)).toBe("8 דק'");
-    expect(formatBarDuration(12 * DAY, "days", true)).toBe("12 ימ'");
+  it("is short on the duration charts, with the Hebrew geresh as the Activities charts write it", () => {
+    // The unit first, then the number: the label reads the Hebrew way inside a left-to-right plot.
+    expect(formatBarDuration(12.4 * HOUR, "hours", true)).toBe("ש׳ 12.4");
+    expect(formatBarDuration(8 * MIN, "minutes", true)).toBe("דק׳ 8");
+    expect(formatBarDuration(12 * DAY, "days", true)).toBe("ימ׳ 12");
   });
 
   it("is hours in a Problems table until hours stop being a number anyone can picture", () => {
@@ -62,15 +64,17 @@ describe("a bar's value", () => {
   });
 });
 
+// Written as the Activities tables write them: days and hours, minutes where it is under a day.
 describe("a duration in a table", () => {
   it.each([
-    [0, "0 דק'"],
-    [20, "פחות מדקה"],
-    [58 * MIN, "58 דק'"],
-    [1 * HOUR, "1 שעות"],
-    [4 * HOUR + 32 * MIN, "4 שעות 32 דק'"],
+    [0, "0 דק׳"],
+    [20, "0 דק׳"],
+    [58 * MIN, "58 דק׳"],
+    [1 * HOUR, "1 ש׳"],
+    [4 * HOUR + 32 * MIN, "4 ש׳ 32 דק׳"],
     [1 * DAY, "1 ימים"],
-    [5 * DAY + 5 * HOUR + 40 * MIN, "5 ימים 5 שעות"],
+    [2 * DAY + 3 * HOUR, "2 ימים 3 ש׳"],
+    [5 * DAY + 5 * HOUR + 40 * MIN, "5 ימים 5 ש׳"],
   ])("%d seconds reads %s", (seconds, text) => {
     expect(formatTableDuration(seconds)).toBe(text);
   });
@@ -97,6 +101,14 @@ describe("a date", () => {
     // 21:30 UTC on 4 October is 00:30 on the 5th in Jerusalem.
     expect(formatStamp("2026-10-04T21:30:00Z", "Asia/Jerusalem")).toBe("05/10/2026 00:30");
     expect(formatStamp("2026-10-04T21:30:00Z", "UTC")).toBe("04/10/2026 21:30");
+  });
+
+  it("can be written without the year, for the tight tables", () => {
+    // 21:30 UTC on 4 October is 00:30 on the 5th in Jerusalem.
+    expect(formatShortStamp("2026-10-04T21:30:00Z", "Asia/Jerusalem")).toBe("05/10 00:30");
+    expect(formatShortStamp("2026-10-04T21:30:00Z", "UTC")).toBe("04/10 21:30");
+    expect(formatShortStamp(null, "UTC")).toBe("—");
+    expect(formatShortStamp("not a date", "UTC")).toBe("—");
   });
 
   it("is a dash when there is none, or when it is not one", () => {

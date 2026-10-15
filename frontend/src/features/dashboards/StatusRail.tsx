@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { Fragment, type CSSProperties } from "react";
 
 import {
   LifecycleStrip,
@@ -23,6 +23,10 @@ import { formatShare } from "./format";
  * closed stage as the circle. Problems have two stages and nothing to be a "total" of, so they
  * draw two segments of their own (:func:`PairRail`).
  *
+ * Every shape with something in it is a button: it opens the list of the records it counts
+ * (`onSelect`, handled by the page). A shape that counts none is plain - a list of nothing would be
+ * a dialog with nothing to say.
+ *
  * Shares are of the **classified** records - the ones sitting in a stage - so the shares on the
  * rail add up. Records the instance gave no status, or a status this page does not know, are
  * counted by the API and named in one line under the rail, never folded into the arithmetic.
@@ -44,7 +48,7 @@ function Outside({ board }: { board: BoardResponse | undefined }) {
   if (!board) return null;
   const parts: string[] = [];
   if (board.unclassified_count > 0) {
-    parts.push(`${board.unclassified_count} רשומות ללא סטטוס חדש`);
+    // parts.push(`${board.unclassified_count} רשומות ללא סטטוס חדש`);
   }
   if (board.unsupported_count > 0) {
     parts.push(`${board.unsupported_count} רשומות עם סטטוס לא נתמך`);
@@ -59,25 +63,33 @@ export function StatusRail({
   isPending,
   isError,
   onRetry,
+  onSelect,
 }: {
   kind: RailKind;
   board: BoardResponse | undefined;
   isPending: boolean;
   isError: boolean;
   onRetry: () => void;
+  /** Called with the stage's key when a shape that has records is clicked. */
+  onSelect?: (key: StageKey) => void;
 }) {
   const stages: LifecycleStage[] = (board?.stages ?? placeholders(kind)).map((stage) => {
     const closed = stage.key === "closed";
     const share = `(${formatShare(stage.share)})`;
     return {
       key: stage.key,
-      // The terminal circle of the Tickets rail is a total, and says so; the Requests circle is
-      // the stage itself, as the design draws it.
-      label: closed && kind === "tickets" ? 'סה"כ נסגרו' : stage.label,
+      // The terminal circle of the Tickets and Requests rails is a total, and says so.
+      label: closed && (kind === "tickets" || kind === "requests") ? 'סה"כ נסגרו' : stage.label,
       count: stage.count,
       tone: TONE_OF[stage.key],
       terminal: closed,
-      percent: closed && kind === "tickets" ? undefined : share,
+      percent: closed && (kind === "tickets" || kind === "requests") ? undefined : share,
+      ...(onSelect && stage.count > 0 && !isPending
+        ? {
+            onSelect: () => onSelect(stage.key),
+            selectLabel: `${stage.label}: ${stage.count} רשומות. פתיחת הרשימה`,
+          }
+        : {}),
     };
   });
 
@@ -121,23 +133,26 @@ function placeholders(kind: RailKind): StageCount[] {
  * The Problems rail: two segments, nothing more.
  *
  * No total circle - a total of two states is not a third thing to look at. Each segment is the
- * stage's count, its share to one decimal, and its name, and the two are drawn as the design draws
- * them: one flat-edged block pressed against the other's arrow.
+ * stage's count, its share to one decimal, and its name. They run the way the process runs, right
+ * to left on this page: the investigation's point enters the notch of the resolution, so the
+ * arrow says "from being investigated to being solved".
  */
 export function PairRail({
   board,
   isPending,
   isError,
   onRetry,
+  onSelect,
 }: {
   board: BoardResponse | undefined;
   isPending: boolean;
   isError: boolean;
   onRetry: () => void;
+  onSelect?: (key: StageKey) => void;
 }) {
   const stages: StageCount[] = board?.stages ?? [
-    { key: "investigating", label: "בתחקור", count: 0, share: null },
-    { key: "resolved", label: "נפתר", count: 0, share: null },
+    { key: "investigating", label: "עדיין בתחקור", count: 0, share: null },
+    { key: "resolved", label: 'סה"כ נפתרו', count: 0, share: null },
   ];
 
   return (
@@ -151,20 +166,59 @@ export function PairRail({
         </div>
       ) : (
         <ol className="ops-pair__flow">
-          {stages.map((stage) => (
-            <li
-              key={stage.key}
-              className="ops-pair__segment"
-              data-status={stage.key}
-              style={{ "--segment": STATUS_COLOURS[stage.key] } as CSSProperties}
-            >
-              <span className="ops-pair__count">{isPending ? "…" : stage.count}</span>
-              {isPending ? null : (
-                <span className="ops-pair__share">{formatShare(stage.share, 1)}</span>
-              )}
-              <span className="ops-pair__label">{stage.label}</span>
-            </li>
-          ))}
+          {stages.map((stage, index) => {
+            // A ring around the count fills to the stage's share of the classified problems.
+            const share = stage.share ?? 0;
+            const body = (
+              <>
+                <span className="ops-pair__ring">
+                  <svg viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+                    <circle className="ops-pair__track" cx="50" cy="50" r="44" />
+                    <circle
+                      className="ops-pair__arc"
+                      cx="50"
+                      cy="50"
+                      r="44"
+                      pathLength={100}
+                      strokeDasharray={`${isPending ? 0 : share * 100} 100`}
+                    />
+                  </svg>
+                  <span className="ops-pair__count">{isPending ? "…" : stage.count}</span>
+                </span>
+                <span className="ops-pair__label">{stage.label}</span>
+              </>
+            );
+            return (
+              <Fragment key={stage.key}>
+                {index > 0 ? (
+                  // The process runs right to left: from being investigated to being resolved.
+                  <li className="ops-pair__link" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" focusable="false">
+                      <path d="M15 5l-7 7 7 7" />
+                    </svg>
+                  </li>
+                ) : null}
+                <li
+                  className="ops-pair__segment"
+                  data-status={stage.key}
+                  style={{ "--segment": STATUS_COLOURS[stage.key] } as CSSProperties}
+                >
+                  {onSelect && stage.count > 0 && !isPending ? (
+                    <button
+                      type="button"
+                      className="ops-pair__body ops-pair__body--button"
+                      aria-label={`${stage.label}: ${stage.count} רשומות. פתיחת הרשימה`}
+                      onClick={() => onSelect(stage.key)}
+                    >
+                      {body}
+                    </button>
+                  ) : (
+                    <div className="ops-pair__body">{body}</div>
+                  )}
+                </li>
+              </Fragment>
+            );
+          })}
         </ol>
       )}
       <Outside board={board} />

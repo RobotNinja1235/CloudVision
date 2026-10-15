@@ -123,7 +123,8 @@ describe("the AI pane", () => {
       await userEvent.click(screen.getByRole("button", { name: "שלח" }));
 
       await waitFor(() => expect(screen.getByText(ANSWER.answer)).toBeInTheDocument());
-      expect(document.querySelector(".ai-hero")).toBeNull();
+      // The greeting fades away over the transcript for a moment, then is gone.
+      await waitFor(() => expect(document.querySelector(".ai-hero")).toBeNull(), { timeout: 2000 });
     });
 
     it("carries no suggestions of its own any more", async () => {

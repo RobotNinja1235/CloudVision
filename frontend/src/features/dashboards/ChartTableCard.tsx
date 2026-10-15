@@ -52,7 +52,9 @@ export function ChartTableCard({
         isError || isPending || isEmpty ? null : <TopPanel title={tableTitle}>{table}</TopPanel>
       }
     >
-      {chart}
+      {/* One element, so the card is always header / body / table - three rows the grid can share
+          with the card beside it, which is what puts both tables' title bars on one line. */}
+      <div className="ops-card__body">{chart}</div>
     </ChartPanel>
   );
 }

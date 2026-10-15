@@ -885,6 +885,9 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 | `closed_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | closed_at |
 | `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
+| `u_project` | VARCHAR(32) | yes | ServiceNow source field | project |
+| `u_project_name` | TEXT | yes | ServiceNow source field (the same field's display text) | project |
+| `u_first_response_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | first_response_at |
 
 **Indexes:**
 
@@ -911,6 +914,47 @@ When a ticket was first answered, as its customer-visible journal records it: th
 | `first_response_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
 | `responder` | TEXT | yes | CloudVision derived |
 | `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Foreign keys:**
+
+- `incident_sys_id` -> `incident.sys_id` (on delete cascade)
+
+### `incident_sla_checks`
+
+**Ownership:** CloudVision derived
+
+A ticket's SLAs were read at this moment, as the ticket was at `source_updated_at`. "Carries none" and "not looked at yet" are different facts, and only this row tells them apart: a ticket with a row here and none in `incident_slas` was read and carries no SLA; a ticket with no row was not read, and a figure about it says it is incomplete. A ticket is read again when it changed, and until a read has been made an hour after it was opened (the SLA engine attaches its first SLAs a little after it exists). Written only by the `sla_matches` step of the record-facts job, GET only.
+
+**Primary key:** `incident_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `incident_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Foreign keys:**
+
+- `incident_sys_id` -> `incident.sys_id` (on delete cascade)
+
+### `incident_slas`
+
+**Ownership:** CloudVision derived
+
+One SLA a ticket carries (a `task_sla` row): the ticket, and which definition it is an instance of. A ticket's SLAs are replaced as a set each time it is read, so an SLA the instance removed is no longer carried. `sla_sys_id` is deliberately not a foreign key to `sla_definitions`: a ticket's SLA can be read before the definitions are. The False Urgent card asks whether a ticket carries an SLA whose definition has a given name (`EXISTS`, so a ticket with three matching SLAs is one ticket).
+
+**Primary key:** `task_sla_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `task_sla_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `incident_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `sla_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Indexes:**
+
+- `ix_incident_slas_sla_incident` on `sla_sys_id`, `incident_sys_id`
 
 **Foreign keys:**
 
@@ -1149,6 +1193,7 @@ Mirror of the ServiceNow `problem` table: reported operational problems and outa
 |---|---|---|---|---|
 | `opened_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | opened_at |
 | `resolved_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | resolved_at |
+| `closed_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | closed_at |
 | `cause_notes` | TEXT | yes | ServiceNow source field | cause_notes |
 | `business_service` | VARCHAR(32) | yes | ServiceNow source field | service |
 | `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
@@ -1206,11 +1251,26 @@ What a model decided about one ServiceNow record, for one task - today, the natu
 
 - `ix_record_classifications_task_label` on `task`, `label`
 
+### `record_fact_steps`
+
+**Ownership:** CloudVision derived
+
+How the last run of each record-facts step ended: `ok`, `failed` (with `servicenow_unavailable` - the instance could not be reached - or `servicenow_forbidden` - the integration user may not read the table) or `disabled`, and when. One row per step, replaced each run. The False Urgent card reads the `sla_matches` row to say *why* it has no figure instead of guessing from an empty table.
+
+**Primary key:** `step`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `step` | VARCHAR(32) | no | CloudVision derived |
+| `status` | VARCHAR(16) | no | CloudVision derived |
+| `reason` | VARCHAR(64) | yes | CloudVision derived |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
 ### `request_item_variables`
 
 **Ownership:** CloudVision derived
 
-What a request item's catalogue form said, read as variables: whether it is an urgent production issue (`is_an_urgent_production_issue`: true is Urgent, false is Normal, absent or unrecognisable is NULL - unclassified, never Normal), the project, the planned date and the resources asked for, each in one canonical unit named by its column (TB for storage, GB for memory, vCPU for processors). `project_source` and `resources_source` say where a value was read: the form's `variables`, the explicit resources block of the `description`, or the `title`. `variables` keeps every variable the form carried, exactly as read, as the evidence for the columns beside it. Written only by the request-variables step of the record-facts job, from `sc_item_option_mtom`, `sc_item_option` and `item_option_new`, GET only, one batched read per page of requests (no per-record requests). What the instance calls each variable is `config/request_form_variables.toml`.
+What a request item's catalogue form said, read as variables: whether it is an urgent production issue (`is_an_urgent_production_issue`, a catalogue **checkbox**: ServiceNow stores it as `true` or `false`; checked is Urgent, unchecked is Normal, and no stored answer - a request of an item without the variable, or one made outside the form, which stores none - or an answer that is not a checkbox's is NULL: unclassified, never Normal), the project, the planned date and the resources asked for, each in one canonical unit named by its column (TB for storage, GB for memory and for the owner's CPU figure - `cpu_gb`; "vCPU" was the dashboard's own word for that number, not a processor count). `project_source` and `resources_source` say where a value was read: the form's `variables`, the explicit resources block of the `description`, or the `title`. `variables` keeps every variable the form carried, exactly as read, as the evidence for the columns beside it. Written only by the request-variables step of the record-facts job, from `sc_item_option_mtom`, `sc_item_option` and `item_option_new`, GET only, one batched read per page of requests (no per-record requests). What the instance calls each variable is `config/request_form_variables.toml`.
 
 **Primary key:** `request_item_sys_id`
 
@@ -1223,7 +1283,7 @@ What a request item's catalogue form said, read as variables: whether it is an u
 | `object_storage_tb` | NUMERIC(18, 3) | yes | CloudVision derived |
 | `block_storage_tb` | NUMERIC(18, 3) | yes | CloudVision derived |
 | `memory_gb` | NUMERIC(18, 3) | yes | CloudVision derived |
-| `cpu_vcpu` | NUMERIC(18, 3) | yes | CloudVision derived |
+| `cpu_gb` | NUMERIC(18, 3) | yes | CloudVision derived |
 | `resources_source` | VARCHAR(16) | yes | CloudVision derived |
 | `planned_date` | DATE | yes | CloudVision derived |
 | `variables` | JSONB | no | CloudVision derived |
@@ -1272,6 +1332,13 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 | `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
+| `u_project` | VARCHAR(32) | yes | ServiceNow source field | project |
+| `u_project_name` | TEXT | yes | ServiceNow source field (the same field's display text) | project |
+| `u_cpu` | NUMERIC(18, 3) | yes | ServiceNow source field | cpu |
+| `u_memory` | NUMERIC(18, 3) | yes | ServiceNow source field | memory |
+| `u_object` | NUMERIC(18, 3) | yes | ServiceNow source field | object_storage |
+| `u_block` | NUMERIC(18, 3) | yes | ServiceNow source field | block_storage |
+| `urgent_production_issue_raw` | TEXT | yes | ServiceNow catalogue variable `variables.is_an_urgent_production_issue`, as returned | - |
 
 **Indexes:**
 
@@ -1282,6 +1349,8 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 - `ix_sc_req_item_sys_updated_on` on `sys_updated_on`
 
 **Status for the dashboard.** `u_new_status` (`open`, `awaiting_caller`, `in_progress`, `closed`) is read as the incident's is: raw, never translated from `state`.
+
+**Resources, project and urgency.** `u_cpu` and `u_memory` (GB) and `u_object` and `u_block` (TB) are four independent columns: NULL is not asked for, zero is zero, and a value that does not parse fails the record's conversion instead of becoming zero. `u_project` is a reference, so its identity and its display text (`u_project_name`) come from the same response and the dashboards group by the identity. `urgent_production_issue_raw` is the text of the `is_an_urgent_production_issue` catalogue variable exactly as returned (a variable, not a `u_` column); the dashboards normalise it when they read it, so an explicit `false` stays false and a variable that did not come back is *unknown*, never false. See [`servicenow/FIELD_MAPPING.md`](servicenow/FIELD_MAPPING.md).
 
 ### `search_chunks`
 
@@ -1391,6 +1460,20 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 - `ix_search_index_generations_compatibility` on `compatibility_key`
 - `ix_search_index_generations_status` on `status`
 - `uq_search_index_generations_active` on  (unique)
+
+### `sla_definitions`
+
+**Ownership:** CloudVision derived
+
+Every SLA definition (`contract_sla`): its identity and name, nothing else, refreshed a few times a day by the `sla_matches` step (a catalogue of SLAs changes rarely and a few dozen rows is one request). The False Urgent card finds "its" SLA by name (`FALSE_URGENT_SLA_NAME`): none with that name means the card cannot be computed, and two with that name mean a name cannot say which is meant - both are said on the card, never guessed.
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `name` | TEXT | yes | CloudVision derived |
+| `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
 
 ### `source_imports`
 
@@ -1537,6 +1620,7 @@ Persisted per-source, per-table synchronisation watermark.
 | `sys_id` | VARCHAR(32) | no | ServiceNow source field | sys_id |
 | `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
 | `name` | VARCHAR(80) | yes | ServiceNow source field | name |
+| `parent` | VARCHAR(32) | yes | ServiceNow source field | parent |
 
 **Indexes:**
 

@@ -15,13 +15,19 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.dashboard_support import applied_range
 from app.api.deps import SessionDep, TeamQuery
-from app.schemas.dashboards import BoardResponse, DurationResponse, NatureResponse
+from app.schemas.dashboards import (
+    BoardResponse,
+    DurationResponse,
+    NatureResponse,
+    RecordDetail,
+    StatusRecordsResponse,
+)
 from app.schemas.time_range import TimeRangeDep
-from app.services.dashboards import common, problems
+from app.services.dashboards import common, details, problems
 
 router = APIRouter(prefix="/analytics/problems")
 
@@ -46,6 +52,79 @@ def read_board(session: SessionDep, window: TimeRangeDep, team: TeamQuery = None
         applied_range=applied_range(window),
         **problems.board(session, window, team=team),
     )
+
+
+@router.get(
+    "/status-records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the problems in one stage of the rail",
+)
+def read_status_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    status_key: Annotated[str, Query(alias="status", description="The stage's stored value")],
+    team: TeamQuery = None,
+    offset: Annotated[int, Query(ge=0, description="Rows to skip")] = 0,
+    limit: Annotated[int, Query(ge=1, le=common.MAX_RECORDS, description="Rows in the page")] = 10,
+) -> StatusRecordsResponse:
+    try:
+        page = problems.records(
+            session, window, status=status_key, team=team, offset=offset, limit=limit
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StatusRecordsResponse(applied_range=applied_range(window), **page)
+
+
+@router.get(
+    "/bar-records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the problems behind one team's bar (or one nature segment) of a chart",
+)
+def read_bar_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    panel: Annotated[str, Query(description="`resolution`, `investigation` or `nature`")],
+    team: TeamQuery = None,
+    group: Annotated[
+        str | None,
+        Query(description="A bar: an assignment group's sys_id, or `none`. Absent is every bar."),
+    ] = None,
+    nature: Annotated[
+        str | None, Query(description="A nature segment's key; only for `nature`")
+    ] = None,
+    offset: Annotated[int, Query(ge=0, description="Rows to skip")] = 0,
+    limit: Annotated[int, Query(ge=1, le=common.MAX_RECORDS, description="Rows in the page")] = 10,
+) -> StatusRecordsResponse:
+    try:
+        page = problems.bar_records(
+            session,
+            window,
+            panel=panel,
+            group=group,
+            nature_key=nature,
+            team=team,
+            offset=offset,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StatusRecordsResponse(applied_range=applied_range(window), **page)
+
+
+@router.get(
+    "/record/{sys_id}",
+    response_model=RecordDetail,
+    status_code=status.HTTP_200_OK,
+    summary="One problem in full, for the dialog a row opens",
+)
+def read_record(session: SessionDep, sys_id: str) -> RecordDetail:
+    found = details.problem(session, sys_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="problem not found")
+    return RecordDetail(**found)
 
 
 @router.get(

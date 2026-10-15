@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { FALLBACK_TIMEZONE, useUiConfig, usableTimezone } from "@/api/uiConfig";
 import type { CustomDateRange, TimePreset } from "@/types/timeRange";
 
-import { InvalidRangeError, resolveSelection } from "./presets";
+import { describeRange } from "./describeRange";
 import { DEFAULT_PRESET, TimeRangeContext, type TimeRangeState } from "./timeRangeState";
 import { formatZonedDate, zonedDateAt } from "./zonedTime";
 
@@ -113,20 +113,10 @@ export function TimeRangeProvider({
     setCustomSelection((current) => ({ value: next, touched: true, zone: current.zone }));
   }, []);
 
-  const { range, error } = useMemo(() => {
-    try {
-      return { range: resolveSelection(preset, custom.value, timezone, clock), error: "" };
-    } catch (caught) {
-      // An invalid custom selection is an ordinary UI state, not a crash. No
-      // range is offered until the dates make sense, so a consumer can never
-      // receive a window the user did not actually describe.
-      const message =
-        caught instanceof InvalidRangeError
-          ? "טווח התאריכים אינו תקין. תאריך הסיום חייב להיות אחרי תאריך ההתחלה."
-          : "לא ניתן לפרש את טווח התאריכים.";
-      return { range: null, error: message };
-    }
-  }, [preset, custom.value, timezone, clock]);
+  const { range, error } = useMemo(
+    () => describeRange(preset, custom.value, timezone, clock),
+    [preset, custom.value, timezone, clock],
+  );
 
   const value = useMemo<TimeRangeState>(
     () => ({

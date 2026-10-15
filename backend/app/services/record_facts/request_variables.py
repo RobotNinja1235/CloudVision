@@ -8,16 +8,22 @@ set are stored the same way and linked the same way, so reading those three cove
 
 This step reads them, in batches and never one request at a time, for the request items that need
 it: those with no row yet, those the instance changed after the form was last read, and open ones
-once a day (a variable is edited on the item, not always on the record the mirror watches). What
+once a day (a variable is edited on the item, not always on the record the mirror watches),
+and those whose urgent answer itself changed after the form was last read - an answer is its own
+record with its own ``sys_updated_on``, which moves when the box is ticked or cleared even though
+the request's does not. What
 the form said is turned into facts by :mod:`app.services.record_facts.forms` and stored in
 ``request_item_variables`` along with the variables they were read from, as the evidence - and
 only those: a form can carry anything its owners thought to ask, and what is kept is the evidence
 for the facts, not a copy of the form.
 
 The urgent flag is the product's own definition: the catalogue variable
-``is_an_urgent_production_issue``, true or false. A form that does not carry it - or whose answer
-is neither - is stored as unanswered, which the dashboard treats as unclassified and never as
-normal. A request whose form has no variables at all is still read: its title and description may
+``is_an_urgent_production_issue``, a *checkbox* - checked is Urgent, unchecked is Normal. A form
+that does not carry it - a request of a catalogue item that has no such variable, or one created
+without the form, which stores no answers at all - or whose answer is not a checkbox's, is stored
+as unanswered, which the dashboard treats as unclassified and never as normal. A missing answer is
+not read as "unchecked": nothing on the instance proves the form would have stored one. A
+request whose form has no variables at all is still read: its title and description may
 carry the project and an explicit block of resources.
 """
 
@@ -27,7 +33,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, false, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -45,6 +51,7 @@ from app.services.record_facts.source import (
 )
 from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
+from app.services.servicenow.conversion import parse_servicenow_datetime
 from app.services.servicenow.exceptions import ServiceNowError
 from app.services.servicenow.sanitizer import sanitize_message
 
@@ -57,6 +64,15 @@ RECHECK_OPEN_AFTER = timedelta(days=1)
 
 #: The most request items one run reads.
 MAX_PER_RUN = 500
+
+#: How far back an *answer's* own change is looked for, every run. A cycle that missed a few runs
+#: still finds a box ticked in the days it was away; beyond that, the daily recheck of open items
+#: is what catches up.
+ANSWER_CHANGE_WINDOW = timedelta(days=3)
+
+#: How long the identity of the urgent question is remembered. It changes when the catalogue is
+#: edited, which is rare, and one read of it a day is plenty.
+DEFINITION_CACHE = timedelta(days=1)
 
 #: Every answer of one form is one row; this bounds how many a single page holds.
 _OPTION_BATCH = 100
@@ -83,10 +99,14 @@ class RequestVariablesService:
         self._clock = clock
         #: Question definitions already read this run: ``item_option_new.sys_id -> name``.
         self._question_names: dict[str, str] = {}
+        #: The urgent question's definition ids, and when they were read.
+        self._urgent_definitions: tuple[datetime, list[str]] | None = None
 
     # -- what is owed ---------------------------------------------------------
 
-    def _candidates(self, session: Session, now: datetime) -> list[Any]:
+    def _candidates(
+        self, session: Session, now: datetime, changed_answers: frozenset[str] = frozenset()
+    ) -> list[Any]:
         owed = or_(
             RequestItemVariables.request_item_sys_id.is_(None),
             RequestItemVariables.source_updated_at < RequestItem.sys_updated_on,
@@ -94,6 +114,8 @@ class RequestVariablesService:
                 RequestItem.u_new_status.is_distinct_from("closed"),
                 RequestItemVariables.checked_at < now - RECHECK_OPEN_AFTER,
             ),
+            # The urgent answer changed after the form was last read (see `changed_answers`).
+            RequestItem.sys_id.in_(changed_answers) if changed_answers else false(),
         )
         return list(
             session.execute(
@@ -180,14 +202,103 @@ class RequestVariablesService:
                     # is not asked about again.
                     self._question_names[identity] = name
 
+    def urgent_definition_ids(self, now: datetime) -> list[str]:
+        """The ids of the urgent question's definitions - usually one - from the catalogue."""
+        if self._urgent_definitions and now - self._urgent_definitions[0] < DEFINITION_CACHE:
+            return self._urgent_definitions[1]
+        names = [name for name in self._mapping.urgent if name.replace("_", "").isalnum()]
+        if not names:
+            return []
+        query = "^OR".join(f"name={name}" for name in names)
+        ids = sorted(
+            {
+                identity
+                for record in self._client.iter_records(
+                    "item_option_new",
+                    query=f"{query}^ORDERBYsys_id",
+                    fields=["sys_id", "name"],
+                    page_size=PAGE_SIZE,
+                )
+                if (identity := reference_value(record.get("sys_id")))
+            }
+        )
+        self._urgent_definitions = (now, ids)
+        return ids
+
+    def changed_answers(self, now: datetime) -> dict[str, datetime]:
+        """``request item sys_id -> when its urgent answer last changed``, for recent changes.
+
+        A form's answers are records of their own, with their own ``sys_updated_on``; the request
+        item's does not move when somebody ticks or clears the box afterwards, so the mirror alone
+        cannot say the stored facts went stale. Two small reads - the answers to the urgent
+        question changed in the window, then the requests they belong to - and nothing at all when
+        none changed.
+        """
+        definitions = self.urgent_definition_ids(now)
+        if not definitions:
+            return {}
+        since = (now - ANSWER_CHANGE_WINDOW).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        updated: dict[str, datetime] = {}
+        for record in self._client.iter_records(
+            "sc_item_option",
+            query=(
+                f"{in_clause('item_option_new', definitions)}^sys_updated_on>={since}^ORDERBYsys_id"
+            ),
+            fields=["sys_id", "sys_updated_on"],
+            page_size=PAGE_SIZE,
+        ):
+            identity = reference_value(record.get("sys_id"))
+            changed = parse_servicenow_datetime(text_value(record.get("sys_updated_on")))
+            if identity and changed:
+                updated[identity] = changed
+        if not updated:
+            return {}
+
+        owners: dict[str, datetime] = {}
+        for chunk in chunked(sorted(updated), _OPTION_BATCH):
+            for record in self._client.iter_records(
+                "sc_item_option_mtom",
+                query=f"{in_clause('sc_item_option', chunk)}^ORDERBYsys_id",
+                fields=["request_item", "sc_item_option"],
+                page_size=PAGE_SIZE,
+            ):
+                item = reference_value(record.get("request_item"))
+                option = reference_value(record.get("sc_item_option"))
+                if item and option and option in updated:
+                    owners[item] = max(updated[option], owners.get(item, updated[option]))
+        return owners
+
+    def _stale_by_answer(self, session: Session, changes: dict[str, datetime]) -> frozenset[str]:
+        """The requests among ``changes`` whose stored facts were read before the change."""
+        if not changes:
+            return frozenset()
+        rows = session.execute(
+            select(RequestItemVariables.request_item_sys_id, RequestItemVariables.checked_at).where(
+                RequestItemVariables.request_item_sys_id.in_(list(changes))
+            )
+        ).all()
+        return frozenset(row[0] for row in rows if row[1] < changes[row[0]])
+
     # -- the step -------------------------------------------------------------
 
     def run(self) -> StepResult:
         result = StepResult(step=STEP)
         now = self._clock()
+        try:
+            with access.purpose(access.PURPOSE_REQUEST_VARIABLES):
+                changes = self.changed_answers(now)
+        except ServiceNowError as exc:
+            # The recheck of open items still catches up; this run just reads without it.
+            changes = {}
+            logger.warning(
+                "record_facts_answer_changes_unavailable",
+                extra={"component": "record_facts", "error": sanitize_message(exc)},
+            )
         with self._session_factory() as session:
-            candidates = self._candidates(session, now)
+            stale = self._stale_by_answer(session, changes)
+            candidates = self._candidates(session, now, stale)
         result.considered = len(candidates)
+        result.detail["answers_changed"] = len(stale)
         if not candidates:
             return result
 
@@ -248,8 +359,14 @@ _COLUMNS: dict[str, str] = {
     "object_storage": "tb",
     "block_storage": "tb",
     "memory": "gb",
-    "cpu": "vcpu",
+    "cpu": "gb",
 }
 assert set(_COLUMNS) == set(RESOURCES)
 
-__all__ = ["MAX_PER_RUN", "RECHECK_OPEN_AFTER", "STEP", "RequestVariablesService"]
+__all__ = [
+    "ANSWER_CHANGE_WINDOW",
+    "MAX_PER_RUN",
+    "RECHECK_OPEN_AFTER",
+    "STEP",
+    "RequestVariablesService",
+]

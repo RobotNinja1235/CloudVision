@@ -1,11 +1,12 @@
 """The record-facts domain job.
 
-Three steps over three small services (:mod:`app.services.record_facts`), run one after the other
+Four steps over four small services (:mod:`app.services.record_facts`), run one after the other
 on the ServiceNow cycle's own cadence, a little behind it so they see what the cycle just
 mirrored:
 
 ``first_response``       when each ticket was first answered (reads ServiceNow, GET only);
 ``request_variables``    what each request's catalogue form said (reads ServiceNow, GET only);
+``sla_matches``          which SLA definitions each ticket carries (reads ServiceNow, GET only);
 ``problem_nature``       what kind of fault each problem is (asks the classifier model).
 
 **One step failing does not stop the others.** They share nothing but the schedule: a ServiceNow
@@ -46,9 +47,17 @@ class RecordFactsDomainJob:
     #: An interval job.
     nightly = False
 
-    def __init__(self, steps: Sequence[Step], *, disabled: Sequence[StepResult] = ()) -> None:
+    def __init__(
+        self,
+        steps: Sequence[Step],
+        *,
+        disabled: Sequence[StepResult] = (),
+        on_result: Callable[[StepResult], None] | None = None,
+    ) -> None:
         self._steps = list(steps)
         self._disabled = list(disabled)
+        #: Told how each step ended, so the outcome outlives the run (see ``record_fact_steps``).
+        self._on_result = on_result
 
     @property
     def enabled(self) -> bool:
@@ -56,7 +65,9 @@ class RecordFactsDomainJob:
 
     def restricted_to(self, names: Collection[str]) -> RecordFactsDomainJob:
         """The same job with only the named steps, for an operator who asked for those."""
-        return RecordFactsDomainJob([step for step in self._steps if step[0] in names])
+        return RecordFactsDomainJob(
+            [step for step in self._steps if step[0] in names], on_result=self._on_result
+        )
 
     def run_once(self, *, trigger: str) -> JobOutcome:
         started = time.monotonic()
@@ -75,6 +86,16 @@ class RecordFactsDomainJob:
                     },
                 )
                 results.append(StepResult(step=name, status=STEP_FAILED, reason="exception"))
+
+        if self._on_result is not None:
+            for result in results:
+                try:
+                    self._on_result(result)
+                except Exception as exc:  # noqa: BLE001 - reporting must never fail the job
+                    logger.warning(
+                        "record_facts_outcome_not_recorded",
+                        extra={"step": result.step, "error": sanitize_message(exc)},
+                    )
 
         failed = [result.step for result in results if result.status == STEP_FAILED]
         detail: dict[str, Any] = {"steps": [result.as_dict() for result in results]}

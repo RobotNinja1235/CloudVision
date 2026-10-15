@@ -91,7 +91,8 @@ from app.services.record_facts.first_response import FirstResponseService
 from app.services.record_facts.forms import load_mapping
 from app.services.record_facts.problem_nature import ProblemNatureService
 from app.services.record_facts.request_variables import RequestVariablesService
-from app.services.record_facts.results import StepResult
+from app.services.record_facts.results import StepResult, record_step_outcome
+from app.services.record_facts.sla import SlaMatchesService
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import build_embedding_backend
 from app.services.search.service import SearchIndexService
@@ -603,6 +604,7 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
         disabled += [
             disabled_step("first_response", "not_configured"),
             disabled_step("request_variables", "not_configured"),
+            disabled_step("sla_matches", "not_configured"),
         ]
     else:
         client = stack.enter_context(ServiceNowClient(servicenow_config))
@@ -612,6 +614,19 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
                 FirstResponseService(
                     client,
                     session_factory,
+                    lookback_days=settings.record_facts_lookback_days,
+                    batch_size=settings.record_facts_batch_size,
+                ).run,
+            )
+        )
+        steps.append(
+            (
+                "sla_matches",
+                SlaMatchesService(
+                    client,
+                    session_factory,
+                    wanted_name=settings.false_urgent_sla_name,
+                    wanted_sys_id=settings.false_urgent_sla_sys_id,
                     lookback_days=settings.record_facts_lookback_days,
                     batch_size=settings.record_facts_batch_size,
                 ).run,
@@ -649,7 +664,11 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
 
     if not steps:
         return DisabledDomainJob(DOMAIN_RECORD_FACTS, "nothing_configured")
-    return RecordFactsDomainJob(steps, disabled=disabled)
+
+    def remember(result: StepResult) -> None:
+        record_step_outcome(session_factory, result, datetime.now(UTC))
+
+    return RecordFactsDomainJob(steps, disabled=disabled, on_result=remember)
 
 
 def schedule_startup_catch_up(scheduler: BlockingScheduler, jobs: list[DomainJob]) -> None:

@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 import type { AssistantSource, ChatTurn } from "@/types/assistant";
 import { useUiConfig, FALLBACK_TIMEZONE } from "@/api/uiConfig";
 
@@ -71,7 +73,7 @@ const STATUS_NOTICES: Record<string, { tone: "warn" | "info"; text: string }> = 
   },
 };
 
-export function ChatMessage({ turn }: { turn: ChatTurn }) {
+export function ChatMessage({ turn, index = 0 }: { turn: ChatTurn; index?: number }) {
   const isUser = turn.role === "user";
   const sources = turn.sources ?? [];
   const listedSources = isUser ? [] : sources.filter((source) => listedRows(source).length > 0);
@@ -90,8 +92,14 @@ export function ChatMessage({ turn }: { turn: ChatTurn }) {
 
   return (
     <article
-      className={`chat-message chat-message--${isUser ? "user" : "assistant"}`}
+      className={`chat-message chat-message--${isUser ? "user" : "assistant"}${
+        turn.fresh ? " chat-message--fresh" : ""
+      }`}
       aria-label={isUser ? "הודעת משתמש" : "תשובת העוזר"}
+      data-turn={turn.key}
+      // The turn's place in the transcript, so a conversation opened from history can arrive one
+      // turn after another (`ai-motion.css`).
+      style={{ "--i": Math.min(index, 8) } as CSSProperties}
     >
       <span className="chat-message__avatar" aria-hidden="true">
         {isUser ? <UserIcon /> : <SparkIcon />}

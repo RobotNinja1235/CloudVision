@@ -539,6 +539,16 @@ class Incident(
     company: Mapped[str | None] = _reference()
     business_service: Mapped[str | None] = _reference()
     u_new_status: Mapped[str | None] = _dashboard_status()
+    #: The project the ticket belongs to, a reference: the identity, and (below) its display text,
+    #: both from the one response the synchronisation already makes. Grouping and filtering use
+    #: the identity; two projects with one name are two projects.
+    u_project: Mapped[str | None] = _reference()
+    u_project_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: When the ticket was first answered, as the instance records it. The one source of the
+    #: Tickets dashboard's first-response time: nothing is inferred from a journal.
+    u_first_response_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     #: Latest journal entry only. See the class docstring.
     comments: Mapped[str | None] = mapped_column(Text, nullable=True)
     work_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -561,6 +571,9 @@ class Problem(
 
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: When the problem was closed, when it was. Many resolved problems have none, and none is
+    #: made up for them - ``sys_updated_on`` is not a closing time.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cause_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     business_service: Mapped[str | None] = _reference()
     u_new_status: Mapped[str | None] = _dashboard_status()
@@ -636,11 +649,12 @@ class SysUserGroup(Base):
     people, org units, memberships and roles. Nothing here touches them: the
     table has no member list, no manager, no hierarchy, and mirroring it grants
     no permission to create any of those. ``sys_user_group`` exposes
-    ``manager``, ``parent``, ``roles``, ``cost_center``, ``default_assignee``,
+    ``manager``, ``roles``, ``cost_center``, ``default_assignee``,
     ``email``, ``type`` and more - all verified present by discovery, all
     deliberately unmirrored, because no CloudVision consumer reads them and a
-    field nothing reads has no business being fetched. That is the same rule
-    ChangeForge applied when it stopped requesting ``active`` and
+    field nothing reads has no business being fetched. (``parent`` is the one
+    exception: the Requests dashboard separates customers from supporters by it.) That is the
+    same rule ChangeForge applied when it stopped requesting ``active`` and
     ``assigned_to`` for Change.
 
     **It does not inherit :class:`ServiceNowMirrorCore`.** That mixin is for the
@@ -663,8 +677,14 @@ class SysUserGroup(Base):
         DateTime(timezone=True), nullable=False, index=True
     )
     #: The authoritative group name - "Network", "Software", "Observability".
-    #: The one fact this mirror exists for.
+    #: The fact this mirror was made for.
     name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    #: The group this one sits under, as ServiceNow's ``parent`` reference (a sys_id, NULL for a
+    #: top-level group). The second fact the mirror carries, added for the Requests dashboard's
+    #: customers-and-supporters filter: a request is a supporter's when its team's parent is the
+    #: configured support group, and a customer's when it is not. Still no hierarchy walk and no
+    #: membership - one level, read as ServiceNow stores it.
+    parent: Mapped[str | None] = _reference()
 
 
 class RequestItem(
@@ -701,6 +721,20 @@ class RequestItem(
     #: Parent sc_request. Not mirrored in Phase 03; stored as raw identity.
     request: Mapped[str | None] = _reference()
     u_new_status: Mapped[str | None] = _dashboard_status()
+    #: The project, as on an incident: identity and display text from the same response.
+    u_project: Mapped[str | None] = _reference()
+    u_project_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The four resources, each its own column and each independent: a request may ask for
+    #: several, one, or none. NULL is "not asked for" and zero is zero. Units are the existing
+    #: contract's - TB for storage, GB for memory and for CPU.
+    u_cpu: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    u_memory: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    u_object: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    u_block: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    #: The raw text of the request's ``is_an_urgent_production_issue`` variable as the request
+    #: read returned it - ``true``, ``false``, empty or something else - so a stored ``false`` is
+    #: told from an answer that never arrived. Normalised at read time, never here.
+    urgent_production_issue_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 __all__ = [

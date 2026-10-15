@@ -118,10 +118,102 @@ export function duration(
   };
 }
 
+export function statusRecords(
+  overrides: Partial<{
+    status_key: string;
+    status_label: string;
+    total: number;
+    offset: number;
+    limit: number;
+    date_kind: string;
+    records: unknown[];
+    requester: string | null;
+    status: string | null;
+    reason: string | null;
+  }> = {},
+) {
+  return {
+    applied_range: RANGE,
+    impacts: [],
+    requester: null,
+    status_key: "in_progress",
+    status_label: "בטיפול",
+    total: 1,
+    offset: 0,
+    limit: 10,
+    date_kind: "opened",
+    records: [
+      {
+        ...team("Network"),
+        sys_id: "s1",
+        number: "INC0010186",
+        short_description: "שגיאות גישה לשירות API Gateway",
+        impact: "high",
+        impact_label: "High",
+        date: "2026-10-04T10:13:39Z",
+      },
+    ],
+    status: null,
+    reason: null,
+    ...overrides,
+  };
+}
+
+/** `count` records numbered from `from`, for a list that needs more than one page. */
+export function manyRecords(count: number, from = 1) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...team("Network"),
+    sys_id: `m${from + index}`,
+    number: `INC${String(from + index).padStart(7, "0")}`,
+    short_description: `רשומה ${from + index}`,
+    impact: "normal",
+    impact_label: "Normal",
+    date: "2026-10-04T10:13:39Z",
+  }));
+}
+
+export function falseUrgent(
+  overrides: Partial<{
+    status: string;
+    reason: string | null;
+    teams: unknown[];
+    total: number;
+    population_count: number;
+    checked_count: number;
+    definition_count: number;
+    similar_definitions: { sys_id: string; name: string | null }[];
+    sla_sys_id: string | null;
+  }> = {},
+) {
+  return {
+    applied_range: RANGE,
+    impacts: [],
+    status: "available",
+    reason: null,
+    sla_name: "Priority Critical",
+    sla_sys_id: null,
+    similar_definitions: [],
+    definition_count: 1,
+    teams: [
+      { ...team("Help Desk"), count: 5 },
+      { ...team("Network"), count: 2 },
+    ],
+    total: 7,
+    population_count: 20,
+    checked_count: 20,
+    ...overrides,
+  };
+}
+
 export function resource(
   kind: string,
   unit: string,
-  overrides: Partial<{ projects: unknown[]; requests: unknown[]; measured_count: number }> = {},
+  overrides: Partial<{
+    projects: unknown[];
+    requests: unknown[];
+    measured_count: number;
+    population_count: number;
+  }> = {},
 ) {
   return {
     applied_range: RANGE,
@@ -129,8 +221,8 @@ export function resource(
     resource: kind,
     unit,
     projects: [
-      { project: "Data Lake", total: 20, request_count: 2 },
-      { project: null, total: 5, request_count: 1 },
+      { project_id: "p1", project: "Data Lake", total: 20, request_count: 2 },
+      { project_id: null, project: null, total: 5, request_count: 1 },
     ],
     requests: [
       {
@@ -138,9 +230,10 @@ export function resource(
         sys_id: "q1",
         number: "RITM0010081",
         short_description: "הגדלת Object Storage לפרויקט Data Lake",
+        project_id: "p1",
         project: "Data Lake",
         quantity: 10,
-        planned_date: "2026-06-12",
+        opened_at: "2026-06-12T09:30:00Z",
         status_key: "in_progress",
         status_label: "בטיפול",
         status_value: "in_progress",
@@ -150,9 +243,10 @@ export function resource(
         sys_id: "q2",
         number: "RITM0010082",
         short_description: "בקשה",
+        project_id: null,
         project: null,
         quantity: 5,
-        planned_date: null,
+        opened_at: null,
         status_key: null,
         status_label: null,
         status_value: "mystery",

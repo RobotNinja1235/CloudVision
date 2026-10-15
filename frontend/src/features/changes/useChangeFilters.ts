@@ -17,11 +17,13 @@
  */
 
 import { useCallback, useEffect, useMemo } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
+
+import { useUrlLocation, type UrlTarget } from "@/features/dashboards/useUrlParams";
 
 import { useTimeRange } from "@/features/time-range/timeRangeState";
 import { DEFAULT_PRESET } from "@/features/time-range/timeRangeState";
-import { changeDashboardPath, presetForSlug } from "@/navigation/changeRanges";
+import { CHANGE_BASE_PATH, presetForSlug, slugForPreset } from "@/navigation/changeRanges";
 import type { ResolvedTimeRange, TimePreset } from "@/types/timeRange";
 
 /** `YYYY-MM-DD`, and nothing that merely looks like it. */
@@ -45,7 +47,7 @@ export interface ChangeFilters {
 export function useChangeFilters(): ChangeFilters {
   const { rangeSlug } = useParams<{ rangeSlug?: string }>();
   const [search] = useSearchParams();
-  const navigate = useNavigate();
+  const { write } = useUrlLocation();
   const shared = useTimeRange();
 
   const urlPreset = presetForSlug(rangeSlug);
@@ -86,11 +88,9 @@ export function useChangeFilters(): ChangeFilters {
    */
   useEffect(() => {
     if (urlPreset === undefined) {
-      navigate(changeDashboardPath({ preset: shared.preset, custom: shared.custom, team }), {
-        replace: true,
-      });
+      write((target) => writeChangeRange(target, shared.preset, shared.custom), { replace: true });
     }
-  }, [urlPreset, shared.preset, shared.custom, team, navigate]);
+  }, [urlPreset, shared.preset, shared.custom, write]);
 
   /*
    * Push the URL's selection into the shared provider.
@@ -120,26 +120,30 @@ export function useChangeFilters(): ChangeFilters {
     }
   }, [urlPreset, custom, shared]);
 
-  const go = useCallback(
-    (next: { preset: TimePreset; custom?: { start: string; end: string }; team?: string | null }) =>
-      navigate(
-        changeDashboardPath({
-          preset: next.preset,
-          custom: next.custom ?? custom,
-          team: next.team === undefined ? team : next.team,
-        }),
-      ),
-    [navigate, custom, team],
+  /*
+   * Every change edits the address as it will be once the earlier ones have landed (see
+   * `useUrlLocation`), so two filters changed in one tick - a team and a range - both survive,
+   * and what is not a filter of this page (a parameter, the hash) is left as it is.
+   */
+  const setPreset = useCallback(
+    (next: TimePreset) => write((target) => writeChangeRange(target, next, custom)),
+    [write, custom],
   );
-
-  const setPreset = useCallback((next: TimePreset) => go({ preset: next }), [go]);
 
   const setCustom = useCallback(
-    (next: { start: string; end: string }) => go({ preset: "custom", custom: next }),
-    [go],
+    (next: { start: string; end: string }) =>
+      write((target) => writeChangeRange(target, "custom", next)),
+    [write],
   );
 
-  const setTeam = useCallback((next: string | null) => go({ preset, team: next }), [go, preset]);
+  const setTeam = useCallback(
+    (next: string | null) =>
+      write((target) => {
+        if (next) target.params.set("team", next);
+        else target.params.delete("team");
+      }),
+    [write],
+  );
 
   return {
     preset,
@@ -154,4 +158,26 @@ export function useChangeFilters(): ChangeFilters {
     setCustom,
     setTeam,
   };
+}
+
+/**
+ * Put a range into the address: its slug in the path, and the two calendar days only for a custom
+ * one. Dates are written exactly as the user picked them, never routed through `Date`, which would
+ * resolve them against a zone and can move the day across a boundary.
+ */
+function writeChangeRange(
+  target: UrlTarget,
+  preset: TimePreset,
+  custom: { start: string; end: string },
+): void {
+  target.pathname = `${CHANGE_BASE_PATH}/${slugForPreset(preset)}`;
+  if (preset === "custom") {
+    if (custom.start) target.params.set("from", custom.start);
+    else target.params.delete("from");
+    if (custom.end) target.params.set("to", custom.end);
+    else target.params.delete("to");
+  } else {
+    target.params.delete("from");
+    target.params.delete("to");
+  }
 }

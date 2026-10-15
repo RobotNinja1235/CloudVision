@@ -146,6 +146,12 @@ export interface ActivityDialogProps {
   nextSysId?: string | null;
   /** "3 / 12": where this one stands among the board's activities. */
   position?: string | null;
+  /**
+   * Whether the coordination meeting's approval is part of what is shown: the approve button and
+   * the stamp. On by default (the coordination page is where it is decided); a dashboard that
+   * opens the same record to read it turns it off.
+   */
+  approval?: boolean;
 }
 
 export function ActivityDialog({
@@ -160,6 +166,7 @@ export function ActivityDialog({
   previousSysId = null,
   nextSysId = null,
   position = null,
+  approval: showApproval = true,
 }: ActivityDialogProps) {
   const titleId = useId();
   const record = useActivityRecord(sysId);
@@ -180,9 +187,7 @@ export function ActivityDialog({
           {title}
         </h2>
         <div className="coord-dialog__meta">
-          {data?.approval ? (
-            <ApprovalChip key={data.approval.approved_at} />
-          ) : null}
+          {showApproval && data?.approval ? <ApprovalChip key={data.approval.approved_at} /> : null}
           {position ? (
             <span className="coord-dialog__position" dir="ltr">
               {position}
@@ -293,7 +298,9 @@ export function ActivityDialog({
         {data ? (
           <>
             <div className="coord-record-bar">
-              <ApprovalControls sysId={sysId} approval={data.approval} timeZone={timeZone} />
+              {showApproval ? (
+                <ApprovalControls sysId={sysId} approval={data.approval} timeZone={timeZone} />
+              ) : null}
               <FilesNote attachments={data.attachments} onRetry={reload} />
               <label className="coord-names-toggle">
                 <input

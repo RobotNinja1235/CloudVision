@@ -131,11 +131,7 @@ export function StatisticsHeader({
                 must agree on what "last month" means; a second implementation
                 written to match a card's appearance is exactly where they would
                 start to differ. */}
-            <TimeRangeSelector
-              state={rangeState}
-              showAppliedWindow={false}
-              labels={presetLabels}
-            />
+            <TimeRangeSelector state={rangeState} showAppliedWindow={false} labels={presetLabels} />
             {team}
             {filters}
           </div>

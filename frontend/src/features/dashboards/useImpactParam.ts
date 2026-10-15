@@ -1,5 +1,7 @@
 import { useCallback, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+
+import { IMPACT_KEY, impactValue, parseImpact, setOrDelete } from "./filterParams";
+import { useUrlParams } from "./useUrlParams";
 
 /**
  * The page's Impact selection, and the address is where it lives.
@@ -29,16 +31,10 @@ export interface ImpactParam {
 }
 
 export function useImpactParam(levels: readonly string[]): ImpactParam {
-  const [params, setParams] = useSearchParams();
-  const raw = params.get("impact");
+  const { params, write } = useUrlParams();
 
-  const selected = useMemo(() => {
-    if (!raw) return levels;
-    const wanted = new Set(raw.split(",").map((value) => value.trim().toLowerCase()));
-    const kept = levels.filter((level) => wanted.has(level));
-    return kept.length > 0 ? kept : levels;
-  }, [raw, levels]);
-
+  // `params` is stable while the address is, so a query keyed on this does not refetch per render.
+  const selected = useMemo(() => parseImpact(params, levels), [params, levels]);
   const query = useMemo(
     () => (selected.length === levels.length ? [] : selected),
     [selected, levels],
@@ -46,14 +42,8 @@ export function useImpactParam(levels: readonly string[]): ImpactParam {
 
   const setSelected = useCallback(
     (next: readonly string[]) =>
-      setParams((current) => {
-        const copy = new URLSearchParams(current);
-        const ordered = levels.filter((level) => next.includes(level));
-        if (ordered.length === 0 || ordered.length === levels.length) copy.delete("impact");
-        else copy.set("impact", ordered.join(","));
-        return copy;
-      }),
-    [setParams, levels],
+      write((draft) => setOrDelete(draft, IMPACT_KEY, impactValue(next, levels))),
+    [write, levels],
   );
 
   return { selected, query, setSelected };

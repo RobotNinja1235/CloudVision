@@ -8,21 +8,28 @@ All three take the one shared time range, an optional ``team`` (one assignment g
 ``sys_id``) and an optional, repeatable ``impact``. They share a population - the tickets opened
 in the range - so the panels can be compared with each other.
 
-There is no false-urgent endpoint. The instance holds no rule for which urgent tickets were not
-urgent, and CloudVision does not invent one; the page says the panel is unavailable until it does.
+The False Urgent card has its own pair - the count by team and the tickets behind it - and says
+for itself, in ``status`` and ``reason``, when it cannot be computed (no date configured, the SLA
+definition not read or not found, or SLAs not yet read for every ticket).
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.dashboard_support import applied_range, impacts_dependency
 from app.api.deps import SessionDep, TeamQuery
-from app.schemas.dashboards import BoardResponse, DurationResponse
+from app.schemas.dashboards import (
+    BoardResponse,
+    DurationResponse,
+    FalseUrgentResponse,
+    RecordDetail,
+    StatusRecordsResponse,
+)
 from app.schemas.time_range import TimeRangeDep
-from app.services.dashboards import common, tickets
+from app.services.dashboards import common, details, false_urgent, tickets
 from app.services.dashboards.vocabulary import TICKET_IMPACTS
 
 router = APIRouter(prefix="/analytics/incidents")
@@ -94,6 +101,141 @@ def read_handling_duration(
         applied_range=applied_range(window),
         impacts=list(impacts),
         **tickets.handling_duration(session, window, team=team, impacts=impacts, limit=limit),
+    )
+
+
+PageOffset = Annotated[int, Query(ge=0, description="Rows to skip, a multiple of the page size")]
+PageLimit = Annotated[int, Query(ge=1, le=common.MAX_RECORDS, description="Rows in the page")]
+
+
+@router.get(
+    "/status-records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the tickets in one stage of the rail",
+)
+def read_status_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    impacts: ImpactsDep,
+    status_key: Annotated[str, Query(alias="status", description="The stage's stored value")],
+    team: TeamQuery = None,
+    offset: PageOffset = 0,
+    limit: PageLimit = 10,
+) -> StatusRecordsResponse:
+    try:
+        page = tickets.records(
+            session,
+            window,
+            status=status_key,
+            team=team,
+            impacts=impacts,
+            offset=offset,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StatusRecordsResponse(applied_range=applied_range(window), impacts=list(impacts), **page)
+
+
+@router.get(
+    "/bar-records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the tickets behind one team's bar of a duration chart",
+)
+def read_bar_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    impacts: ImpactsDep,
+    panel: Annotated[str, Query(description="`first_response` or `handling`")],
+    team: TeamQuery = None,
+    group: Annotated[
+        str | None,
+        Query(description="A bar: an assignment group's sys_id, or `none`. Absent is every bar."),
+    ] = None,
+    offset: PageOffset = 0,
+    limit: PageLimit = 10,
+) -> StatusRecordsResponse:
+    try:
+        page = tickets.bar_records(
+            session,
+            window,
+            panel=panel,
+            group=group,
+            team=team,
+            impacts=impacts,
+            offset=offset,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StatusRecordsResponse(applied_range=applied_range(window), impacts=list(impacts), **page)
+
+
+@router.get(
+    "/record/{sys_id}",
+    response_model=RecordDetail,
+    status_code=status.HTTP_200_OK,
+    summary="One ticket in full, for the dialog a row opens",
+)
+def read_record(session: SessionDep, sys_id: str) -> RecordDetail:
+    found = details.incident(session, sys_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="ticket not found")
+    return RecordDetail(**found)
+
+
+@router.get(
+    "/false-urgent",
+    response_model=FalseUrgentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Tickets with the configured SLA whose Impact is not Urgent, by team",
+)
+def read_false_urgent(
+    session: SessionDep, window: TimeRangeDep, impacts: ImpactsDep, team: TeamQuery = None
+) -> FalseUrgentResponse:
+    return FalseUrgentResponse(
+        applied_range=applied_range(window),
+        impacts=list(impacts),
+        **false_urgent.summary(session, window, team=team, impacts=impacts),
+    )
+
+
+@router.get(
+    "/false-urgent/records",
+    response_model=StatusRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of the tickets behind the False Urgent card, or behind one team's bar",
+)
+def read_false_urgent_records(
+    session: SessionDep,
+    window: TimeRangeDep,
+    impacts: ImpactsDep,
+    team: TeamQuery = None,
+    group: Annotated[
+        str | None,
+        Query(
+            description=(
+                "One bar: an assignment group's sys_id, or `none` for tickets with no group. "
+                "Absent means every bar."
+            )
+        ),
+    ] = None,
+    offset: PageOffset = 0,
+    limit: PageLimit = 10,
+) -> StatusRecordsResponse:
+    page = false_urgent.records(
+        session,
+        window,
+        team=team,
+        impacts=impacts,
+        group=group,
+        offset=offset,
+        limit=limit,
+    )
+    return StatusRecordsResponse(
+        applied_range=applied_range(window), impacts=list(impacts), date_kind="created", **page
     )
 
 

@@ -46,6 +46,49 @@ def _scope(range_: TimeRange, team: str | None) -> list[Any]:
     ]
 
 
+def records(
+    session: Session,
+    range_: TimeRange,
+    *,
+    status: str,
+    team: str | None,
+    offset: int = 0,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """The problems in one stage of the rail, newest first."""
+
+    def to_record(row: Any, resolution: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **common.team_fields(row.assignment_group, resolution),
+            "sys_id": row.sys_id,
+            "number": row.number,
+            "short_description": row.short_description,
+            "impact": None,
+            "impact_label": None,
+            "date": row.opened_at.isoformat() if row.opened_at is not None else None,
+        }
+
+    return common.status_page(
+        session,
+        source=Problem.__table__,
+        where=_scope(range_, team),
+        status_column=Problem.u_new_status,
+        stages=PROBLEM_STAGES,
+        status_key=status,
+        columns=[
+            Problem.sys_id,
+            Problem.number,
+            Problem.short_description,
+            Problem.assignment_group,
+            Problem.opened_at,
+        ],
+        order_by=[Problem.opened_at.desc().nullslast(), Problem.sys_id.asc()],
+        to_record=to_record,
+        offset=offset,
+        limit=limit,
+    )
+
+
 def board(session: Session, range_: TimeRange, *, team: str | None) -> dict[str, Any]:
     return common.stage_counts(
         session,
@@ -141,6 +184,104 @@ def investigation_age(
     )
 
 
+PANEL_RESOLUTION = "resolution"
+PANEL_INVESTIGATION = "investigation"
+PANEL_NATURE = "nature"
+PANEL_LABELS = {
+    PANEL_RESOLUTION: "Resolution time",
+    PANEL_INVESTIGATION: "Age in investigation",
+    PANEL_NATURE: "Nature",
+}
+
+
+def _chosen_nature() -> Any:
+    return (
+        select(RecordClassification.source_sys_id, RecordClassification.label)
+        .where(
+            RecordClassification.source_table == PROBLEM_TABLE,
+            RecordClassification.task == TASK_PROBLEM_NATURE,
+            RecordClassification.status == "accepted",
+        )
+        .subquery("chosen")
+    )
+
+
+def bar_records(
+    session: Session,
+    range_: TimeRange,
+    *,
+    panel: str,
+    group: str | None,
+    nature_key: str | None,
+    team: str | None,
+    offset: int = 0,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """The problems behind one team's bar - or one nature segment of it - on a Problems chart.
+
+    The chart's own predicate each time. A duration chart takes its stage and a measurable
+    duration; the nature chart takes the classified problems, narrowed by the segment's nature
+    when one was clicked. The total is the bar's (or segment's) own number.
+    """
+    where = _scope(range_, team)
+    source: Any = Problem.__table__
+    chosen = None
+    if panel == PANEL_RESOLUTION:
+        where.append(Problem.u_new_status == PROBLEM_RESOLVED)
+        measured = common.non_negative_seconds(Problem.resolved_at, Problem.opened_at)
+        where.append(measured.isnot(None))
+    elif panel == PANEL_INVESTIGATION:
+        where.append(Problem.u_new_status == PROBLEM_INVESTIGATING)
+        measured = common.non_negative_seconds(func.statement_timestamp(), Problem.opened_at)
+        where.append(measured.isnot(None))
+    elif panel == PANEL_NATURE:
+        measured = null()
+        chosen = _chosen_nature()
+        source = Problem.__table__.outerjoin(chosen, chosen.c.source_sys_id == Problem.sys_id)
+        where.append(chosen.c.label.isnot(None))
+        if nature_key:
+            where.append(chosen.c.label == nature_key)
+    else:
+        raise ValueError(f"unknown panel {panel!r}")
+    where.extend(common.group_clause(Problem.assignment_group, group))
+
+    labels = {value.key: value.label for value in PROBLEM_NATURES}
+
+    def to_record(row: Any, resolution: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **common.team_fields(row.assignment_group, resolution),
+            "sys_id": row.sys_id,
+            "number": row.number,
+            "short_description": row.short_description,
+            "date": row.opened_at.isoformat() if row.opened_at is not None else None,
+            "duration_seconds": float(row.duration) if row.duration is not None else None,
+            "nature_label": labels.get(row.nature) if row.nature is not None else None,
+        }
+
+    page = common.records_page(
+        session,
+        source=source,
+        where=where,
+        columns=[
+            Problem.sys_id,
+            Problem.number,
+            Problem.short_description,
+            Problem.assignment_group,
+            Problem.opened_at,
+            measured.label("duration"),
+            (chosen.c.label if chosen is not None else null()).label("nature"),
+        ],
+        order_by=[
+            (measured.desc() if panel != PANEL_NATURE else Problem.opened_at.desc().nullslast()),
+            Problem.sys_id.asc(),
+        ],
+        to_record=to_record,
+        offset=offset,
+        limit=limit,
+    )
+    return {"status_key": panel, "status_label": PANEL_LABELS[panel], **page}
+
+
 def nature(session: Session, range_: TimeRange, *, team: str | None) -> dict[str, Any]:
     """What kind of fault the period's problems were, by team."""
     chosen = (
@@ -196,4 +337,11 @@ def nature(session: Session, range_: TimeRange, *, team: str | None) -> dict[str
     }
 
 
-__all__ = ["board", "investigation_age", "nature", "resolution_duration"]
+__all__ = [
+    "bar_records",
+    "board",
+    "investigation_age",
+    "nature",
+    "records",
+    "resolution_duration",
+]

@@ -60,7 +60,11 @@ from app.models.servicenow import (
     CHANGE_U_STATE_VALUES,
     CHANGE_U_TYPE_VALUES,
 )
-from app.services.servicenow.datasets import display_value_fields
+from app.services.servicenow.datasets import (
+    DISPLAY_COMPANIONS,
+    REQUESTED_AS,
+    display_value_fields,
+)
 
 #: ServiceNow serialises glide_date_time as a naive string in UTC.
 SERVICENOW_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -378,14 +382,67 @@ def convert_record(
     a sys_id is a perfectly good string. Deriving it here means the question is
     answered once, in the place that already knows the table.
     """
+    companions = _companion_values(table, record)
+    variables = _variable_values(table, record)
     record = flatten_display_all(record, display_value_fields(table))
     row: dict[str, Any] = {}
     for column, servicenow_type in column_types.items():
+        if column in companions:
+            row[column] = companions[column]
+            continue
+        if column in variables:
+            row[column] = variables[column]
+            continue
         if column not in record:
             continue
         converted = convert_value(table, column, servicenow_type, record[column])
         row[column] = check_enumerated_value(table, column, converted)
     return row
+
+
+def _companion_values(table: str, record: dict[str, Any]) -> dict[str, str | None]:
+    """The display text of each reference that keeps its identity in another column.
+
+    Read from the ``display_value`` side of the very field the response already carries. A
+    reference with an identity and a blank display text yields ``None`` - the text is *missing* -
+    and a reference with neither yields ``None`` as well; the identity column tells the two apart.
+    Present only for a field the response returned: a field that did not come back says nothing
+    about what was stored before.
+    """
+    found: dict[str, str | None] = {}
+    for field, companion in DISPLAY_COMPANIONS.get(table, {}).items():
+        if field not in record:
+            continue
+        payload = record[field]
+        if is_display_all_payload(payload):
+            display = payload.get("display_value")
+            found[companion] = None if is_unset(display) else str(display)
+        else:
+            found[companion] = None
+    return found
+
+
+def _variable_values(table: str, record: dict[str, Any]) -> dict[str, str | None]:
+    """The text of the dotted variables a read asked for, wherever the response put them.
+
+    ``variables.<name>`` may come back as a flat key of that name or inside a ``variables``
+    object, bare or in the two-sided display form. Whichever it is, the *raw* side is kept as
+    text, so ``false`` stays ``"false"`` and is never mistaken for an answer that did not arrive;
+    the column is absent from the result - and so untouched - when the response held none.
+    """
+    found: dict[str, str | None] = {}
+    for column, requested in REQUESTED_AS.get(table, {}).items():
+        name = requested.split(".", 1)[1] if "." in requested else requested
+        if requested in record:
+            payload: Any = record[requested]
+        elif isinstance(record.get("variables"), dict) and name in record["variables"]:
+            payload = record["variables"][name]
+        else:
+            continue
+        if is_display_all_payload(payload):
+            payload = payload.get("value")
+        found[column] = None if is_unset(payload) else str(payload)
+    return found
 
 
 __all__ = [

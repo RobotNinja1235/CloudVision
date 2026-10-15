@@ -27,3 +27,25 @@
 # "-1" = "Implement"
 # "3" = "Closed"
 # "4" = "Cancelled"
+
+# ---------------------------------------------------------------------------------------------
+# The owner's 2026-10-14 fields. Their ServiceNow types were not discovered (no discovery run was
+# made for them, by the owner's instruction): they are taken from what the owner's own list views
+# show - a `reference` icon on Project, a date-time on First response at, and a `#` (numeric) mark
+# on CPU, Memory, Object and Block - and are approved here as a human decision. A value that does
+# not parse as its type fails the table for that cycle rather than becoming a zero.
+# ---------------------------------------------------------------------------------------------
+
+[incidents.field_types]
+u_project = "reference"
+u_first_response_at = "glide_date_time"
+
+[problems.field_types]
+closed_at = "glide_date_time"
+
+[request_items.field_types]
+u_project = "reference"
+u_cpu = "decimal"
+u_memory = "decimal"
+u_object = "decimal"
+u_block = "decimal"

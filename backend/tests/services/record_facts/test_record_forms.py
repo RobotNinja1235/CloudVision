@@ -1,7 +1,7 @@
 """Reading what a request's catalogue form said - the pure part.
 
 The rule under every assertion here: a fact is stated only when the form says it. An answer that
-is not recognisably true or false is unanswered, a quantity that cannot be converted exactly is no
+is not recognisably a checkbox's is unanswered, a quantity that cannot be converted exactly is no
 quantity, and a resource named twice with two answers is dropped - because each of the opposite
 choices draws a believable chart from nothing.
 """
@@ -18,7 +18,7 @@ from app.services.record_facts.forms import (
     FormMapping,
     convert_quantity,
     load_mapping,
-    parse_boolean,
+    parse_checkbox,
     parse_date,
     parse_description_resources,
     parse_project_from_title,
@@ -30,17 +30,24 @@ D = Decimal
 
 
 class TestUrgentFlag:
-    @pytest.mark.parametrize("raw", ["true", "True", " TRUE ", "1", "yes", "Y", "כן", True])
-    def test_true_spellings(self, raw: object) -> None:
-        assert parse_boolean(raw) is True
+    """The urgent question is a *checkbox*: ServiceNow stores it as ``true`` or ``false``."""
 
-    @pytest.mark.parametrize("raw", ["false", "False", "0", "no", "N", "לא", False])
-    def test_false_spellings(self, raw: object) -> None:
-        assert parse_boolean(raw) is False
+    @pytest.mark.parametrize("raw", ["true", "True", " TRUE ", "1", True])
+    def test_checked_spellings(self, raw: object) -> None:
+        assert parse_checkbox(raw) is True
 
-    @pytest.mark.parametrize("raw", [None, "", "  ", "maybe", "2", "urgent", "null"])
-    def test_anything_else_is_unanswered_and_never_normal(self, raw: object) -> None:
-        assert parse_boolean(raw) is None
+    @pytest.mark.parametrize("raw", ["false", "False", " FALSE ", "0", False])
+    def test_unchecked_spellings(self, raw: object) -> None:
+        assert parse_checkbox(raw) is False
+
+    @pytest.mark.parametrize(
+        "raw",
+        [None, "", "  ", "maybe", "2", "urgent", "null", "yes", "Y", "on", "כן", "לא", "no"],
+    )
+    def test_anything_else_is_unanswered_and_never_true_or_normal(self, raw: object) -> None:
+        """A non-empty string is not a checked box, and neither is a Yes/No question's word -
+        the variable is no longer a Yes/No - so none of them is read as an answer."""
+        assert parse_checkbox(raw) is None
 
     def test_the_variable_is_the_products_own_definition(self) -> None:
         facts = read_form(
@@ -80,9 +87,14 @@ class TestUnits:
             ("memory", "32", "GB", D("32.000")),
             ("memory", "1", "TB", D("1000.000")),
             ("memory", "1024", "MB", D("1.024")),
+            # The owner's CPU figure is in GB. "vCPU" was the dashboard's own word for the
+            # number, so it reads as the number it carries; a byte unit is converted.
             ("cpu", "8", "vCPU", D("8.000")),
             ("cpu", "8", "cores", D("8.000")),
             ("cpu", "8", None, D("8.000")),
+            ("cpu", "8", "GB", D("8.000")),
+            ("cpu", "2000", "MB", D("2.000")),
+            ("cpu", "1", "TB", D("1000.000")),
         ],
     )
     def test_each_resource_is_converted_into_its_one_canonical_unit(
@@ -101,7 +113,7 @@ class TestUnits:
 
     @pytest.mark.parametrize(
         ("resource", "unit"),
-        [("memory", "furlongs"), ("object_storage", "cores"), ("cpu", "GB"), ("cpu", "TB")],
+        [("memory", "furlongs"), ("object_storage", "cores"), ("cpu", "furlongs")],
     )
     def test_an_unknown_or_foreign_unit_is_a_refusal_not_a_guess(
         self, resource: str, unit: str

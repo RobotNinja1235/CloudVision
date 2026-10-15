@@ -21,7 +21,8 @@ export function sourceSummary(sources: AssistantSource[]): string {
   ).length;
   const other = kinds.length - operational - knowledge;
   const parts: string[] = [];
-  if (operational) parts.push(`${operational} ${operational === 1 ? "רשומה תפעולית" : "רשומות תפעוליות"}`);
+  if (operational)
+    parts.push(`${operational} ${operational === 1 ? "רשומה תפעולית" : "רשומות תפעוליות"}`);
   if (knowledge) parts.push(`${knowledge} ${knowledge === 1 ? "מסמך ידע" : "מסמכי ידע"}`);
   if (other) parts.push(`${other} ${other === 1 ? "מקור נוסף" : "מקורות נוספים"}`);
   if (queries) parts.push(`${queries} ${queries === 1 ? "חישוב מהמסד" : "חישובים מהמסד"}`);

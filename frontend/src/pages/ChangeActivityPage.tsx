@@ -38,7 +38,7 @@ export function ChangeActivityPage() {
 
   return (
     <section
-      className="page all-dashboards-and-big-project"
+      className="page all-dashboards-and-big-project changes-page"
       aria-labelledby="all-dashboards-and-big-project-title"
     >
       {/* The shared header, which this page's own design became. The mark is a
@@ -49,7 +49,7 @@ export function ChangeActivityPage() {
       <StatisticsHeader
         titleId="all-dashboards-and-big-project-title"
         title="פעילויות"
-        lead="מעקב וניהול פעילויות הארגון"
+        lead="ניתוח ומעקב אחר פעילויות הענן"
         sourceUrl={allActivities}
         sourceLabel={ALL_ACTIVITIES_LABEL}
         rangeState={filters}
@@ -58,20 +58,25 @@ export function ChangeActivityPage() {
 
       {/* The unresolvable-range message is the selector's, not the page's.
           Both used to render it and a reader saw the same sentence twice; it
-          belongs beside the control that is wrong. */}
+          belongs beside the control that is wrong. For a range that does not
+          resolve nothing below the header is shown, as on Tickets, Requests and
+          Problems: the header keeps the filter, the one control that can fix it. */}
+      {filters.error ? null : (
+        <>
+          <ChangeLifecycleFlow filters={filters} />
 
-      <ChangeLifecycleFlow filters={filters} />
+          {/* This page's own row, under this page's own class. The shared
+              `all-dashboards-and-big-project` layer it sits inside is the frame and
+              the background that five routes share; the two timing cards are the
+              Changes dashboard's alone. */}
+          <div className="changes-analytics">
+            <AverageOverrunChart filters={filters} />
+            <AverageDelayChart filters={filters} />
+          </div>
 
-      {/* This page's own row, under this page's own class. The shared
-          `all-dashboards-and-big-project` layer it sits inside is the frame and
-          the background that five routes share; the two timing cards are the
-          Changes dashboard's alone. */}
-      <div className="changes-analytics">
-        <AverageOverrunChart filters={filters} />
-        <AverageDelayChart filters={filters} />
-      </div>
-
-      <ChangeTypeByTeamChart filters={filters} />
+          <ChangeTypeByTeamChart filters={filters} />
+        </>
+      )}
     </section>
   );
 }

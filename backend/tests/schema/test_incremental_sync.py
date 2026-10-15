@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -1447,3 +1448,250 @@ class TestAcceptedStateTransition:
         assert row.db_actual_end_date == closed_at
         assert row.db_actual_duration == closed_at - implemented_at
         assert row.db_change_type == DEFAULT_CHANGE_TYPE
+
+
+# --------------------------------------------------------------------------------------------
+# The owner's updated incident, problem and request-item fields, through a whole cycle.
+#
+# ``tests/servicenow/test_updated_fields.py`` pins the pieces. These pin what they add up to: one
+# cycle over the three tables makes one GET per table and nothing else, the field list and the
+# display-value mode of those reads carry the new fields, what comes back is stored as what it is,
+# and a field that is not returned is told from one that is returned empty.
+# --------------------------------------------------------------------------------------------
+
+OWNER_PROJECT = sys_id("p")
+OWNER_TABLES = ("incident", "problem", "sc_req_item")
+OWNER_DATASETS = [
+    LogicalDataset.INCIDENTS,
+    LogicalDataset.PROBLEMS,
+    LogicalDataset.REQUEST_ITEMS,
+]
+
+
+def pair_value(value: str, display: str) -> dict[str, str]:
+    return {"value": value, "display_value": display}
+
+
+def owner_record(seed: str, number: str, updated: str, **fields: Any) -> dict[str, Any]:
+    """The fields all three tables carry, as a ``sysparm_display_value=all`` read returns them.
+
+    ``fields`` add to them and replace them; a field set to ``None`` is left out, as a response that
+    did not return it would.
+    """
+    record: dict[str, Any] = {
+        "sys_id": pair_value(sys_id(seed), sys_id(seed)),
+        "sys_updated_on": pair_value(updated, updated),
+        "sys_created_on": pair_value("2026-01-01 08:00:00", "2026-01-01 11:00:00"),
+        "number": pair_value(number, number),
+        "short_description": pair_value("x", "x"),
+        "description": pair_value("", ""),
+        "assignment_group": pair_value(sys_id("b"), "Network"),
+        "opened_at": pair_value("2026-01-05 09:00:00", "2026-01-05 12:00:00"),
+        "u_new_status": pair_value("in_progress", "In progress"),
+        "active": pair_value("true", "true"),
+    }
+    record.update(fields)
+    return {key: value for key, value in record.items() if value is not None}
+
+
+def owner_incident(**fields: Any) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "impact": pair_value("3", "3 - Low"),
+        "business_service": pair_value(sys_id("s"), "DNS"),
+        "u_project": pair_value(OWNER_PROJECT, "Atlas"),
+        "u_first_response_at": pair_value("2026-01-05 09:20:00", "2026-01-05 12:20:00"),
+    }
+    return owner_record("1", "INC1", "2026-08-19 12:01:00", **{**defaults, **fields})
+
+
+def owner_problem(**fields: Any) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "resolved_at": pair_value("2026-01-06 09:00:00", "2026-01-06 12:00:00"),
+        "closed_at": pair_value("", ""),
+    }
+    return owner_record("2", "PRB1", "2026-08-19 12:02:00", **{**defaults, **fields})
+
+
+def owner_request_item(**fields: Any) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "u_project": pair_value(OWNER_PROJECT, "Atlas"),
+        "u_cpu": pair_value("2", "2"),
+        "u_memory": pair_value("", ""),
+        "u_object": pair_value("0", "0"),
+        "u_block": pair_value("150", "150"),
+        "variables.is_an_urgent_production_issue": pair_value("false", "false"),
+    }
+    return owner_record("3", "RITM1", "2026-08-19 12:03:00", **{**defaults, **fields})
+
+
+def owner_world(**records: dict[str, Any]) -> dict[str, list[list[dict[str, Any]]]]:
+    return {
+        "incident": [[records.get("incident", owner_incident())]],
+        "problem": [[records.get("problem", owner_problem())]],
+        "sc_req_item": [[records.get("request_item", owner_request_item())]],
+    }
+
+
+def owner_cycle(
+    instance: PagedInstance, session_factory: sessionmaker[Session], sync_schema: Any
+) -> None:
+    seed_watermark(session_factory, *OWNER_TABLES)
+    make_service(instance, session_factory, sync_schema).sync_all(datasets=OWNER_DATASETS)
+
+
+def owner_row(db: Session, table: str, columns: str) -> Any:
+    db.expire_all()
+    return db.execute(text(f"SELECT {columns} FROM {table}")).one()  # noqa: S608 - fixed names
+
+
+class TestOneCycleMakesOneReadPerTable:
+    def test_three_tables_are_three_get_requests_and_nothing_else(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        instance = PagedInstance(owner_world())
+
+        owner_cycle(instance, session_factory, sync_schema)
+
+        assert instance.methods == {"GET"}
+        paths = [request.url.path.rsplit("/", 1)[-1] for request in instance.requests]
+        # One read per table: no read per record, per project, per service or per variable, and no
+        # link a reference carries is followed.
+        assert sorted(paths) == sorted(OWNER_TABLES)
+
+    def test_the_new_fields_ride_on_those_reads(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        instance = PagedInstance(owner_world())
+
+        owner_cycle(instance, session_factory, sync_schema)
+
+        asked = {
+            request.url.path.rsplit("/", 1)[-1]: (
+                set(request.url.params["sysparm_fields"].split(",")),
+                request.url.params.get("sysparm_display_value"),
+            )
+            for request in instance.requests
+        }
+        incident_fields, incident_display = asked["incident"]
+        problem_fields, _ = asked["problem"]
+        request_fields, request_display = asked["sc_req_item"]
+        assert {"u_project", "u_first_response_at", "u_new_status", "business_service"} <= (
+            incident_fields
+        )
+        assert "closed_at" in problem_fields
+        assert {"u_project", "u_cpu", "u_memory", "u_object", "u_block"} <= request_fields
+        assert "variables.is_an_urgent_production_issue" in request_fields
+        # Never the column the owner did not create, and never a companion that is not a field.
+        assert not any("u_cloudvision_project" in field for field in incident_fields)
+        assert "u_project_name" not in incident_fields | request_fields
+        # A reference's identity and display text in the same response.
+        assert incident_display == "all" and request_display == "all"
+
+
+class TestWhatTheOwnersFieldsStore:
+    def test_each_value_is_stored_as_what_it_is(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
+
+        stored = owner_row(
+            db, "incident", "u_project, u_project_name, u_first_response_at, business_service"
+        )
+        assert (stored.u_project, stored.u_project_name) == (OWNER_PROJECT, "Atlas")
+        # The raw UTC instant, not the display time already moved to a user's zone.
+        assert stored.u_first_response_at.isoformat() == "2026-01-05T09:20:00+00:00"
+        assert stored.business_service == sys_id("s")
+
+        item = owner_row(
+            db,
+            "sc_req_item",
+            "u_project, u_cpu, u_memory, u_object, u_block, urgent_production_issue_raw",
+        )
+        # CPU and Block are both present on the one request; Memory was left empty (not asked for)
+        # and Object is an explicit zero. None of them is another's value.
+        assert item.u_cpu == Decimal("2.000")
+        assert item.u_memory is None
+        assert item.u_object == Decimal("0.000")
+        assert item.u_block == Decimal("150.000")
+        # An explicit false is the text "false" - not an absent answer.
+        assert item.urgent_production_issue_raw == "false"
+
+    def test_a_resolved_problem_with_no_closing_time_stays_without_one(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
+
+        stored = owner_row(db, "problem", "resolved_at, closed_at")
+
+        assert stored.resolved_at is not None
+        assert stored.closed_at is None
+
+    def test_the_same_cycle_twice_changes_nothing(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        columns = "u_cpu, u_block, u_project, urgent_production_issue_raw"
+        owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
+        first = owner_row(db, "sc_req_item", columns)
+
+        owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
+        second = owner_row(db, "sc_req_item", columns)
+
+        assert first == second
+        assert db.execute(text("SELECT count(*) FROM sc_req_item")).scalar_one() == 1
+
+    def test_a_field_the_response_did_not_return_does_not_wipe_what_is_stored(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
+        later = owner_request_item(
+            sys_updated_on=pair_value("2026-08-19 12:04:00", "2026-08-19 12:04:00"),
+            u_cpu=None,
+            u_block=None,
+            **{"variables.is_an_urgent_production_issue": None},
+        )
+
+        owner_cycle(PagedInstance(owner_world(request_item=later)), session_factory, sync_schema)
+
+        stored = owner_row(db, "sc_req_item", "u_cpu, u_block, urgent_production_issue_raw")
+        assert stored.u_cpu == Decimal("2.000")
+        assert stored.u_block == Decimal("150.000")
+        assert stored.urgent_production_issue_raw == "false"
+
+    def test_a_field_returned_empty_clears_what_is_stored(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
+        cleared = owner_request_item(
+            sys_updated_on=pair_value("2026-08-19 12:04:00", "2026-08-19 12:04:00"),
+            u_cpu=pair_value("", ""),
+        )
+
+        owner_cycle(PagedInstance(owner_world(request_item=cleared)), session_factory, sync_schema)
+
+        stored = owner_row(db, "sc_req_item", "u_cpu, u_block")
+        assert stored.u_cpu is None
+        assert stored.u_block == Decimal("150.000")
+
+    def test_two_projects_with_one_name_stay_two_projects(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        other = owner_record(
+            "9",
+            "INC2",
+            "2026-08-19 12:01:30",
+            impact=pair_value("3", "3 - Low"),
+            business_service=pair_value(sys_id("s"), "DNS"),
+            u_project=pair_value(sys_id("q"), "Atlas"),
+            u_first_response_at=pair_value("", ""),
+        )
+        instance = PagedInstance({**owner_world(), "incident": [[owner_incident(), other]]})
+
+        owner_cycle(instance, session_factory, sync_schema)
+
+        db.expire_all()
+        rows = db.execute(
+            text("SELECT u_project, u_project_name FROM incident ORDER BY u_project")
+        ).all()
+        assert len(rows) == 2
+        assert {identity for identity, _ in rows} == {OWNER_PROJECT, sys_id("q")}
+        assert {name for _, name in rows} == {"Atlas"}

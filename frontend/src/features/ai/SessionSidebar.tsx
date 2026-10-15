@@ -48,6 +48,26 @@ export function SessionSidebar({
   const menu = useRef<HTMLDivElement | null>(null);
 
   const sessions = useSessions(debounced);
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = sessions;
+  const sentinel = useRef<HTMLDivElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
+
+  // The history is the whole of it: reaching the end of the loaded conversations asks for the next
+  // page, so scrolling down never stops at an arbitrary thirty.
+  useEffect(() => {
+    const target = sentinel.current;
+    if (!target || !hasNextPage || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting) && !isFetchingNextPage) {
+          void fetchNextPage();
+        }
+      },
+      { root: list.current, rootMargin: "0px 0px 160px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, sessions.data?.sessions.length]);
   const rename = useRenameSession();
   const remove = useDeleteSession();
 
@@ -134,7 +154,7 @@ export function SessionSidebar({
 
       <h2 className="ai-sidebar__title">היסטוריית שיחות</h2>
 
-      <div className="ai-sidebar__list">
+      <div className="ai-sidebar__list" ref={list}>
         {sessions.isError ? (
           <p className="ai-sidebar__note" role="status">
             היסטוריית השיחות לא נטענה.
@@ -260,6 +280,19 @@ export function SessionSidebar({
             </ul>
           </section>
         ))}
+
+        {hasNextPage ? (
+          <div ref={sentinel} className="ai-sidebar__more">
+            <button
+              type="button"
+              className="ai-sidebar__more-button"
+              disabled={isFetchingNextPage}
+              onClick={() => void fetchNextPage()}
+            >
+              {isFetchingNextPage ? "טוען שיחות…" : "הצג שיחות קודמות"}
+            </button>
+          </div>
+        ) : null}
       </div>
     </aside>
   );

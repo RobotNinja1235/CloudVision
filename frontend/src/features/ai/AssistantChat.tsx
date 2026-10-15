@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useChat } from "@/api/assistant";
@@ -9,6 +9,7 @@ import { AiHero } from "./AiHero";
 import { AiSuggestions } from "./AiSuggestions";
 import { ChatMessage } from "./ChatMessage";
 import { Composer } from "./Composer";
+import { flyBubble, type PendingFlight, type TurnOrigin } from "./motion";
 
 /**
  * The conversation view.
@@ -52,6 +53,15 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
    * detail on the way through.
    */
   const [displayedSessionId, setDisplayedSessionId] = useState<number | null>(null);
+  /**
+   * How the conversation on screen arrived, for the stylesheet: a transcript opened from history
+   * slides in from the list (`history`); anything else is being written (`live`).
+   */
+  const [arrival, setArrival] = useState<"history" | "live">("live");
+  /** The greeting is still on its way out: it is drawn over the transcript until it has faded. */
+  const [heroLeaving, setHeroLeaving] = useState(false);
+  /** A question that has been sent and whose bubble has not yet been drawn travelling. */
+  const flight = useRef<PendingFlight | null>(null);
   const counter = useRef(0);
   const transcript = useRef<HTMLDivElement | null>(null);
   /** The key of the last turn the view was last moved for, so only a *new* turn moves it. */
@@ -84,6 +94,7 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
     }
     const messages = restored.data.messages ?? [];
     setFailedQuestion(null);
+    setArrival("history");
     setTurns(
       messages.map((message) => ({
         key: `stored-${message.message_id}`,
@@ -102,15 +113,28 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
   }, [needsRestore, restored.data, sessionId]);
 
   const send = useCallback(
-    (message: string) => {
+    (message: string, origin?: TurnOrigin) => {
       setFailedQuestion(null);
+      setArrival("live");
+      const key = nextKey("user");
+      if (origin) {
+        // The first question starts from the card pressed or the bar typed in; later ones from the
+        // bar alone.
+        flight.current = {
+          turnKey: key,
+          rect: origin.rect,
+          kind:
+            origin.kind === "suggestion" ? "suggestion" : turns.length > 0 ? "followup" : "typed",
+        };
+      }
       setTurns((current) => [
         ...current,
         {
-          key: nextKey("user"),
+          key,
           role: "user",
           content: message,
           createdAt: new Date().toISOString(),
+          fresh: true,
         },
       ]);
 
@@ -137,6 +161,7 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
                 sources: response.sources,
                 messageId: response.message_id,
                 conversationId: response.conversation_id,
+                fresh: true,
               },
             ]);
             // The history's ordering and this conversation's transcript both
@@ -155,7 +180,7 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
         },
       );
     },
-    [chat, client, nextKey, onConversationStarted, sessionId],
+    [chat, client, nextKey, onConversationStarted, sessionId, turns.length],
   );
 
   const retry = useCallback(() => {
@@ -211,12 +236,49 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
 
   const empty = turns.length === 0 && !chat.isPending;
 
+  // The greeting does not vanish the instant something is asked or opened: it is kept, drawn over the
+  // top of the transcript, while it fades and rises away - and the conversation takes its place at once.
+  const wasEmpty = useRef(true);
+  useEffect(() => {
+    if (wasEmpty.current && !empty) {
+      setHeroLeaving(true);
+      const timer = window.setTimeout(() => setHeroLeaving(false), 560);
+      wasEmpty.current = false;
+      return () => window.clearTimeout(timer);
+    }
+    wasEmpty.current = empty;
+    return undefined;
+  }, [empty]);
+
+  // A sent question's bubble travels from where it was asked: measured after the layout has put it
+  // in its place and before the browser paints, so it never shows at rest first.
+  useLayoutEffect(() => {
+    const pending = flight.current;
+    const element = transcript.current;
+    if (!pending || !element) return;
+    const turn = Array.from(element.querySelectorAll<HTMLElement>("[data-turn]")).find(
+      (candidate) => candidate.dataset.turn === pending.turnKey,
+    );
+    const bubble = turn?.querySelector<HTMLElement>(".chat-message__bubble");
+    if (!bubble) return;
+    flight.current = null;
+    flyBubble(bubble, pending);
+  }, [turns]);
+
+  // A history transcript that has finished arriving is a plain one again, so a turn written next is
+  // not given the slide of the ones before it.
+  useEffect(() => {
+    if (arrival !== "history") return;
+    const timer = window.setTimeout(() => setArrival("live"), 1500);
+    return () => window.clearTimeout(timer);
+  }, [arrival, displayedSessionId]);
+
   return (
     <section className={`chat chat--${empty ? "empty" : "active"}`} aria-label="שיחה עם העוזר">
-      <div className="chat__transcript" aria-live="polite" ref={transcript}>
+      <div className="chat__transcript" aria-live="polite" ref={transcript} data-arrival={arrival}>
         {/* The hero is the empty state. Once there are turns it would be
             pushing the answer somebody is reading off the top of the page. */}
-        {empty ? <AiHero /> : null}
+        {empty ? <AiHero /> : heroLeaving ? <AiHero leaving /> : null}
 
         {needsRestore && restored.isError ? (
           <p className="chat__error" role="alert">
@@ -224,8 +286,8 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
           </p>
         ) : null}
 
-        {turns.map((turn) => (
-          <ChatMessage key={turn.key} turn={turn} />
+        {turns.map((turn, index) => (
+          <ChatMessage key={turn.key} turn={turn} index={index} />
         ))}
 
         {chat.isPending ? (

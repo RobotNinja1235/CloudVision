@@ -35,7 +35,7 @@ EXIT_OK = 0
 EXIT_STEP_FAILED = 1
 EXIT_NOTHING_TO_RUN = 2
 
-STEPS = ("first_response", "request_variables", "problem_nature")
+STEPS = ("first_response", "request_variables", "sla_matches", "problem_nature")
 
 
 def build_parser() -> argparse.ArgumentParser:

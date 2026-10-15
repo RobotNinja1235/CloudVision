@@ -35,7 +35,9 @@ from app.services.search.builders import (
             Incident,
             build_incident_document,
             {"short_description", "description", "comments", "work_notes"},
-            set(),
+            # The project's display name is a label beside an identity, not authored prose: it is
+            # kept for the dashboards and is neither searched nor written into the document.
+            {"u_project_name"},
         ),
         (
             Problem,
@@ -43,7 +45,14 @@ from app.services.search.builders import (
             {"short_description", "description", "cause_notes"},
             set(),
         ),
-        (RequestItem, build_request_item_document, {"short_description", "description"}, set()),
+        (
+            RequestItem,
+            build_request_item_document,
+            {"short_description", "description"},
+            # A project's display name (a label) and the raw text of the urgent-production-issue
+            # variable (a flag as it arrived) are data for the dashboards, not prose to search.
+            {"u_project_name", "urgent_production_issue_raw"},
+        ),
     ],
 )
 def test_every_mirrored_prose_field_has_an_explicit_search_role(

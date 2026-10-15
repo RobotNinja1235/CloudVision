@@ -98,8 +98,11 @@ from app.services.servicenow.exceptions import (
 from app.services.servicenow.importer import (
     IMPORT_ORDER,
     REQUIRED_RESPONSE_FIELDS,
+    VIRTUAL_COLUMN_TYPES,
     display_value_mode,
     get_importable_source_columns,
+    requested_fields,
+    writable_columns,
 )
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.sanitizer import sanitize_message
@@ -463,7 +466,10 @@ class ServiceNowSyncService:
             page = self._client.get_records(
                 resolved.internal_name,
                 query=outcome.query,
-                fields=list(get_importable_source_columns(resolved.internal_name)),
+                fields=requested_fields(
+                    resolved.internal_name,
+                    list(get_importable_source_columns(resolved.internal_name)),
+                ),
                 display_value=display_value_mode(resolved.internal_name),
                 limit=self._page_size,
             )
@@ -724,7 +730,7 @@ class ServiceNowSyncService:
         page = self._client.get_records(
             resolved.internal_name,
             query=query,
-            fields=columns,
+            fields=requested_fields(resolved.internal_name, columns),
             limit=self._page_size,
             display_value=display_value_mode(resolved.internal_name),
         )
@@ -849,7 +855,7 @@ class ServiceNowSyncService:
         types: dict[str, str] = {}
         unknown: list[str] = []
         for column in get_importable_source_columns(resolved.internal_name):
-            servicenow_type = resolved.field_types.get(column)
+            servicenow_type = resolved.field_types.get(column) or VIRTUAL_COLUMN_TYPES.get(column)
             if servicenow_type is None:
                 unknown.append(column)
             else:
@@ -946,7 +952,11 @@ class ServiceNowSyncService:
                     mirror,
                     writable,
                     conflict_columns=["sys_id"],
-                    update_columns=list(get_importable_source_columns(resolved.internal_name)),
+                    update_columns=writable_columns(
+                        resolved.internal_name,
+                        list(get_importable_source_columns(resolved.internal_name)),
+                        writable,
+                    ),
                     # Belt and braces. The classification already dropped
                     # stale rows; this makes it impossible for one to slip
                     # through and overwrite newer data.

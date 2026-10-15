@@ -196,6 +196,13 @@ incremental sync carries on from there. Afterwards,
 `python -m app.jobs.refresh_record_facts` brings the derived facts up to date at once instead of
 waiting for the scheduler's next cycle.
 
+A mirror that is not one of the four event tables takes the same flag by its internal name; the
+Requests dashboard's customers-and-supporters filter needed `sys_user_group.parent`:
+
+```bash
+python -m app.jobs.initial_servicenow_import --confirm --refresh-existing --table sys_user_group
+```
+
 ## 11. Partial failure recovery
 
 If one table fails, the others keep their committed rows and watermarks. The

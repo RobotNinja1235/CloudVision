@@ -54,6 +54,33 @@ const LIFECYCLE = {
   ],
 };
 
+const LIFECYCLE_RECORDS = {
+  applied_range: APPLIED,
+  impacts: [],
+  requester: null,
+  status_key: "-5",
+  status_label: "נפתח",
+  total: 7,
+  offset: 0,
+  limit: 10,
+  date_kind: "planned_start",
+  records: [
+    {
+      team_id: "Software",
+      team_name: "Software",
+      mapping_status: "mapped",
+      sys_id: "a".repeat(32),
+      number: "CHG0030162",
+      short_description: "שדרוג ברוקר",
+      impact: null,
+      impact_label: null,
+      date: "2026-08-10T17:00:00+03:00",
+    },
+  ],
+  status: null,
+  reason: null,
+};
+
 const DELAY = {
   applied_range: APPLIED,
   axis_field: "db_actual_end_date",
@@ -125,6 +152,7 @@ const requested: string[] = [];
 function route(url: string): unknown {
   if (url.includes("/ui-config")) return UI_CONFIG;
   if (url.includes("/changes/teams")) return TEAMS;
+  if (url.includes("/changes/lifecycle/records")) return LIFECYCLE_RECORDS;
   if (url.includes("/changes/lifecycle")) return LIFECYCLE;
   if (url.includes("completed/delay-by-team")) return DELAY;
   if (url.includes("completed/overrun-by-team")) return OVERRUN;
@@ -277,48 +305,85 @@ describe("Change lifecycle strip", () => {
     expect(first).toHaveTextContent("לא הועבר למנכ״ל");
   });
 
-  it("links each status into ServiceNow with its own u_state", async () => {
+  it("opens the list of the activities behind a status, ten to a page", async () => {
+    const user = userEvent.setup();
     open("/statistics/changes/today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
-    // The links appear once both the counts and the instance base URL have
-    // arrived; asserting before that would test the loading frame.
-    await waitFor(() => expect(strip.querySelector("a[data-u-state]")).not.toBeNull());
-    const closed = strip.querySelector('a[data-u-state="3"]') as HTMLAnchorElement;
-    expect(closed).not.toBeNull();
-    expect(decodeURIComponent(closed.href)).toContain("u_state=3");
-    expect(closed.target).toBe("_blank");
-    // Without `noopener` the opened tab can navigate this one.
-    expect(closed.rel).toContain("noopener");
-    expect(closed.rel).toContain("noreferrer");
+    const open_ = await within(strip).findByRole("button", { name: /נפתח: 7 פעילויות/ });
+    await user.click(open_);
+
+    const dialog = await screen.findByRole("dialog");
+    // The status's own words and its total: the number that was clicked.
+    expect(within(dialog).getByRole("heading", { name: /נפתח/ })).toHaveTextContent("(7)");
+    expect(await within(dialog).findByText("שדרוג ברוקר")).toBeInTheDocument();
+    // The date the strip counted on, named as what it is.
+    expect(within(dialog).getByRole("columnheader", { name: "התחלה מתוכננת" })).toBeInTheDocument();
+    const link = within(dialog).getByRole("link", { name: "CHG0030162" });
+    expect(link).toHaveAttribute("href", expect.stringContaining("change_request.do"));
+    expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
+
+    const asked = requested.find((url) => url.includes("/changes/lifecycle/records")) ?? "";
+    expect(asked).toContain("u_state=-5");
+    expect(asked).toContain("offset=0");
+    expect(asked).toContain("limit=10");
   });
 
-  it("carries the selected team into the ServiceNow link", async () => {
+  it("asks for the list with the team and the window the strip was counted with", async () => {
+    const user = userEvent.setup();
     open("/statistics/changes/today?team=Software");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
-    // The links appear once both the counts and the instance base URL have
-    // arrived; asserting before that would test the loading frame.
-    await waitFor(() => expect(strip.querySelector("a[data-u-state]")).not.toBeNull());
-    const link = strip.querySelector('a[data-u-state="-5"]') as HTMLAnchorElement;
-    // By display value: CloudVision stores the name, and inventing a sys_id
-    // would produce a list that silently matched nothing.
-    expect(decodeURIComponent(link.href)).toContain("assignment_group.name=Software");
+    await user.click(await within(strip).findByRole("button", { name: /בביצוע: 1 פעילויות/ }));
+
+    await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(requested.some((url) => url.includes("/changes/lifecycle/records"))).toBe(true),
+    );
+    const asked = decodeURIComponent(
+      requested.find((url) => url.includes("/changes/lifecycle/records")) ?? "",
+    );
+    expect(asked).toContain("team=Software");
+    expect(asked).toContain("u_state=-1");
+    expect(asked).toMatch(/from=.+&to=.+&timezone=/);
   });
 
-  it("carries the selected window into the ServiceNow link", async () => {
+  it("closes the list with Escape and leaves the page where it was", async () => {
+    const user = userEvent.setup();
     open("/statistics/changes/today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
-    // The links appear once both the counts and the instance base URL have
-    // arrived; asserting before that would test the loading frame.
-    await waitFor(() => expect(strip.querySelector("a[data-u-state]")).not.toBeNull());
-    const link = strip.querySelector('a[data-u-state="-5"]') as HTMLAnchorElement;
-    const query = decodeURIComponent(link.href);
-    // The same field the count was filtered on, so the list and the number
-    // describe the same activities.
-    expect(query).toContain("start_date>=");
-    expect(query).toContain("start_date<");
+    await user.click(await within(strip).findByRole("button", { name: /הסתיימו: 11 פעילויות/ }));
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("does not make a status with no activities a button", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url.includes("/changes/lifecycle") && !url.includes("/records")) {
+          return jsonResponse({
+            ...LIFECYCLE,
+            statuses: LIFECYCLE.statuses.map((status) =>
+              status.u_state === -3 ? { ...status, count: 0 } : status,
+            ),
+          });
+        }
+        return jsonResponse(route(url));
+      }),
+    );
+    open("/statistics/changes/today");
+
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    await within(strip).findByRole("button", { name: /בביצוע: 1 פעילויות/ });
+    const empty = strip.querySelector('[data-u-state="-3"]') as HTMLElement;
+    expect(empty).toHaveTextContent("0");
+    expect(empty.tagName).not.toBe("BUTTON");
   });
 
   it("renders plain text when no instance is configured", async () => {
@@ -672,7 +737,7 @@ describe("Change dashboard Top-10 tables", () => {
     );
     // The sentence that used to be shown. It is a statement about the range,
     // and nothing was successfully read about the range.
-    expect(within(body).queryByText("אין פעילויות שהסתיימו בטווח שנבחר.")).toBeNull();
+    expect(within(body).queryByText("אין פעילויות עם איחור בטווח שנבחר.")).toBeNull();
   });
 
   it("shows a successful but empty top-delay result as an empty table", async () => {
@@ -692,7 +757,7 @@ describe("Change dashboard Top-10 tables", () => {
 
     const body = disclosure(panel);
     // A 200 with no rows is a real answer: the range was quiet.
-    expect(await within(body).findByText("אין פעילויות שהסתיימו בטווח שנבחר.")).toBeVisible();
+    expect(await within(body).findByText("אין פעילויות עם איחור בטווח שנבחר.")).toBeVisible();
     expect(within(body).queryByRole("alert")).toBeNull();
   });
 
@@ -977,6 +1042,19 @@ describe("the pre-15.8 corrections", () => {
     const alerts = await screen.findAllByRole("alert");
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toHaveTextContent(/טווח התאריכים/);
+  });
+
+  it("shows only the header while the range cannot resolve", async () => {
+    // As on Tickets, Requests and Problems: the filter stays, the sections go.
+    open("/statistics/changes/custom?from=2026-09-05&to=2026-09-01");
+
+    await screen.findByRole("alert");
+    expect(screen.getByRole("heading", { level: 1, name: /פעילויות/ })).toBeVisible();
+    expect(screen.getByLabelText("מסנן טווח זמן")).toBeVisible();
+    expect(screen.queryByLabelText("חריגה ממוצעת מהזמן לפי צוות")).toBeNull();
+    expect(screen.queryByLabelText("איחור ממוצע לפי צוות")).toBeNull();
+    expect(document.querySelector(".lifecycle")).toBeNull();
+    expect(document.querySelector(".changes-analytics")).toBeNull();
   });
 
   it("names the activity column by what it holds", async () => {

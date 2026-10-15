@@ -8,6 +8,8 @@ import { createQueryClient } from "@/queryClient";
 import "@/styles/global.css";
 // After the global sheet, and scoped to the three dashboards it styles: see its header.
 import "@/styles/dashboards.css";
+// The AI page in motion: scoped to `.page--ai`, so it cannot reach anything else.
+import "@/styles/ai-motion.css";
 
 const container = document.getElementById("root");
 if (!container) {

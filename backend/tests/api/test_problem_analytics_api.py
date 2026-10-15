@@ -65,7 +65,15 @@ OPTION_ENDPOINTS = [f"{PREFIX}/teams"]
 DETAIL_ENDPOINTS = [f"{PREFIX}/{{sys_id}}"]
 ENDPOINTS = RANGE_ENDPOINTS + SNAPSHOT_ENDPOINTS + OPTION_ENDPOINTS + DETAIL_ENDPOINTS
 #: The routes the Tickets/Requests/Problems redesign added to this prefix.
-DASHBOARD_ROUTES = ("board", "resolution-duration", "investigation-duration", "nature")
+DASHBOARD_ROUTES = (
+    "board",
+    "status-records",
+    "resolution-duration",
+    "investigation-duration",
+    "nature",
+    "bar-records",
+    "record/{sys_id}",
+)
 #: Every measurement a page-level team narrows. The drill-down list narrows by
 #: its own `team_id` - the same filter, spelled once - so it is not in this set.
 NARROWABLE_ENDPOINTS = [
@@ -350,7 +358,7 @@ class TestSurface:
         found = {
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/problems")
         }
-        # The redesigned dashboard's four routes sit beside the earlier ten and are owned by
+        # The redesigned dashboard's five routes sit beside the earlier ten and are owned by
         # tests/schema/test_dashboards.py; named here so neither set can grow unannounced.
         dashboard = {f"{PREFIX}/{name}" for name in DASHBOARD_ROUTES}
         assert found - dashboard == set(ENDPOINTS)

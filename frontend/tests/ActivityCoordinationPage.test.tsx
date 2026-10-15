@@ -713,7 +713,7 @@ describe("the record", () => {
     expect(within(badge).getByRole("tooltip")).toHaveTextContent("92%");
   });
 
-  it("calls a default a default, never a decision of the model", async () => {
+  it("always wears the AI mark beside the nature, and never says it is a default", async () => {
     respond = defaultResponder(undefined, () => ({
       nature: {
         value: "תחזוקה",
@@ -727,8 +727,8 @@ describe("the record", () => {
     const nature = dialog.querySelector('[data-field="nature"]') as HTMLElement;
 
     expect(within(nature).getByText("תחזוקה")).toBeInTheDocument();
-    expect(nature.querySelector('.coord-ai[data-source="ai"]')).toBeNull();
-    expect(within(nature).getByText("ברירת מחדל")).toBeInTheDocument();
+    expect(nature.querySelector('.coord-ai[data-source="ai"]')).not.toBeNull();
+    expect(within(nature).queryByText("ברירת מחדל")).toBeNull();
   });
 
   it("colours the state like the board does, from the value and not the words", async () => {

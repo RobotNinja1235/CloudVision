@@ -3506,3 +3506,150 @@ database); the frontend page, format, validation, style and shared-component tes
 `dashboardValidate`, `dashboardStyles`, `sharedDashboardComponents`); `tsc -b`, `eslint`,
 `npm run build`, `npm run check:visual`; the pages inspected in real Chrome at 1449x1086 and 900x1000
 against the three reference images.
+
+## Amendment — Status lists, the requester filter and False Urgent (2026-10-14)
+
+**Owner decisions**, on the three dashboards of the amendment above and on Activities. They supersede
+the points of that amendment named below; its records of what was built stay as history.
+
+**Every shape of every status rail opens its records.** On Tickets, Requests, Problems *and
+Activities*, a rail shape (an arrow, a circle, a Problems segment) that counts something is a button.
+It opens a dialog - the same modal the coordination page opens an activity in, with the page behind it
+inert - listing the records in that status, **ten to a page**, with arrows for the rest, exactly as the
+assistant's record tables page. A shape that counts none is plain. The list is the shape's own
+population: the server applies the page's range, team, Impact and requester to the stage, so the total
+in the dialog is the number on the shape. New read-only endpoints,
+`GET /api/analytics/{incidents,requests,problems}/status-records?status=...&offset=&limit=` and
+`GET /api/analytics/changes/lifecycle/records?u_state=...` (named `status-records`, because
+`/analytics/problems/records` is the older Phase 16 list). *This changes the Activities dashboard at
+the owner's explicit request:* its strip's shapes were links to a ServiceNow list and are now these
+buttons (each activity in the dialog still links to ServiceNow); nothing else on that page moved.
+
+**Requests.** A new header field, **סוג פונה** (type of requester): *all*, *only the customers*,
+*only the supporters*. A request is a supporter's when its assignment group's **parent** is the
+`Compute-Switch-CTS` group (`SUPPORT_PARENT_GROUP_NAME`), a customer's when its group's parent is
+anything else; `sys_user_group.parent` is mirrored for it (migration 0039). It narrows the rail, all
+four cards and the list a shape opens. The CPU card is **CPU, in GB** (the earlier "vCPU" was a
+misunderstanding), each of the four cards has an icon of its own (object storage, block storage,
+memory, CPU), the charts are drawn as the Activities charts are (a 24px bar in a 42px row), and the
+tables no longer cut anything short with dots: a heading that does not fit takes a second line and a
+name wraps, and a status sits whole and centred in its cell.
+
+**The urgent flag is a checkbox.** `is_an_urgent_production_issue` was a Yes/No variable and is now a
+Checkbox, verified live. Checked is Urgent, unchecked is Normal; a missing answer is *not* read as
+unchecked (a request made by script carries no answers), and no stored `false` exists on the
+development instance, so Normal is empty there. A changed answer is noticed even when the request did
+not change. Detail in `DATABASE_MODEL.md` 4.7.
+
+**Filter fields.** Every field of the filter card is one width, the width the fullest of them needs
+(the four-chip Impact on Tickets, the range select elsewhere), and each Impact level has its own
+colour: Low green, Normal amber, High orange, Urgent red, on the chip and on the table's pill.
+**Tickets now offer Urgent**; the instance's own `incident.impact` has only 1 High, 2 Medium, 3 Low,
+so Urgent is the value the instance defines for it (`INCIDENT_IMPACT_URGENT_VALUE`) and, where it
+defines none (the development instance), choosing only Urgent is an empty page - it is not inferred
+from priority or urgency. This supersedes "Tickets offer no Urgent".
+
+**False Urgent is now computed** (it was "unavailable"): the tickets that carry an SLA named
+`FALSE_URGENT_SLA_NAME` (`Priority Critical`) and whose Impact is not Urgent, by team, one ticket
+counted once however many SLAs match; a bar opens that team's tickets. **There is no date
+condition** - the owner confirmed the definition has none - so the page's range (on the ticket's
+creation time) is the only time bound. It states when it cannot be computed (SLAs not read,
+definition not found or ambiguous) and when it is partial. **What is missing to verify it against the
+report:** the report itself was not on the development instance, whose SLA definitions are
+`Priority 1`-`5`, `Network group resolution` and the like and have no `Priority Critical`, so the card
+says the definition was not found. The mechanism was verified on this instance by configuring another
+definition: 16 tickets, equal to an independent count.
+
+**Problems.** The two arrows run the way the process runs, right to left, from *investigation* to
+*resolution*, and their points are shallower. The two tables write their dates without the year. Each
+duration chart shows the five teams with the longest averages. The blank band below the last card (a
+visually-hidden data table that a table's own `overflow` cannot clip, stretching the scroll area past
+the background) is gone. **Assistant:** paging a record table the first time no longer collapses it
+while the next page loads, which moved the reader to the top of the conversation.
+
+**Follow-up, same day: why False Urgent said "definition not found".** `Priority Critical` had been
+created on the development instance after CloudVision last read the SLA definitions, which it did
+once every six hours, and the one ticket carrying it had the SLA attached after it was read - an
+attachment (`task_sla`) that does not change the ticket. Both are freshness faults, not query faults,
+and are fixed (the definitions are read again while the wanted one is missing; new `task_sla` rows are
+polled). The card now also distinguishes a read that failed (`sla_read_failed`, the instance could not
+be reached) from one that was refused (`sla_read_forbidden`, the integration user cannot read the
+tables) from a definition that is not there, names definitions that merely resemble the wanted one
+without choosing any, and accepts the exact `sys_id` (`FALSE_URGENT_SLA_SYS_ID`) of the definition
+for each environment. Verified live: 15 definitions, one `Priority Critical`, one ticket (Network).
+Also: a records dialog with one page (ten or fewer) shows no "shown 1-4 of 4", no arrows and no
+"page 1 of 1", and the Problems nature chart wears the same animated AI badge as Activities.
+
+**Round 4 (2026-10-14): the owner's updated ServiceNow fields, row details and bar drill-downs.**
+*Data.* The incident, problem and request-item reads that already exist now also ask for the owner's
+new fields - an edit of their field lists, nothing more; no read was added, removed or made more
+frequent, and the ServiceNow connection is still GET-only (the inventory and the per-field mapping are
+in [`servicenow/FIELD_MAPPING.md`](servicenow/FIELD_MAPPING.md), and a test pins the list of call
+sites). Incidents: `u_project` (a reference: identity and display text arrive in the same response and
+are both stored), `u_first_response_at`. Problems: `closed_at`. Request items: `u_project`, the four
+resources `u_cpu`, `u_memory`, `u_object`, `u_block` (each its own column) and the catalogue variable
+`variables.is_an_urgent_production_issue`, stored as the text it arrived as. Migration `0041`.
+*Dashboards.* Tickets' time to first response is `u_first_response_at - opened_at` (valid,
+non-negative pairs; zero counts; missing is no data) and the Tickets tables gain **Service** and
+**Project**. Requests' resources and projects come from the request item's own columns, projects are
+grouped by identity, the Urgent flag is normalised from the variable (explicit `false` stays false;
+a variable that did not come back is unknown, never false) and **Normal now means every request that is
+not Urgent**, unknown ones included. The Requests *date* column is the request's **opened** date: the
+old "planned date" was read from a form field nobody ever mapped, so it was always empty.
+*Details and drill-downs.* Clicking a table row opens the record in full
+(`GET /api/analytics/{incidents,requests,problems}/record/{sys_id}`), and clicking a coloured bar on
+any chart opens the records behind it, by the chart's own predicate so the totals agree:
+`GET /api/analytics/{incidents,requests,problems}/bar-records` and
+`GET /api/analytics/changes/completed/bar-records` (Activities: delay, overrun, type). All are
+read-only and read the mirror only.
+*Layout.* The filter card sizes each field to what it must show (the range and team selects, a
+narrower two-level Impact, a wider four-chip Impact, narrower date fields) and the title's sentence
+wraps, so a custom range's two date fields no longer push the card below the title at a 1462px
+window. Every chart in the product draws its bars 18px in a 30px row, the Activities charts
+included. The Tickets and Requests tables drop the year, write durations as whole days and hours
+(`5 ימים 5 ש'`, `פחות משעה`) and, like the Activities tables, give every row one height with the name
+(the widest column) cut with dots after its second line; Tickets gain **Service** and **Project**
+columns; a closed table sits right under its chart instead of at the foot of the card. The Tickets
+handling card and both Problems cards wear the clock icon of the first-response card, chart value
+labels use the Hebrew geresh (`48 ש׳`) as the Activities charts do, and the Activities terminal circle
+glows as the closed circle of the Tickets rail does.
+*Transition.* Until the existing synchronisation has read an old record again, its new columns are
+NULL; the first-response and resource cards then fall back to what the record-facts job had derived
+(journal first response, form quantities), and the record's own value wins as soon as it exists.
+
+**Round 5 (2026-10-15): alignment, record dialogs, the AI page in motion.** *Dashboards.* The two cards
+of a row share their three rows (heading, chart, table) as a subgrid, so the tables' title bars are on
+one line across the pair, open or closed. The dialog a rail shape opens is titled by a rounded badge
+in the shape's own fill and ink (the Activities strip's stages too). Bars and stacked segments show a
+pointer and brighten under it. A table row on the Activities dashboard opens the coordination page's
+own record dialog, without the approval controls (`approval={false}`); so do the rows of the lists
+the Activities strip and charts open. Counts of one are said in the singular ("the only request in
+the range did not ask for ...").
+*AI page.* The page opens as a reveal growing out of its header button, and the greeting assembles in
+order; a question travels from where it was asked (a pressed card or pill morphs into the bubble, a
+typed question lifts out of the bar with a short arc, a follow-up lifts quicker and flatter - the
+measured rectangle of the source, `features/ai/motion.ts`); a conversation opened from the history
+slides in from the history a turn at a time; the answer rises out of a blur and its mark spins in;
+the wait has a shimmer. The history is the whole of it: it loads the next thirty conversations when
+the end of the list is reached (409 on the development instance, 30 were shown).
+
+**Round 6 (2026-10-15): SLA colouring, record details, the Problems rail, one header.**
+*Tickets.* The first-response table colours each ticket by what its SLA allows - green within it,
+yellow past its first time, red past its second - from the owner's table (Low 24/48 hours, Normal
+12/24 hours, High 1/3 hours, Urgent 15/30 minutes, all plain elapsed time;
+`services/dashboards/first_response_sla.py`, mirrored in `SLA_FIRST_RESPONSE` for the hint beside the
+filter). A grey "?" beside the **SLA** filter's name (Tickets and Requests; Requests lists Normal and
+Urgent) shows that table on hover or focus. The column that was called Impact is called **SLA** on
+Tickets. *Requests.* A request is Urgent or Normal: what is not Urgent is shown as Normal (the lists
+used to show a dash for an unread form), the team column of the four tables is now **Impact**, and the
+rail and list say **נפתחו** / **נסגרו** (a single record's status pill keeps the singular).
+*Problems.* The rail is two cards with a ring and a round marker between them - **עדיין בתחקור** and
+**סה"כ נפתרו** - and the duration tables, chips and lists wear the investigation's orange; the
+record's dialog shows the nature with the AI mark (never the words "ברירת מחדל", here or on an
+activity). *Everywhere.* Every table lists up to ten records; a number column is a step smaller; the
+sentence under a page title is one line; the Activities header has the Problems header's fields and
+widths ("חודש אחרון" is still the last 30 days); the names on a chart's axis open what their bars do;
+a bar's value reads the Hebrew way (`ימ׳ 7.3`) and is written in the bar's own unit; the record
+dialogs no longer show *created* and *updated*. *Activities.* The two tables list only activities
+that really were late or over (no 0.00 %, no 0 minutes, no dash) and are the same height whatever
+the number of rows.

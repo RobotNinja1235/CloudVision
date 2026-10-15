@@ -28,21 +28,105 @@
 
 /* --- the header ---------------------------------------------------------- */
 
-/* Three fields, as wide as the reference draws the card: 926px at a 1672px window. */
-.ops-dashboard .stats-header__controls {
-  max-width: 72rem;
-  flex: 0 1 72rem;
+/* Every field of the filter card is one width - the range, the team, the requester, the Impact -
+   and the width is what the fullest of them needs to show every one of its values, no wider: the
+   Tickets Impact holds four chips (Low, Normal, High, Urgent) and takes the wider width, and a
+   page whose fullest field is the range select (the others) takes the narrower. The card is as
+   wide as its fields, so adding one never squeezes the rest. */
+.ops-dashboard .stats-header__controls,
+.changes-page .stats-header__controls {
+  flex: 0 0 auto;
+  max-width: none;
 }
 
-/* A page with no Impact (Problems) has two fields, and a card sized for three would leave one of
-   them stranded. */
-.ops-dashboard .stats-header:not(:has(.ops-impact)) .stats-header__controls {
-  max-width: 48rem;
-  flex-basis: 48rem;
+/* The title and its sentence give way before the filter card does: the sentence wraps to a second
+   line, so the card - which grows by two date fields when the range is custom - still sits beside
+   the title on one row at a laptop width, instead of dropping below it. */
+.ops-dashboard .stats-header__identity,
+.changes-page .stats-header__identity {
+  flex: 0 0 auto;
 }
 
-.ops-dashboard .stats-filters:has(.ops-impact) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr) minmax(0, 1.5fr);
+/* The sentence under the title is always one line: the room for it is made by the fields, which are
+   no wider than what they hold, and not by wrapping it. */
+.ops-dashboard .stats-header__lead,
+.changes-page .stats-header__lead {
+  white-space: nowrap;
+}
+
+.ops-dashboard .stats-header__inner,
+.changes-page .stats-header__inner {
+  flex-wrap: nowrap;
+}
+
+.ops-dashboard .stats-filters,
+.changes-page .stats-filters {
+  --ops-field: 14rem;
+  flex: 0 0 auto;
+  max-width: none;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  gap: 0.7rem;
+  padding-inline: 0.7rem;
+}
+
+/* Every field is as wide as what it must show and no wider: the range and the team a name each, the
+   requester and a two-level Impact a word or two, and the Tickets Impact four chips. */
+.ops-dashboard .stats-filters > *,
+.changes-page .stats-filters > * {
+  width: var(--ops-field);
+}
+
+.ops-dashboard .stats-filters > .ops-impact:not(.ops-impact--four),
+.changes-page .stats-filters > .ops-impact:not(.ops-impact--four) {
+  width: 13rem;
+}
+
+.ops-dashboard .stats-filters > .ops-impact--four,
+.changes-page .stats-filters > .ops-impact--four {
+  width: 25rem;
+}
+
+/* A custom range adds its two date fields in front, as one block exactly as wide as they are. */
+.ops-dashboard .stats-filters > .time-range:has(.time-range__custom),
+.changes-page .stats-filters > .time-range:has(.time-range__custom) {
+  width: auto;
+}
+
+.ops-dashboard .stats-filters .time-range__date,
+.changes-page .stats-filters .time-range__date {
+  width: 9rem;
+  padding-inline: 0.45rem;
+}
+
+.ops-dashboard .stats-header__controls:has(.time-range__custom),
+.changes-page .stats-header__controls:has(.time-range__custom) {
+  max-width: none;
+  flex-basis: auto;
+}
+
+/* The message for dates that do not resolve sits under the card, out of the grid. As a grid item it
+   became a column of its own as wide as the whole sentence, which widened the card and squeezed the
+   title into a column of single words. The card makes room for it with a bottom margin. */
+.ops-dashboard .stats-filters,
+.changes-page .stats-filters {
+  position: relative;
+}
+
+.ops-dashboard .stats-filters:has(.time-range__error),
+.changes-page .stats-filters:has(.time-range__error) {
+  margin-bottom: 1.6rem;
+}
+
+.ops-dashboard .stats-filters .time-range__error,
+.changes-page .stats-filters .time-range__error {
+  grid-area: auto;
+  position: absolute;
+  inset-inline: 0.2rem;
+  top: 100%;
+  margin-top: 0.3rem;
+  line-height: 1.3;
 }
 
 /* The Impact field: what is selected, as chips, and the arrow that opens the list. */
@@ -87,7 +171,7 @@
   display: flex;
   flex: 1 1 auto;
   min-width: 0;
-  gap: 0.35rem;
+  gap: 0.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -99,6 +183,7 @@
   align-items: center;
   gap: 0.3rem;
   padding: 0.2rem 0.3rem 0.2rem 0.5rem;
+  border: 1px solid transparent;
   border-radius: 0.35rem;
   background-color: #e7edf8;
   color: var(--color-heading);
@@ -107,11 +192,65 @@
   white-space: nowrap;
 }
 
+/* One colour per level, here and in the tables' pills: green for Low, amber for Normal, orange for
+   High, red for Urgent. The word is on every chip too - the colour is never the only signal. */
+.ops-impact__chip[data-level="low"] {
+  background-color: #dff5e6;
+  border-color: #b9e3c9;
+  color: #176b3a;
+}
+
+.ops-impact__chip[data-level="normal"] {
+  background-color: #fff1c2;
+  border-color: #f1dc8f;
+  color: #7a5200;
+}
+
+.ops-impact__chip[data-level="high"] {
+  background-color: #ffe3cf;
+  border-color: #f6c19a;
+  color: #a8420a;
+}
+
+.ops-impact__chip[data-level="urgent"] {
+  background-color: #fddcdc;
+  border-color: #f4b0b0;
+  color: #a81f1f;
+}
+
+.ops-impact__chip .ops-impact__remove {
+  color: inherit;
+  opacity: 0.7;
+}
+
+.ops-impact__dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background-color: var(--color-border-strong);
+}
+
+.ops-impact__dot[data-level="low"] {
+  background-color: #2fa866;
+}
+
+.ops-impact__dot[data-level="normal"] {
+  background-color: #e0a800;
+}
+
+.ops-impact__dot[data-level="high"] {
+  background-color: #e8731a;
+}
+
+.ops-impact__dot[data-level="urgent"] {
+  background-color: #d62f2f;
+}
+
 .ops-impact__remove {
   display: inline-grid;
   place-items: center;
-  width: 1rem;
-  height: 1rem;
+  width: 0.5rem;
+  height: 0.5rem;
   padding: 0;
   border: 0;
   border-radius: 0.25rem;
@@ -218,6 +357,13 @@
 
 /* --- the rail (Tickets and Requests) ------------------------------------- */
 
+/* A shape with records behind it is a button; it must look exactly as the plain one does. (Also
+   what the Activities strip's shapes are when they open their list.) */
+button.lifecycle__shape {
+  font: inherit;
+  cursor: pointer;
+}
+
 /* The Change strip's geometry, in the design's proportions and the design's colours. The shapes
    are the shared ones; only this page's strip carries `.ops-rail`. */
 .ops-rail {
@@ -307,70 +453,155 @@
 
 /* --- the rail (Problems) ------------------------------------------------- */
 
-/* Two segments. The right-hand one (under investigation) is notched where the left-hand one (resolved)
-   comes to a point, with a white seam between them - as the design draws them. */
-.ops-pair {
-  --point: 1.1rem;
-}
-
+/* Two cards, not two arrows: each a soft panel in its stage's colour with a ring around the count that
+   fills to the stage's share, and between them a round marker pointing the way the process runs
+   (right to left: from being investigated to being resolved). */
 .ops-dashboard .ops-pair {
   padding: 1.1rem 1.35rem;
 }
 
 .ops-pair__flow {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .ops-pair__segment {
+  --tint: color-mix(in srgb, var(--segment) 16%, white);
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 6.15rem;
+  border: 1px solid color-mix(in srgb, var(--segment) 45%, white);
+  border-radius: 1.4rem;
+  background:
+    radial-gradient(
+      18rem 9rem at 12% 0%,
+      color-mix(in srgb, var(--segment) 26%, white),
+      transparent 70%
+    ),
+    linear-gradient(135deg, var(--tint), #ffffff 85%);
+  box-shadow: 0 14px 28px -20px color-mix(in srgb, var(--segment) 80%, black);
   color: #10203f;
-  text-align: center;
   line-height: 1.2;
 }
 
-/* Investigation: share to the right, notch cut into its left edge. */
-.ops-pair__segment[data-status="investigating"] {
-  flex: 1 1 0;
-  background-color: #f38562;
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  clip-path: polygon(100% 0, 100% 100%, 0 100%, var(--point) 50%, 0 0);
-  padding-inline-start: var(--point);
+/* What is inside a card: a plain block, or the button that opens the records behind it. */
+.ops-pair__body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  min-width: 0;
+  padding: 1rem 1.4rem;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: start;
 }
 
-/* Resolved: runs out to a point into the other's notch. */
-.ops-pair__segment[data-status="resolved"] {
-  flex: 1 1 0;
-  background-color: #66d19c;
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
-  clip-path: polygon(
-    0 0,
-    calc(100% - var(--point)) 0,
-    100% 50%,
-    calc(100% - var(--point)) 100%,
-    0 100%
-  );
-  margin-inline-end: calc(var(--point) * -1 + 0.3rem);
-  padding-inline-end: var(--point);
-  z-index: 1;
+.ops-pair__body--button {
+  cursor: pointer;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.ops-pair__segment:has(.ops-pair__body--button):hover {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 30px -18px color-mix(in srgb, var(--segment) 90%, black);
+}
+
+.ops-pair__body--button:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: -4px;
+}
+
+/* The ring: a pale track and an arc of the stage's colour, the count in the middle. */
+.ops-pair__ring {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 5.6rem;
+  height: 5.6rem;
+}
+
+.ops-pair__ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.ops-pair__track,
+.ops-pair__arc {
+  fill: none;
+  stroke-width: 9;
+}
+
+.ops-pair__track {
+  stroke: color-mix(in srgb, var(--segment) 22%, white);
+}
+
+.ops-pair__arc {
+  stroke: var(--segment);
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.9s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ops-pair__count {
-  font-size: 2.1rem;
+  position: relative;
+  font-size: 1.9rem;
   font-weight: 700;
 }
 
-.ops-pair__share,
 .ops-pair__label {
-  font-size: 1.05rem;
+  font-size: 1.4rem;
   font-weight: 700;
+}
+
+/* The marker between the two: a small round badge with a chevron to the left, on a dashed line. */
+.ops-pair__link {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.4rem;
+  height: 3.4rem;
+}
+
+.ops-pair__link::before {
+  content: "";
+  position: absolute;
+  inset-inline: -0.6rem;
+  top: 50%;
+  border-top: 2px dashed #b7c3d8;
+  z-index: 0;
+}
+
+.ops-pair__link svg {
+  position: relative;
+  z-index: 1;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0.55rem;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #f38562, #66d19c);
+  box-shadow: 0 8px 16px -8px rgba(20, 50, 100, 0.5);
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .ops-rail__outside + .ops-pair__flow,
@@ -386,15 +617,53 @@
   gap: 1.05rem;
 }
 
-/* Both cards of a row are the height of the taller, and the table sits at the bottom of each, so the
-   two tables line up and can be read across. */
+/* A card is three rows - its heading, its chart, its table - and the two cards of a row share those
+   rows (a subgrid), so the heading, the chart's lower edge and the table's title bar are each on one
+   line across the pair: open or closed, the two tables begin at the same height and are read across.
+   The chart row is as tall as the taller chart; the shorter one simply has space under it. */
+.ops-grid {
+  row-gap: 0;
+}
+
 .ops-grid > .panel {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  align-content: start;
+  margin-bottom: 1.05rem;
 }
 
 .ops-grid .top-panel {
-  margin-top: auto;
+  margin-top: 0.85rem;
+  /* The table's box fills the shared row: the one with fewer records is as tall as the other, with
+     room under its last row, so the two are always the same height. */
+  align-self: stretch;
+}
+
+/* Activities: the same for its two tables - the same three shared rows, the same height whatever the
+   number of rows in each. */
+.changes-page .changes-analytics {
+  row-gap: 0;
+}
+
+.changes-page .changes-analytics > .panel {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  align-content: start;
+  margin-bottom: 1.05rem;
+}
+
+.changes-page .changes-analytics .top-panel,
+.changes-page .changes-analytics .top-panel:has(.top-panel__toggle[aria-expanded="false"]) {
+  margin-top: 0.85rem;
+  align-self: stretch;
+}
+
+.ops-card__body {
+  min-width: 0;
 }
 
 .ops-dashboard .panel {
@@ -470,6 +739,10 @@
   text-overflow: clip;
 }
 
+/* The shared Top table gives columns 1 and 3 a width by position; these tables size theirs in a
+   <colgroup>, so the position rules step aside. */
+.ops-table.top-table th:nth-child(n),
+.ops-table.top-table td:nth-child(n),
 .ops-table th,
 .ops-table td {
   width: auto;
@@ -477,10 +750,13 @@
   font-weight: 600;
 }
 
+/* A header that does not fit takes a second line; it is never cut short with dots. */
 .ops-table th {
   font-size: 0.86rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.2;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .ops-table [data-align="center"] {
@@ -495,33 +771,48 @@
   font-size: 0.92rem;
 }
 
+/* The text of a cell is shown whole: a name or a team that does not fit on a line wraps onto the
+   next, and is never cut short with dots. (The full text is also the cell's tooltip.) */
 .ops-clip {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A title that is a sentence long gets two lines, as the Problems reference shows. */
-.ops-clip--two {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   line-clamp: 2;
   -webkit-box-orient: vertical;
+  overflow: hidden;
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.3;
-  /* Two lines, always: a one-line title and a two-line one make rows of the same height, so the two
-     tables of a row stay level and can be read across. */
-  min-height: 2.6em;
+  max-height: 2.6em;
+}
+
+/* The tables are drawn as the Activities tables are: every row the same height, a name of up to two
+   lines centred in it and cut with dots after the second, the other cells centred beside it. The
+   full text is the cell's tooltip and one click away in the record's dialog. */
+.ops-table tbody td {
+  height: 3.35rem;
+  vertical-align: middle;
+}
+
+/* A row that opens its record. */
+.ops-row-button {
+  cursor: pointer;
+}
+
+.ops-row-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 /* --- pills --------------------------------------------------------------- */
 
 .ops-pill {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 3.4rem;
   max-width: 100%;
-  padding: 0.12rem 0.5rem;
+  padding: 0.12rem 0.4rem;
+  vertical-align: middle;
   white-space: nowrap;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -531,23 +822,28 @@
   line-height: 1.35;
 }
 
-.ops-pill--impact[data-impact="high"],
 .ops-pill--impact[data-impact="urgent"] {
-  background-color: #fde3e3;
-  border-color: #f7c4c4;
-  color: #b42323;
+  background-color: #fddcdc;
+  border-color: #f4b0b0;
+  color: #a81f1f;
+}
+
+.ops-pill--impact[data-impact="high"] {
+  background-color: #ffe3cf;
+  border-color: #f6c19a;
+  color: #a8420a;
 }
 
 .ops-pill--impact[data-impact="normal"] {
-  background-color: #fdf1c9;
-  border-color: #f3e2a2;
-  color: #7a5b00;
+  background-color: #fff1c2;
+  border-color: #f1dc8f;
+  color: #7a5200;
 }
 
 .ops-pill--impact[data-impact="low"] {
-  background-color: #e0f3e8;
-  border-color: #bfe3cf;
-  color: #17663f;
+  background-color: #dff5e6;
+  border-color: #b9e3c9;
+  color: #176b3a;
 }
 
 /* A status wears the colour the product owner defined for it, as a tint of that colour: the pill
@@ -570,18 +866,6 @@
 }
 
 /* --- the nature of the problems ------------------------------------------ */
-
-.ops-ai {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.12rem 0.7rem;
-  border: 1px solid #cdb8f5;
-  border-radius: var(--radius-pill);
-  background-color: #f6f1ff;
-  color: #6a35c9;
-  font-size: 0.88rem;
-  font-weight: 700;
-}
 
 .ops-nature {
   display: flex;
@@ -643,13 +927,19 @@
 }
 
 @media (max-width: 820px) {
-  .ops-dashboard .stats-header__controls,
-  .ops-dashboard .stats-header:not(:has(.ops-impact)) .stats-header__controls {
+  .ops-dashboard .stats-header__controls {
     max-width: none;
-    flex-basis: 100%;
+    flex: 1 1 100%;
   }
 
-  .ops-dashboard .stats-filters:has(.ops-impact) {
+  .ops-dashboard .stats-filters {
+    flex: 1 1 100%;
+    grid-auto-flow: row;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-columns: minmax(0, 1fr);
+  }
+
+  .ops-dashboard .stats-filters:has(.time-range__custom) {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -660,15 +950,489 @@
     --point: 1.1rem;
   }
 
-  .ops-rail .lifecycle__count,
-  .ops-pair__count {
+  .ops-rail .lifecycle__count {
     font-size: 1.6rem;
+  }
+
+  .ops-pair__count {
+    font-size: 1.4rem;
   }
 
   .ops-rail .lifecycle__label,
   .ops-rail .lifecycle__percent,
-  .ops-pair__share,
   .ops-pair__label {
-    font-size: 0.82rem;
+    font-size: 0.95rem;
   }
+
+  .ops-pair__ring {
+    width: 4.2rem;
+    height: 4.2rem;
+  }
+}
+
+/* --- the records behind a number -------------------------------------------- */
+
+/* The dialog is portaled to the body, outside every page, so it carries the few colours the
+   assistant's table is drawn in - the pager below is that table's own. */
+.ops-records {
+  --ai-surface: #ffffff;
+  --ai-surface-soft: #f7f9fd;
+  --ai-line: #e4eaf4;
+  --ai-line-strong: #d3dcea;
+  --ai-tint: #eaf2fe;
+  --ai-ink-soft: #66738a;
+  width: min(100%, 62rem);
+  color: var(--color-text);
+  font-family: inherit;
+}
+
+.ops-records__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.3rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ops-records__title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--color-heading);
+  outline: none;
+}
+
+/* The title is the shape it came from: a rounded block in the shape's fill, the stage's name inside it
+   in the shape's ink, and the count beside it. */
+.ops-records__badge {
+  display: inline-block;
+  padding: 0.25rem 1rem;
+  border-radius: 0.6rem;
+  background-color: var(--badge);
+  color: var(--badge-ink);
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.ops-records__count {
+  color: var(--color-text-muted);
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.ops-records__close {
+  display: inline-grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: none;
+  color: var(--color-heading);
+  cursor: pointer;
+}
+
+.ops-records__close:hover {
+  background-color: #eef3fa;
+}
+
+.ops-records__close svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.ops-records__body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ops-records__summary {
+  margin: 0;
+  padding: 0.7rem 1.3rem 0.5rem;
+  color: var(--color-text-soft);
+  font-size: 0.95rem;
+}
+
+.ops-records__scroll {
+  /* Ten rows is the tallest a page gets; keeping that height for a shorter last page keeps the
+     pager where the reader's pointer already is. */
+  min-height: 24rem;
+  padding: 0 1.3rem 0.8rem;
+  overflow-x: auto;
+}
+
+.ops-records__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+.ops-records__table th,
+.ops-records__table td {
+  padding: 0.5rem 0.55rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: center;
+  vertical-align: middle;
+}
+
+.ops-records__table th {
+  background-color: var(--color-surface-muted);
+  color: var(--color-heading);
+  font-size: 0.88rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ops-records__table td {
+  font-weight: 600;
+}
+
+.ops-records__table [data-align="start"] {
+  text-align: start;
+}
+
+.ops-records__state {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 1.4rem 1.3rem;
+  color: var(--color-text-soft);
+}
+
+.ops-records__skeleton {
+  display: block;
+  width: 100%;
+  height: 2.2rem;
+  border-radius: 0.4rem;
+}
+
+/* --- one record, in full ----------------------------------------------------- */
+
+.ops-detail {
+  width: min(100%, 46rem);
+}
+
+.ops-detail__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.2rem 1.6rem;
+  margin: 0;
+  padding: 1rem 1.3rem 1.3rem;
+}
+
+.ops-detail__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ops-detail__field--wide {
+  grid-column: 1 / -1;
+}
+
+.ops-detail__field dt {
+  color: var(--color-text-soft);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.ops-detail__field dd {
+  margin: 0;
+  color: var(--color-heading);
+  font-size: 1rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* A description keeps its own line breaks and scrolls rather than stretching the dialog. */
+.ops-detail__text {
+  display: block;
+  max-height: 11rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.ops-detail__note {
+  color: var(--color-text-soft);
+  font-weight: 500;
+}
+
+.ops-detail__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.4rem;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ops-detail__back:hover {
+  background-color: #eef3fa;
+}
+
+@media (max-width: 640px) {
+  .ops-detail__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* --- a bar that opens its records ----------------------------------------- */
+
+/* The pointer says it can be pressed; the bar brightens under it and rings when focused. */
+.ops-bar-button {
+  cursor: pointer;
+  outline: none;
+}
+
+.ops-bar-button rect {
+  transition: filter 0.15s ease;
+}
+
+.ops-bar-button:hover rect {
+  filter: brightness(1.14) saturate(1.1);
+}
+
+.ops-bar-button:focus-visible rect {
+  stroke: var(--color-accent);
+  stroke-width: 2.5;
+}
+
+/* Activities: the same under-the-card message, so the team field stays on the date row instead of
+   dropping below a full-width message row, and the custom-range card is a little wider toward the
+   title. */
+
+.changes-page .stats-filters:has(.time-range__error) {
+  margin-bottom: 1.6rem;
+}
+
+.changes-page .stats-filters .time-range__error {
+  grid-area: auto;
+  position: absolute;
+  inset-inline: 0.2rem;
+  top: 100%;
+  margin-top: 0.3rem;
+  line-height: 1.3;
+}
+
+/* --- the SLA hint, and what the SLA does to a row -------------------------------- */
+
+.ops-impact__heading {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* A grey circle with a "?": hovering (or focusing) it shows how long a first answer may take for each
+   SLA before it turns yellow and before it turns red. */
+.ops-sla-info {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  outline: none;
+}
+
+.ops-sla-info__mark {
+  display: inline-grid;
+  place-items: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 50%;
+  background-color: #9aa6b8;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  transition: background-color 0.15s ease;
+}
+
+.ops-sla-info:hover .ops-sla-info__mark,
+.ops-sla-info:focus-visible .ops-sla-info__mark {
+  background-color: #6d7b92;
+}
+
+.ops-sla-info:focus-visible .ops-sla-info__mark {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.ops-sla-info__tip {
+  position: absolute;
+  top: calc(100% + 0.55rem);
+  inset-inline-end: -0.6rem;
+  z-index: 80;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(-0.3rem);
+  transition:
+    opacity 0.18s ease-out,
+    transform 0.18s ease-out,
+    visibility 0s linear 0.18s;
+  width: max-content;
+  padding: 0.8rem 0.95rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.8rem;
+  background-color: #ffffff;
+  box-shadow: 0 18px 38px -16px rgba(20, 50, 100, 0.45);
+  color: var(--color-heading);
+  text-align: start;
+  font-weight: 500;
+  cursor: default;
+}
+
+.ops-sla-info:hover .ops-sla-info__tip,
+.ops-sla-info:focus .ops-sla-info__tip,
+.ops-sla-info:focus-within .ops-sla-info__tip {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+
+.ops-sla-info__title {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.ops-sla-info__table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.9rem;
+}
+
+.ops-sla-info__table th,
+.ops-sla-info__table td {
+  padding: 0.38rem 0.8rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.ops-sla-info__table thead th {
+  background-color: var(--color-surface-muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.ops-sla-info__table thead th:first-child {
+  border-start-start-radius: 0.5rem;
+}
+
+.ops-sla-info__table thead th:last-child {
+  border-start-end-radius: 0.5rem;
+}
+
+.ops-sla-info__table tbody th {
+  font-weight: 700;
+}
+
+.ops-sla-info__table tbody tr:last-child th,
+.ops-sla-info__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ops-sla-info__dot {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  margin-inline-end: 0.4rem;
+  border-radius: 50%;
+}
+
+.ops-sla-info__dot[data-state="warn"] {
+  background-color: #f5c518;
+}
+
+.ops-sla-info__dot[data-state="late"] {
+  background-color: #e5484d;
+}
+
+/* A first answer, read against the ticket's SLA: green within it, yellow past its first line, red
+   past its second. Wherever the word is not enough on its own the figure is also the colour. */
+.ops-sla-value {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.4rem;
+  font-weight: 700;
+}
+
+.ops-sla-value[data-state="ok"] {
+  background-color: #dff5e6;
+  color: #176b3a;
+}
+
+.ops-sla-value[data-state="warn"] {
+  background-color: #fff1c2;
+  color: #7a5200;
+}
+
+.ops-sla-value[data-state="late"] {
+  background-color: #fddcdc;
+  color: #a11b1b;
+}
+
+.ops-detail__sla {
+  margin-inline-start: 0.5rem;
+}
+
+/* The duration chip of the Problems tables, in the investigation's own orange. */
+.ops-chip--orange {
+  background-color: #fde3d8;
+  border-color: #f6b9a0;
+  color: #b3410f;
+}
+
+.ops-detail__nature {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* The record number is a reference, not the figure of the row: a step smaller than the text. */
+.ops-table tbody td:first-child,
+.ops-table tbody td:first-child a {
+  font-size: 0.78rem;
+}
+
+/* A name on a chart's axis opens the same list its bar does. */
+.ops-axis-button {
+  cursor: pointer;
+  outline: none;
+}
+
+.ops-axis-button:hover text {
+  fill: var(--color-accent);
+  text-decoration: underline;
+}
+
+.ops-axis-button:focus-visible text {
+  fill: var(--color-accent);
+  text-decoration: underline;
 }

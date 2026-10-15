@@ -28,11 +28,17 @@ export function RankingTable<T extends { sys_id: string }>({
   rows,
   columns,
   caption,
+  onRowClick,
 }: {
   rows: readonly T[];
   columns: readonly RankingColumn<T>[];
   /** What the table is, for a screen reader; the visible title is the bar above it. */
   caption: string;
+  /**
+   * Makes every row a button that opens the record in full. The number is still a link to the
+   * source system, and following it does not open the row.
+   */
+  onRowClick?: (row: T) => void;
 }) {
   return (
     <div className="table-scroll">
@@ -54,7 +60,29 @@ export function RankingTable<T extends { sys_id: string }>({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.sys_id}>
+            <tr
+              key={row.sys_id}
+              className={onRowClick ? "ops-row-button" : undefined}
+              tabIndex={onRowClick ? 0 : undefined}
+              onClick={
+                onRowClick
+                  ? (event) => {
+                      if (!(event.target as HTMLElement).closest("a")) onRowClick(row);
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                onRowClick
+                  ? (event) => {
+                      if (event.target !== event.currentTarget) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onRowClick(row);
+                      }
+                    }
+                  : undefined
+              }
+            >
               {columns.map((column) => (
                 <td
                   key={column.key}

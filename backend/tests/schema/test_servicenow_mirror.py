@@ -23,6 +23,7 @@ from app.models.servicenow import (
     REQUEST_ITEM_TABLE,
     ChangeRequest,
 )
+from app.services.servicenow.datasets import REQUESTED_AS, companion_columns
 
 pytestmark = pytest.mark.integration
 
@@ -81,6 +82,13 @@ class TestColumnNamesMatchDiscovery:
         for dataset, model_table in DATASET_TO_MODEL_TABLE.items():
             table = Base.metadata.tables[model_table]
             modelled = set(table.columns.keys()) - set(CHANGE_DERIVED_COLUMNS)
+            # Two kinds of column are not a source field of their own name, and are said so rather
+            # than verified: the display text of a reference whose identity another column holds
+            # (`u_project_name`), and a catalogue variable the same read asks for by its dotted
+            # name (`urgent_production_issue_raw`). Both come out of the one response of a read
+            # that already exists - see `servicenow/datasets.py` and FIELD_MAPPING.md.
+            modelled -= set(companion_columns(model_table))
+            modelled -= set(REQUESTED_AS.get(model_table, {}))
             verified = {
                 field["internal_name"]
                 for field in discovery["tables"][dataset]["fields"].values()

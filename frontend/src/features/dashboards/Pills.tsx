@@ -53,6 +53,17 @@ export function StatusPill({
 }
 
 /** The ranked figure, in the alert chip the Top tables use. */
-export function DurationChip({ children }: { children: string }) {
-  return <span className="top-table__flag-chip ops-chip">{children}</span>;
+export function DurationChip({
+  children,
+  tone,
+}: {
+  children: string;
+  /** `orange`: the investigation's own colour, on the Problems tables. */
+  tone?: "orange";
+}) {
+  return (
+    <span className={`top-table__flag-chip ops-chip${tone ? ` ops-chip--${tone}` : ""}`}>
+      {children}
+    </span>
+  );
 }

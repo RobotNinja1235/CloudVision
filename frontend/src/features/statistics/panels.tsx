@@ -184,6 +184,7 @@ export function TopSection<T extends { sys_id: string }>({
   errorMessage,
   emptyMessage,
   onRetry,
+  onRowClick,
 }: {
   isPending: boolean;
   isError: boolean;
@@ -194,6 +195,8 @@ export function TopSection<T extends { sys_id: string }>({
   errorMessage: string;
   emptyMessage: string;
   onRetry?: () => void;
+  /** Makes every row a button that opens the record. The number stays a link. */
+  onRowClick?: (row: T) => void;
 }) {
   if (isError) {
     return (
@@ -214,7 +217,15 @@ export function TopSection<T extends { sys_id: string }>({
       </p>
     );
   }
-  return <TopTable rows={rows} columns={columns} variant={variant} emptyMessage={emptyMessage} />;
+  return (
+    <TopTable
+      rows={rows}
+      columns={columns}
+      variant={variant}
+      emptyMessage={emptyMessage}
+      onRowClick={onRowClick}
+    />
+  );
 }
 
 function TopTable<T extends { sys_id: string }>({
@@ -222,11 +233,13 @@ function TopTable<T extends { sys_id: string }>({
   columns,
   variant,
   emptyMessage,
+  onRowClick,
 }: {
   rows: T[];
   columns: TopColumn<T>[];
   variant: string;
   emptyMessage: string;
+  onRowClick?: (row: T) => void;
 }) {
   if (rows.length === 0) {
     return <p className="panel__state">{emptyMessage}</p>;
@@ -245,7 +258,29 @@ function TopTable<T extends { sys_id: string }>({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.sys_id}>
+            <tr
+              key={row.sys_id}
+              className={onRowClick ? "ops-row-button" : undefined}
+              tabIndex={onRowClick ? 0 : undefined}
+              onClick={
+                onRowClick
+                  ? (event) => {
+                      if (!(event.target as HTMLElement).closest("a")) onRowClick(row);
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                onRowClick
+                  ? (event) => {
+                      if (event.target !== event.currentTarget) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onRowClick(row);
+                      }
+                    }
+                  : undefined
+              }
+            >
               {columns.map((column) => (
                 <td key={column.header} className={column.flag ? "top-table__flag" : undefined}>
                   {column.flag ? (

@@ -163,6 +163,8 @@ export interface ChatTurn {
   sources?: AssistantSource[];
   messageId?: number;
   conversationId?: number;
+  /** Written in this sitting (not restored from history): it arrives with a movement of its own. */
+  fresh?: boolean;
 }
 
 export function isStructuredSource(source: AssistantSource): boolean {

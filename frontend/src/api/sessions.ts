@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type {
   KnowledgeSources,
@@ -17,9 +18,12 @@ export const KNOWLEDGE_SOURCES_QUERY_KEY = "knowledge-sources";
 /** How many conversations one page of history holds. */
 export const SESSION_PAGE_SIZE = 30;
 
-export async function fetchSessions(query: string): Promise<SessionListResponse> {
+export async function fetchSessions(query: string, offset = 0): Promise<SessionListResponse> {
   const trimmed = query.trim();
   const params = new URLSearchParams({ limit: String(SESSION_PAGE_SIZE) });
+  if (offset > 0) {
+    params.set("offset", String(offset));
+  }
   if (trimmed.length > 0) {
     params.set("q", trimmed);
   }
@@ -37,12 +41,35 @@ export async function fetchSessions(query: string): Promise<SessionListResponse>
  * between keystrokes.
  */
 export function useSessions(query: string) {
-  return useQuery({
+  const result = useInfiniteQuery({
     queryKey: [SESSION_LIST_QUERY_KEY, query.trim()],
-    queryFn: () => fetchSessions(query),
+    queryFn: ({ pageParam }) => fetchSessions(query, pageParam),
+    initialPageParam: 0,
+    // The next page starts after the conversations already held, so a conversation added at the
+    // top between two pages shifts nothing the reader has not seen: duplicates are dropped below.
+    getNextPageParam: (last) => (last.has_more ? last.offset + last.sessions.length : undefined),
     placeholderData: (previous) => previous,
     staleTime: 10_000,
   });
+  const pages = result.data?.pages;
+  // Every conversation loaded so far, as one list - the history is the whole of it, not one page.
+  const data = useMemo(() => {
+    if (!pages || pages.length === 0) return undefined;
+    const seen = new Set<number>();
+    const sessions = pages
+      .flatMap((page) => page.sessions ?? [])
+      .filter((session) => (seen.has(session.id) ? false : (seen.add(session.id), true)));
+    const last = pages[pages.length - 1] as SessionListResponse;
+    return { sessions, total: last.total ?? sessions.length, has_more: last.has_more ?? false };
+  }, [pages]);
+  return {
+    data,
+    isError: result.isError,
+    isPending: result.isPending,
+    hasNextPage: result.hasNextPage,
+    isFetchingNextPage: result.isFetchingNextPage,
+    fetchNextPage: result.fetchNextPage,
+  };
 }
 
 export async function fetchSession(sessionId: number): Promise<SessionDetail> {

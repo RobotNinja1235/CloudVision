@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, func, nullslast, select
+from sqlalchemy import Select, func, literal, nullslast, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import (
@@ -213,6 +213,167 @@ def lifecycle_counts(
     ]
 
 
+def lifecycle_records(
+    session: Session,
+    range_: TimeRange,
+    team: str | None = None,
+    *,
+    u_state: int,
+    offset: int = 0,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """A page of the activities in one lifecycle status, by the strip's own filter.
+
+    Exactly the population :func:`lifecycle_counts` counts for that status - the same statuses,
+    the same planned-start window, the same team - so the total here is the number on the shape
+    that was clicked. Newest planned start first. A status that is not on the strip (Canceled
+    included) is a ``ValueError``: it has no number to reconcile with.
+    """
+    if u_state not in LIFECYCLE_SEQUENCE:
+        raise ValueError(f"unknown lifecycle status {u_state!r}")
+    where = [
+        ChangeRequest.u_state == u_state,
+        *range_.applies_to(ChangeRequest.start_date),
+        *team_filter(team),
+    ]
+    size = max(1, min(limit, 50))
+    total = int(
+        session.execute(select(func.count()).select_from(ChangeRequest).where(*where)).scalar_one()
+    )
+    rows = session.execute(
+        select(
+            ChangeRequest.sys_id,
+            ChangeRequest.number,
+            ChangeRequest.short_description,
+            ChangeRequest.assignment_group,
+            ChangeRequest.start_date,
+        )
+        .where(*where)
+        .order_by(ChangeRequest.start_date.desc().nullslast(), ChangeRequest.sys_id.asc())
+        .offset(max(0, offset))
+        .limit(size)
+    ).all()
+    return {
+        "status_key": str(u_state),
+        "status_label": CHANGE_U_STATE_LABELS.get(u_state, str(u_state)),
+        "total": total,
+        "offset": max(0, offset),
+        "limit": size,
+        "records": [
+            {
+                "team_id": row.assignment_group.strip() if row.assignment_group else None,
+                "team_name": _team_label(row.assignment_group),
+                "mapping_status": "mapped" if (row.assignment_group or "").strip() else "none",
+                "sys_id": row.sys_id,
+                "number": row.number,
+                "short_description": row.short_description,
+                "date": row.start_date.isoformat() if row.start_date else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+NO_TEAM = "none"
+BAR_MEASURES = {
+    "delay": "Delay",
+    "overrun": "Overrun",
+    "nature": "Type",
+}
+
+
+def bar_records(
+    session: Session,
+    range_: TimeRange,
+    team: str | None = None,
+    *,
+    measure: str,
+    group: str | None,
+    change_type: str | None = None,
+    offset: int = 0,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """A page of the completed activities behind one team's bar - or one type segment of it.
+
+    The chart's own predicate: the completed activities of the range (and team), narrowed to the
+    team the bar names (its stored name; ``none`` is the activities with no team), and, for the
+    delay and overrun charts, to those that have the measure - so the total is the bar's own
+    contributing count. The type chart counts every completed activity, so it narrows by the
+    segment's type instead. Most affected first.
+    """
+    if measure not in BAR_MEASURES:
+        raise ValueError(f"unknown measure {measure!r}")
+    where = list(_scope(range_, team))
+    if measure == "delay":
+        value = _seconds(ChangeRequest.db_delay_duration)
+        where.append(value.isnot(None))
+    elif measure == "overrun":
+        value = ChangeRequest.db_actual_percents_exceeded
+        where.append(value.isnot(None))
+    else:
+        value = None
+        if change_type:
+            where.append(effective_change_type() == change_type)
+    if group in (NO_TEAM, UNASSIGNED_TEAM_LABEL):
+        where.append(
+            or_(
+                ChangeRequest.assignment_group.is_(None),
+                func.btrim(ChangeRequest.assignment_group) == "",
+            )
+        )
+    elif group:
+        where.append(func.btrim(ChangeRequest.assignment_group) == group.strip())
+
+    size = max(1, min(limit, 50))
+    total = int(
+        session.execute(select(func.count()).select_from(ChangeRequest).where(*where)).scalar_one()
+    )
+    order = [
+        nullslast(value.desc())
+        if value is not None
+        else ChangeRequest.db_actual_end_date.desc().nullslast(),
+        ChangeRequest.sys_id.asc(),
+    ]
+    rows = session.execute(
+        select(
+            ChangeRequest.sys_id,
+            ChangeRequest.number,
+            ChangeRequest.short_description,
+            ChangeRequest.assignment_group,
+            ChangeRequest.db_actual_end_date,
+            (value if value is not None else literal(None)).label("measured"),
+            effective_change_type().label("change_type"),
+        )
+        .where(*where)
+        .order_by(*order)
+        .offset(max(0, offset))
+        .limit(size)
+    ).all()
+    return {
+        "status_key": measure,
+        "status_label": BAR_MEASURES[measure],
+        "total": total,
+        "offset": max(0, offset),
+        "limit": size,
+        "records": [
+            {
+                "team_id": row.assignment_group.strip() if row.assignment_group else None,
+                "team_name": _team_label(row.assignment_group),
+                "mapping_status": "mapped" if (row.assignment_group or "").strip() else "none",
+                "sys_id": row.sys_id,
+                "number": row.number,
+                "short_description": row.short_description,
+                "date": row.db_actual_end_date.isoformat() if row.db_actual_end_date else None,
+                # Delay is seconds, overrun a percentage; the page says which by the chart opened.
+                "quantity": float(row.measured) if row.measured is not None else None,
+                "unit": {"delay": "seconds", "overrun": "percent"}.get(measure),
+                "nature_label": row.change_type if measure == "nature" else None,
+            }
+            for row in rows
+        ],
+    }
+
+
 def _average_by_team(
     session: Session, range_: TimeRange, team: str | None, value: Any
 ) -> list[TeamValue]:
@@ -256,7 +417,9 @@ def average_overrun_by_team(
     return _average_by_team(session, range_, team, ChangeRequest.db_actual_percents_exceeded)
 
 
-def _top(session: Session, range_: TimeRange, team: str | None, measure: Any) -> list[Any]:
+def _top(
+    session: Session, range_: TimeRange, team: str | None, measure: Any, positive: Any
+) -> list[Any]:
     """The worst ten eligible activities by one measure.
 
     **The population is the eligible one, not the measured one.** Both tables
@@ -265,18 +428,14 @@ def _top(session: Session, range_: TimeRange, team: str | None, measure: Any) ->
     to forget and no way to rank first and remove canceled afterwards. Ten rows
     come back whenever ten eligible activities exist.
 
-    **Zero is a rank, not an absence.** An activity that finished exactly on
-    plan overran by 0.00 % and was delayed by nothing; that is a measurement,
-    and the table says so rather than hiding the activity. An earlier version
-    filtered ``measure IS NOT NULL`` and, on a range holding fourteen eligible
-    activities of which nine carried an overrun figure, drew a table of nine.
-
-    **NULL is unavailable, and sorts last without becoming zero.**
-    ``exceeded_percent`` returns NULL when the plan or the actual duration is
-    missing, and the clamp returns NULL for a magnitude the column cannot hold
-    - neither of which means "overran by nothing". Those rows fill the lower
-    slots so the table reaches ten, and the API returns their measure as null
-    so the page renders an em dash rather than a zero it was never told.
+    **Only an activity that really was late, or really overran, is listed.** The
+    owner asked for the tables to show no activity with 0.00 % overrun, with no
+    delay, or with nothing (``-``) in either column: a table of *the biggest
+    delays* has no business listing an activity that was not delayed, and an
+    activity whose figure is missing has nothing to rank by. So ``positive``
+    keeps a row only when its measure is greater than zero, which also drops
+    NULL (unavailable). The table can therefore hold fewer than ten rows - or
+    none - and says nothing is late rather than padding itself.
 
     Ordering is fully specified rather than left to the planner: the measure
     descending with NULLs last, then the completion timestamp descending so the
@@ -296,7 +455,7 @@ def _top(session: Session, range_: TimeRange, team: str | None, measure: Any) ->
             _seconds(ChangeRequest.db_actual_duration).label("actual_seconds"),
             ChangeRequest.db_actual_percents_exceeded,
         )
-        .where(*_scope(range_, team))
+        .where(*_scope(range_, team), positive)
         .order_by(
             nullslast(measure.desc()),
             nullslast(ChangeRequest.db_actual_end_date.desc()),
@@ -309,12 +468,24 @@ def _top(session: Session, range_: TimeRange, team: str | None, measure: Any) ->
 
 def top_delayed(session: Session, range_: TimeRange, team: str | None = None) -> list[Any]:
     """The ten most delayed completed activities."""
-    return _top(session, range_, team, ChangeRequest.db_delay_duration)
+    return _top(
+        session,
+        range_,
+        team,
+        ChangeRequest.db_delay_duration,
+        _seconds(ChangeRequest.db_delay_duration) > 0,
+    )
 
 
 def top_overrun(session: Session, range_: TimeRange, team: str | None = None) -> list[Any]:
     """The ten completed activities that overran their plan by the most."""
-    return _top(session, range_, team, ChangeRequest.db_actual_percents_exceeded)
+    return _top(
+        session,
+        range_,
+        team,
+        ChangeRequest.db_actual_percents_exceeded,
+        ChangeRequest.db_actual_percents_exceeded > 0,
+    )
 
 
 def types_by_team(
@@ -401,6 +572,7 @@ __all__ = [
     "completed",
     "distinct_teams",
     "lifecycle_counts",
+    "lifecycle_records",
     "team_filter",
     "top_delayed",
     "top_overrun",
