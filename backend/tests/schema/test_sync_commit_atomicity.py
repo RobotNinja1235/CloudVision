@@ -32,7 +32,7 @@ from app.services.servicenow.models import LogicalDataset, ServiceNowDiscoveryRe
 from app.services.servicenow.source_schema import resolve_schema
 from app.services.sync.servicenow_sync import ServiceNowSyncService
 from app.services.sync.watermark import set_watermark
-from tests.schema.test_incremental_sync import change_record, sys_id
+from tests.schema.test_incremental_sync import change_record
 
 pytestmark = pytest.mark.integration
 
@@ -40,6 +40,8 @@ CHANGE_TABLE = "change_request"
 BASE = datetime(2026, 8, 19, 12, 0, tzinfo=UTC)
 SYNC_TO = datetime(2026, 8, 19, 12, 30, tzinfo=UTC)
 MOMENT = "2026-08-19 12:05:00"
+#: Where a window that ends at SYNC_TO is closed: the second it falls in, and the skew, stay open.
+CLOSED = datetime(2026, 8, 19, 12, 29, 58, tzinfo=UTC)
 
 TABLES = (
     "search_chunks",
@@ -280,16 +282,18 @@ class TestAnInterruptionAfterTheCommit:
             )
             == 1
         )
-        # The cursor names the row that is in the mirror. Rolling it back
-        # because a derivative failed would re-read work already done and, far
-        # worse, make the mirror depend on the index being reachable.
+        # The cursor is where the page that is in the mirror left it: the window was read to its
+        # end, so the newest closed second of it. Rolling it back because a derivative failed
+        # would re-read work already done and, far worse, make the mirror depend on the index
+        # being reachable.
         with schema_engine.connect() as connection:
             stored = connection.execute(
                 text(
-                    "SELECT watermark_sys_id FROM sync_state WHERE source_table = 'change_request'"
+                    "SELECT last_successful_watermark FROM sync_state "
+                    "WHERE source_table = 'change_request'"
                 )
             ).scalar_one()
-        assert stored == sys_id("a")
+        assert stored == CLOSED
 
     def test_the_owed_indexing_is_still_there_to_be_found(
         self, factory: sessionmaker[Session], schema_engine: Engine, sync_schema: Any
@@ -474,11 +478,13 @@ class TestTheMirrorAndTheCursorCommitTogether:
             )
             == 1
         )
+        # The position is the newest closed second of the window the page ended, written in the
+        # transaction that wrote the page.
         assert (
             durable(
                 schema_engine,
-                "SELECT count(*) FROM sync_state WHERE source_table = 'change_request' "
-                "AND watermark_sys_id IS NOT NULL",
+                "SELECT last_successful_watermark FROM sync_state "
+                "WHERE source_table = 'change_request'",
             )
-            == 1
+            == CLOSED
         )

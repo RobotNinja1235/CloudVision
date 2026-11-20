@@ -24,6 +24,16 @@ export function Composer({
   const [value, setValue] = useState("");
   const [launching, setLaunching] = useState(false);
   const form = useRef<HTMLFormElement | null>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const wasBusy = useRef(false);
+
+  // While an answer is on its way the field is disabled, and a disabled field gives up focus. When
+  // the turn ends it takes it back, so the next question can be typed without reaching for the
+  // mouse.
+  useEffect(() => {
+    if (wasBusy.current && !busy) input.current?.focus({ preventScroll: true });
+    wasBusy.current = busy;
+  }, [busy]);
   const canSend = value.trim().length > 0 && !busy;
 
   // The send mark flies off and the bar pulses once, then both settle: the question has left.
@@ -67,6 +77,7 @@ export function Composer({
       </label>
       <textarea
         id="composer-input"
+        ref={input}
         className="composer__input"
         value={value}
         onChange={(event) => setValue(event.target.value)}

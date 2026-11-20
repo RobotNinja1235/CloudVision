@@ -31,7 +31,7 @@ const CARDS = [
   ["block_storage", "הפרויקטים עם הביקוש Block Storage הגבוה ביותר", "TB"],
   ["object_storage", "הפרויקטים עם הביקוש Object Storage הגבוה ביותר", "TB"],
   ["cpu", "הפרויקטים עם הביקוש CPU הגבוהה ביותר", "GB"],
-  ["memory", "הפרויקטים עם הביקוש זיכרון הגבוהה ביותר", "GB"],
+  ["memory", "הפרויקטים עם הביקוש Memory הגבוהה ביותר", "GB"],
 ] as const;
 
 function routes(overrides: Record<string, unknown> = {}) {
@@ -215,7 +215,9 @@ describe("the four cards", () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     const card = within(await screen.findByRole("region", { name: CARDS[1][1] }));
-    const table = await card.findByRole("table", { name: "הבקשות הגדולות ביותר לObject Storage" });
+    const table = await card.findByRole("table", {
+      name: "הבקשות הגדולות ביותר להגדלת הObject Storage",
+    });
 
     expect(within(table).getByRole("link", { name: "RITM0010081" })).toHaveAttribute(
       "href",
@@ -229,23 +231,30 @@ describe("the four cards", () => {
     expect(within(table).getAllByText("—").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("names a request's status, and shows one the page does not know as it is stored", async () => {
+  it("has no status column: every request in a card is closed, and the card says so once", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     const card = within(await screen.findByRole("region", { name: CARDS[1][1] }));
-    const table = await card.findByRole("table", { name: "הבקשות הגדולות ביותר לObject Storage" });
+    const table = await card.findByRole("table", {
+      name: "הבקשות הגדולות ביותר להגדלת הObject Storage",
+    });
 
-    expect(within(table).getByText("בטיפול")).toBeInTheDocument();
-    expect(within(table).getByText("mystery")).toBeInTheDocument();
+    expect(within(table).queryByRole("columnheader", { name: "סטטוס נוכחי" })).toBeNull();
+    expect(within(table).queryByText("נסגרה")).toBeNull();
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent),
+    ).toEqual(["מספר", "SLA", "פרויקט", "קלאסטר", "נפח מבוקש", "נפתחה בתאריך"]);
   });
 
-  it("states how many of the period's requests asked for the resource", async () => {
+  it("states how many of the period's closed requests asked for the resource", async () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     expect(
-      await screen.findByText("2 מתוך 6 בקשות שנפתחו בטווח ביקשו Object Storage."),
+      await screen.findByText("2 מתוך 6 בקשות שנסגרו ביקשו Object Storage"),
     ).toBeInTheDocument();
-    expect(screen.getByText("2 מתוך 6 בקשות שנפתחו בטווח ביקשו CPU.")).toBeInTheDocument();
+    expect(screen.getByText("2 מתוך 6 בקשות שנסגרו ביקשו CPU")).toBeInTheDocument();
   });
 
   it("never draws a request that did not ask as an allocation of zero", async () => {
@@ -262,7 +271,7 @@ describe("the four cards", () => {
 
     const card = within(await screen.findByRole("region", { name: CARDS[3][1] }));
 
-    expect(await card.findByText("אף אחת מ6 הבקשות לא ביקשה זיכרון.")).toBeInTheDocument();
+    expect(await card.findByText("אף אחת מ6 הבקשות שנסגרו לא ביקשה Memory.")).toBeInTheDocument();
     expect(card.queryByRole("table", { name: /בקשות/ })).not.toBeInTheDocument();
   });
 
@@ -282,7 +291,7 @@ describe("the four cards", () => {
     const card = within(await screen.findByRole("region", { name: CARDS[0][1] }));
 
     expect(
-      await card.findByText("הבקשה היחידה שקיימת בטווח לא ביקשה Block Storage."),
+      await card.findByText("הבקשה היחידה שנסגרה מבין אלה שנפתחו בטווח לא ביקשה Block Storage."),
     ).toBeInTheDocument();
   });
 
@@ -306,7 +315,9 @@ describe("the four cards", () => {
     });
     renderWithProviders(<App />, { route: ROUTE });
 
-    expect(await screen.findAllByText("לא נפתחו בקשות בטווח שנבחר.")).not.toHaveLength(0);
+    expect(
+      await screen.findAllByText("לא נסגרו בקשות מבין אלה שנפתחו בטווח שנבחר."),
+    ).not.toHaveLength(0);
     void api;
   });
 
@@ -320,6 +331,101 @@ describe("the four cards", () => {
     expect(await within(failed).findByRole("alert")).toBeInTheDocument();
     const fine = screen.getByRole("region", { name: CARDS[0][1] });
     expect(await within(fine).findByRole("table", { name: /בקשות/ })).toBeInTheDocument();
+  });
+});
+
+describe("the corners of a card", () => {
+  it("says in each card's top corner that its requests are the closed ones, in green", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+    await rail();
+    await waitFor(() => expect(cards()).toHaveLength(4));
+
+    for (const card of cards()) {
+      const chip = card.querySelector<HTMLElement>(".panel__status");
+      expect(chip).toHaveTextContent("נסגרו");
+      expect(chip).toHaveAttribute("data-tone", "green");
+      // In the card's header - its top corner - and not somewhere in the chart.
+      expect(card.querySelector(".panel__header")).toContainElement(chip);
+    }
+  });
+
+  it("says in the note under the rail that the charts are about the closed requests", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+    await rail();
+
+    expect(document.querySelector(".ops-rail-note")).toHaveTextContent(
+      'כל הגרפים הבאים פועלים רק על הבקשות "Increase Your Budget" שנסגרו',
+    );
+  });
+
+  it("says in each chart's bottom corner how much the closed requests asked for, in its unit", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const object = await screen.findByRole("region", { name: CARDS[1][1] });
+    const cpu = screen.getByRole("region", { name: CARDS[2][1] });
+
+    await waitFor(() => expect(object.querySelector(".panel__total")).not.toBeNull());
+    expect(object.querySelector(".panel__total")).toHaveTextContent('סה"כ 25 TB');
+    await waitFor(() => expect(cpu.querySelector(".panel__total")).not.toBeNull());
+    expect(cpu.querySelector(".panel__total")).toHaveTextContent('סה"כ 25 GB');
+    // The tile is in the chart's frame, after the chart and before the table.
+    const frame = object.querySelector(".panel__frame") as HTMLElement;
+    expect(frame.querySelector(".chart")).not.toBeNull();
+    expect(frame.querySelector(".top-panel")).toBeNull();
+  });
+
+  it("says the whole quantity, not only what the five bars add up to", async () => {
+    stubApi(
+      routes({
+        "/analytics/requests/resources/object_storage": resource("object_storage", "TB", {
+          total_quantity: 1280.5,
+        }),
+      }),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const card = await screen.findByRole("region", { name: CARDS[1][1] });
+
+    await waitFor(() =>
+      expect(card.querySelector(".panel__total")).toHaveTextContent('סה"כ 1,280.5 TB'),
+    );
+  });
+
+  it("says no total when the server did not say one, rather than a zero", async () => {
+    stubApi(
+      routes({
+        "/analytics/requests/resources/object_storage": resource("object_storage", "TB", {
+          total_quantity: null,
+        }),
+      }),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const card = await screen.findByRole("region", { name: CARDS[1][1] });
+    await within(card).findByRole("table", { name: /בקשות/ });
+
+    expect(card.querySelector(".panel__total")).toBeNull();
+    expect(card.querySelector(".panel__status")).toHaveTextContent("נסגרו");
+  });
+
+  it("keeps its status chip, and says no total, when no closed request asked", async () => {
+    stubApi(
+      routes({
+        "/analytics/requests/resources/memory": resource("memory", "GB", {
+          projects: [],
+          requests: [],
+          measured_count: 0,
+          total_quantity: 0,
+        }),
+      }),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const card = await screen.findByRole("region", { name: CARDS[3][1] });
+    await within(card).findByText(/לא ביקשה Memory/);
+
+    expect(card.querySelector(".panel__status")).toHaveTextContent("נסגרו");
+    expect(card.querySelector(".panel__total")).toBeNull();
   });
 });
 
@@ -371,7 +477,9 @@ describe("the cards' marks and the CPU", () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     const card = within(await screen.findByRole("region", { name: CARDS[1][1] }));
-    const table = await card.findByRole("table", { name: "הבקשות הגדולות ביותר לObject Storage" });
+    const table = await card.findByRole("table", {
+      name: "הבקשות הגדולות ביותר להגדלת הObject Storage",
+    });
 
     for (const header of within(table).getAllByRole("columnheader")) {
       expect(header.textContent).not.toMatch(/…|\.\.\./);
@@ -392,14 +500,24 @@ describe("the type of requester", () => {
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual(["כולם", "רק הלקוחות", "רק התומכים"]);
-    expect(select).toHaveValue("all");
+    expect(select).toHaveValue("customers");
   });
 
-  it("asks for no restriction while it is everyone", async () => {
+  it("asks for the customers until the reader chooses", async () => {
     const api = stubApi(routes());
     renderWithProviders(<App />, { route: ROUTE });
     await rail();
 
+    const [url] = api.to("/analytics/requests/board").slice(-1);
+    expect(params(url as string).get("requester")).toBe("customers");
+  });
+
+  it("asks for no restriction when everyone is chosen in the address", async () => {
+    const api = stubApi(routes());
+    renderWithProviders(<App />, { route: `${ROUTE}?requester=all` });
+    await rail();
+
+    expect(screen.getByLabelText("סוג פונה")).toHaveValue("all");
     const [url] = api.to("/analytics/requests/board").slice(-1);
     expect(params(url as string).has("requester")).toBe(false);
   });
@@ -442,9 +560,9 @@ describe("the type of requester", () => {
     renderWithProviders(<App />, { route: `${ROUTE}?requester=partners` });
     await rail();
 
-    expect(screen.getByLabelText("סוג פונה")).toHaveValue("all");
+    expect(screen.getByLabelText("סוג פונה")).toHaveValue("customers");
     const [url] = api.to("/analytics/requests/board").slice(-1);
-    expect(params(url as string).has("requester")).toBe(false);
+    expect(params(url as string).get("requester")).toBe("customers");
   });
 
   it("goes with the list a rail shape opens, because the number was counted with it", async () => {

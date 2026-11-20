@@ -1,14 +1,14 @@
 {
-  "catalog_version": "2026-10-12",
+  "catalog_version": "2026-10-16",
   "items": [
     {
       "id": "general-technical-reference",
       "path": "knowledge-packs/cloud-technologies/manifest.json",
       "type": "curated_general_reference",
-      "version": "2026.10.14",
-      "source": "CloudVision editorial pack; individual citations in its manifest",
+      "version": "2026.10.16",
+      "source": "CloudVision product vocabulary; the 55 general technology articles were retired on 2026-10-16 (knowledge-packs/RETIRED.md)",
       "approval": "curated_general_only",
-      "updated_at": "2026-10-12",
+      "updated_at": "2026-10-16",
       "demo_only": false,
       "runtime_use": "importable"
     },
@@ -108,6 +108,28 @@
       "source": "Blank template; no company fact has been verified",
       "approval": "template_only",
       "updated_at": "2026-10-11",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "retired-ledger",
+      "path": "knowledge-packs/RETIRED.md",
+      "type": "decision_ledger",
+      "version": "2026.10.16",
+      "source": "Owner decision of 2026-10-16: no general technology knowledge in the active pipeline",
+      "approval": "owner_decision_documented",
+      "updated_at": "2026-10-16",
+      "demo_only": false,
+      "runtime_use": "authoring_only"
+    },
+    {
+      "id": "ai-knowledge-guide",
+      "path": "knowledge-packs/ai_knowledge/START_HERE.md",
+      "type": "assistant_teaching_guide",
+      "version": "2026.10.16",
+      "source": "CloudVision registry, planner and renderer contracts; manifest.yaml lists the files and checksums",
+      "approval": "maintainer_documented",
+      "updated_at": "2026-10-16",
       "demo_only": false,
       "runtime_use": "authoring_only"
     },

@@ -3,17 +3,18 @@
 Two vocabularies, each read from the instance's own fields and neither stored here.
 
 **Status** - the stage a record is drawn at in the rail at the top of each page. It is read from
-one field, ``u_new_status``, the custom choice the product owner added to ``incident``,
-``problem`` and ``sc_req_item`` for exactly this. The native ``state`` is never consulted and
-never translated into it: its values mean something different on each table and, on this
-instance, do not move when the new status does. The three tables share the column name and not
-the choices, so each page has its own stages; a stage is one stored value and its words.
+one field, the native ``state`` (the owner decided so on 2026-10-20; the old custom ``u_new_status``
+is not read, asked for or stored any more). Its values mean something different on each table, so
+each page has its own ladder in the registry (``config/servicenow_schema.toml``: the ``key`` of a
+state is the stage it is drawn at) and a stage is one or more stored states and its words.
 
 A record falls in exactly one place:
 
-* a **stage** - its ``u_new_status`` is one of the page's values;
-* **unclassified** - it has no ``u_new_status`` yet (every record that predates the field);
-* **unsupported** - it has a value this page does not know, kept verbatim so it can be reported.
+* a **stage** - its ``state`` is one the page's ladder gives a stage;
+* **unclassified** - it has no ``state``;
+* **unsupported** - it has a state this page does not know, kept as stored so it can be reported;
+* **not shown** - its state is one the registry hides (a request On Hold or Closed Incomplete, a
+  ticket On Hold or Canceled): it is in no count, list or dialog.
 
 Nothing is dropped and nothing is guessed: the three counts always add up to the population.
 
@@ -21,12 +22,13 @@ Nothing is dropped and nothing is guessed: the three counts always add up to the
 ``Normal / Urgent`` on Requests. The two pages take it from two different places, because the
 instance holds them in two different places:
 
-* Tickets: the incident's own ``impact`` choice, read directly. ServiceNow's standard choices
-  for it are ``1 - High``, ``2 - Medium`` and ``3 - Low``; the design's words for them are
-  ``High``, ``Normal`` and ``Low``. ``Urgent`` is offered, and is the stored value the instance
-  defines for it - ``INCIDENT_IMPACT_URGENT_VALUE`` - when it defines one. The development
-  instance defines none, so there nothing is Urgent and choosing only Urgent matches nothing.
-  It is never inferred: not from ``priority``, not from ``urgency``, not from a matrix.
+* Tickets: the incident's own ``impact`` choice, read directly, with the live profile's
+  choices (``config/servicenow_schema.toml``, :mod:`app.services.servicenow.vocabulary`). The
+  company's are ``3`` Low, ``2`` Normal, ``1`` High and ``4`` **Urgent**; the development
+  instance defines no Urgent, so there nothing is Urgent and choosing only Urgent matches nothing.
+  It is never inferred: not from ``priority``, not from ``urgency``, not from a matrix. The
+  stored number is not an order of severity - ``rank`` in the registry says which is worse -
+  and ``"4"``, ``4`` and ``{"value": "4"}`` are one value by the time they reach here.
 * Requests: the catalogue variable ``is_an_urgent_production_issue`` - true is ``Urgent``, false
   is ``Normal``. A form without the variable, or with a value that is neither, is
   *unclassified*, not ``Normal``.
@@ -41,7 +43,7 @@ from typing import Any
 
 from sqlalchemy import false, or_
 
-from app.core.config import get_settings
+from app.services.servicenow import vocabulary as servicenow_vocabulary
 
 # --- impact ---------------------------------------------------------------
 
@@ -61,20 +63,38 @@ IMPACT_LABELS: dict[str, str] = {
     IMPACT_URGENT: "Urgent",
 }
 
-#: ``incident.impact`` as the instance's standard choices define it: 1 - High, 2 - Medium,
-#: 3 - Low. A value outside these has no impact on this page, and is excluded when the filter is
-#: narrowed.
-TICKET_IMPACT_BY_VALUE: dict[int, str] = {1: IMPACT_HIGH, 2: IMPACT_NORMAL, 3: IMPACT_LOW}
-
 
 def ticket_impact_values() -> dict[int, str]:
-    """The stored values this deployment knows an impact for: the standard three, and Urgent
-    when the instance's own choice list defines a value for it."""
-    values = dict(TICKET_IMPACT_BY_VALUE)
-    urgent = get_settings().incident_impact_urgent_value
-    if urgent is not None:
-        values[urgent] = IMPACT_URGENT
-    return values
+    """The stored values this deployment knows an impact for, from the live profile's registry.
+
+    A value outside them has no impact on this page, and is excluded when the filter is narrowed.
+    """
+    return servicenow_vocabulary.incident_impact_values()
+
+
+def ticket_impact_rank(value: int | None) -> int | None:
+    """The severity rank of a stored impact (1 = most severe), which is not the number."""
+    return servicenow_vocabulary.incident_impact_rank(value)
+
+
+#: Where an impact that has no severity sits in a table laid out by its SLA column: after every
+#: ranked one.
+SLA_UNRANKED = 99
+
+
+def ticket_impact_sla_order(value: int | None) -> int:
+    """The place of a ticket in a table laid out by its SLA column: Urgent, High, Normal, Low, none.
+
+    The SLA column of the tickets is the impact (the page calls it SLA), and the tables under the
+    charts put the most severe first (2026-11-20), then the longest within each level.
+    """
+    rank = ticket_impact_rank(value)
+    return SLA_UNRANKED if rank is None else rank
+
+
+def request_impact_sla_order(urgent: bool | None) -> int:
+    """The same for a request: Urgent or Normal (Normal is everything that is not Urgent)."""
+    return 1 if urgent else 2
 
 
 def ticket_impact(value: int | None) -> str | None:
@@ -143,7 +163,7 @@ REQUESTER_KINDS: tuple[str, ...] = (KIND_ALL, KIND_CUSTOMERS, KIND_SUPPORTERS)
 
 @dataclass(frozen=True)
 class Stage:
-    """One stage of a rail: the stored ``u_new_status`` value and the words it is shown as.
+    """One stage of a rail: its key (the registry's ``key`` of the states in it) and its words.
 
     ``label`` names the stage of *one* record (a status pill on a row: "נפתחה", "נסגרה");
     ``plural`` names the stage as a *group* - the shape on the rail and the title of the list it
@@ -185,8 +205,28 @@ PROBLEM_INVESTIGATING = "investigating"
 PROBLEM_RESOLVED = "resolved"
 
 
+#: The registry's state ladder of each page: which stored ``state`` values are which stage.
+LADDER_TICKET = "incident_state"
+LADDER_REQUEST = "request_state"
+LADDER_PROBLEM = "problem_state"
+
+
+def stage_key(ladder: str, state: object) -> str | None:
+    """The stage key of a stored ``state``, or None when the page's ladder gives it none."""
+    return servicenow_vocabulary.stage_key_of(ladder, state)
+
+
+def stage_clause(column: Any, ladder: str, key: str) -> Any:
+    """The predicate for the records in one stage: their ``state`` is one the ladder keys so.
+
+    A stage the instance has no state for matches nothing (``false()``), never everything.
+    """
+    states = servicenow_vocabulary.stage_states(ladder, key)
+    return column.in_(states) if states else false()
+
+
 def stage_of(stages: tuple[Stage, ...], value: str | None) -> Stage | None:
-    """The stage a stored ``u_new_status`` value belongs to, or None when it is in none."""
+    """The stage with this key, or None. ``value`` is a stage key, as :func:`stage_key` gives it."""
     if value is None:
         return None
     for stage in stages:
@@ -196,6 +236,11 @@ def stage_of(stages: tuple[Stage, ...], value: str | None) -> Stage | None:
 
 
 __all__ = [
+    "LADDER_PROBLEM",
+    "LADDER_REQUEST",
+    "LADDER_TICKET",
+    "stage_clause",
+    "stage_key",
     "KIND_ALL",
     "KIND_CUSTOMERS",
     "KIND_SUPPORTERS",
@@ -205,6 +250,7 @@ __all__ = [
     "IMPACT_LOW",
     "IMPACT_NORMAL",
     "IMPACT_URGENT",
+    "SLA_UNRANKED",
     "PROBLEM_INVESTIGATING",
     "PROBLEM_RESOLVED",
     "PROBLEM_STAGES",
@@ -213,13 +259,15 @@ __all__ = [
     "REQUEST_STAGES",
     "TICKET_CLOSED",
     "TICKET_IMPACTS",
-    "TICKET_IMPACT_BY_VALUE",
     "TICKET_STAGES",
     "Stage",
     "request_impact",
+    "request_impact_sla_order",
     "request_impact_filter",
     "stage_of",
     "ticket_impact",
-    "ticket_impact_values",
+    "ticket_impact_sla_order",
     "ticket_impact_filter",
+    "ticket_impact_rank",
+    "ticket_impact_values",
 ]

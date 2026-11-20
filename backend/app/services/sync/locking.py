@@ -61,6 +61,22 @@ SERVICENOW_SYNC_LOCK_KEY = advisory_lock_key(SERVICENOW_SYNC_LOCK_NAME)
 
 
 @contextmanager
+def _fenced(engine: Engine, key: int, acquired: bool) -> Iterator[None]:
+    """Once the lock is held: take its fencing token and carry it through the block.
+
+    Only inside a ServiceNow synchronisation context (the others - WhatsApp, search - have none),
+    and imported here because this module is a leaf the rest of the package imports.
+    """
+    if not acquired:
+        yield
+        return
+    from app.services.sync import fencing
+
+    with fencing.fenced(engine, key):
+        yield
+
+
+@contextmanager
 def servicenow_sync_lock(engine: Engine, key: int = SERVICENOW_SYNC_LOCK_KEY) -> Iterator[bool]:
     """Try to take the global sync lock for the duration of the block.
 
@@ -83,7 +99,8 @@ def servicenow_sync_lock(engine: Engine, key: int = SERVICENOW_SYNC_LOCK_KEY) ->
                 "servicenow_sync_lock_busy",
                 extra={"component": "servicenow_sync", "lock_key": key},
             )
-        yield acquired
+        with _fenced(engine, key, acquired):
+            yield acquired
     finally:
         if acquired:
             connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
@@ -252,7 +269,8 @@ def advisory_lock(engine: Engine, key: int, *, component: str) -> Iterator[bool]
                 "advisory_lock_busy",
                 extra={"component": component, "lock_key": key},
             )
-        yield acquired
+        with _fenced(engine, key, acquired):
+            yield acquired
     finally:
         if acquired:
             connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})

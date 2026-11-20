@@ -310,3 +310,48 @@ class TestSuccessMeansTheWorkRan:
         assert cli.EXIT_PARTIAL != cli.EXIT_FAILED
         assert "4" in (cli.__doc__ or "")
         assert "5" in (cli.__doc__ or "")
+
+
+class TestIncludeBaseline:
+    """The retained baseline is classified only on the operator's explicit word."""
+
+    def test_it_is_opt_in(self) -> None:
+        assert cli.build_parser().parse_args([]).include_baseline is False
+
+    def test_it_can_be_asked_for_with_either_mode(self) -> None:
+        for flags in (["--confirm"], ["--dry-run"]):
+            args = cli.build_parser().parse_args([*flags, "--include-baseline"])
+            assert args.include_baseline is True
+
+    def test_the_summary_says_how_many_were_made_eligible(self, capsys: Any) -> None:
+        cli.print_summary(outcome(), dry_run=False, model_id="fake-local", baseline=7)
+
+        assert "baseline changes made eligible: 7" in capsys.readouterr().out
+
+    def test_a_dry_run_says_would(self, capsys: Any) -> None:
+        cli.print_summary(outcome(), dry_run=True, model_id="fake-local", baseline=7)
+
+        assert "baseline changes that would be made eligible: 7" in capsys.readouterr().out
+
+    def test_the_summary_says_what_it_did_not_offer_and_how_to_change_that(
+        self, capsys: Any
+    ) -> None:
+        cli.print_summary(outcome(skipped_ineligible=9), dry_run=False, model_id="fake-local")
+
+        printed = capsys.readouterr().out
+        assert "skipped_ineligible:   9" in printed
+        assert "--include-baseline" in printed
+
+    def test_once_the_baseline_was_asked_for_the_hint_is_not_repeated(self, capsys: Any) -> None:
+        cli.print_summary(
+            outcome(skipped_ineligible=9), dry_run=False, model_id="fake-local", baseline=0
+        )
+
+        assert "--include-baseline" not in capsys.readouterr().out
+
+    def test_without_the_flag_the_summary_says_nothing_about_the_baseline(
+        self, capsys: Any
+    ) -> None:
+        cli.print_summary(outcome(), dry_run=False, model_id="fake-local")
+
+        assert "baseline" not in capsys.readouterr().out

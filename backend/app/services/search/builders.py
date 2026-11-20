@@ -34,6 +34,8 @@ from app.models.servicenow import (
 )
 from app.services.changeforge.change_type import effective_change_type_of
 from app.services.search.documents import FIELD_SEPARATOR, SearchableDocument, build_text
+from app.services.servicenow import vocabulary
+from app.services.servicenow.request_names import request_name
 
 SOURCE_SERVICENOW = "servicenow"
 SOURCE_WHATSAPP = "whatsapp"
@@ -64,8 +66,12 @@ AUTHORED_KIND = "authored"
 #: costs no re-embedding churn.
 CHANGE_DOCUMENT_VERSION = "search-change-v6"
 INCIDENT_DOCUMENT_VERSION = "search-incident-v1"
-PROBLEM_DOCUMENT_VERSION = "search-problem-v1"
-REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v1"
+#: ``v2``: the description is the *bound* column (the company's ``u_internal_info``, the
+#: development instance's ``description``), and no longer always the standard one. A document built
+#: under ``v1`` holds the wrong text in the company profile, so it is re-embedded.
+PROBLEM_DOCUMENT_VERSION = "search-problem-v2"
+# The title now comes from cat_item.name, including existing mirrored catalogue snapshots.
+REQUEST_ITEM_DOCUMENT_VERSION = "search-ritm-v2"
 WHATSAPP_DOCUMENT_VERSION = "search-whatsapp-conversation-v1"
 
 #: The document *framework* version, recorded on the generation and folded
@@ -245,7 +251,9 @@ def build_problem_document(row: Any) -> SearchableDocument:
     text = build_text(
         [
             *identity,
-            ("Description", row.description),
+            # The bound column: the company's "Internal info", the development instance's
+            # standard description. Never the other one, and never a fallback to it.
+            ("Description", vocabulary.problem_description_of(row)),
             ("Cause", row.cause_notes),
         ]
     )
@@ -268,12 +276,10 @@ def build_problem_document(row: Any) -> SearchableDocument:
 def build_request_item_document(row: Any) -> SearchableDocument:
     """`sc_req_item` - customer requested items.
 
-    `cat_item` and `request` are reference columns holding `sys_id` values, so
-    they are metadata rather than text. Resolving them to catalogue names
-    would be genuine language worth indexing, but CloudVision does not mirror
-    those tables and inventing a lookup is a larger decision than this phase.
+    The title is the dot-walked ``cat_item.name`` snapshot carried by the request's own read;
+    ``cat_item`` and ``request`` themselves remain reference identities, never title text.
     """
-    identity = [("Request item", row.number), ("Title", row.short_description)]
+    identity = [("Request item", row.number), ("Title", request_name(row))]
     text = build_text([*identity, ("Description", row.description)])
     return SearchableDocument(
         source_kind=SOURCE_SERVICENOW,

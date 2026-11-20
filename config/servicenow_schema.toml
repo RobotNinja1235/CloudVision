@@ -1,0 +1,1619 @@
+# CloudVision - the one registry of what is read from ServiceNow, and how it is shown.
+#
+# Read with `app.services.servicenow.registry`; documented, field by field, in
+# docs/servicenow/FIELD_CATALOG.md (generated from this file: `python -m
+# app.jobs.export_servicenow_schema --write`). Schema mapping only: never put a URL, a username, a
+# password or a token here (the loader refuses a credential-like key).
+#
+# WHICH PROFILE IS LIVE. `DEPLOYMENT_PROFILE=company` reads the `company` profile; any other
+# deployment reads `pdi_demo` (the development instance, which is not the company's: custom fields
+# are missing there and its choice lists differ). `SERVICENOW_SCHEMA_PROFILE` overrides, for a test.
+# A profile is a declaration of where CloudVision runs, never inferred from what the instance
+# answers. Anything under [profiles.pdi_demo] is demo data and is never presented as company fact.
+#
+# WHAT A FIELD IS.
+#   key        the semantic name everything inside CloudVision uses
+#   source     the ServiceNow field or dot-walked path asked for (`caller_id.mobile_phone`)
+#   binding    instead of `source`: the per-profile name from [profiles.<p>.bindings]. A binding that
+#              is empty in the live profile is *unresolved*: the field is catalogued, never asked
+#              for, never shown, and nothing is guessed in its place.
+#   type       string | text | html | integer | decimal | boolean | glide_date_time | glide_date |
+#              reference | choice | list (a multi-valued choice or reference)
+#   store      `column:<mirror column>` (a typed column of the mirror table) or `attributes` (the
+#              table's JSONB `attributes`, merged key by key, so a field the response did not carry
+#              leaves the stored value alone and one it carried empty clears it)
+#   choices    a set from [choices.*]; the raw stored value is the authority, the label is display
+#   fetch      false = not asked for (and never shown) - what removes a field from the request
+#   show       shown in a record's dialog; `ai_expose` = may reach the assistant
+#   show_when  a small condition, never evaluated as code:
+#                { field = "category", equals = "question" }  | not_equals | in = [...] |
+#                is_empty = true | is_not_empty = true | { all = [...] } | { any = [...] } |
+#                { not = {...} }
+#   evidence   USER_CONFIRMED | PHOTO_OBSERVED | REPO_VERIFIED | DEV_VERIFIED | COMPANY_UNVERIFIED
+#              | UNKNOWN - how sure the entry is, so an unverified binding is not read as a fact
+#
+# ADDING A FIELD: add a [[sources.<source>.fields]] block with `store = "attributes"`. This file is
+# read once per process, so the scheduler and the API pick an edit up when they are restarted (a
+# round that is running never sees one). From then on the next round asks for the field in the
+# request the table already gets (no extra GET), stores it under `attributes`, and the record's
+# dialog shows it when it has content - no code, no migration. History is not filled in: a record
+# gets the value when ServiceNow next sends it (or when an operator re-reads it on purpose).
+# REMOVING one: `fetch = false` (and `show = false`); nothing is dropped from PostgreSQL, and the
+# old value is no longer shown or exposed.
+#
+# THE CHANGE MIRROR is code-managed (`managed_by = "code"`): its thirteen typed columns are an exhaustive
+# contract. A code-managed source may still declare fields, but only with `store = "attributes"` - that is
+# how the activity record's added form fields (the owner, 2026-11-04) ride the one read of `change_request`.
+
+schema_version = 1
+
+# ------------------------------------------------------------------------------------------------
+# Profiles
+# ------------------------------------------------------------------------------------------------
+
+[profiles.company]
+trust = "company_unverified"
+description = "The company's ServiceNow, as read from the owner's screenshots (2026-10-16)."
+
+[profiles.company.bindings]
+# The requested-for person of a request item is a COLUMN of `sc_req_item` itself, `u_requested_for`
+# (the owner, 2026-11-07, undoing the variable of 2026-11-03): not a catalogue variable. The name and
+# the phone are dot-walked from it, `u_requested_for.name` and `u_requested_for.mobile_phone`. The
+# person is read from that column and from nothing else, in every profile (neither the standard
+# `requested_for` column nor a `requested_for` variable). One field, never both.
+request_requester = "u_requested_for"
+# The text of a problem: the company keeps it in `u_internal_info` ("Internal info"), not in the
+# standard `description`.
+problem_description = "u_internal_info"
+# The body of an incident has a label that changes with the category: "What happened?" is
+# `description`, and the second text, "How Does It Affect Your Business", is
+# `u_how_does_it_affect_your_business` (the owner, 2026-10-22). Both are fields of their own below
+# (`description`, `business_impact`); the dialog draws the second under the first.
+# The catalogue item ("Increase Your Budget") whose questions the request-variables plan reads: a
+# sys_id local to the instance, bound by whoever deploys it. Empty = the plan is narrowed by the
+# question prefix alone.
+budget_catalog_item = ""
+
+[profiles.pdi_demo]
+trust = "demo_only"
+description = "The development PDI. Not the company: custom fields are missing, choices differ."
+
+[profiles.pdi_demo.bindings]
+request_requester = "u_requested_for"
+problem_description = "description"
+budget_catalog_item = ""
+
+# ------------------------------------------------------------------------------------------------
+# Choice sets. The raw value is the authority. `key` ties a value to the dashboards' own vocabulary
+# (their stage and impact words); `rank` is a severity order (1 = most severe), never the number.
+# ------------------------------------------------------------------------------------------------
+
+[choices.incident_impact.company]
+# USER_CONFIRMED (2026-10-16): Low=3, Normal=2, High=1, Urgent=4. Sorting by the number would put
+# Urgent last; `rank` says which is worse.
+"3" = { label = "Low", key = "low", rank = 4 }
+"2" = { label = "Normal", key = "normal", rank = 3 }
+"1" = { label = "High", key = "high", rank = 2 }
+"4" = { label = "Urgent", key = "urgent", rank = 1 }
+
+[choices.incident_impact.pdi_demo]
+# PHOTO_OBSERVED (2026-10-19, the owner's incident form on dev285329): the demonstration instance
+# carries the company's Impact list - Urgent | 4 - and 29 of its incidents hold 4. It used to say
+# "the PDI defines no Urgent", so an Urgent ticket was not Urgent here: the Urgent filter, the
+# first-response cohort and the False Urgent card all found nothing. Same words as the company's.
+"3" = { label = "Low", key = "low", rank = 4 }
+"2" = { label = "Normal", key = "normal", rank = 3 }
+"1" = { label = "High", key = "high", rank = 2 }
+"4" = { label = "Urgent", key = "urgent", rank = 1 }
+
+[choices.incident_environment.company]
+# USER_CONFIRMED. "2" is Production; "3" is "I don't know / Not relevant" and is not production.
+"1" = { label = "Non production", key = "non_production" }
+"4" = { label = "Pre production", key = "pre_production" }
+"2" = { label = "Production", key = "production" }
+"3" = { label = "I don't know / Not relevant", key = "unknown" }
+
+[choices.incident_environment.pdi_demo]
+# DATA_OBSERVED (2026-10-19): the demonstration's `u_environment` holds the company's four codes
+# (1, 2, 3, 4 on 31 of its incidents) and nothing else. It had no list here, so every one of them was
+# "not a listed code" - unknown to CloudVision - and the False Urgent card could judge none of them.
+# Same meanings as the company's (USER_CONFIRMED there).
+"1" = { label = "Non production", key = "non_production" }
+"4" = { label = "Pre production", key = "pre_production" }
+"2" = { label = "Production", key = "production" }
+"3" = { label = "I don't know / Not relevant", key = "unknown" }
+
+[choices.incident_category.default]
+# PHOTO_OBSERVED (the owner's category dropdown). Spaces and slashes are part of the stored value.
+"customer issue" = { label = "Customer (account/user) Issue" }
+"usage/configuration issue" = { label = "Usage/Configuration Issue" }
+"data importing" = { label = "Data Importing" }
+"performance issue" = { label = "Performance Issue" }
+"bug" = { label = "Bug" }
+"feature request" = { label = "Feature Request" }
+"question" = { label = "Question" }
+"other" = { label = "Other" }
+
+[choices.incident_state.default]
+# USER_CONFIRMED (the state dropdown of an incident). The dashboards read the stage of a ticket from
+# `state` and from nothing else: `key` is the stage. New is "new", Awaiting Caller (4, on the company's
+# instance, 2026-10-22) is "awaiting_caller", In Progress is "in_progress", and Resolved and Closed
+# are both "closed" (the last shape of the rail). On Hold (3) and Canceled (8) have no stage and are
+# not shown (see the incident source's visibility); they are still read.
+"1" = { label = "New", label_he = "חדש", key = "new" }
+"2" = { label = "In Progress", label_he = "בטיפול", key = "in_progress" }
+"3" = { label = "On Hold", label_he = "בהמתנה" }
+"4" = { label = "Awaiting Caller", label_he = "ממתין לפונה", key = "awaiting_caller" }
+"6" = { label = "Resolved", label_he = "נפתר", key = "closed" }
+"7" = { label = "Closed", label_he = "סגור", key = "closed" }
+"8" = { label = "Canceled", label_he = "בוטל" }
+
+[choices.problem_state.pdi_demo]
+# The stage of a problem is read from `state`: 101-104 are the investigation; 106 Resolved and 107
+# Closed are both "resolved" (a closed problem is a finished one).
+"101" = { label = "New", label_he = "חדש", key = "investigating" }
+"102" = { label = "Assess", label_he = "בהערכה", key = "investigating" }
+"103" = { label = "Root Cause Analysis", label_he = "ניתוח שורש", key = "investigating" }
+"104" = { label = "Fix in Progress", label_he = "בתיקון", key = "investigating" }
+"106" = { label = "Resolved", label_he = "נפתר", key = "resolved" }
+"107" = { label = "Closed", label_he = "סגור", key = "resolved" }
+
+[choices.problem_state.company]
+# USER_CONFIRMED: Open=101 and Investigating=102 are both "in investigation"; Closed=107. The raw
+# state stays stored, so the two are still told apart where it matters.
+"101" = { label = "Open", label_he = "בתחקור", key = "investigating" }
+"102" = { label = "Investigating", label_he = "בתחקור", key = "investigating" }
+"106" = { label = "Resolved", label_he = "נפתר", key = "resolved" }
+"107" = { label = "Closed", label_he = "סגור", key = "resolved" }
+
+[choices.request_state.default]
+# USER_CONFIRMED (the state dropdown of a request item). 4 and 5 are not shown (see the request_item
+# source's visibility); they are still read, so a request that moves out of them is noticed.
+# `key` is the stage the requests dashboard draws the request at, read from `state` alone.
+"1" = { label = "Open", label_he = "פתוחה", key = "open" }
+"2" = { label = "Work in Progress", label_he = "בטיפול", key = "in_progress" }
+"3" = { label = "Closed Complete", label_he = "נסגרה", key = "closed" }
+"4" = { label = "Closed Incomplete", label_he = "נסגרה (לא הושלמה)" }
+"5" = { label = "On Hold", label_he = "בהמתנה" }
+"6" = { label = "Awaiting Caller", label_he = "ממתינה לפונה", key = "awaiting_caller" }
+
+[choices.service_provider.default]
+# PHOTO_OBSERVED ("Where is your code running?"). A multi-valued field.
+"compute_platform" = { label = "Compute Platform" }
+"not_relevant" = { label = "Not Relevant" }
+"openshift" = { label = "Openshift" }
+"openstack" = { label = "Openstack" }
+
+[choices.problem_reason.default]
+# PHOTO_OBSERVED. The dropdown shows "<label> | <value>"; the number is the stored value (as in
+# "Closed Complete | 3"). The labels are read off a photograph: the instance's own display text is
+# kept next to the value whenever it arrives, and wins over this one.
+"1" = { label = "טעות אנוש" }
+"2" = { label = "תקלה אפליקטיבית" }
+"3" = { label = "תקלה תשתיתית" }
+"4" = { label = "תקלה שנגרמה מפעילות" }
+"5" = { label = "אי תיקוף תעודה בזמן" }
+
+[choices.change_operational_impact.default]
+# PHOTO_OBSERVED (the owner's photograph of the choice list of `u_operational_impact_selectbox`,
+# 2026-11-04). The list shows "<value> | <label>"; the number is the stored value, and there is no
+# value 1. A multi-valued field (a glide list): its stored value is a comma-separated list, and the
+# instance's own display text wins over these labels whenever it arrives. Not the problem's impact
+# list below: a different field with its own numbers.
+"999" = { label = "אין השפעה" }
+"2" = { label = "איטיות" }
+"3" = { label = "השבתה" }
+"4" = { label = "ריצוד" }
+"5" = { label = "ירידה משרידות" }
+"6" = { label = "ניתוק רגעי" }
+"7" = { label = "סיכון לריצודים" }
+"8" = { label = "השבתה חלקית" }
+"9" = { label = "השבתה מלאה" }
+"10" = { label = "השבתת יכולת" }
+"11" = { label = "פער בתעבורת מידע" }
+"12" = { label = "סיכון להשפעה" }
+
+[choices.problem_impact.default]
+# PHOTO_OBSERVED. A multi-valued field (a list box): its stored value is a comma-separated list.
+"1" = { label = "איטיות" }
+"2" = { label = "השבתה חלקית" }
+"3" = { label = "השבתה מלאה" }
+"4" = { label = "השבתת יכולת" }
+"5" = { label = "ירידה בשרידות" }
+"6" = { label = "ללא השפעה" }
+"7" = { label = "פער בתעבורת מידע" }
+"8" = { label = "ריצודים" }
+"9" = { label = "סיכון להשפעה" }
+"10" = { label = "סיכון לריצודים" }
+
+# ------------------------------------------------------------------------------------------------
+# incident - customer tickets (the Tickets page; "טיקטים")
+# ------------------------------------------------------------------------------------------------
+
+[sources.incident]
+table = "incident"
+dataset = "incidents"
+managed_by = "registry"
+enabled = true
+request_budget = 1
+cursor_field = "sys_updated_on"
+required_fields = ["sys_id", "sys_created_on", "sys_updated_on"]
+
+[sources.incident.visibility]
+# USER_CONFIRMED (2026-10-20): tickets in On Hold (3) and Canceled (8) are not shown on the Tickets
+# dashboard - rail, charts, lists, dialogs. They are still read and stored, so a ticket that moves in
+# or out of these states is followed.
+exclude_states = ["3", "8"]
+
+[sources.incident.excluded]
+watch_list = "no consumer; a list of people, not part of the record's meaning"
+u_subscribed_groups = "no consumer in the dialog; recommended off by the owner's own list"
+u_subscribed_users = "no consumer in the dialog; recommended off by the owner's own list"
+u_chatbot_conversation_log = "a reference to whole conversations; never synchronised"
+
+[[sources.incident.fields]]
+key = "number"
+source = "number"
+type = "string"
+store = "column:number"
+label_he = "מספר"
+show = true
+order = 10
+group = "identity"
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "short_description"
+source = "short_description"
+type = "string"
+store = "column:short_description"
+label_he = "כותרת"
+show = true
+order = 20
+group = "identity"
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "description"
+source = "description"
+type = "text"
+store = "column:description"
+label_he = "תיאור"
+show = true
+order = 30
+group = "content"
+evidence = "REPO_VERIFIED"
+note = "Shown as the generic description until the category-dependent body below is resolved."
+
+[[sources.incident.fields]]
+key = "state"
+source = "state"
+type = "integer"
+store = "column:state"
+choices = "incident_state"
+label_he = "מצב"
+show = true
+order = 40
+group = "status"
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "category"
+source = "category"
+type = "string"
+store = "column:category"
+optional = true
+choices = "incident_category"
+label_he = "מטרת הפנייה"
+show = true
+order = 50
+group = "status"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+
+[[sources.incident.fields]]
+key = "impact"
+source = "impact"
+type = "integer"
+store = "column:impact"
+choices = "incident_impact"
+label_he = "Impact"
+show = true
+order = 60
+group = "status"
+ai_expose = true
+evidence = "USER_CONFIRMED"
+
+[[sources.incident.fields]]
+key = "environment"
+source = "u_environment"
+type = "string"
+store = "column:u_environment"
+optional = true
+choices = "incident_environment"
+label_he = "סביבה"
+show = true
+order = 70
+group = "status"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+note = "Typed by the owner as u_enviroment; the screenshot says u_environment, which is bound. Absent from the PDI."
+
+[[sources.incident.fields]]
+key = "caller_id"
+source = "caller_id"
+type = "reference"
+store = "column:caller_id"
+label_he = "פונה (מזהה)"
+show = false
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "caller_name"
+source = "caller_id.name"
+type = "string"
+store = "attributes"
+label_he = "פונה"
+show = true
+order = 80
+group = "people"
+evidence = "PHOTO_OBSERVED"
+note = "Dot-walked in the incident read; no sys_user mirror."
+
+[[sources.incident.fields]]
+key = "caller_phone"
+source = "caller_id.mobile_phone"
+type = "string"
+store = "attributes"
+label_he = "טלפון"
+show = true
+order = 81
+group = "people"
+evidence = "PHOTO_OBSERVED"
+note = "A string, never a number (a leading zero or + is kept)."
+
+[[sources.incident.fields]]
+key = "caller_user_name"
+source = "caller_id.user_name"
+type = "string"
+store = "attributes"
+label_he = "שם משתמש של הפונה"
+show = false
+ai_expose = false
+evidence = "COMPANY_UNVERIFIED"
+note = "Only for the first-response rule: the caller's own journal entries are not an answer."
+
+[[sources.incident.fields]]
+key = "u_project"
+source = "u_project"
+type = "reference"
+store = "column:u_project"
+label_he = "פרויקט"
+show = true
+order = 90
+group = "people"
+evidence = "REPO_VERIFIED"
+note = "Shown by its display text (u_project_name), which arrives in the same response."
+
+[[sources.incident.fields]]
+key = "assignment_group"
+source = "assignment_group"
+type = "reference"
+store = "column:assignment_group"
+label_he = "צוות"
+show = true
+order = 100
+group = "people"
+evidence = "REPO_VERIFIED"
+note = "Resolved to a name through sys_user_group, never a separate lookup. That table is filled from the records' own group names (`assignment_group_ref`) and is no longer read from ServiceNow."
+
+[[sources.incident.fields]]
+key = "assignment_group_ref"
+source = "assignment_group"
+type = "reference"
+store = "attributes"
+label_he = "צוות (שם)"
+show = false
+group = "people"
+evidence = "REPO_VERIFIED"
+note = "The group's identity and display name from the same two-sided answer as `assignment_group`: where the team names come from since the group table is no longer read from ServiceNow (the owner, 2026-11-07). The record-facts step `team_names` fills `sys_user_group` from it."
+
+[[sources.incident.fields]]
+key = "business_service_ref"
+source = "business_service"
+type = "reference"
+store = "attributes"
+label_he = "שירות (שם)"
+show = false
+group = "service"
+evidence = "REPO_VERIFIED"
+note = "The service's identity and display name from the same two-sided answer as `business_service`: where the service names come from since the service catalogue (`cmdb_ci_service`) is no longer read from ServiceNow (the owner, 2026-11-09). The record-facts step `service_names` fills `cmdb_ci_service` from it, and the service's team from `kb_category`."
+
+[[sources.incident.fields]]
+key = "assigned_to"
+source = "assigned_to"
+type = "reference"
+store = "column:assigned_to"
+label_he = "מטפל"
+show = false
+evidence = "REPO_VERIFIED"
+note = "Read by the existing mirror; no consumer in the dialog."
+
+[[sources.incident.fields]]
+key = "opened_at"
+source = "opened_at"
+type = "glide_date_time"
+store = "column:opened_at"
+label_he = "נפתח"
+show = true
+order = 110
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "resolved_at"
+source = "resolved_at"
+type = "glide_date_time"
+store = "column:resolved_at"
+label_he = "נפתר"
+show = true
+order = 111
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "closed_at"
+source = "closed_at"
+type = "glide_date_time"
+store = "column:closed_at"
+label_he = "נסגר"
+show = true
+order = 112
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.incident.fields]]
+key = "business_impact"
+source = "u_how_does_it_affect_your_business"
+type = "text"
+store = "attributes"
+label_he = "השפעה עסקית/שינוי לאחרונה"
+show = true
+order = 120
+group = "content"
+show_when = { not = { field = "category", equals = "question" } }
+evidence = "PHOTO_OBSERVED"
+note = "The screenshot wraps the name as u_how_does_it_affect_your_busines + s; read as ..._business. Verify."
+
+# The three texts that follow "How Does It Affect Your Business" in the incident's body (the owner,
+# 2026-10-22). They are not fields of the dialog's own: each non-empty one is joined to the body, two
+# lines under the one before, so they are read (`fetch`) and never shown (`show = false`).
+[[sources.incident.fields]]
+key = "affected_resource"
+source = "u_affected_resource"
+type = "text"
+store = "attributes"
+label_he = "משאב מושפע"
+show = false
+order = 121
+group = "content"
+evidence = "USER_CONFIRMED"
+note = "Joined to the incident's body, after the business-impact text."
+
+[[sources.incident.fields]]
+key = "custom_variable_2"
+source = "u_custom_variable_2"
+type = "text"
+store = "attributes"
+label_he = "משתנה מותאם 2"
+show = false
+order = 122
+group = "content"
+evidence = "USER_CONFIRMED"
+note = "Joined to the incident's body, after the affected resource."
+
+[[sources.incident.fields]]
+key = "custom_variable_3"
+source = "u_custom_variable_3"
+type = "text"
+store = "attributes"
+label_he = "משתנה מותאם 3"
+show = false
+order = 123
+group = "content"
+evidence = "USER_CONFIRMED"
+note = "Joined to the incident's body, after custom variable 2."
+
+[[sources.incident.fields]]
+key = "service_provider"
+source = "u_service_provider"
+type = "list"
+store = "attributes"
+choices = "service_provider"
+label_he = "היכן הקוד רץ"
+show = true
+order = 130
+group = "content"
+show_when = { not = { field = "category", equals = "question" } }
+evidence = "PHOTO_OBSERVED"
+
+[[sources.incident.fields]]
+key = "shared_group"
+source = "u_shared_group"
+type = "reference"
+store = "attributes"
+label_he = "קבוצה משותפת"
+show = true
+order = 140
+group = "people"
+evidence = "PHOTO_OBSERVED"
+note = "Its display text is kept; the identity is not shown."
+
+# ------------------------------------------------------------------------------------------------
+# problem - the company's internal faults (the Problems page; "תקלות")
+# ------------------------------------------------------------------------------------------------
+
+[sources.problem]
+table = "problem"
+dataset = "problems"
+managed_by = "registry"
+enabled = true
+request_budget = 1
+cursor_field = "sys_updated_on"
+required_fields = ["sys_id", "sys_created_on", "sys_updated_on"]
+# What the nature classifier reads beside the title and the description (the bound text): the
+# record's own reason, impact and service fields, as context - never as the answer. Add or remove a
+# field key here to change what the model sees; the content hash follows it.
+classification_inputs = [
+  "reason",
+  "reason_details",
+  "impact_list",
+  "affected_services",
+  "operational_significance",
+]
+
+[[sources.problem.fields]]
+key = "number"
+source = "number"
+type = "string"
+store = "column:number"
+label_he = "מספר"
+show = true
+order = 10
+group = "identity"
+evidence = "REPO_VERIFIED"
+
+[[sources.problem.fields]]
+key = "short_description"
+source = "short_description"
+type = "string"
+store = "column:short_description"
+label_he = "שם התקלה"
+show = true
+order = 20
+group = "identity"
+evidence = "REPO_VERIFIED"
+
+[[sources.problem.fields]]
+key = "internal_info"
+source = "u_internal_info"
+type = "text"
+store = "column:u_internal_info"
+optional = true
+label_he = "Internal info"
+show = false
+evidence = "USER_CONFIRMED"
+note = "The company's column. Declared in every profile so the mirror can type it; which column the text is read from is the binding below."
+
+[[sources.problem.fields]]
+key = "problem_description"
+binding = "problem_description"
+type = "text"
+store = "column:@binding"
+optional = true
+label_he = "תיאור התקלה"
+show = true
+order = 30
+group = "content"
+ai_expose = true
+evidence = "USER_CONFIRMED"
+note = "The one description every consumer (dialog, search, assistant, classification) reads; the binding chooses the column."
+
+[[sources.problem.fields]]
+key = "state"
+source = "state"
+type = "integer"
+store = "column:state"
+choices = "problem_state"
+label_he = "מצב"
+show = true
+order = 40
+group = "status"
+ai_expose = true
+evidence = "USER_CONFIRMED"
+
+[[sources.problem.fields]]
+key = "service"
+source = "cmdb_ci"
+type = "reference"
+store = "attributes"
+label_he = "שירות"
+show = true
+order = 50
+group = "people"
+evidence = "PHOTO_OBSERVED"
+note = "The form's Service is cmdb_ci; its display text arrives with the record."
+
+[[sources.problem.fields]]
+key = "assignment_group"
+source = "assignment_group"
+type = "reference"
+store = "column:assignment_group"
+label_he = "צוות"
+show = true
+order = 60
+group = "people"
+evidence = "REPO_VERIFIED"
+
+[[sources.problem.fields]]
+key = "assignment_group_ref"
+source = "assignment_group"
+type = "reference"
+store = "attributes"
+label_he = "צוות (שם)"
+show = false
+group = "people"
+evidence = "REPO_VERIFIED"
+note = "The group's identity and display name from the same two-sided answer as `assignment_group`: where the team names come from since the group table is no longer read from ServiceNow (the owner, 2026-11-07). The record-facts step `team_names` fills `sys_user_group` from it."
+
+[[sources.problem.fields]]
+key = "business_service_ref"
+source = "business_service"
+type = "reference"
+store = "attributes"
+label_he = "שירות (שם)"
+show = false
+group = "service"
+evidence = "REPO_VERIFIED"
+note = "The service's identity and display name from the same two-sided answer as `business_service`: where the service names come from since the service catalogue (`cmdb_ci_service`) is no longer read from ServiceNow (the owner, 2026-11-09). The record-facts step `service_names` fills `cmdb_ci_service` from it, and the service's team from `kb_category`."
+
+[[sources.problem.fields]]
+key = "affected_services"
+source = "u_affected_services"
+type = "list"
+store = "attributes"
+label_he = "שירותים מושפעים"
+show = true
+order = 70
+group = "content"
+evidence = "PHOTO_OBSERVED"
+note = "A list of references; the display texts are kept. Type to be verified against the company."
+
+[[sources.problem.fields]]
+key = "operational_significance"
+source = "u_details_of_operational_significance"
+type = "text"
+store = "attributes"
+label_he = "משמעות תפעולית"
+show = true
+order = 80
+group = "content"
+evidence = "PHOTO_OBSERVED"
+note = "The label is partly covered in the screenshot."
+
+[[sources.problem.fields]]
+key = "impact_list"
+source = "u_impact"
+type = "list"
+store = "attributes"
+choices = "problem_impact"
+label_he = "השפעה"
+show = true
+order = 90
+group = "content"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+note = "NOT the incident impact: a different field with a different vocabulary, and multi-valued."
+
+[[sources.problem.fields]]
+key = "reason"
+source = "u_reason_incident"
+type = "choice"
+store = "column:u_reason_incident"
+optional = true
+choices = "problem_reason"
+label_he = "סיבה לתקלה"
+show = true
+order = 100
+group = "content"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+
+[[sources.problem.fields]]
+key = "reason_details"
+source = "u_reason_incidents"
+type = "text"
+store = "attributes"
+label_he = "פירוט סיבת התקלה"
+show = true
+order = 101
+group = "content"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+note = "u_reason_incidents (plural) is a different field from u_reason_incident."
+
+[[sources.problem.fields]]
+key = "monitored"
+source = "u_monitor"
+type = "boolean"
+store = "attributes"
+label_he = "האם עלה בניטור?"
+show = true
+order = 110
+group = "content"
+evidence = "PHOTO_OBSERVED"
+note = "false is an answer (no), not an empty field."
+
+[[sources.problem.fields]]
+key = "merchav"
+source = "u_merchav"
+type = "choice"
+store = "attributes"
+label_he = "מרחב ענף"
+show = true
+order = 120
+group = "content"
+evidence = "PHOTO_OBSERVED"
+note = "No value list in the screenshots: the instance's display text is shown as it arrives."
+
+[[sources.problem.fields]]
+key = "work_start"
+source = "work_start"
+type = "glide_date_time"
+store = "column:work_start"
+optional = true
+label_he = "תחילת התקלה בפועל"
+show = true
+order = 130
+group = "time"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+
+[[sources.problem.fields]]
+key = "work_end"
+source = "work_end"
+type = "glide_date_time"
+store = "column:work_end"
+optional = true
+label_he = "סיום התקלה בפועל"
+show = true
+order = 131
+group = "time"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+
+[[sources.problem.fields]]
+key = "opened_at"
+source = "opened_at"
+type = "glide_date_time"
+store = "column:opened_at"
+label_he = "נפתחה"
+show = true
+order = 132
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.problem.fields]]
+key = "resolved_at"
+source = "resolved_at"
+type = "glide_date_time"
+store = "column:resolved_at"
+label_he = "נפתרה"
+show = true
+order = 133
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.problem.fields]]
+key = "closed_at"
+source = "closed_at"
+type = "glide_date_time"
+store = "column:closed_at"
+label_he = "נסגרה"
+show = true
+order = 134
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.problem.fields]]
+key = "allow_show_report"
+source = "u_allow_show_report"
+type = "boolean"
+store = "attributes"
+label_he = "הצגת דיווח ב-outages"
+show = true
+order = 140
+group = "report"
+evidence = "PHOTO_OBSERVED"
+
+[[sources.problem.fields]]
+key = "incident_report"
+source = "u_incident_report"
+type = "reference"
+store = "attributes"
+label_he = "דוח תקלה"
+show = true
+order = 141
+group = "report"
+evidence = "PHOTO_OBSERVED"
+note = "Metadata only: whether a report is attached. The file itself is never downloaded by a sync."
+
+[[sources.problem.fields]]
+key = "happened_in_the_past"
+source = "u_problem_happened_in_the_past"
+type = "boolean"
+store = "attributes"
+label_he = "תקלה שהייתה בעבר"
+show = true
+order = 150
+group = "report"
+evidence = "PHOTO_OBSERVED"
+
+[[sources.problem.fields]]
+key = "past_problem_date"
+source = "u_past_problem_date"
+type = "glide_date"
+store = "attributes"
+label_he = "תאריך תקלת העבר"
+show = true
+order = 151
+group = "report"
+show_when = { field = "happened_in_the_past", equals = true }
+evidence = "PHOTO_OBSERVED"
+
+# ------------------------------------------------------------------------------------------------
+# request_item - customer requests (the Requests page; "בקשות")
+# ------------------------------------------------------------------------------------------------
+
+[sources.request_item]
+table = "sc_req_item"
+dataset = "request_items"
+managed_by = "registry"
+enabled = true
+request_budget = 1
+cursor_field = "sys_updated_on"
+required_fields = ["sys_id", "sys_created_on", "sys_updated_on"]
+
+[sources.request_item.visibility]
+# USER_CONFIRMED: requests in Closed Incomplete (4) and On Hold (5) are not shown anywhere - list,
+# dashboard, assistant, export or a dialog opened by link. They are still read and stored, so a
+# request that moves in or out of these states is followed.
+exclude_states = ["4", "5"]
+
+[sources.request_item.excluded]
+stage = "USER_CONFIRMED: not needed; not read and not shown"
+assigned_to = "USER_CONFIRMED: not needed on requests; no longer asked for"
+watch_list = "no consumer; not part of the record's meaning"
+short_description = "USER_CONFIRMED: absent in the company; the request name is cat_item.name"
+
+[[sources.request_item.fields]]
+key = "number"
+source = "number"
+type = "string"
+store = "column:number"
+label_he = "מספר"
+show = true
+order = 10
+group = "identity"
+evidence = "REPO_VERIFIED"
+
+[[sources.request_item.fields]]
+key = "catalog_item_name"
+source = "cat_item.name"
+type = "string"
+store = "attributes"
+label_he = "שם הבקשה"
+show = true
+order = 20
+group = "identity"
+ai_expose = true
+evidence = "PHOTO_OBSERVED"
+note = "cat_item is the catalogue item and the request's name; its name is dot-walked, no catalogue lookup."
+
+[[sources.request_item.fields]]
+key = "cat_item"
+source = "cat_item"
+type = "reference"
+store = "column:cat_item"
+label_he = "פריט קטלוג (מזהה)"
+show = false
+evidence = "REPO_VERIFIED"
+
+[[sources.request_item.fields]]
+key = "short_description"
+source = "cat_item.name"
+type = "string"
+store = "column:short_description"
+label_he = "שם הבקשה"
+show = false
+optional = true
+order = 30
+group = "identity"
+evidence = "USER_CONFIRMED"
+note = "Compatibility title column only: filled from cat_item.name, never fetched as short_description. The catalogue name is shown once."
+
+[[sources.request_item.fields]]
+key = "description"
+source = "description"
+type = "text"
+store = "column:description"
+label_he = "תיאור"
+show = true
+order = 31
+group = "content"
+evidence = "REPO_VERIFIED"
+
+[[sources.request_item.fields]]
+key = "assigned_to"
+source = "assigned_to"
+type = "reference"
+store = "column:assigned_to"
+label_he = "מטפל"
+fetch = false
+show = false
+evidence = "USER_CONFIRMED"
+note = "Not needed on requests: no longer asked for. The column stays (nothing is dropped); the old value is not shown or exposed."
+
+[[sources.request_item.fields]]
+key = "requester_name"
+binding = "request_requester"
+reference_path = "name"
+type = "string"
+store = "attributes"
+label_he = "מבקש"
+show = true
+order = 40
+group = "people"
+evidence = "PHOTO_OBSERVED"
+note = "Dot-walked from the request's own `u_requested_for` column (`u_requested_for.name`) in the same read; no sys_user mirror."
+
+[[sources.request_item.fields]]
+key = "requester_id"
+binding = "request_requester"
+type = "reference"
+store = "attributes"
+label_he = "מבקש (מזהה)"
+fetch = true
+show = false
+ai_expose = false
+evidence = "REPO_VERIFIED"
+note = "The requested-for user's identity, so the narrow sys_user plan can keep the person's own name and phone current. Same read, no extra request."
+
+[[sources.request_item.fields]]
+key = "requester_phone"
+binding = "request_requester"
+reference_path = "mobile_phone"
+type = "string"
+store = "attributes"
+label_he = "טלפון"
+show = true
+order = 41
+group = "people"
+evidence = "PHOTO_OBSERVED"
+note = "A string, never a number. A snapshot: a phone changed on the user alone does not move the request."
+
+[[sources.request_item.fields]]
+key = "state"
+source = "state"
+type = "integer"
+store = "column:state"
+choices = "request_state"
+label_he = "מצב"
+show = true
+order = 50
+group = "status"
+ai_expose = true
+evidence = "USER_CONFIRMED"
+
+[[sources.request_item.fields]]
+key = "assignment_group"
+source = "assignment_group"
+type = "reference"
+store = "column:assignment_group"
+label_he = "צוות"
+show = true
+order = 60
+group = "people"
+evidence = "REPO_VERIFIED"
+
+[[sources.request_item.fields]]
+key = "assignment_group_ref"
+source = "assignment_group"
+type = "reference"
+store = "attributes"
+label_he = "צוות (שם)"
+show = false
+group = "people"
+evidence = "REPO_VERIFIED"
+note = "The group's identity and display name from the same two-sided answer as `assignment_group`: where the team names come from since the group table is no longer read from ServiceNow (the owner, 2026-11-07). The record-facts step `team_names` fills `sys_user_group` from it."
+
+[[sources.request_item.fields]]
+key = "business_service_ref"
+source = "business_service"
+type = "reference"
+store = "attributes"
+label_he = "שירות (שם)"
+show = false
+group = "service"
+evidence = "REPO_VERIFIED"
+note = "The service's identity and display name from the same two-sided answer as `business_service`: where the service names come from since the service catalogue (`cmdb_ci_service`) is no longer read from ServiceNow (the owner, 2026-11-09). The record-facts step `service_names` fills `cmdb_ci_service` from it, and the service's team from `kb_category`."
+
+[[sources.request_item.fields]]
+key = "opened_at"
+source = "opened_at"
+type = "glide_date_time"
+store = "column:opened_at"
+label_he = "נפתחה"
+show = true
+order = 70
+group = "time"
+evidence = "REPO_VERIFIED"
+
+[[sources.request_item.fields]]
+key = "closed_at"
+source = "closed_at"
+type = "glide_date_time"
+store = "column:closed_at"
+optional = true
+label_he = "נסגרה"
+show = true
+order = 71
+group = "time"
+evidence = "USER_CONFIRMED"
+note = "The end of the request's timeline (2026-10-22). The task's own closing time; null until the request is closed."
+
+[[sources.request_item.fields]]
+key = "business_service"
+source = "business_service"
+type = "reference"
+store = "column:business_service"
+optional = true
+label_he = "שירות"
+show = true
+order = 75
+group = "people"
+evidence = "USER_CONFIRMED"
+note = "The service the request is for (2026-10-22): a column of every Requests table. A reference to cmdb_ci_service, shown by that service's name."
+
+[[sources.request_item.fields]]
+key = "u_project"
+source = "variables.u_project"
+type = "reference"
+store = "column:u_project"
+optional = true
+label_he = "פרויקט"
+show = true
+order = 80
+group = "people"
+evidence = "USER_CONFIRMED"
+note = "A catalogue variable of the request (the owner, 2026-11-07), a Reference one, dot-walked in the one read of sc_req_item: `variables.u_project` - identity and display text from the same answer. No longer a column of `sc_req_item`. The typed mirror column keeps its old name; a request whose catalogue item has no such variable returns nothing and the stored value is left alone."
+
+[[sources.request_item.fields]]
+key = "cluster"
+source = "variables.cluster"
+type = "string"
+store = "column:cluster"
+optional = true
+label_he = "קלאסטר"
+show = true
+order = 82
+group = "people"
+ai_expose = true
+evidence = "USER_CONFIRMED"
+note = "A catalogue variable of the request (2026-11-03), dot-walked in the one read of sc_req_item: `variables.cluster`. Kept by its display text, so a choice reads as its label. Not a column of the table: a catalogue item with no such variable returns nothing and the stored value is left alone. The Requests page filters by it, lists it as a column, and the record's dialog draws it beside the project."
+
+# The four budget answers of "Increase Your Budget" (the owner, 2026-11-07): catalogue variables read BY
+# NAME in the one read of sc_req_item, as `variables.<name>`, instead of a second request to
+# `sc_item_option_mtom`. Changing a variable of a request moves the request's own `sys_updated_on`
+# (the owner checked it), so the request's window sees the change. They are kept as the text they
+# arrived as under `attributes`; the record-facts step turns them into the CPU / memory / storage
+# quantities (`config/request_form_variables.toml` says which fact each name feeds, and a test keeps the
+# two files in step). A catalogue item with none of these variables returns nothing and the stored
+# answers are left alone.
+[[sources.request_item.fields]]
+key = "requested_cpu"
+source = "variables.requested_cpu"
+type = "string"
+store = "attributes"
+label_he = "CPU מבוקש (משתנה)"
+show = false
+order = 90
+group = "resources"
+evidence = "USER_CONFIRMED"
+note = "The catalogue variable `requested_cpu` (\"Additional Amount of CPU (Limits)\"), by name."
+
+[[sources.request_item.fields]]
+key = "requested_ram"
+source = "variables.requested_ram"
+type = "string"
+store = "attributes"
+label_he = "זיכרון מבוקש (משתנה)"
+show = false
+order = 91
+group = "resources"
+evidence = "USER_CONFIRMED"
+note = "The catalogue variable `requested_ram` (\"Additional Amount of RAM (GiB)\"), by name. The unit is the question's (GiB), see `[units]` of `config/request_form_variables.toml`."
+
+[[sources.request_item.fields]]
+key = "requested_block_storage"
+source = "variables.requested_block_storage"
+type = "string"
+store = "attributes"
+label_he = "אחסון בלוקים מבוקש (משתנה)"
+show = false
+order = 92
+group = "resources"
+evidence = "USER_CONFIRMED"
+note = "The catalogue variable `requested_block_storage` (\"Additional Amount of Block Storage (GiB)\"), by name."
+
+[[sources.request_item.fields]]
+key = "requested_object_storage"
+source = "variables.requested_object_storage"
+type = "string"
+store = "attributes"
+label_he = "אחסון אובייקטים מבוקש (משתנה)"
+show = false
+order = 93
+group = "resources"
+evidence = "USER_CONFIRMED"
+note = "The catalogue variable `requested_object_storage` (\"Additional Amount of Object Storage (GiB)\"), by name."
+
+# The parent of the request's assignment group, read in the same request (the owner, 2026-11-07). The
+# Requests page tells the requests of the support group's children (supporters) from every other team's
+# (customers); it used to ask a mirror of `sys_user_group` for each group's parent. The reference
+# `assignment_group` is walked in the one read of `sc_req_item` - `assignment_group.parent` - and comes back
+# as the parent's identity and its name, kept as `{value, label}` under `attributes` beside the request it
+# describes. A group with no parent returns an empty reference (stored as null: the team is a customer's);
+# a request not read since this field was added has no `group_parent` key at all (it is in neither kind
+# until it is read again). A group moved to another parent is seen on the requests that change after
+# the move, or on `initial_servicenow_import --refresh-existing --table sc_req_item`.
+[[sources.request_item.fields]]
+key = "group_parent"
+source = "assignment_group.parent"
+type = "reference"
+store = "attributes"
+optional = true
+label_he = "קבוצת האב של הצוות"
+show = false
+order = 94
+group = "people"
+evidence = "COMPANY_UNVERIFIED"
+note = "Measured on the demonstration instance (2026-11-07): `{value: parent sys_id, display_value: parent name}`; the integration user must be allowed to read the parent through the reference, as it was to read `sys_user_group.parent` when the table was mirrored."
+
+[[sources.request_item.fields]]
+key = "u_cpu"
+source = "u_cpu"
+type = "decimal"
+store = "column:u_cpu"
+label_he = "CPU (עמודה ישנה)"
+fetch = false
+show = false
+evidence = "USER_CONFIRMED"
+note = "Retired: the budget answers come from the request's variables (requested_cpu), not from this column. Not asked for any more; the column stays and its old value is not shown."
+
+[[sources.request_item.fields]]
+key = "u_memory"
+source = "u_memory"
+type = "decimal"
+store = "column:u_memory"
+label_he = "זיכרון (עמודה ישנה)"
+fetch = false
+show = false
+evidence = "USER_CONFIRMED"
+note = "Retired: the budget answers come from the request's variables (requested_ram), not from this column. Not asked for any more; the column stays and its old value is not shown."
+
+[[sources.request_item.fields]]
+key = "u_object"
+source = "u_object"
+type = "decimal"
+store = "column:u_object"
+label_he = "אחסון אובייקטים (עמודה ישנה)"
+fetch = false
+show = false
+evidence = "USER_CONFIRMED"
+note = "Retired: the budget answers come from the request's variables (requested_object_storage), not from this column. Not asked for any more; the column stays and its old value is not shown."
+
+[[sources.request_item.fields]]
+key = "u_block"
+source = "u_block"
+type = "decimal"
+store = "column:u_block"
+label_he = "אחסון בלוקים (עמודה ישנה)"
+fetch = false
+show = false
+evidence = "USER_CONFIRMED"
+note = "Retired: the budget answers come from the request's variables (requested_block_storage), not from this column. Not asked for any more; the column stays and its old value is not shown."
+
+[[sources.request_item.fields]]
+key = "opened_by"
+source = "opened_by"
+type = "reference"
+store = "column:opened_by"
+label_he = "נפתח על ידי"
+fetch = false
+show = false
+evidence = "REPO_VERIFIED"
+note = "Found by the request audit: no screen, query or assistant answer reads it (the person of a request is the requested-for binding). Not asked for any more; the column stays."
+
+# ------------------------------------------------------------------------------------------------
+# request_variables - what each request's catalogue form said (one plan, one request)
+#
+# NOT READ since 2026-11-07 (the owner: "variables by name instead of sc_item_option_mtom"). The
+# variables CloudVision uses are asked for BY NAME in the one read of `sc_req_item` - the four budget
+# answers (`variables.requested_cpu`, `requested_ram`, `requested_block_storage`,
+# `requested_object_storage`), the cluster (`variables.cluster`), the project (`variables.u_project`)
+# and the urgent flag - because changing a variable moves the request's own `sys_updated_on`. That
+# makes this second request, and its three clocks, unnecessary: an hour is one GET fewer. The plan
+# below stays in the code; `enabled = true` brings it back, for a dialog that would list EVERY
+# answer of a form (the budget facts no longer depend on it).
+#
+# A single read of sc_item_option_mtom (the variable ownership), asking through dot-walking for the
+# answer (sc_item_option.value) and the question (sc_item_option.item_option_new and its name), and
+# keeping the result in ONE local table, `request_variables`, one row per ownership. There is no
+# second request to sc_item_option and no local copy of either source table.
+#
+# STATUS: the dot-walk (including the time condition on sc_item_option) is what the photographs show
+# the owner's list view can do; it has not been run against the company's REST API. The plan checks
+# every answer it receives and blocks - writing nothing - when the shape is not the one asked for.
+# ------------------------------------------------------------------------------------------------
+
+[sources.request_variables]
+table = "sc_item_option_mtom"
+dataset = "request_variables"
+managed_by = "plan"
+enabled = false
+reason_disabled = "the owner (2026-11-07): the variables are asked for by name in the request's own read (variables.<name> in sc_req_item); a variable change moves the request's sys_updated_on"
+request_budget = 1
+plan = "ownership_dotwalk"
+capability = "company_unverified"
+cursor_field = "sys_updated_on"
+# All three logical sources move the window: the ownership row, the answer it points at, and the
+# question the answer is to (a rename or a re-order touches neither of the others).
+logical_cursors = { ownership = "sys_updated_on", option = "sc_item_option.sys_updated_on", definition = "sc_item_option.item_option_new.sys_updated_on" }
+# The scope every branch of the query carries (an `^NQ` branch does not inherit the others').
+scope = [
+  "request_item.cat_itemISNOTEMPTY",
+  "sc_item_option.item_option_new.nameISNOTEMPTY",
+]
+# The owner's contract (2026-10-19): the four budget questions of "Increase Your Budget" - the
+# definitions whose text starts "Additional Amount of" - not every variable of every request. The
+# profile's catalogue item (binding `budget_catalog_item`) narrows it further when it is bound.
+question_prefix = "Additional Amount of"
+catalog_item_binding = "budget_catalog_item"
+# Variables that are never asked for (technical payloads, not answers a person gave). Written into
+# the scope as `name!=...`, so they are not pulled at all.
+exclude_names = ["d_metadata"]
+# Variables whose name says they are secrets: the answer is not kept (the row says it was masked).
+masked_name_patterns = ["password", "passwd", "secret", "token", "api_key", "apikey", "credential"]
+# No floor on the request's own creation date any more (the owner removed the
+# `request_item.sys_created_on>=` cut-off, 2026-11-06): every request whose answer moved in the window
+# is read. Where the coverage starts is the baseline's `servicenow_feed --bootstrap` position alone.
+# What the one request asks for (dot-walked through the ownership row).
+request_fields = [
+  "sys_id",
+  "sys_created_on",
+  "sys_updated_on",
+  "request_item",
+  "sc_item_option",
+  "sc_item_option.sys_created_on",
+  "sc_item_option.sys_updated_on",
+  "sc_item_option.value",
+  "sc_item_option.item_option_new",
+  "sc_item_option.item_option_new.name",
+]
+# Asked for when the instance allows it (the definition's order and type); a response without them
+# is still complete.
+optional_request_fields = [
+  "sc_item_option.item_option_new.order",
+  "sc_item_option.item_option_new.type",
+]
+
+# ------------------------------------------------------------------------------------------------
+# sys_user - the people a record shows: a name and a phone, with a clock of their own
+#
+# NOT READ since 2026-11-06 (the owner: "stop pulling sys_user - ask caller_id.mobile_phone in the
+# incident request"). Every person a record shows already travels with that record, dot-walked in
+# the one read its own table gets: an incident's caller (`caller_id.name`, `caller_id.mobile_phone`),
+# a request's requester (`u_requested_for.name` / `.mobile_phone`), an activity's
+# participants (the `u_user` display name and the row's own `u_number_mobile`). That snapshot IS the
+# contact, and it is as current as the record: a phone changed while its ticket did not shows at the
+# ticket's next update. `enabled = true` brings the plan below back, for an instance whose REST
+# account may not dot-walk `sys_user` fields.
+#
+# NOT a mirror of sys_user. One request per round, for the users the local records point at (an
+# incident's caller, a request's requester, an activity's participants). The request names NO list of
+# users (the owner's rule, 2026-11-06): the user table's own clock gives every user ServiceNow edited
+# since the oldest check, the plan keeps the ones a record points at, and only a user NEW to the
+# database is resolved by id (their own edit may be years old). A phone that travels with a record is
+# only a snapshot of when that record was read; this is what keeps it current. Nothing is read until
+# a record names a user, and nothing but these four fields is ever asked for.
+# ------------------------------------------------------------------------------------------------
+
+[sources.sys_user]
+table = "sys_user"
+dataset = "user_contacts"
+managed_by = "plan"
+enabled = false
+reason_disabled = "the owner (2026-11-06): the person's name and phone are dot-walked in the record's own read"
+request_budget = 1
+plan = "user_contacts"
+capability = "company_unverified"
+cursor_field = "sys_updated_on"
+request_fields = ["sys_id", "name", "mobile_phone", "sys_updated_on"]
+# The most users one request names by id - only users new to the database (32 characters and a comma
+# each: about 1.7 KB of URL). The others are covered by the window and are named nowhere.
+max_pending = 50
+# How far back the user table's window may reach (hours). A known user last checked longer ago than
+# this is resolved by id again instead of widening the window for everybody.
+window_max_hours = 72
+# A user the instance did not return is asked about again only after this long.
+retry_not_found_days = 7
+
+# ------------------------------------------------------------------------------------------------
+# first_response - the one journal read, for Urgent tickets only
+#
+# STRATEGY (decided 2026-10-16): first-ever-per-ticket cannot be had for every ticket in one
+# request (a Table API `limit=1` is one row, not one per ticket; an Aggregate MIN gives a time and
+# not the author or the text). So the first-response chart is for URGENT tickets, and the journal is
+# read once per round, in one request, for the Urgent tickets that still have no answer. It is
+# processed in memory; only the result is kept (incident_first_responses).
+#
+# OFF FOR THE COMPANY (the owner, 2026-11-19). The company's first answer comes from the end of the
+# first cycle of the ticket's Priority SLA (`sla_response` below): the journal cannot tell a person
+# from a bot or from the customer, and it was read for Urgent tickets only. The demonstration
+# instance keeps this read - until the owner names the four Priority SLA definitions there too
+# (FIRST_RESPONSE_SLA_SYS_IDS): then it behaves as the company does and the journal is not read
+# (`sla_response.wanted`). The block stays (the readers look its rule up) and so does the table.
+# ------------------------------------------------------------------------------------------------
+
+[sources.first_response]
+table = "sys_journal_field"
+dataset = "first_response"
+managed_by = "plan"
+enabled = false
+enabled_profiles = ["pdi_demo"]
+request_budget = 1
+plan = "urgent_cohort_journal"
+cursor_field = "sys_created_on"
+scope = ["name=incident", "element=comments"]
+cohort = "urgent_incidents"
+# How far back an Urgent ticket still waiting for its first answer is looked at.
+lookback_days = 90
+# The most tickets one request names - only the tickets that need their journal read WHOLE (new to
+# the cohort) are written into the query; every other ticket is read for what is new by the journal's
+# own clock, naming nobody. More than this wait for the next round - they are never split into more
+# requests.
+cohort_max_ids = 120
+# How far back the journal's own window may reach (hours). A ticket last looked at longer ago than
+# this is read whole again instead of widening the window for everybody. The window is on the
+# journal's only clock, `sys_created_on` (an entry is written once; there is no `sys_updated_on`,
+# and a condition on a column a table lacks is ignored by the instance, not refused).
+window_max_hours = 48
+# The journal hangs on the incident mirror (2026-11-07): a customer-visible comment is a field of its
+# ticket, so writing one moves the ticket's own `sys_updated_on`, which the incident read already
+# brought. The owner's rule: the request is not sent while no ticket of the cohort was touched since
+# its look and none is owed a whole read - however long that lasts. Skipping only waits: the next
+# request asks for everything since the oldest look (`DEPENDENT_QUIET_ENABLED=false` asks every hour).
+
+# Authors whose journal entries are automation, not a person answering (compared lower-case).
+exclude_authors = ["system", "guest"]
+evidence_level = "journal_comments_by_other_than_caller"
+rule_version = "first-response-urgent-v1"
+
+# ------------------------------------------------------------------------------------------------
+# task_sla / contract_sla - the SLAs a ticket carries (the False Urgent card's base)
+#
+# NOT READ. The owner cancelled pulling task_sla; it is not re-enabled by this change. The False
+# Urgent card depends on it (a ticket "carries the configured SLA"); until the owner decides, the
+# card reports the SLA facts it already holds as partial coverage and says the source is off.
+# To turn the read on, set `enabled = true` here and bootstrap the feeds (docs/operations/HOURLY_SYNC.md).
+#
+# WHICH ROWS (the owner, 2026-11-10). An incident gets exactly one SLA definition when it is opened:
+# `Priority Critical - Iron Swords` if it was opened as Urgent, `Resolved Incident` otherwise. The
+# `task_sla` request asks for the rows of those two definitions only - `slaIN<id>,<id>` from the two
+# global variables FALSE_URGENT_SLA_SYS_ID and RESOLVED_INCIDENT_SLA_SYS_ID (a definition whose id is not
+# written is asked for by `sla.name`) - and never for the instance's other SLAs. See
+# app/services/sync/sla_scope.py and docs/operations/HOURLY_SYNC.md, "The two SLA definitions".
+# ------------------------------------------------------------------------------------------------
+
+[sources.task_sla]
+table = "task_sla"
+dataset = "sla_matches"
+managed_by = "plan"
+enabled = false
+# The demonstration instance reads it (owner, 2026-10-19: the False Urgent card must show valid
+# figures); the company profile stays off until the owner decides there and the integration user's
+# read access to the table is confirmed.
+enabled_profiles = ["pdi_demo"]
+request_budget = 1
+plan = "window_delta"
+cursor_field = "sys_updated_on"
+reason_disabled = "company: pulling task_sla was cancelled by the owner; the False Urgent base needs it (reported)"
+
+[sources.contract_sla]
+table = "contract_sla"
+dataset = "sla_matches"
+managed_by = "plan"
+enabled = false
+enabled_profiles = ["pdi_demo"]
+request_budget = 1
+plan = "window_delta"
+cursor_field = "sys_updated_on"
+reason_disabled = "needed only with task_sla"
+
+# ------------------------------------------------------------------------------------------------
+# sla_response - the first answer to a ticket, from the first cycle of its Priority SLA
+#
+# The company's way (the owner, 2026-11-19): each priority has an SLA definition (Priority Low,
+# Priority Moderate, Priority High - Iron Swords, Priority Critical - Iron Swords) whose row starts
+# when a ticket opens - or when the customer answers - and stops when the support team moves it on.
+# The end of a ticket's FIRST cycle is its first answer. The request asks for the completed rows of
+# those definitions only - `slaIN<ids>^stage=completed`, the ids from FIRST_RESPONSE_SLA_SYS_IDS - by
+# the instance's own `sys_updated_on` window, never for a ticket by name. Every row is judged in
+# memory and forgotten; one row per ticket is kept (incident_sla_responses). It is the same table
+# as `task_sla` above, read for another purpose: the two are never both on (one owner per table),
+# and with no ids written this one is not built at all. See app/services/sync/sla_response.py.
+#
+# The demonstration instance (2026-11-19) gets the same four definitions (a Scripts - Background
+# script the owner runs there) and uses this read once their ids are written in its .env; with none
+# written it keeps the False Urgent card's staged read and the journal. Written, one request serves
+# both the first answers and the card (`sla_response.combined`: the card's own source above is on
+# for that profile, so its rows are staged from the same answer).
+# ------------------------------------------------------------------------------------------------
+
+[sources.sla_response]
+table = "task_sla"
+dataset = "first_response_sla"
+managed_by = "plan"
+enabled = false
+enabled_profiles = ["company", "pdi_demo"]
+request_budget = 1
+plan = "window_delta"
+cursor_field = "sys_updated_on"
+reason_disabled = "needs FIRST_RESPONSE_SLA_SYS_IDS: the sys_ids of the four Priority SLA definitions"
+
+# ------------------------------------------------------------------------------------------------
+# Sources whose request is fixed in code (their field lists are contracts, checked against the
+# registry by a test so the two cannot drift)
+# ------------------------------------------------------------------------------------------------
+
+[sources.change_request]
+table = "change_request"
+dataset = "changes"
+managed_by = "code"
+enabled = true
+request_budget = 1
+cursor_field = "sys_updated_on"
+physical_fields = [
+  "sys_id", "number", "sys_created_on", "sys_updated_on", "u_state", "short_description",
+  "description", "u_type", "start_date", "end_date", "assignment_group", "business_service",
+  "u_duration",
+]
+note = "The ChangeForge source contract is exhaustive: thirteen typed columns and no more. The owner's added form fields (2026-11-04) are the only addition, and they are `attributes` fields below - riding the same one read and kept in `change_request.attributes`, never typed columns."
+
+# The activity record's added form fields (the owner, 2026-11-04). Each is asked for in the one read
+# the table already gets (`sysparm_display_value=all`), so a glide list arrives as its raw values AND
+# its display text in the same answer: no second request and no copy of the table a list points at.
+# A response that does not carry one (an instance without the field) leaves the stored value alone.
+[[sources.change_request.fields]]
+key = "operational_impact"
+source = "u_operational_impact_selectbox"
+type = "list"
+store = "attributes"
+choices = "change_operational_impact"
+label_he = "השפעה ייחודית"
+show = true
+order = 10
+group = "impact"
+evidence = "USER_CONFIRMED"
+note = "A glide list whose values are choices of the field itself (not a table): 999 No impact, 2-12 the impacts. Shown by the instance's own display text, joined with a comma and a space; the choice set below is only the fallback when no display text arrives."
+
+[[sources.change_request.fields]]
+key = "affected_sites"
+source = "u_affected_sites"
+type = "list"
+store = "attributes"
+label_he = "אתרים מושפעים"
+show = true
+order = 20
+group = "impact"
+evidence = "USER_CONFIRMED"
+note = "A glide list of references to cmdb_ci_datacenter. The datacenter table is never imported: the display names arrive with the activity in the same read. A name is shown without the word Region (\"Region Eyal\" is \"Eyal\"), joined with a comma and a space."
+
+[[sources.change_request.fields]]
+key = "merhav"
+source = "u_merhav"
+type = "choice"
+store = "attributes"
+label_he = "מרחב"
+show = true
+order = 30
+group = "impact"
+evidence = "USER_CONFIRMED"
+note = "The area of the activity, shown beside the position in the record dialog's header: grey for \"נוק האוט הממשלתי\", red for any other value. Its type is not known (a choice or a text); the display text is shown as it arrives. Not the problem's `u_merchav`."
+
+# NOT READ since 2026-11-09 (the owner): the service catalogue. Of a service only its name and its team
+# are wanted. The name arrives with every record that names the service (`business_service_ref` on the
+# incident, problem and request sources; the change stores it as a name already). The team of a service
+# is, in the company, the PARENT of the service's knowledge category (`Object Storage` sits under
+# `Storage`), not a field of the service - so it comes from one small weekly read of `kb_category`
+# (source `kb_category` below). The table stays in the database as the dictionary the knowledge graph,
+# the search and the assistant read, and the record-facts step `service_names` fills it.
+# `servicenow_sync --table cmdb_ci_service` still reads it on demand.
+[sources.cmdb_ci_service]
+table = "cmdb_ci_service"
+dataset = "services"
+managed_by = "code"
+enabled = false
+reason_disabled = "the owner (2026-11-09): service names come from the records, the team from kb_category; see service_names"
+derived_from = ["kb_category", "incident", "problem", "sc_req_item"]
+request_budget = 1
+cursor_field = "sys_updated_on"
+physical_fields = [
+  "sys_id", "sys_updated_on", "sys_created_on", "name", "number", "short_description",
+  "operational_status", "assignment_group",
+]
+
+# The knowledge categories: one read a week, all of them (a few dozen rows). A category whose parent
+# is another category is a service (`Object Storage`), and its parent's label is the service's team
+# (`Storage`). The label of the parent is found in the same table, so the read needs no dot-walk.
+# Needs the integration user to read `kb_category` (company: not measured; reported).
+[sources.kb_category]
+table = "kb_category"
+dataset = "service_categories"
+managed_by = "plan"
+enabled = true
+refresh_every_hours = 168
+request_budget = 1
+plan = "window_delta"
+cursor_field = "sys_updated_on"
+note = "Weekly. The team of a service is the parent knowledge category of the service's category."
+
+# NOT READ since 2026-11-07 (the owner): the team names - and, for a request, the group's parent - arrive with
+# the records themselves (`assignment_group_ref` on the incident, problem and request sources, and
+# `group_parent` on the request), so a request for the group table adds nothing. The table stays in the
+# database as the dictionary every dashboard, search and the assistant read, and the record-facts step
+# `team_names` fills it from those attributes (a new group appears with its first record; a rename with
+# the next record that carries it). `servicenow_sync --table sys_user_group` still reads it on demand.
+[sources.sys_user_group]
+table = "sys_user_group"
+dataset = "user_groups"
+managed_by = "code"
+enabled = false
+reason_disabled = "the owner (2026-11-07): team names come from the records' own group names; see team_names"
+derived_from = ["incident", "problem", "sc_req_item"]
+request_budget = 1
+cursor_field = "sys_updated_on"
+physical_fields = ["sys_id", "sys_updated_on", "name", "parent"]
+
+[sources.activity_children]
+table = "u_*"
+dataset = "activity_children"
+managed_by = "code"
+enabled = true
+request_budget = 1
+cursor_field = "sys_updated_on"
+tables = [
+  "u_perform_change", "u_risk_management", "u_roll_back", "u_total_roll_back",
+  "u_list_activity_promotions", "u_preliminary_actions_preparations",
+]
+note = "Six related tables, read by the activity-children job; their columns are discovered and kept explicit per section."
+
+[sources.sys_attachment]
+table = "sys_attachment"
+dataset = "attachments"
+managed_by = "code"
+enabled = true
+request_budget = 1
+cursor_field = "sys_updated_on"
+note = "Metadata for the files window; file bytes are a separate, bounded download."

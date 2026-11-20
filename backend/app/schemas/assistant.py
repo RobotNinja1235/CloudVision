@@ -115,6 +115,14 @@ class ChatResponse(BaseModel):
     )
     model: ModelProvenance = Field(default_factory=ModelProvenance)
     timings_ms: TimingsMs = Field(default_factory=TimingsMs)
+    data_trust: Literal["company", "company_unverified", "demo_only"] = Field(
+        default="demo_only",
+        description=(
+            "How far the records behind the answer are to be believed as the company's. "
+            "`demo_only` is the development instance, whatever its data looks like; the default "
+            "is the cautious one."
+        ),
+    )
 
 
 class ConversationMessage(BaseModel):

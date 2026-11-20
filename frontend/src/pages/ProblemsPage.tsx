@@ -1,5 +1,4 @@
-import { useState } from "react";
-
+import { BidiText } from "@/components/BidiText";
 import { useBoard, useProblemDuration, useProblemNature } from "@/api/dashboards";
 import { useUiConfig } from "@/api/uiConfig";
 import { BarsIcon, ClockIcon } from "@/features/changes/icons";
@@ -17,7 +16,8 @@ import { PROBLEM_STAGE_DIALOG } from "@/features/dashboards/recordsDialogParams"
 import { useRecordsDialog } from "@/features/dashboards/useRecordsDialog";
 import { useUrlRecordsDialog } from "@/features/dashboards/useUrlRecordsDialog";
 import { NATURE_COLOURS, SHAPE_COLOURS, readableInk } from "@/features/dashboards/constants";
-import { RecordDetailDialog } from "@/features/dashboards/RecordDetail";
+import { OpenRecordDialog } from "@/features/dashboards/OpenRecordDialog";
+import { useOpenRecord } from "@/features/dashboards/useOpenRecord";
 import { BarRecordsDialog, StatusRecordsDialog } from "@/features/dashboards/RecordsDialogs";
 import { PairRail } from "@/features/dashboards/StatusRail";
 import { ChartPanel, RecordNumber } from "@/features/statistics/panels";
@@ -37,7 +37,7 @@ import type { DurationRecord, DurationResponse, StageKey, TeamDuration } from "@
  * population for all of it - the problems *opened* in the range, narrowed by team - and no Impact,
  * because nothing on a problem says one.
  *
- * The rail is the instance's `u_new_status`: being investigated or resolved. The two duration cards
+ * The rail is the instance's `state`: being investigated or resolved. The two duration cards
  * are about one of each and are not alike, and they say so: time to **resolution** is a completed
  * interval between two recorded moments; **age in investigation** is how long a problem that is
  * still open has been open - a running figure, from when it was opened, because the instance
@@ -67,9 +67,17 @@ export function ProblemsPage() {
   const timezone = range?.timezone ?? "";
   const dialog = useUrlRecordsDialog<StageKey>(PROBLEM_STAGE_DIALOG);
   const barDialog = useRecordsDialog<BarSelection>();
-  const [detail, setDetail] = useState<{ sysId: string; number: string | null } | null>(null);
+  // A row opens the problem in full, and the address becomes the problem's: `?problem=<sys_id>`.
+  const openRecord = useOpenRecord();
+  const describeRecord = (record: DurationRecord) => ({
+    number: record.number,
+    title: record.short_description,
+  });
   const openRow = (record: DurationRecord) =>
-    setDetail({ sysId: record.sys_id, number: record.number });
+    openRecord.open("problem", record.sys_id, {
+      number: record.number,
+      title: record.short_description,
+    });
   const teamTitle = (bar: TeamDuration) =>
     bar.team_id === null ? "ללא צוות משויך" : resolveTeamLabel(bar);
   const openBar =
@@ -102,16 +110,19 @@ export function ProblemsPage() {
     { key: "number", header: "מספר", width: "14%", cell: link },
     {
       key: "title",
-      header: "כותרת התקלה",
+      header: "שם התקלה",
       align: "start",
       cell: (record) => (
-        <span className="ops-clip ops-clip--two" dir="auto">
-          {record.short_description ?? "—"}
-        </span>
+        <BidiText className="ops-clip ops-clip--two">{record.short_description ?? "—"}</BidiText>
       ),
       title: (record) => record.short_description,
     },
-    { key: "team", header: "צוות", width: "13%", cell: (record) => resolveTeamLabel(record) },
+    {
+      key: "team",
+      header: "צוות",
+      width: "13%",
+      cell: (record) => <BidiText className="ops-clip">{resolveTeamLabel(record)}</BidiText>,
+    },
     {
       key: "opened",
       header: "תאריך פתיחה",
@@ -179,6 +190,8 @@ export function ProblemsPage() {
               title="זמן ממוצע של תקלות בתחקור לפי צוות"
               subtitle="הזמן שחלף מפתיחת התקלה ועד עכשיו, בתקלות שעדיין בתחקור."
               icon={<ClockIcon className="panel__mark" />}
+              // Every problem in this card is still being investigated, in the investigation's orange.
+              status={{ label: "בתחקור", tone: "orange" }}
               isPending={investigation.isPending}
               isError={investigation.isError}
               onRetry={() => void investigation.refetch()}
@@ -202,6 +215,7 @@ export function ProblemsPage() {
                   columns={investigationColumns}
                   caption="התקלות הוותיקות ביותר בתחקור"
                   onRowClick={openRow}
+                  stepping={{ kind: "problem", describe: describeRecord }}
                 />
               }
             />
@@ -210,6 +224,8 @@ export function ProblemsPage() {
               title="זמן ממוצע עד פתרון לפי צוות"
               subtitle="משך הזמן הממוצע מרגע פתיחת התקלה ועד לפתרונה."
               icon={<ClockIcon className="panel__mark" />}
+              // Every problem in this card is resolved.
+              status={{ label: "נפתרו", tone: "green" }}
               isPending={resolution.isPending}
               isError={resolution.isError}
               onRetry={() => void resolution.refetch()}
@@ -233,6 +249,7 @@ export function ProblemsPage() {
                   columns={resolutionColumns}
                   caption="התקלות עם משך הטיפול הארוך ביותר עד לפתרון"
                   onRowClick={openRow}
+                  stepping={{ kind: "problem", describe: describeRecord }}
                 />
               }
             />
@@ -243,6 +260,8 @@ export function ProblemsPage() {
             titleMark={<AiMark />}
             subtitle="מהות הפעילות לא מוזנת בServiceNow, מתבססת על פרטי התקלה ונקבעת באמצעות מודל AI."
             icon={<BarsIcon className="panel__mark" />}
+            // The nature is read for every problem of the period, in whatever stage it is.
+            status={{ label: "כל הסטטוסים", tone: "gray" }}
             isLoading={nature.isPending}
             isError={nature.isError}
             onRetry={() => void nature.refetch()}
@@ -307,6 +326,10 @@ export function ProblemsPage() {
             <BarRecordsDialog
               page="problems"
               params={barDialog.selected.params}
+              natureColour={(label) => {
+                const key = nature.data?.natures.find((item) => item.label === label)?.key;
+                return key ? segmentColour(key).fill : undefined;
+              }}
               colour={barDialog.selected.colour?.fill}
               ink={barDialog.selected.colour?.ink}
               title={barDialog.selected.title}
@@ -320,19 +343,11 @@ export function ProblemsPage() {
               baseUrl={baseUrl}
             />
           ) : null}
-
-          {detail ? (
-            <RecordDetailDialog
-              page="problems"
-              sysId={detail.sysId}
-              number={detail.number}
-              onClose={() => setDetail(null)}
-              timezone={timezone}
-              recordUrl={(sysId) => buildStatisticsRecordUrl(baseUrl, "problems", sysId)}
-            />
-          ) : null}
         </>
       )}
+
+      {/* The problem the address names, whatever the range: a link to a problem opens it. */}
+      <OpenRecordDialog kinds={["problem"]} />
     </main>
   );
 }

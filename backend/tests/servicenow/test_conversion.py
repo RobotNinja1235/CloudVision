@@ -242,6 +242,8 @@ class TestConvertRecord:
 
         row = convert_record("change_request", raw, self.COLUMN_TYPES)
 
+        # `attributes` is the registry's open-ended column: the Change mirror declares the activity
+        # record's added form fields there, and a record that carried none of them says `{}`.
         assert row == {
             "sys_id": "1766f1de47410200e90d87e8dee490f6",
             "sys_updated_on": datetime(2015, 7, 6, 18, 59, 27, tzinfo=UTC),
@@ -250,6 +252,7 @@ class TestConvertRecord:
             "active": False,
             "assignment_group": "b" * 32,
             "u_duration": None,
+            "attributes": {},
         }
 
     def test_a_record_carrying_a_duration_decodes_it(self) -> None:
@@ -272,7 +275,10 @@ class TestConvertRecord:
             self.COLUMN_TYPES,
         )
 
-        assert set(row) == {"sys_id", "sys_updated_on"}
+        # The typed columns the response did not carry are omitted; `attributes` (the registry's
+        # open-ended column) is `{}` - it merges nothing.
+        assert set(row) == {"sys_id", "sys_updated_on", "attributes"}
+        assert row["attributes"] == {}
 
     def test_unknown_extra_fields_are_ignored(self) -> None:
         """The mirror schema is authoritative; it is never widened at import."""

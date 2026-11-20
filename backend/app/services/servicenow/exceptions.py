@@ -74,6 +74,43 @@ class ServiceNowPolicyViolation(RuntimeError):
     """
 
 
+class ServiceNowDuplicateRequestPrevented(ServiceNowPolicyViolation):
+    """A second request to one table was about to leave inside one run that allows only one.
+
+    Raised *before* the request, from the transport, so it is a request that never happened.
+    Like every policy violation it is not a :class:`ServiceNowError`: a consumer that asks twice
+    is a bug in CloudVision, and must not be turned into "ServiceNow is down".
+    """
+
+
+class ServiceNowDispatchRefused(ServiceNowError):
+    """The request was not allowed to leave: the slot's budget for it is not available.
+
+    Raised from the transport *before* anything is sent, so it is a request that never happened.
+    ``reason`` says why: ``unreserved`` (nobody claimed this table in this slot),
+    ``already_dispatched`` (the claimed request already left), ``claim_closed`` (the claim has
+    ended), ``unknown_endpoint`` (not a table read and not a file) or
+    ``budget_store_unavailable`` (the budget could not be read, and a request that cannot be shown
+    to be within it does not leave).
+
+    A :class:`ServiceNowError`, unlike a policy violation: the consumer treats the table as one it
+    could not read in this slot, the other tables go on, and the next slot asks again.
+    """
+
+    def __init__(self, message: str, *, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class ServiceNowZoneMismatchError(ServiceNowError):
+    """The account reads the time written in an address in another zone than the one configured.
+
+    Raised from the answer itself, before any row of it is used: a window that the instance read
+    hours away from where it was written has not covered what it was asked to cover, and the
+    table's position must not move past it. The table is tried again once the zones agree.
+    """
+
+
 class ServiceNowSchemaMismatchError(ServiceNowError):
     """The instance no longer returns the shape discovery recorded.
 
@@ -96,6 +133,8 @@ __all__ = [
     "ServiceNowAuthorizationError",
     "ServiceNowConfigurationError",
     "ServiceNowConnectionError",
+    "ServiceNowDispatchRefused",
+    "ServiceNowDuplicateRequestPrevented",
     "ServiceNowError",
     "ServiceNowNotFoundError",
     "ServiceNowPolicyViolation",
@@ -107,4 +146,5 @@ __all__ = [
     "ServiceNowTimeoutError",
     "ServiceNowTruncatedResponseError",
     "ServiceNowUnavailableError",
+    "ServiceNowZoneMismatchError",
 ]

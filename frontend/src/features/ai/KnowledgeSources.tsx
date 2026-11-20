@@ -5,8 +5,9 @@ import serviceNowLogo from "@/assets/logos/servicenow.svg";
 import whatsappLogo from "@/assets/logos/whatsapp.svg";
 
 import { ApiError } from "@/api/client";
-import { useUiConfig } from "@/api/uiConfig";
+import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { LinkIcon } from "@/features/changes/icons";
+import { ServiceNowQueriesButton, ServiceNowQueriesDialog } from "./ServiceNowQueries";
 import {
   useConfirmWhatsAppExport,
   useKnowledgeSources,
@@ -71,8 +72,8 @@ const STATUS_LABELS: Record<SourceStatus, string> = {
   not_connected: "לא מחובר",
 };
 
-/** Day-month-year and a clock, the way the rest of the product writes a time. */
-function formatMoment(value: string | null): string | null {
+/** Day-month-year and a clock, the way the rest of the product writes a time, in `timeZone`. */
+function formatMoment(value: string | null, timeZone: string): string | null {
   if (!value) {
     return null;
   }
@@ -81,21 +82,22 @@ function formatMoment(value: string | null): string | null {
     return null;
   }
   const date = when.toLocaleDateString("he-IL", {
+    timeZone,
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
   });
-  const time = when.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+  const time = when.toLocaleTimeString("he-IL", { timeZone, hour: "2-digit", minute: "2-digit" });
   return `${date} ${time}`;
 }
 
-function whatsappDetail(state: WhatsAppSourceState): string[] {
+function whatsappDetail(state: WhatsAppSourceState, timeZone: string): string[] {
   if (state.status !== "ready") {
     return ["לא יובא קובץ ייצוא"];
   }
   const lines: string[] = [];
-  const through = formatMoment(state.export_contains_through);
-  const imported = formatMoment(state.imported_at);
+  const through = formatMoment(state.export_contains_through, timeZone);
+  const imported = formatMoment(state.imported_at, timeZone);
   // Two dates, because they answer different questions. An export taken on
   // Monday and imported on Friday is stale data freshly loaded, and one line
   // cannot say that.
@@ -106,17 +108,17 @@ function whatsappDetail(state: WhatsAppSourceState): string[] {
   return lines;
 }
 
-function serviceNowDetail(state: ServiceNowSourceState): string[] {
+function serviceNowDetail(state: ServiceNowSourceState, timeZone: string): string[] {
   if (state.status === "not_configured") {
     return ["לא הוגדר חיבור"];
   }
-  const synced = formatMoment(state.last_successful_sync_at);
+  const synced = formatMoment(state.last_successful_sync_at, timeZone);
   return synced ? [`סונכרן לאחרונה: ${synced}`] : ["טרם בוצע סנכרון מוצלח"];
 }
 
-function grafanaDetail(state: GrafanaDciSourceState): string[] {
+function grafanaDetail(state: GrafanaDciSourceState, timeZone: string): string[] {
   if (state.status === "ready") {
-    const synced = formatMoment(state.last_successful_sync_at);
+    const synced = formatMoment(state.last_successful_sync_at, timeZone);
     return synced ? [`סונכרן לאחרונה: ${synced}`] : ["מחובר"];
   }
   return ["טרם הוטמע כמקור נתונים"];
@@ -138,11 +140,22 @@ interface CardProps {
   href?: string | null;
   /** What the link says to a screen reader; the icon carries no text. */
   linkLabel?: string;
+  /** Another mark beside the name, after the link. ServiceNow's: the requests it was last asked. */
+  action?: React.ReactNode;
   /** Rendered under the card. The WhatsApp card's import control. */
   children?: React.ReactNode;
 }
 
-function SourceCardRow({ name, logo, status, lines, href, linkLabel, children }: CardProps) {
+function SourceCardRow({
+  name,
+  logo,
+  status,
+  lines,
+  href,
+  linkLabel,
+  action,
+  children,
+}: CardProps) {
   return (
     <li className={`knowledge__card knowledge__card--${status}`}>
       {/*
@@ -171,6 +184,7 @@ function SourceCardRow({ name, logo, status, lines, href, linkLabel, children }:
               <LinkIcon className="knowledge__link-icon" />
             </a>
           ) : null}
+          {action}
         </span>
         {lines.map((line) => (
           <span key={line} className="knowledge__line">
@@ -389,8 +403,15 @@ function promotionFailure(error: unknown): string {
  * running application it costs nothing either way: the shell has already asked
  * for the configuration, and the answer is cached.
  */
-function SourceCards({ data }: { data: KnowledgeSources }) {
+function SourceCards({
+  data,
+  onOpenQueries,
+}: {
+  data: KnowledgeSources;
+  onOpenQueries: () => void;
+}) {
   const { data: config } = useUiConfig();
+  const timeZone = config?.timezone ?? FALLBACK_TIMEZONE;
 
   return (
     <ul className="knowledge__cards">
@@ -398,7 +419,7 @@ function SourceCards({ data }: { data: KnowledgeSources }) {
         name="WhatsApp"
         logo={whatsappLogo}
         status={data.whatsapp.status}
-        lines={whatsappDetail(data.whatsapp)}
+        lines={whatsappDetail(data.whatsapp, timeZone)}
       >
         <WhatsAppImportControl />
       </SourceCardRow>
@@ -406,15 +427,22 @@ function SourceCards({ data }: { data: KnowledgeSources }) {
         name="ServiceNow"
         logo={serviceNowLogo}
         status={data.servicenow.status}
-        lines={serviceNowDetail(data.servicenow)}
+        lines={serviceNowDetail(data.servicenow, timeZone)}
         href={config?.servicenow_base_url}
         linkLabel="פתיחת ServiceNow בלשונית חדשה"
+        // Not offered where nothing is configured: there is no request to show, and a mark that
+        // opens an empty window looks like it should have worked.
+        action={
+          data.servicenow.status === "not_configured" ? null : (
+            <ServiceNowQueriesButton onOpen={onOpenQueries} />
+          )
+        }
       />
       <SourceCardRow
         name="Grafana DCI Dashboard"
         logo={grafanaLogo}
         status={data.grafana_dci.status}
-        lines={grafanaDetail(data.grafana_dci)}
+        lines={grafanaDetail(data.grafana_dci, timeZone)}
         href={config?.grafana_dashboard_url}
         linkLabel="פתיחת לוח ה-DCI ב-Grafana בלשונית חדשה"
       />
@@ -430,6 +458,7 @@ function SourceCards({ data }: { data: KnowledgeSources }) {
  */
 export function KnowledgeSourcesButton() {
   const [open, setOpen] = useState(false);
+  const [queriesOpen, setQueriesOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
@@ -439,7 +468,11 @@ export function KnowledgeSourcesButton() {
   const sources = useKnowledgeSources(open);
 
   useEffect(() => {
-    if (!open) {
+    // While the requests window is open the popup leaves its listeners alone: that window is a
+    // modal drawn outside the popup, so a click in it would read as "outside" and close the popup
+    // - and the window with it, since it belongs to this component - and Escape, which the modal
+    // owns, would close both instead of just the window.
+    if (!open || queriesOpen) {
       return;
     }
     function onKeyDown(event: KeyboardEvent) {
@@ -461,7 +494,7 @@ export function KnowledgeSourcesButton() {
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onPointerDown);
     };
-  }, [open]);
+  }, [open, queriesOpen]);
 
   const data = sources.data;
 
@@ -503,9 +536,11 @@ export function KnowledgeSourcesButton() {
             </p>
           ) : null}
 
-          {data ? <SourceCards data={data} /> : null}
+          {data ? <SourceCards data={data} onOpenQueries={() => setQueriesOpen(true)} /> : null}
         </div>
       ) : null}
+
+      {queriesOpen ? <ServiceNowQueriesDialog onClose={() => setQueriesOpen(false)} /> : null}
     </div>
   );
 }

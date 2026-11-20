@@ -19,7 +19,7 @@ export function formatDuration(seconds: number): string {
   const parts: string[] = [];
   if (days) parts.push(`${days} ימים`);
   if (hours) parts.push(`${hours} שעות`);
-  if (minutes || parts.length === 0) parts.push(`${minutes} דקות`);
+  if (days === 0 && (minutes || parts.length === 0)) parts.push(`${minutes} דקות`);
   return parts.join(" ו-");
 }
 

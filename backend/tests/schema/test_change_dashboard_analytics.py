@@ -303,6 +303,77 @@ class TestTheLifecycleStripIsNotCompletedOnly:
         assert all(row.count == 0 for row in rows)
 
 
+class TestTheActivityListsCarryTheirColumns:
+    """The nature list's columns: status, service, and the planned start and end."""
+
+    def test_a_completed_activity_in_the_list_says_its_status_service_and_planned_times(
+        self, schema_engine: Engine
+    ) -> None:
+        done = change("a" * 32, team="Software", u_state=3)
+        done.business_service = "Kafka"
+        with Session(schema_engine) as session:
+            session.execute(text("DELETE FROM change_request"))
+            session.add(done)
+            session.commit()
+            page = change_dashboard.bar_records(session, RANGE, None, measure="nature", group=None)
+            session.execute(text("DELETE FROM change_request"))
+            session.commit()
+
+        record = page["records"][0]
+        assert record["state_value"] == 3 and record["state_label"] == "הסתיים"
+        assert record["service"] == "Kafka"
+        assert record["planned_start"].startswith("2026-06-10T09:00")
+        assert record["planned_end"].startswith("2026-06-10T17:00")
+
+
+class TestTheActivitiesSearch:
+    """The search bar of the Activities page: the whole strip, found by the words typed."""
+
+    def seed(self, session: Session) -> None:
+        session.execute(text("DELETE FROM change_request"))
+        done = change("a" * 32, team="Software", u_state=3)
+        done.business_service = "Kafka"
+        running = change("b" * 32, team="Network", u_state=-1)
+        cancelled = change("c" * 32, team="Network", u_state=4)
+        session.add_all([done, running, cancelled])
+        session.commit()
+
+    def test_it_lists_the_strips_activities_and_never_a_cancelled_one(
+        self, schema_engine: Engine
+    ) -> None:
+        with Session(schema_engine) as session:
+            self.seed(session)
+            page = change_dashboard.search(session, "")
+            session.execute(text("DELETE FROM change_request"))
+            session.commit()
+
+        assert sorted(record["sys_id"] for record in page["records"]) == ["a" * 32, "b" * 32]
+        record = next(item for item in page["records"] if item["sys_id"] == "a" * 32)
+        assert record["state_label"] == "הסתיים" and record["service"] == "Kafka"
+        assert record["planned_start"].startswith("2026-06-10T09:00")
+
+    def test_a_team_a_service_a_number_or_a_status_finds_it(self, schema_engine: Engine) -> None:
+        with Session(schema_engine) as session:
+            self.seed(session)
+            found = {
+                word: [
+                    record["sys_id"] for record in change_dashboard.search(session, word)["records"]
+                ]
+                for word in ("soft", "KAFKA", "CHGbbbbbbb", "הסתיים")
+            }
+            nothing = change_dashboard.search(session, "software network")["total"]
+            session.execute(text("DELETE FROM change_request"))
+            session.commit()
+
+        assert found == {
+            "soft": ["a" * 32],
+            "KAFKA": ["a" * 32],
+            "CHGbbbbbbb": ["b" * 32],
+            "הסתיים": ["a" * 32],
+        }
+        assert nothing == 0
+
+
 class TestTheChartsShowFiveTeams:
     """The per-team charts are capped, and the cap follows the ranking.
 
@@ -358,15 +429,16 @@ class TestTheChartsShowFiveTeams:
 
         assert [row.team for row in rows] == ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
 
-    def test_the_composition_chart_returns_the_busiest_five(
+    def test_the_composition_chart_returns_every_team_not_five(
         self, db: Session, crowded: None
     ) -> None:
+        """The nature of the activities by team is the one chart with no cap (owner, 2026-10-20)."""
         _labels, teams = change_dashboard.types_by_team(db, RANGE)
 
-        assert len(teams) == change_dashboard.TEAM_CHART_LIMIT
-        # One activity each, so the tie is broken by name - deterministically,
-        # which is the property that matters when a cap is applied to a tie.
-        assert [row["team"] for row in teams] == ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+        assert len(teams) > change_dashboard.TEAM_CHART_LIMIT
+        # One activity each, so the tie is broken by name - deterministically.
+        assert [row["team"] for row in teams][:5] == ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+        assert "Golf" in {row["team"] for row in teams}
 
     def test_the_cap_is_applied_after_the_ranking(self, db: Session, crowded: None) -> None:
         """A `LIMIT` in SQL would return five arbitrary groups.
@@ -394,7 +466,7 @@ class TestTheChartsShowFiveTeams:
     def test_the_legend_names_only_categories_a_returned_team_has(
         self, db: Session, schema_engine: Engine
     ) -> None:
-        """A label from a team that was cut would be a colour on no bar."""
+        """The legend is built from the returned teams: a category no team has is not in it."""
         with Session(schema_engine) as session:
             session.execute(text("DELETE FROM change_request"))
             session.add_all(
@@ -415,8 +487,9 @@ class TestTheChartsShowFiveTeams:
 
         labels, teams = change_dashboard.types_by_team(db, RANGE)
 
-        assert "Golf" not in {row["team"] for row in teams}
-        assert labels == ["תחזוקה"]
+        # Golf is returned now, with its own category, and the legend names it.
+        assert "Golf" in {row["team"] for row in teams}
+        assert labels == ["גריטה", "תחזוקה"]
         with Session(schema_engine) as session:
             session.execute(text("DELETE FROM change_request"))
             session.commit()

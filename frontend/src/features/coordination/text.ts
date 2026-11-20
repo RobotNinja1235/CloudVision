@@ -50,7 +50,8 @@ export function formatDuration(seconds: number): string {
   const parts: string[] = [];
   if (days) parts.push(`${days} ${days === 1 ? "יום" : "ימים"}`);
   if (hours) parts.push(`${hours} ש׳`);
-  if (minutes || parts.length === 0) parts.push(`${minutes} דק׳`);
+  // A day or more is said in days and hours: the minutes no longer matter.
+  if (days === 0 && (minutes || parts.length === 0)) parts.push(`${minutes} דק׳`);
   return parts.join(" ");
 }
 
@@ -76,13 +77,14 @@ export function formatDurationLong(seconds: number): string {
   if (days) parts.push(plural(days, "יום אחד", "יומיים", "ימים"));
   // Whole hours and thirty minutes are said as Hebrew says them: "שעה וחצי",
   // "שעתיים וחצי", "3 וחצי שעות".
-  const andAHalf = hours > 0 && minutes === 30;
+  // From a day up it is days and hours only, as everywhere else.
+  const andAHalf = days === 0 && hours > 0 && minutes === 30;
   if (andAHalf) {
     parts.push(hours === 1 ? "שעה וחצי" : hours === 2 ? "שעתיים וחצי" : `${hours} וחצי שעות`);
   } else if (hours) {
     parts.push(plural(hours, "שעה אחת", "שעתיים", "שעות"));
   }
-  if (!andAHalf && (minutes || parts.length === 0)) {
+  if (!andAHalf && days === 0 && (minutes || parts.length === 0)) {
     parts.push(plural(minutes, "דקה אחת", "שתי דקות", "דקות"));
   }
   return parts.length > 2

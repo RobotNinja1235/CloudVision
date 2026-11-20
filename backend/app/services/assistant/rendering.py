@@ -34,15 +34,15 @@ from zoneinfo import ZoneInfo
 from app.models.change_analysis import CHANGE_TYPE_SEED
 from app.models.servicenow import (
     CHANGE_TABLE,
-    CHANGE_U_STATE_LABELS,
-    INCIDENT_STATE_HEBREW,
     INCIDENT_TABLE,
-    PROBLEM_STATE_HEBREW,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
 )
+from app.services.assistant import query_compiler, query_ir, record_tables
 from app.services.assistant.domain import ENTITY_NOUNS, ENTITY_SINGULARS
 from app.services.assistant.plans import (
+    NAME_FIELD,
+    NUMBER_FIELD,
     AverageField,
     GroupDimension,
     Lifecycle,
@@ -50,7 +50,9 @@ from app.services.assistant.plans import (
     NameMode,
     StructuredOperation,
     TimeAxis,
+    TimeRange,
 )
+from app.services.assistant.record_tables import has_started, state_ladder
 from app.services.assistant.structured_queries import StructuredFact
 from app.services.search.knowledge_builders import OPERATIONAL_STATUS_LABELS
 
@@ -119,18 +121,20 @@ _MENTION_NOTE = (
     "ייתכנו רשומות רלוונטיות שאינן מזכירות אותו."
 )
 
-#: Change states in which an activity has begun: in execution, finished.
-_STARTED_STATES = frozenset({-1, 3})
-
 _SYNCED_NOTE = (
     "הנתונים משקפים את ServiceNow נכון לסנכרון האחרון ל־CloudVision, ואינם ניטור בזמן אמת."
 )
 
-_STATE_LABELS_BY_TABLE: dict[str, dict[int, str]] = {
-    CHANGE_TABLE: CHANGE_U_STATE_LABELS,
-    INCIDENT_TABLE: INCIDENT_STATE_HEBREW,
-    PROBLEM_TABLE: PROBLEM_STATE_HEBREW,
-}
+
+def _ladder(table: str) -> dict[int, str]:
+    """The state words of a table: the change's own ladder, and the live profile's for the rest.
+
+    Read each time, not at import: the registry decides (the company's Problem 101 and 102 are
+    both "בתחקור"), and a request now has its six states. The one definition is
+    ``record_tables.state_ladder``, which the table under the sentence reads too.
+    """
+    return state_ladder(table)
+
 
 #: What was done to the records in a window, where the clock has a plain word for it. An
 #: activity's clock has none ("התחלה בפועל, ובהיעדרה מתוכננת"), so it is left out of the sentence.
@@ -165,6 +169,15 @@ _RECENT_WINDOW = re.compile(r"^לאחרונה \((\d+) ימים אחרונים\)$
 _MONTH_SPAN_WINDOW = re.compile(r"^(.+) עד (.+)$")
 _ISO_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _ISO_RANGE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
+
+#: A day named by its weekday, as the planner's label writes it: "יום שלישי 2026-10-27", "שבת
+#: 2026-10-31". The windows built from weekdays ("משלישי שעבר עד היום") are said with the weekday
+#: and the date together, so a reader can check at once which day was meant.
+_WEEKDAY_DAY_TEXT = r"((?:יום (?:ראשון|שני|שלישי|רביעי|חמישי|שישי)|שבת)) (\d{4}-\d{2}-\d{2})"
+_WEEKDAY_DAY = re.compile(rf"^{_WEEKDAY_DAY_TEXT}$")
+_WEEKDAY_SINCE = re.compile(rf"^מאז {_WEEKDAY_DAY_TEXT}$")
+_WEEKDAY_UNTIL = re.compile(rf"^עד {_WEEKDAY_DAY_TEXT}$")
+_WEEKDAY_RANGE = re.compile(rf"^{_WEEKDAY_DAY_TEXT}\.\.{_WEEKDAY_DAY_TEXT}$")
 
 _HEX_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -207,10 +220,12 @@ def _group_key(dimension: GroupDimension | None, key: str, table: str) -> str:
     those identities are shown as themselves rather than guessed at.
     """
     if not key:
-        return "(ללא ערך)"
+        return "ללא סטטוס" if dimension is GroupDimension.STATE else "(ללא ערך)"
     if dimension is GroupDimension.STATE:
         try:
-            return _STATE_LABELS_BY_TABLE.get(table, {}).get(int(key), key)
+            # A state the profile has no word for is said as the number it is, "מצב 7": the same
+            # words the chip under a table carries (``record_tables.status_groups``).
+            return _ladder(table).get(int(key)) or f"מצב {int(key)}"
         except ValueError:
             return key
     if dimension is GroupDimension.CHANGE_TYPE:
@@ -218,12 +233,27 @@ def _group_key(dimension: GroupDimension | None, key: str, table: str) -> str:
     return key
 
 
+def _by_state_label(table: str, groups: dict[str, Any], *, blank: str) -> dict[str, int]:
+    """A breakdown by state, with the states that share a word counted once.
+
+    The company's Problem 101 (Open) and 102 (Investigating) are both "בתחקור": a reader is told
+    one number for it, not two lines with the same name. The stored states stay as they are -
+    this is only how the breakdown is said. A state with no word keeps its number, and a missing
+    one is ``blank``.
+    """
+    merged: dict[str, int] = {}
+    for key, count in groups.items():
+        label = _group_key(GroupDimension.STATE, str(key), table) if str(key) else blank
+        merged[label] = merged.get(label, 0) + int(count)
+    return merged
+
+
 def state_label(table: str, state: Any) -> str:
     """The word the product uses for a state code, or nothing when there is no ladder."""
     if state is None or state == "":
         return ""
     try:
-        return _STATE_LABELS_BY_TABLE.get(table, {}).get(int(state), "")
+        return _ladder(table).get(int(state), "")
     except (TypeError, ValueError):
         return ""
 
@@ -293,17 +323,41 @@ def _labelled_window(label: str) -> str:
         return f"ב{name} {year}" if year else f"ב{name}"
     if recent := _RECENT_WINDOW.match(label):
         return f"ב-{recent.group(1)} הימים האחרונים"
+    if hours := _HOURS_WINDOW.match(label):
+        day, first, last = hours.groups()
+        return f"{_labelled_window(day)} בין {first} ל-{last}"
+    if (weekday := _WEEKDAY_DAY.match(label)) is not None:
+        return f"ב{weekday.group(1)} {_day_label(weekday.group(2))}"
+    if (weekday := _WEEKDAY_SINCE.match(label)) is not None:
+        # From that day through now, said with both ends like "מ-17/10 ועד היום".
+        return f"מ{weekday.group(1)} {_day_label(weekday.group(2))} ועד היום"
+    if (weekday := _WEEKDAY_UNTIL.match(label)) is not None:
+        return f"עד {weekday.group(1)} {_day_label(weekday.group(2))}"
+    if (weekdays := _WEEKDAY_RANGE.match(label)) is not None:
+        first_name, first_day, last_name, last_day = weekdays.groups()
+        return f"מ{first_name} {_day_label(first_day)} ועד {last_name} {_day_label(last_day)}"
     if _ISO_DAY.match(label):
         return f"ב-{_day_label(label)}"
     if (days := _ISO_RANGE.match(label)) is not None:
         first, last = days.groups()
         return f"בין {_day_label(first)} ל-{_day_label(last)}"
-    for prefix in ("מאז ", "עד "):
-        if label.startswith(prefix) and _ISO_DAY.match(label[len(prefix) :]):
-            return f"{prefix}{_day_label(label[len(prefix) :])}"
+    if label.startswith("מאז ") and _ISO_DAY.match(label[len("מאז ") :]):
+        # "From 17.10": that day and every day after it, up to now. Said with both ends, so a reader
+        # can see at once that it is a span and not the one day.
+        return f"מ-{_day_label(label[len('מאז ') :])} ועד היום"
+    if label.startswith("עד ") and _ISO_DAY.match(label[len("עד ") :]):
+        return f"עד {_day_label(label[len('עד ') :])}"
     if span := _MONTH_SPAN_WINDOW.match(label):
         return f"מ{span.group(1)} עד {span.group(2)}"
     return f"בטווח {label}"
+
+
+#: A window of hours: "היום 22:00–02:00", "מחר 08:00–10:00", "2026-10-20 08:00–10:00".
+_HOURS_WINDOW = re.compile(r"^(.+) (\d{2}:\d{2})–(\d{2}:\d{2})$")
+
+#: Said after a window that asked for what was *active during* it, so a reader is told the
+#: population includes what began before the window and carried on into it.
+_OVERLAP_NOTE = " (כולל מה שהתחיל לפני כן והיה עדיין פעיל בטווח)"
 
 
 def _window_text(fact: StructuredFact, timezone: str) -> str:
@@ -311,6 +365,11 @@ def _window_text(fact: StructuredFact, timezone: str) -> str:
     window = fact.time_range
     if window is None:
         return ""
+    text = _window_words(window, timezone)
+    return f"{text}{_OVERLAP_NOTE}" if text and window.axis is TimeAxis.OVERLAP else text
+
+
+def _window_words(window: TimeRange, timezone: str) -> str:
     if window.label:
         return _labelled_window(window.label)
     start = _local(window.start, timezone)
@@ -351,26 +410,60 @@ def _adjective(table: str, plural: bool, *, closed: bool) -> str:
 def _names_phrase(table: str, names: tuple[NameMatch, ...], *, plural: bool) -> str:
     """What a question said about the records' names, as it is said back.
 
-    For example "ששמן מתחיל ב'החלפת צומת'".
+    For example "ששמן מתחיל ב'החלפת צומת'", or "שמספרן מתחיל ב'RITM'" when it was the number.
 
     The name is the subject, so "שמן" agrees with the records (שמה, שמו, שמן, שמם) and the verb with
-    the name, which is masculine singular whatever the records are.
+    the name, which is masculine singular whatever the records are. "או" keeps the subject:
+    "ששמם מתחיל ב'X' או ב'Y'".
     """
     feminine = table in _FEMININE
-    owner = ("ששמן" if feminine else "ששמם") if plural else ("ששמה" if feminine else "ששמו")
-    predicates: list[str] = []
+    owners = {
+        NAME_FIELD: ("ששמן" if feminine else "ששמם")
+        if plural
+        else ("ששמה" if feminine else "ששמו"),
+        NUMBER_FIELD: (
+            ("שמספרן" if feminine else "שמספרם") if plural else ("שמספרה" if feminine else "שמספרו")
+        ),
+    }
+    said = ""
+    previous: NameMatch | None = None
     for match in names:
         quoted = f"'{match.term}'"
         if match.mode is NameMode.STARTS:
-            core = f"מתחיל ב{quoted}"
+            core, object_only = f"מתחיל ב{quoted}", f"ב{quoted}"
         elif match.mode is NameMode.ENDS:
-            core = f"נגמר ב{quoted}"
+            core, object_only = f"נגמר ב{quoted}", f"ב{quoted}"
         elif match.mode is NameMode.CONTAINS:
-            core = f"מכיל את {quoted}"
+            core, object_only = f"מכיל את {quoted}", quoted
         else:
             core = quoted if match.negate else f"הוא {quoted}"
-        predicates.append(f"אינו {core}" if match.negate else core)
-    return f"{owner} {' ו'.join(predicates)}"
+            object_only = quoted
+        predicate = f"אינו {core}" if match.negate else core
+        joiner = " או " if match.or_previous else " ו"
+        if previous is None:
+            said = f"{owners[match.field]} {predicate}"
+        elif match.field != previous.field:
+            said += f"{joiner}{owners[match.field]} {predicate}"
+        elif match.or_previous and (match.mode, match.negate) == (previous.mode, previous.negate):
+            # "מתחיל ב'X' או ב'Y'": the verb is said once.
+            said += f"{joiner}{object_only}"
+        else:
+            said += f"{joiner}{predicate}"
+        previous = match
+    return said
+
+
+def _conditions(table: str, where: tuple[query_ir.Node, ...]) -> str:
+    """The typed conditions a question carried, in the words of the registry's labels."""
+    said: list[str] = []
+    for node in where:
+        try:
+            said.append(query_compiler.describe(table, node))
+        except (KeyError, query_ir.QueryError):
+            # A condition that no longer reads against this table is still part of the question;
+            # it is shown as it is stored rather than left out of the sentence.
+            said.append(str(node.as_dict()))
+    return " וגם ".join(said)
 
 
 def _scope(fact: StructuredFact, *, plural: bool = True, definite: bool = False) -> str:
@@ -388,7 +481,7 @@ def _scope(fact: StructuredFact, *, plural: bool = True, definite: bool = False)
     if teams:
         parts.append(f"של צוות {teams[0]}")
     if filters.states:
-        ladder = _STATE_LABELS_BY_TABLE.get(fact.table, {})
+        ladder = _ladder(fact.table)
         labels = [ladder.get(code, str(code)) for code in filters.states]
         parts.append("במצב " + " או ".join(f"'{label}'" for label in labels))
     if filters.change_types:
@@ -403,6 +496,8 @@ def _scope(fact: StructuredFact, *, plural: bool = True, definite: bool = False)
         parts.append(f"{verb} את {terms} בשדות התוכן")
     if filters.names:
         parts.append(_names_phrase(fact.table, filters.names, plural=plural))
+    if filters.where:
+        parts.append(_conditions(fact.table, filters.where))
     scope = " ".join(parts)
     if filters.lifecycle is not None:
         adjective = _adjective(fact.table, plural, closed=filters.lifecycle is Lifecycle.CLOSED)
@@ -485,7 +580,7 @@ def _row_line(
         # A started activity is placed by when it started; one that has not started by
         # its own status - waiting for approval, waiting to run, cancelled - is placed by
         # its plan, whatever a stray "actual start" field says.
-        started = row.get("state") in _STARTED_STATES
+        started = has_started(fact.table, row.get("state"))
         actual = format_moment(row.get("actual_start"), timezone) if started else ""
         planned = format_moment(row.get("planned_start"), timezone)
         if actual:
@@ -571,12 +666,15 @@ def render_fact(
     owner_question: bool = False,
     content_question: bool = False,
     requester_question: bool = False,
+    as_chips: bool = False,
 ) -> str:
     """One structured fact as a sentence. Formatting only.
 
     ``content_question`` asks for what the records say and not only which ones there are, so
     each row carries the body of the record beside its title; ``requester_question`` adds the
-    one fact about who asked that the mirror cannot give.
+    one fact about who asked that the mirror cannot give. ``as_chips`` is a breakdown by status
+    that sits under a table of records: it is said as the line that introduces the chips and one
+    line a status, also when there is only one, because the page draws a chip for each.
     """
     noun = _table_noun(fact.table)
 
@@ -643,13 +741,15 @@ def render_fact(
         dimension = _dimension_of(fact)
         label = DIMENSION_NOUNS.get(dimension, str(fact.unit or ""))  # type: ignore[arg-type]
         groups: dict[str, Any] = dict(fact.value or {})
+        if dimension is GroupDimension.STATE:
+            groups = _by_state_label(fact.table, groups, blank="")
         if not groups:
             return (
                 f"לא נמצאו {noun}{_scope(fact)}{_window_phrase(fact, timezone)}."
                 f"{_freshness_note(fact, timezone)}"
             )
         ordered = sorted(groups.items(), key=lambda item: (-int(item[1]), str(item[0])))
-        if len(ordered) == 1:
+        if len(ordered) == 1 and not as_chips:
             # One group is not a breakdown: "ישנם 2 טיקטים על סטטוס 'חדש' בשבוע האחרון."
             key, count = ordered[0]
             return (
@@ -754,36 +854,35 @@ def _status_name(table: str, key: str) -> str:
     """A status as the dashboards say it, or as its ServiceNow number where they have no word."""
     if not key:
         return "ללא סטטוס"
+    if not key.lstrip("-").isdigit():
+        return key  # already a word: a breakdown by state is merged by word before it is said
     return state_label(table, key) or f"מצב {key}"
 
 
 def _status_summary(fact: StructuredFact) -> str:
-    """The sentence after a table of records: how all of them divide by status.
+    """What follows a table of records: how all of them divide by status, as the chips under it.
 
     Not "ten of them". The breakdown is over the whole population, which is what a page of ten
-    cannot show. Empty when the fact is not a breakdown by status.
+    cannot show. It is the line that introduces the statuses and one line a status ("- חדש: 11"),
+    the same lines a question about status is answered with and also when there is only one: the
+    page draws each as a chip, coloured as the dashboards colour that status, and a click on it
+    lists the records that have it. Empty when the fact is not a breakdown by status.
     """
     if _dimension_of(fact) is not GroupDimension.STATE:
         return ""
-    groups: dict[str, Any] = dict(fact.value or {})
+    groups: dict[str, Any] = _by_state_label(fact.table, dict(fact.value or {}), blank="")
     if not groups:
         return ""
-    noun = _table_noun(fact.table)
     ordered = sorted(groups.items(), key=lambda item: (-int(item[1]), str(item[0])))
-    if len(ordered) == 1:
-        key = str(ordered[0][0])
-        if not key:
-            return f"כל ה{noun} ללא סטטוס."
-        label = state_label(fact.table, key)
-        return f"כל ה{noun} בסטטוס '{label}'." if label else f"כל ה{noun} במצב {key}."
-    items = [
-        f"{_status_name(fact.table, str(key))} ({int(count)})"
+    lines = ["לפי סטטוס:"]
+    lines.extend(
+        f"- {_status_name(fact.table, str(key))}: {int(count)}"
         for key, count in ordered[:MAX_GROUP_ROWS]
-    ]
+    )
     remaining = len(ordered) - MAX_GROUP_ROWS
     if remaining > 0:
-        items.append(f"ועוד {remaining} סטטוסים")
-    return f"לפי סטטוס: {', '.join(items[:-1])} ו{items[-1]}."
+        lines.append(f"- ועוד {remaining} סטטוסים")
+    return "\n".join(lines)
 
 
 def _records_page(
@@ -816,7 +915,7 @@ def _records_page(
         ),
     ]
     summary = (
-        render_fact(breakdown, timezone=timezone)
+        render_fact(breakdown, timezone=timezone, as_chips=True)
         if breakdown_asked and breakdown.value
         else _status_summary(breakdown)
     )
@@ -965,6 +1064,15 @@ def render_facts(
                     requester_question=requester_question,
                 )
             )
+    # What was done about the columns a person asked the table to carry: added, there already, none
+    # of that kind, or left out for the limit - in the code's words, under the table.
+    for fact in facts:
+        if fact.operation is StructuredOperation.LIST_RECORDS:
+            note = record_tables.column_note(
+                fact.table, record_tables.ask_columns(fact.table, question)
+            )
+            if note:
+                rendered.append(note)
     body = "\n\n".join(rendered)
     if window_label and not any(fact.time_range for fact in facts):
         return f"{body}\n\n(טווח זמן שהוחל: {window_label})"

@@ -23,6 +23,10 @@ def engine_options(settings: Settings) -> dict[str, object]:
     """
     return {
         "pool_pre_ping": True,
+        # Room for the threads FastAPI runs a synchronous endpoint on (the default 5 + 10 left a
+        # busy page waiting ten seconds for a connection): a closed network, one database beside it.
+        "pool_size": 20,
+        "max_overflow": 20,
         "pool_recycle": 1800,
         "pool_timeout": settings.database_pool_timeout_seconds,
         "echo": settings.database_echo,

@@ -38,15 +38,15 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.servicenow import (
     CHANGE_TABLE,
+    CHANGE_U_STATE_CANCELED,
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
-    STATE_LABELS_BY_TABLE,
     CmdbCiService,
     SysUserGroup,
 )
@@ -63,8 +63,21 @@ from app.services.assistant.plans import (
     TimeAxis,
     TimeRange,
 )
+from app.services.assistant.query_compiler import compile_node
+from app.services.assistant.record_tables import (
+    column_payload,
+    shows_cluster,
+    shows_project,
+    status_groups,
+    status_of,
+)
 from app.services.changeforge.classification import effective_change_type
+from app.services.dashboards.problems import OPENED as PROBLEM_OPENED
+from app.services.dashboards.vocabulary import IMPACT_LABELS, ticket_impact
 from app.services.search.sources import SERVICENOW_MODELS
+from app.services.servicenow import vocabulary as servicenow_vocabulary
+from app.services.servicenow.request_names import request_name
+from app.services.servicenow.visibility import visible_requests
 
 #: What a reader is told a structured number came from.
 #:
@@ -106,9 +119,14 @@ _TIME_COLUMNS: dict[str, dict[TimeAxis, str]] = {
         TimeAxis.CREATED: "opened_at",
         TimeAxis.UPDATED: "sys_updated_on",
     },
+    # A problem is *opened* when its fault began - ``work_start``, and the record's own
+    # ``opened_at`` for one that has none (the owner, 2026-10-20) - which is the date the Problems
+    # page counts and lists it by, so "נפתחו" here and the page say the same day (see
+    # ``_time_column``).
     PROBLEM_TABLE: {
         TimeAxis.CREATED: "opened_at",
         TimeAxis.UPDATED: "sys_updated_on",
+        TimeAxis.ACTUAL_START: "work_start",
     },
     REQUEST_ITEM_TABLE: {
         TimeAxis.CREATED: "opened_at",
@@ -230,7 +248,65 @@ def _column(table: str, name: str) -> Any:
     return column
 
 
+#: The tables whose records last for a while, so that "what was active during" has an answer.
+_INTERVAL_TABLES: tuple[str, ...] = (CHANGE_TABLE, PROBLEM_TABLE)
+
+
+def _interval(table: str) -> tuple[Any, Any, Any]:
+    """When the record began, when it ended, and whether it is still going on.
+
+    A change that ran is placed by when it ran; one that has not is placed by when it is planned
+    to. The two are never mixed: a running change with a planned end in the past is late, not
+    finished, and borrowing its planned end would end it while it is still running. A problem is
+    placed by ``work_start`` and ``work_end``. With no end, a record is going on only while it is
+    open; a closed one with no end is a moment at its start, because inventing a duration for it
+    would put it in windows it never touched.
+    """
+    if table == CHANGE_TABLE:
+        actual_start = _column(table, "db_actual_start_date")
+        start = func.coalesce(actual_start, _column(table, "start_date"))
+        end = case(
+            (actual_start.is_not(None), _column(table, "db_actual_end_date")),
+            else_=_column(table, "end_date"),
+        )
+        running = and_(actual_start.is_not(None), _lifecycle_clause(table, Lifecycle.OPEN))
+        return start, end, running.is_(True)
+    if table == PROBLEM_TABLE:
+        return (
+            _column(table, "work_start"),
+            _column(table, "work_end"),
+            _lifecycle_clause(table, Lifecycle.OPEN).is_(True),
+        )
+    raise UnsupportedQueryError(f"{table} has no start and end to overlap a window with")
+
+
+def _overlap_clause(table: str, window: TimeRange) -> Any:
+    """Records whose interval touches the half-open window ``[start, end)``.
+
+    ``event_start < window_end`` and ``event_end > window_start``: a record that ends exactly when
+    the window begins, or begins exactly when it ends, is not in it. A moment (no end, or an end
+    that is not after the start) belongs to the window when it falls inside ``[start, end)``.
+    A record with no start cannot be placed in time and is left out.
+    """
+    start, end, running = _interval(table)
+    lasting = and_(end.is_not(None), end > start)
+    open_ended = and_(end.is_(None), running)
+    return and_(
+        start.is_not(None),
+        start < window.end,
+        or_(
+            and_(lasting, end > window.start),
+            open_ended,
+            and_(~lasting, start >= window.start),
+        ),
+    )
+
+
 def _time_column(table: str, axis: TimeAxis) -> Any:
+    if axis is TimeAxis.OVERLAP:
+        raise UnsupportedQueryError(
+            "an overlap is an interval, not a column; it is applied by _overlap_clause"
+        )
     if axis is TimeAxis.ACTIVITY_START:
         if table != CHANGE_TABLE:
             raise UnsupportedQueryError(
@@ -241,6 +317,12 @@ def _time_column(table: str, axis: TimeAxis) -> Any:
         # has not. Both filtering and ordering go through here, so the two
         # cannot drift apart.
         return func.coalesce(_column(table, "db_actual_start_date"), _column(table, "start_date"))
+    if table == PROBLEM_TABLE and axis is TimeAxis.CREATED:
+        # The Problems page's own "opened" (``dashboards.problems.OPENED``): when the fault began,
+        # else when the record was opened. One definition, so a question about the problems opened
+        # last week finds the ones that page counts for that week. Filtering and ordering both come
+        # through here.
+        return PROBLEM_OPENED
     axes = _TIME_COLUMNS.get(table, {})
     if axis not in axes:
         raise UnsupportedQueryError(
@@ -277,6 +359,8 @@ def supports_axis(table: str, axis: TimeAxis) -> bool:
     """
     if axis is TimeAxis.ACTIVITY_START:
         return table == CHANGE_TABLE
+    if axis is TimeAxis.OVERLAP:
+        return table in _INTERVAL_TABLES
     return axis in _TIME_COLUMNS.get(table, {})
 
 
@@ -287,6 +371,12 @@ def supports_dimension(table: str, dimension: GroupDimension) -> bool:
     else:
         name = _DIMENSION_COLUMNS.get(dimension)
     if name is None:
+        return False
+    if table == REQUEST_ITEM_TABLE and dimension is GroupDimension.SERVICE:
+        # A request's service is *shown* (the Requests tables and its dialog) but not yet *asked
+        # about*: the column was added on 2026-10-22 and holds NULL for every request not read again
+        # since, so a question filtered by it would answer "none" for requests that do have one. The
+        # assistant keeps treating a service named in a request question as a mention in its text.
         return False
     return getattr(SERVICENOW_MODELS[table], name, None) is not None
 
@@ -302,15 +392,29 @@ _SEARCH_TEXT_FIELDS = {
 }
 
 
+def search_text_fields(table: str) -> tuple[str, ...]:
+    """The columns a text term is looked for in, for this table in the live profile.
+
+    A problem's ``description`` is whichever column the profile binds (the company's is
+    ``u_internal_info``): the standard column is not searched there, so a word that only the
+    standard field holds does not make a problem match.
+    """
+    fields = _SEARCH_TEXT_FIELDS[table]
+    if table == PROBLEM_TABLE:
+        bound = servicenow_vocabulary.problem_description_column()
+        return tuple(bound if field == "description" else field for field in fields)
+    return fields
+
+
 def _name_clause(table: str, match: NameMatch) -> Any:
     """Whether a record's name starts with, ends with, contains or is the words a question gave.
 
-    The name is the short description: the line the table shows. Case-insensitive, and the words
-    are matched as written - a ``%`` or ``_`` in them is a character, not a wildcard. A negated
-    match keeps a record with no name at all, which is certainly one that does not contain the
-    words.
+    The name is the short description: the line the table shows (or, when the question said
+    "שמספרן", the number). Case-insensitive, and the words are matched as written: a ``%`` or
+    ``_`` in them is a character, not a wildcard. A negated match keeps a record with no name at
+    all, which is certainly one that does not contain the words.
     """
-    column = getattr(SERVICENOW_MODELS[table], "short_description")  # noqa: B009
+    column = getattr(SERVICENOW_MODELS[table], match.field)
     term = match.term
     if match.mode is NameMode.STARTS:
         found = column.istartswith(term, autoescape=True)
@@ -323,6 +427,27 @@ def _name_clause(table: str, match: NameMatch) -> Any:
     return or_(column.is_(None), ~found) if match.negate else found
 
 
+def _name_clauses(table: str, names: tuple[NameMatch, ...]) -> list[Any]:
+    """The name conditions, with "או" honoured: matches joined by it hold if either does.
+
+    A run of matches linked by ``or_previous`` is one group of alternatives; the groups are
+    required together. Without a link, two matches are both required.
+    """
+    groups: list[list[Any]] = []
+    for match in names:
+        clause = _name_clause(table, match)
+        if match.or_previous and groups:
+            groups[-1].append(clause)
+        else:
+            groups.append([clause])
+    return [or_(*group) if len(group) > 1 else group[0] for group in groups]
+
+
+#: Request states the assistant never shows (the owner, 2026-11-09): -5 and 7. Applied in
+#: :func:`constraints`, so a count, a breakdown, a list and what retrieval may rank agree.
+ASSISTANT_HIDDEN_REQUEST_STATES: tuple[int, ...] = (-5, 7)
+
+
 def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | None) -> list[Any]:
     """Every WHERE clause the question implies, for this table.
 
@@ -333,6 +458,18 @@ def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | Non
     reveal it.
     """
     clauses: list[Any] = []
+    if table == REQUEST_ITEM_TABLE:
+        # A request in Closed Incomplete or On Hold is read and stored but is shown nowhere - not
+        # in a count, a list or what retrieval may rank. Whatever the plan says, this holds.
+        clauses.extend(visible_requests(_column(table, "state")))
+        state = _column(table, "state")
+        clauses.append(or_(state.is_(None), state.not_in(ASSISTANT_HIDDEN_REQUEST_STATES)))
+    if table == CHANGE_TABLE:
+        # The assistant lists no activity that has no status or was cancelled (the owner,
+        # 2026-11-09): neither is a record anyone asks it about.
+        u_state = _column(table, "u_state")
+        clauses.append(u_state.is_not(None))
+        clauses.append(u_state != CHANGE_U_STATE_CANCELED)
     if filters.teams:
         clauses.append(_column(table, "assignment_group").in_(list(filters.teams)))
     if filters.services:
@@ -355,14 +492,17 @@ def constraints(table: str, *, filters: PlanFilters, time_range: TimeRange | Non
         mentions = [
             getattr(model, field).icontains(term, autoescape=True)
             for term in filters.text_terms
-            for field in _SEARCH_TEXT_FIELDS[table]
+            for field in search_text_fields(table)
             if getattr(model, field, None) is not None
         ]
         if mentions:
             clauses.append(or_(*mentions))
-    for match in filters.names:
-        clauses.append(_name_clause(table, match))
-    if time_range is not None:
+    clauses.extend(_name_clauses(table, filters.names))
+    for node in filters.where:
+        clauses.append(compile_node(table, node))
+    if time_range is not None and time_range.axis is TimeAxis.OVERLAP:
+        clauses.append(_overlap_clause(table, time_range))
+    elif time_range is not None:
         column = _time_column(table, time_range.axis)
         clauses.append(column >= time_range.start)
         clauses.append(column < time_range.end)
@@ -413,6 +553,8 @@ class StructuredFact:
     #: from the second ten - "להלן 10 האחרונים" is a false statement about rows
     #: eleven to twenty.
     offset: int = 0
+    #: The optional columns a person asked a listing's table to carry (``record_tables``).
+    extra_columns: tuple[str, ...] = ()
     #: When the newest record in this dataset was placed, on the dataset's own
     #: clock. Set **only when the result is empty**, because that is the only
     #: time it changes the answer.
@@ -435,7 +577,7 @@ class StructuredFact:
         return STRUCTURED_LABEL
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "evidence_id": self.evidence_id,
             "evidence_type": "structured",
             "display_label": self.display_label,
@@ -450,6 +592,19 @@ class StructuredFact:
             "offset": self.offset,
             "source_newest": self.source_newest.isoformat() if self.source_newest else None,
         }
+        if self.operation is StructuredOperation.LIST_RECORDS:
+            # What the table of this listing is made of, so the page draws exactly these columns
+            # and keeps no list of its own (``record_tables.RECORD_TABLE_COLUMNS``).
+            payload["columns"] = column_payload(self.table, self.extra_columns)
+        elif (
+            self.operation is StructuredOperation.GROUP_COUNT
+            and self.unit == str(GroupDimension.STATE)
+            and isinstance(self.value, dict)
+        ):
+            # The chips under the table: one group per status word, with the colour key and the
+            # stored states a click narrows the records to (``record_tables.status_groups``).
+            payload["groups"] = status_groups(self.table, self.value)
+        return payload
 
 
 def newest_record(session: Session, table: str) -> datetime | None:
@@ -641,13 +796,11 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None
 
 
-def _state_label(row: Any, state: Any) -> str | None:
-    """The Hebrew status the dashboards show for this row's table and state, or nothing."""
-    ladder = STATE_LABELS_BY_TABLE.get(getattr(type(row), "__tablename__", ""), {})
-    try:
-        return ladder.get(int(state)) if state is not None else None
-    except (TypeError, ValueError):
-        return None
+def _description_of(row: Any) -> Any:
+    """A record's description: for a problem the bound column, for the rest the standard one."""
+    if getattr(type(row), "__tablename__", "") == PROBLEM_TABLE:
+        return getattr(row, servicenow_vocabulary.problem_description_column(), None)
+    return getattr(row, "description", None)
 
 
 def _record_summary(
@@ -665,22 +818,43 @@ def _record_summary(
     the attribute so that a Change cannot answer to ``state`` at all.
 
     The dates are carried with the kind of clock they are. A Change has a *planned*
-    window and, once it has started, an *actual* start; an answer that says "when"
-    without saying which one is the source of the commonest confusion about a
+    window and, once it has started, an *actual* start and end; an answer that says
+    "when" without saying which one is the source of the commonest confusion about a
     planned activity, and the summary keeps them apart so nothing downstream has to
-    guess.
+    guess. The actual start and end are **what the mirror holds**, also for an activity
+    that has not started (the planner's start is the operational start, so ChangeForge may
+    have copied the plan into ``db_actual_start_date``): the answer about one record needs
+    that value to say the data is inconsistent. Whether the table *shows* it is the
+    column's rule (``record_tables.RECORD_TABLE_COLUMNS``: the start in fact is drawn only
+    for an activity that has started), and so is the sentence under the table
+    (``record_tables.has_started``).
+
+    The cells of the table are the row's own keys, listed with the table's columns: the
+    status word, the service and the team as names, the project of a ticket or a request,
+    and a request's name - the catalogue item's.
     """
+    table = getattr(type(row), "__tablename__", "")
     lifecycle = getattr(row, "u_state", None)
     if lifecycle is None:
         lifecycle = getattr(row, "state", None)
+    status = status_of(table, lifecycle)
     summary: dict[str, Any] = {
         "sys_id": row.sys_id,
         "number": getattr(row, "number", None),
-        "short_description": getattr(row, "short_description", None),
+        # A request is called by its catalogue item, also for a request mirrored before the
+        # catalogue name was kept; the title column is only the fallback (``request_name``).
+        "short_description": (
+            request_name(row)
+            if table == REQUEST_ITEM_TABLE
+            else getattr(row, "short_description", None)
+        ),
         "state": lifecycle,
-        # The word the dashboards use for it. None for a request, which has no verified names:
-        # its status is shown as the number it is.
-        "state_label": _state_label(row, lifecycle),
+        # The word the Cloud Statistics page of this table says for it, and the stage that page
+        # colours it by (a ticket, a request or a problem; an activity is coloured by ``state``),
+        # from the same ladder everywhere. None for a state the profile does not list: it is shown
+        # as the number it is, never guessed into a word.
+        "state_label": status.word,
+        "state_key": status.key,
         "sys_updated_on": _iso(getattr(row, "sys_updated_on", None)),
     }
     if hasattr(row, "u_state"):
@@ -698,15 +872,35 @@ def _record_summary(
         service = getattr(row, "business_service", None)
         group = getattr(row, "assignment_group", None)
         summary.update(
-            opened_at=_iso(getattr(row, "opened_at", None)),
+            # A problem says the day its page says (``dashboards.problems.OPENED``: the fault's
+            # start, else the record's opening); the other tables have the one column.
+            opened_at=_iso(
+                (getattr(row, "work_start", None) or getattr(row, "opened_at", None))
+                if table == PROBLEM_TABLE
+                else getattr(row, "opened_at", None)
+            ),
             resolved_at=_iso(getattr(row, "resolved_at", None)),
             active=getattr(row, "active", None),
             service=(service_names or {}).get(service) if service else None,
             # The group is stored as a sys_id on these three tables; the name is a lookup.
             team=(team_names or {}).get(group) if group else None,
             # What somebody wrote, for the questions that ask what was reported or requested.
-            description=_plain_text(getattr(row, "description", None), limit=220),
+            description=_plain_text(_description_of(row), limit=220),
         )
+        if hasattr(row, "u_project_name") and shows_project(table):
+            # The project, by its display text (it arrives in the same response as the id). Only
+            # where the registry shows it: a field it stops showing is no longer exposed.
+            summary["project"] = getattr(row, "u_project_name", None) or None
+        if hasattr(row, "cluster") and shows_cluster(table):
+            # A request's cluster (its catalogue variable): the listing's column of that name.
+            summary["cluster"] = getattr(row, "cluster", None) or None
+        if table == INCIDENT_TABLE:
+            # The ticket's SLA level, as the Tickets page says it (Low / Normal / High / Urgent):
+            # the list a status chip opens shows it, as that page's own lists do. A request's is
+            # read from its form's variables, which this row does not carry, so it has none here.
+            impact = ticket_impact(getattr(row, "impact", None))
+            summary["impact"] = impact
+            summary["impact_label"] = IMPACT_LABELS[impact] if impact else None
         if hasattr(row, "cause_notes"):
             # The Problem's root-cause field. Empty on most records, and a question about the
             # cause is answered from this field or not at all - never from the title.
@@ -949,6 +1143,7 @@ def execute(
             contributing_count=total,
             representative=summaries,
             offset=request.offset,
+            extra_columns=request.extra_columns,
             source_newest=_freshness(total),
         )
 

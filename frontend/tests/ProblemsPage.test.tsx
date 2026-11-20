@@ -16,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
+import { TYPE_COLOURS } from "@/features/changes/palette";
 import { NATURE_COLOURS } from "@/features/dashboards/constants";
 
 import {
@@ -389,6 +390,57 @@ describe("the two duration cards", () => {
   });
 });
 
+describe("the corners of a card", () => {
+  const card = async (name: string) => await screen.findByRole("region", { name });
+
+  it("says in the investigation card's top corner that its problems are still being investigated, in orange", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const investigation = await card("זמן ממוצע של תקלות בתחקור לפי צוות");
+
+    const chip = investigation.querySelector<HTMLElement>(".panel__status");
+    expect(chip).toHaveTextContent("בתחקור");
+    expect(chip).toHaveAttribute("data-tone", "orange");
+    expect(investigation.querySelector(".panel__header")).toContainElement(chip);
+  });
+
+  it("says in the resolution card's top corner that its problems are resolved, in green", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const chip = (await card("זמן ממוצע עד פתרון לפי צוות")).querySelector<HTMLElement>(
+      ".panel__status",
+    );
+
+    expect(chip).toHaveTextContent("נפתרו");
+    expect(chip).toHaveAttribute("data-tone", "green");
+  });
+
+  it("says all statuses, in grey, over the nature of the problems: it is read for every one of them", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const chip = (await card("מהות התקלה לפי צוות")).querySelector<HTMLElement>(".panel__status");
+
+    expect(chip).toHaveTextContent("כל הסטטוסים");
+    expect(chip).toHaveAttribute("data-tone", "gray");
+  });
+
+  it("has no total in any chart's bottom corner: only Requests says it (owner, 2026-10-27)", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    for (const name of [
+      "זמן ממוצע של תקלות בתחקור לפי צוות",
+      "זמן ממוצע עד פתרון לפי צוות",
+      "מהות התקלה לפי צוות",
+    ]) {
+      const panel = await card(name);
+      // Once the chart has its figures: a card that is still loading has no total either.
+      await waitFor(() => expect(within(panel).queryByText("טוען…"), name).toBeNull());
+      expect(panel.querySelector(".panel__total"), name).toBeNull();
+      expect(panel.querySelector(".panel__frame"), name).toBeNull();
+    }
+  });
+});
+
 describe("the nature of the problems", () => {
   it("is a full-width card with the AI mark, after the two duration cards", async () => {
     renderWithProviders(<App />, { route: ROUTE });
@@ -413,7 +465,7 @@ describe("the nature of the problems", () => {
       within(legend)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["זמינות שירות", "רשת ותקשורת"]);
+    ).toEqual(["שגיאת תצורה", "כשל תשתית"]);
   });
 
   it("gives a nature the same colour wherever it appears, fixed by its key", async () => {
@@ -424,7 +476,7 @@ describe("the nature of the problems", () => {
     const swatches = Array.from(legend.querySelectorAll<HTMLElement>(".ops-nature__swatch")).map(
       (swatch) => swatch.style.backgroundColor,
     );
-    const expected = ["availability", "network"].map((key) => {
+    const expected = ["configuration", "infrastructure"].map((key) => {
       const probe = document.createElement("span");
       probe.style.backgroundColor = NATURE_COLOURS[key] as string;
       return probe.style.backgroundColor;
@@ -434,23 +486,21 @@ describe("the nature of the problems", () => {
 
   it("has a colour for every nature the vocabulary can produce, all different", () => {
     const keys = [
-      "availability",
-      "performance",
-      "network",
-      "storage",
-      "database",
-      "security",
-      "identity",
       "configuration",
-      "containers",
-      "integration",
-      "monitoring",
-      "application",
+      "software",
+      "resources",
+      "infrastructure",
+      "security",
+      "external",
       "other",
     ];
 
     expect(Object.keys(NATURE_COLOURS).sort()).toEqual([...keys].sort());
     expect(new Set(Object.values(NATURE_COLOURS)).size).toBe(keys.length);
+  });
+
+  it("uses the colours of the nature of the activities, so the two charts read as one family", () => {
+    expect(new Set(Object.values(NATURE_COLOURS))).toEqual(new Set(TYPE_COLOURS));
   });
 
   it("gives screen readers the counts behind the bars", async () => {

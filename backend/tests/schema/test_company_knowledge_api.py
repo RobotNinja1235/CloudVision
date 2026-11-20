@@ -34,11 +34,6 @@ from app.api.deps import SessionDep  # noqa: F401  - imported for the override's
 from app.core.config import Settings
 from app.db.session import get_db
 from app.main import create_app
-from app.models.offline_knowledge import (
-    KNOWLEDGE_IMPORT_SUCCEEDED,
-    KnowledgeDocument,
-    KnowledgeImport,
-)
 from app.models.servicenow import CmdbCiService
 
 pytestmark = pytest.mark.integration
@@ -46,8 +41,6 @@ pytestmark = pytest.mark.integration
 NOW = datetime(2026, 9, 9, 12, 0, tzinfo=UTC)
 
 TABLES = (
-    "knowledge_documents",
-    "knowledge_imports",
     "cloud_service_knowledge",
     "cloud_service_dependencies",
     "customer_system_services",
@@ -108,39 +101,6 @@ def catalogue(factory: sessionmaker[Session]) -> None:
                     assignment_group="Cloud Security",
                 ),
             ]
-        )
-        session.commit()
-
-
-@pytest.fixture
-def library_rows(factory: sessionmaker[Session]) -> None:
-    """One imported reference document, with the import that brought it in."""
-    with factory() as session:
-        record = KnowledgeImport(
-            pack_id="cloud-technologies",
-            pack_version="2026.09.1",
-            manifest_hash="a" * 64,
-            status=KNOWLEDGE_IMPORT_SUCCEEDED,
-            imported_at=NOW,
-        )
-        session.add(record)
-        session.flush()
-        session.add(
-            KnowledgeDocument(
-                canonical_key="postgresql/overview",
-                version=1,
-                title="PostgreSQL",
-                topic="cloud-platform",
-                technology="PostgreSQL",
-                body="# PostgreSQL\n\nA relational database.\n",
-                content_hash="d" * 64,
-                source_title="CloudVision curated technical reference",
-                author="CloudVision",
-                organization="CloudVision",
-                license="CC0-1.0",
-                is_current=True,
-                import_id=record.id,
-            )
         )
         session.commit()
 
@@ -610,134 +570,9 @@ class TestServiceKnowledge:
         assert detail["knowledge"]["purpose"] == "Datastore"
 
 
-class TestTheReferenceLibrary:
-    """General knowledge is visible, attributable, and not editable here.
+class TestThereIsNoGeneralKnowledgeLibrary:
+    """The reference library is not served: the future model brings its own general knowledge."""
 
-    An editor over these rows would quietly turn general knowledge into company
-    truth: somebody corrects a reference page to match how this company runs the
-    technology, the row still says `general_knowledge`, and the assistant's
-    precedence rule ends up resting on a distinction that stopped being true.
-    """
-
-    def test_documents_are_listed_with_their_provenance(
-        self, client: TestClient, library_rows: None
-    ) -> None:
-        listed = client.get("/api/knowledge/documents").json()
-
-        assert listed["total"] == 1
-        document = listed["documents"][0]
-        assert document["title"] == "PostgreSQL"
-        assert document["license"] == "CC0-1.0"
-        assert document["organization"] == "CloudVision"
-        assert document["technology"] == "PostgreSQL"
-
-    def test_a_listing_carries_no_bodies(self, client: TestClient, library_rows: None) -> None:
-        """Forty pages of prose to render forty titles is a cost with no reader."""
-        listed = client.get("/api/knowledge/documents").json()
-
-        assert "body" not in listed["documents"][0]
-
-    def test_the_body_arrives_only_on_the_detail_read(
-        self, client: TestClient, library_rows: None
-    ) -> None:
-        document_id = client.get("/api/knowledge/documents").json()["documents"][0]["id"]
-
-        detail = client.get(f"/api/knowledge/documents/{document_id}").json()
-
-        assert "A relational database" in detail["body"]
-
-    def test_every_document_is_labelled_general_knowledge(
-        self, client: TestClient, library_rows: None
-    ) -> None:
-        """The label a reader needs, carried as a constant rather than inferred."""
-        document = client.get("/api/knowledge/documents").json()["documents"][0]
-
-        assert document["knowledge_type"] == "general_knowledge"
-        assert document["editable"] is False
-
-    def test_current_superseded_and_retired_are_distinguishable(
-        self, client: TestClient, library_rows: None, factory: sessionmaker[Session]
-    ) -> None:
-        """Three columns, one word. The word is what an operator reads."""
-        with factory() as session:
-            import_id = session.execute(text("SELECT id FROM knowledge_imports")).scalar_one()
-            session.add_all(
-                [
-                    KnowledgeDocument(
-                        canonical_key="redis/overview",
-                        version=1,
-                        title="Redis v1",
-                        body="Old text",
-                        content_hash="b" * 64,
-                        is_current=False,
-                        superseded_at=NOW,
-                        import_id=import_id,
-                    ),
-                    KnowledgeDocument(
-                        canonical_key="memcached/overview",
-                        version=1,
-                        title="Memcached",
-                        body="Withdrawn text",
-                        content_hash="c" * 64,
-                        is_current=False,
-                        retired_at=NOW,
-                        import_id=import_id,
-                    ),
-                ]
-            )
-            session.commit()
-
-        everything = client.get("/api/knowledge/documents?current_only=false").json()
-        states = {item["title"]: item["state"] for item in everything["documents"]}
-
-        assert states == {
-            "PostgreSQL": "current",
-            "Redis v1": "superseded",
-            "Memcached": "retired",
-        }
-
-    def test_the_library_shows_what_is_current_by_default(
-        self, client: TestClient, library_rows: None, factory: sessionmaker[Session]
-    ) -> None:
-        with factory() as session:
-            import_id = session.execute(text("SELECT id FROM knowledge_imports")).scalar_one()
-            session.add(
-                KnowledgeDocument(
-                    canonical_key="redis/overview",
-                    version=1,
-                    title="Redis v1",
-                    body="Old text",
-                    content_hash="b" * 64,
-                    is_current=False,
-                    superseded_at=NOW,
-                    import_id=import_id,
-                )
-            )
-            session.commit()
-
-        assert client.get("/api/knowledge/documents").json()["total"] == 1
-
-    def test_search_covers_title_technology_and_key(
-        self, client: TestClient, library_rows: None
-    ) -> None:
-        assert client.get("/api/knowledge/documents?q=postgre").json()["total"] == 1
-        assert client.get("/api/knowledge/documents?q=overview").json()["total"] == 1
-        assert client.get("/api/knowledge/documents?q=kafka").json()["total"] == 0
-
-    @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-    def test_no_verb_can_edit_the_library(
-        self, client: TestClient, library_rows: None, method: str
-    ) -> None:
-        document_id = client.get("/api/knowledge/documents").json()["documents"][0]["id"]
-
-        response = getattr(client, method)(f"/api/knowledge/documents/{document_id}")
-
-        assert response.status_code == 405
-
-    def test_there_is_no_route_that_creates_a_document(
-        self, client: TestClient, library_rows: None
-    ) -> None:
-        assert client.post("/api/knowledge/documents", json={"title": "Mine"}).status_code == 405
-
-    def test_an_unknown_document_is_404(self, client: TestClient) -> None:
-        assert client.get("/api/knowledge/documents/9999").status_code == 404
+    @pytest.mark.parametrize("path", ["/api/knowledge/documents", "/api/knowledge/documents/1"])
+    def test_the_library_paths_are_gone(self, client: TestClient, path: str) -> None:
+        assert client.get(path).status_code == 404

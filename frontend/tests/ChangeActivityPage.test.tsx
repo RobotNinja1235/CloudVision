@@ -12,12 +12,17 @@
  * refuses to display.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
 import {
+  DELAY_TITLE,
+  OVERRUN_TITLE,
+  TYPES_TITLE,
   TOP_DELAY_TITLE as TOP_DELAY_HEADING,
   TOP_OVERRUN_TITLE as TOP_OVERRUN_HEADING,
   TYPES_SUBTITLE,
@@ -28,7 +33,7 @@ import { LIFECYCLE_TITLE } from "@/features/changes/ChangeLifecycleFlow";
 import { presetForSlug, slugForPreset } from "@/navigation/changeRanges";
 import { ALL_ACTIVITIES_LABEL } from "@/pages/ChangeActivityPage";
 
-import { jsonResponse, renderWithProviders } from "./testUtils";
+import { createTestQueryClient, jsonResponse, renderWithProviders } from "./testUtils";
 
 const UI_CONFIG = {
   timezone: "Asia/Jerusalem",
@@ -195,20 +200,20 @@ describe("Change dashboard routing", () => {
   });
 
   it("restores Today from its own route", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const selector = await screen.findByLabelText("טווח זמן");
     expect(selector).toHaveValue("today");
   });
 
   it("restores a different preset from its own route", async () => {
-    open("/statistics/changes/last-month");
+    open("/statistics/changes?range=last-month");
 
     expect(await screen.findByLabelText("טווח זמן")).toHaveValue("last_month");
   });
 
   it("restores a custom range from the query string", async () => {
-    open("/statistics/changes/custom?from=2026-09-01&to=2026-09-03");
+    open("/statistics/changes?range=custom&from=2026-09-01&to=2026-09-03");
 
     expect(await screen.findByLabelText("טווח זמן")).toHaveValue("custom");
     // The dates are shown exactly as written, not shifted by a zone
@@ -218,7 +223,7 @@ describe("Change dashboard routing", () => {
   });
 
   it("restores the selected team from the query string", async () => {
-    open("/statistics/changes/today?team=Software");
+    open("/statistics/changes?range=today&team=Software");
 
     const select = await screen.findByLabelText("שם צוות");
     // The option list arrives from /changes/teams; a select cannot hold a
@@ -228,7 +233,7 @@ describe("Change dashboard routing", () => {
   });
 
   it("sends the selected team to every dashboard query", async () => {
-    open("/statistics/changes/today?team=Software");
+    open("/statistics/changes?range=today&team=Software");
 
     await waitFor(() => expect(requested.some((url) => url.includes("delay-by-team"))).toBe(true));
     const dashboard = requested.filter((url) => url.includes("/analytics/changes/"));
@@ -241,7 +246,7 @@ describe("Change dashboard routing", () => {
 
   it("puts a team choice into the URL", async () => {
     const user = userEvent.setup();
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const select = await screen.findByLabelText("שם צוות");
     await within(select).findByRole("option", { name: "Software" });
@@ -251,7 +256,7 @@ describe("Change dashboard routing", () => {
   });
 
   it("defaults the team selector to every team", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const select = await screen.findByLabelText("שם צוות");
     expect(select).toHaveValue("");
@@ -259,7 +264,7 @@ describe("Change dashboard routing", () => {
   });
 
   it("offers the team names the API returned", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const select = await screen.findByLabelText("שם צוות");
     // "Software", not "צוות לא ממופה": the stored display value is the name.
@@ -270,7 +275,7 @@ describe("Change dashboard routing", () => {
 
 describe("Change lifecycle strip", () => {
   it("maps every status to its own count", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     await waitFor(() => expect(strip.querySelector('[data-u-state="3"]')).not.toBeNull());
@@ -289,14 +294,14 @@ describe("Change lifecycle strip", () => {
   });
 
   it("does not draw canceled as a stage", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     expect(strip.querySelector('[data-u-state="4"]')).toBeNull();
   });
 
   it("shows the CEO note as copy beside the new count", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     const first = strip.querySelector('[data-u-state="-5"]');
@@ -307,7 +312,7 @@ describe("Change lifecycle strip", () => {
 
   it("opens the list of the activities behind a status, ten to a page", async () => {
     const user = userEvent.setup();
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     const open_ = await within(strip).findByRole("button", { name: /נפתח: 7 פעילויות/ });
@@ -331,7 +336,7 @@ describe("Change lifecycle strip", () => {
 
   it("asks for the list with the team and the window the strip was counted with", async () => {
     const user = userEvent.setup();
-    open("/statistics/changes/today?team=Software");
+    open("/statistics/changes?range=today&team=Software");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     await user.click(await within(strip).findByRole("button", { name: /בביצוע: 1 פעילויות/ }));
@@ -350,7 +355,7 @@ describe("Change lifecycle strip", () => {
 
   it("closes the list with Escape and leaves the page where it was", async () => {
     const user = userEvent.setup();
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     await user.click(await within(strip).findByRole("button", { name: /הסתיימו: 11 פעילויות/ }));
@@ -377,7 +382,7 @@ describe("Change lifecycle strip", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     await within(strip).findByRole("button", { name: /בביצוע: 1 פעילויות/ });
@@ -397,7 +402,7 @@ describe("Change lifecycle strip", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     await waitFor(() => expect(strip.querySelector('[data-u-state="3"]')).not.toBeNull());
@@ -408,7 +413,7 @@ describe("Change lifecycle strip", () => {
 
 describe("Change dashboard charts", () => {
   it("shows the delay chart with its team names", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     expect(
@@ -417,7 +422,7 @@ describe("Change dashboard charts", () => {
   });
 
   it("shows the overrun chart", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     expect(
@@ -426,7 +431,7 @@ describe("Change dashboard charts", () => {
   });
 
   it("names the type chart as an AI derivation", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     expect(
@@ -436,7 +441,7 @@ describe("Change dashboard charts", () => {
   });
 
   it("asks the completed-only endpoints, not the general ones", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     await waitFor(() =>
       expect(requested.some((url) => url.includes("completed/delay-by-team"))).toBe(true),
@@ -449,7 +454,7 @@ describe("Change dashboard charts", () => {
   });
 
   it("shows the top-delay table without being asked", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     // Open by default: the reference shows the rows, and half of what this
@@ -463,7 +468,7 @@ describe("Change dashboard charts", () => {
   });
 
   it("shows the top-overrun table without being asked", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
 
@@ -472,7 +477,7 @@ describe("Change dashboard charts", () => {
 
   it("collapses a Top table on request", async () => {
     const user = userEvent.setup();
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     const toggle = await within(panel).findByRole("button", { name: TOP_DELAY_HEADING });
@@ -485,7 +490,7 @@ describe("Change dashboard charts", () => {
   });
 
   it("names every category the API returned, and only those", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
 
@@ -505,7 +510,7 @@ describe("Change dashboard charts", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     expect(await within(panel).findByRole("alert")).toHaveTextContent("לא ניתן לטעון את הנתונים");
@@ -522,7 +527,7 @@ describe("Change dashboard charts", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     expect(await within(panel).findByText("אין נתונים בטווח שנבחר.")).toBeVisible();
@@ -611,7 +616,7 @@ describe("teams without a bar in the timing charts", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     expect(await within(panel).findByText("אין נתונים בטווח שנבחר.")).toBeVisible();
@@ -637,7 +642,7 @@ describe("teams without a bar in the timing charts", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     expect(await within(panel).findByText("אין איחור בטווח שנבחר.")).toBeVisible();
@@ -661,7 +666,7 @@ describe("teams without a bar in the timing charts", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     await within(panel).findByText("CHG0030162");
@@ -682,7 +687,7 @@ describe("teams without a bar in the timing charts", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     const row = (await within(panel).findByText("CHG0030145")).closest("tr");
@@ -727,7 +732,7 @@ describe("Change dashboard Top-10 tables", () => {
 
   it("shows a failed top-delay request as an error, not as an empty table", async () => {
     failOnly("completed/top-delay");
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
 
@@ -751,7 +756,7 @@ describe("Change dashboard Top-10 tables", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
 
@@ -763,7 +768,7 @@ describe("Change dashboard Top-10 tables", () => {
 
   it("shows a failed top-overrun request as an error in its own panel only", async () => {
     failOnly("completed/top-overrun");
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const overrun = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     expect(await within(disclosure(overrun)).findByRole("alert")).toBeVisible();
@@ -777,7 +782,7 @@ describe("Change dashboard Top-10 tables", () => {
 
   it("keeps a working top table usable when the chart above it fails", async () => {
     failOnly("completed/delay-by-team");
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     // The chart says what happened to the chart.
@@ -793,7 +798,7 @@ describe("Change dashboard Top-10 tables", () => {
   it("stops announcing a top failure once the table is collapsed", async () => {
     const user = userEvent.setup();
     failOnly("completed/top-delay");
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     expect(await within(disclosure(panel)).findByRole("alert")).toBeVisible();
@@ -819,7 +824,7 @@ describe("Change dashboard Top-10 tables", () => {
  */
 describe("the reference composition", () => {
   it("names the page and its two filters", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     expect(await screen.findByRole("heading", { name: "פעילויות", level: 1 })).toBeVisible();
     // Labels above their controls, both inside one card.
@@ -829,7 +834,7 @@ describe("the reference composition", () => {
   });
 
   it("gives the lifecycle strip a heading only when it has one to give", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
 
@@ -851,14 +856,14 @@ describe("the reference composition", () => {
   });
 
   it("titles both Top tables", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     expect(await screen.findByRole("button", { name: TOP_OVERRUN_HEADING })).toBeVisible();
     expect(await screen.findByRole("button", { name: TOP_DELAY_HEADING })).toBeVisible();
   });
 
   it("puts the composition card at the bottom, still named as an AI derivation", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     expect(
@@ -868,7 +873,7 @@ describe("the reference composition", () => {
   });
 
   it("links each Top row's number to its own ServiceNow record", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     const link = (await within(panel).findByText("CHG0030162")) as HTMLAnchorElement;
@@ -894,7 +899,7 @@ describe("the reference composition", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     const cell = await within(panel).findByText("CHG0030162");
@@ -904,7 +909,7 @@ describe("the reference composition", () => {
   });
 
   it("shows completion times as dates, never as a timezone key", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("איחור ממוצע לפי צוות");
     // The instant the API returned, in the application zone, as a date a
@@ -924,7 +929,7 @@ describe("the reference composition", () => {
   });
 
   it("carries none of the wording the redesign retired", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     await screen.findByLabelText("מצב הפעילויות");
     // `(חדשות)` was a second status beside `נפתח`; the parenthetical gloss is
@@ -933,7 +938,7 @@ describe("the reference composition", () => {
   });
 
   it("draws only the teams and rows the API returned", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     await within(panel).findByText("CHG0030162");
@@ -956,7 +961,7 @@ describe("the reference composition", () => {
  */
 describe("the pre-15.8 corrections", () => {
   it("opens the whole ServiceNow activity list from the title mark", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const link = await screen.findByRole("link", { name: ALL_ACTIVITIES_LABEL });
 
@@ -983,7 +988,7 @@ describe("the pre-15.8 corrections", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     await screen.findByRole("heading", { name: "פעילויות", level: 1 });
     // A link to nowhere is worse than no link: it looks like it should work.
@@ -991,7 +996,7 @@ describe("the pre-15.8 corrections", () => {
   });
 
   it("offers the rolling presets by their new names", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const select = await screen.findByLabelText("טווח זמן");
     expect(within(select).getByRole("option", { name: "שבוע אחרון" })).toBeInTheDocument();
@@ -1014,7 +1019,7 @@ describe("the pre-15.8 corrections", () => {
   });
 
   it("restores a rolling preset from its own route", async () => {
-    open("/statistics/changes/last-week");
+    open("/statistics/changes?range=last-week");
 
     const select = await screen.findByLabelText("טווח זמן");
     expect(select).toHaveValue("last_week");
@@ -1022,7 +1027,7 @@ describe("the pre-15.8 corrections", () => {
   });
 
   it("drops the applied-window sentence from the filter card", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const card = await screen.findByTestId("stats-filters");
     // The window is what the preset's own label says. The zone stays correct
@@ -1035,7 +1040,7 @@ describe("the pre-15.8 corrections", () => {
   it("still reports a range that cannot resolve", async () => {
     // Only the applied-window line went. An unresolvable selection is a real
     // state and has to say so.
-    open("/statistics/changes/custom?from=2026-09-05&to=2026-09-01");
+    open("/statistics/changes?range=custom&from=2026-09-05&to=2026-09-01");
 
     // Once, beside the control that is wrong - not again at the top of the
     // page, which is where the same sentence used to be repeated.
@@ -1046,7 +1051,7 @@ describe("the pre-15.8 corrections", () => {
 
   it("shows only the header while the range cannot resolve", async () => {
     // As on Tickets, Requests and Problems: the filter stays, the sections go.
-    open("/statistics/changes/custom?from=2026-09-05&to=2026-09-01");
+    open("/statistics/changes?range=custom&from=2026-09-05&to=2026-09-01");
 
     await screen.findByRole("alert");
     expect(screen.getByRole("heading", { level: 1, name: /פעילויות/ })).toBeVisible();
@@ -1058,7 +1063,7 @@ describe("the pre-15.8 corrections", () => {
   });
 
   it("names the activity column by what it holds", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const overrun = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     const delay = await screen.findByLabelText("איחור ממוצע לפי צוות");
@@ -1084,7 +1089,7 @@ describe("the pre-15.8 corrections", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("חריגה ממוצעת מהזמן לפי צוות");
     const cell = await within(panel).findByTitle(long);
@@ -1100,7 +1105,7 @@ describe("the pre-15.8 corrections", () => {
     // Equal width is a property of the layout, not of the text inside it.
     // jsdom computes no geometry, so the contract is asserted where it is
     // expressed: two equal columns, and children that fill them.
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const card = await screen.findByTestId("stats-filters");
     expect(card.querySelector(".time-range")).not.toBeNull();
@@ -1111,7 +1116,7 @@ describe("the pre-15.8 corrections", () => {
   });
 
   it("keeps the lifecycle strip's geometry hooks", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const strip = await screen.findByLabelText("מצב הפעילויות");
     await waitFor(() => expect(strip.querySelector('[data-u-state="3"]')).not.toBeNull());
@@ -1126,7 +1131,7 @@ describe("the pre-15.8 corrections", () => {
   });
 
   it("never renders an unclassified category", async () => {
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     await within(panel).findByText("תחזוקה");
@@ -1155,7 +1160,7 @@ describe("the pre-15.8 corrections", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     expect(await within(panel).findByText("תחזוקה")).toBeVisible();
@@ -1194,7 +1199,7 @@ describe("the pre-15.8 corrections", () => {
         return jsonResponse(route(url));
       }),
     );
-    open("/statistics/changes/today");
+    open("/statistics/changes?range=today");
 
     const panel = await screen.findByLabelText("מהות הפעילות לפי צוות");
     for (const label of many) {
@@ -1203,5 +1208,90 @@ describe("the pre-15.8 corrections", () => {
     for (const url of requested.filter((each) => each.includes("/analytics/changes/completed/"))) {
       expect(url).not.toContain("limit=");
     }
+  });
+});
+
+describe("the corners of a card", () => {
+  it("says in each chart's top corner that its activities are the ones that finished, in grey", async () => {
+    open("/statistics/changes?range=today");
+
+    for (const name of [OVERRUN_TITLE, DELAY_TITLE, TYPES_TITLE]) {
+      const card = await screen.findByLabelText(name);
+      const chip = card.querySelector<HTMLElement>(".panel__status");
+      expect(chip, name).toHaveTextContent("הסתיימו");
+      expect(chip, name).toHaveAttribute("data-tone", "gray");
+    }
+  });
+
+  it("has no total in any chart's bottom corner: the Activities page does not say it (owner, 2026-10-27)", async () => {
+    open("/statistics/changes?range=today");
+
+    for (const name of [OVERRUN_TITLE, DELAY_TITLE, TYPES_TITLE]) {
+      const card = await screen.findByLabelText(name);
+      // Once the chart has its figures: a card that is still loading has no total either.
+      await waitFor(() => expect(within(card).queryByText("טוען…"), name).toBeNull());
+      expect(card.querySelector(".panel__total"), name).toBeNull();
+      expect(card.querySelector(".panel__frame"), name).toBeNull();
+    }
+  });
+});
+
+describe("an activity's record has an address of its own", () => {
+  function Probe() {
+    const location = useLocation();
+    return <output data-testid="address">{location.pathname + location.search}</output>;
+  }
+
+  function mount(route: string) {
+    return render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter initialEntries={[route]}>
+          <App />
+          <Probe />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  const search = () =>
+    new URLSearchParams((screen.getByTestId("address").textContent ?? "").split("?")[1] ?? "");
+
+  it("is written when a row of a Top table opens it, as `?activity=<sys_id>`", async () => {
+    const user = userEvent.setup();
+    mount("/statistics/changes?range=today");
+
+    const rows = await screen.findAllByText("שדרוג ברוקר");
+    await user.click(rows[0]!);
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(search().get("activity")).toBe("a".repeat(32));
+    expect(search().get("range")).toBe("today");
+  });
+
+  it("opens from a link, over the dashboard, and asks for that one activity's record", async () => {
+    mount(`/statistics/changes?range=today&activity=${"a".repeat(32)}`);
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await waitFor(() => expect(requested.some((url) => url.includes("a".repeat(32)))).toBe(true));
+  });
+
+  it("is the one from a list, in the list's place, with the way back to the list", async () => {
+    const user = userEvent.setup();
+    mount("/statistics/changes?range=today");
+
+    const strip = await screen.findByLabelText("מצב הפעילויות");
+    await user.click(await within(strip).findByRole("button", { name: /נפתח: 7 פעילויות/ }));
+    const list = await screen.findByRole("dialog");
+    await user.click(await within(list).findByText("שדרוג ברוקר"));
+
+    await waitFor(() => expect(search().get("activity")).toBe("a".repeat(32)));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    await user.click(await screen.findByRole("button", { name: "חזור" }));
+
+    await waitFor(() => expect(search().has("activity")).toBe(false));
+    // The list is as it was.
+    expect(
+      await within(await screen.findByRole("dialog")).findByText("שדרוג ברוקר"),
+    ).toBeInTheDocument();
   });
 });

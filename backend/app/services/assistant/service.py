@@ -65,6 +65,7 @@ from app.services.assistant import (
     claims,
     conversations,
     evidence,
+    general_explanation,
     planner,
     record_answers,
     retrieval_adapter,
@@ -106,6 +107,7 @@ from app.services.assistant.structured_queries import (
 )
 from app.services.assistant.structured_queries import execute as execute_structured
 from app.services.search.sources import SERVICENOW_MODELS
+from app.services.servicenow import registry as servicenow_registry
 
 logger = get_logger(__name__)
 
@@ -178,6 +180,10 @@ class TurnResult:
     timings: TurnTimings = field(default_factory=TurnTimings)
     gateway_available: bool = True
     retrieval_available: bool = True
+    #: How far the records behind this answer are to be believed as the company's: the live
+    #: registry profile's trust (`demo_only` for the development instance, whatever the data looks
+    #: like). Never inferred from the records: a demo row with a company-sounding name is demo.
+    data_trust: str = "demo_only"
 
 
 @dataclass
@@ -225,6 +231,7 @@ class AssistantService:
         context_turns: int = DEFAULT_CONTEXT_TURNS,
         default_recent_days: int = 30,
         prompt_budget_tokens: int = DEFAULT_PROMPT_BUDGET_TOKENS,
+        general_explanations: bool = False,
     ) -> None:
         self._sessions = session_factory
         self._gateway = gateway
@@ -234,6 +241,8 @@ class AssistantService:
         self._context_turns = context_turns
         self._default_recent_days = default_recent_days
         self._prompt_budget = prompt_budget_tokens
+        #: A labelled general explanation for a technology the library does not hold.
+        self._general_explanations = general_explanations
 
     # -- the turn ---------------------------------------------------------------------
 
@@ -386,19 +395,71 @@ class AssistantService:
 
     # -- a question about a technology ------------------------------------------------------
 
+    def _general_explanation(self, turn: _Turn) -> TurnResult | None:
+        """A labelled explanation from the model's own knowledge, or ``None`` for the refusal.
+
+        Only when the deployment turned it on, there is a model, and the question is a definition
+        or an explanation. The model is given the general part of the question and nothing of the
+        company's; its reply is validated (:mod:`general_explanation`) and shown under a label the
+        code writes. Whatever goes wrong - a model that is unsure, down, or that answered in a
+        shape that may not be shown - leaves the refusal that stood, never a half answer. The
+        company's half of the question is answered apart, from the company's records, as always.
+        """
+        plan = turn.plan
+        if not self._general_explanations or self._gateway is None:
+            return None
+        if plan.technical_kind not in ("definition", "explanation"):
+            return None
+        # The general part only: a company clause ("...ואיך הוא משמש אצלנו?") is the company's
+        # records' to answer, and a model asked about "us" would only guess.
+        general = plan.focus.strip()
+        if not general:
+            general = turn.question
+            if plan.company_clause:
+                general = general.replace(plan.company_clause, " ")
+            general = " ".join(general.split())
+        if not general:
+            return None
+        stage = time.perf_counter()
+        try:
+            explanation = general_explanation.explain(self._gateway, general)
+        except (AnswerUnavailableError, InvalidModelResponseError) as exc:
+            logger.warning(
+                "assistant_general_explanation_not_shown",
+                extra={"component": COMPONENT, "reason": type(exc).__name__},
+            )
+            return None
+        finally:
+            turn.timings.generation = (time.perf_counter() - stage) * 1000
+        if explanation is None:
+            return None
+        return self._with_company(
+            turn,
+            answer=f"{general_explanation.GENERAL_LABEL}\n{explanation.text}",
+            cited=[],
+            status=AnswerStatus.ANSWERED,
+            model_id=explanation.model_id,
+        )
+
     def _technical(self, turn: _Turn) -> TurnResult:
         plan = turn.plan
         package = turn.package
 
         if plan.unknown_subjects and not plan.knowledge_keys:
+            # The library holds nothing under this name - and since the general technology
+            # articles were retired (knowledge-packs/RETIRED.md) it holds almost nothing at all.
+            # What CloudVision does know about the name is the company's: the catalogue row and
+            # its records, or that there is none. That is always said beside the missing
+            # explanation, not only when the question asked about "us": it is the one half of the
+            # question this system can answer.
+            explained = self._general_explanation(turn)
+            if explained is not None:
+                return explained
             answer = _unknown_subject_answer(plan)
-            cited: list[str] = []
-            status = AnswerStatus.NO_EVIDENCE
-            if plan.company_part:
-                company = self._company(turn, plan.technology_subject, footprint=False)
-                answer += "\n\nלגבי הארגון: " + company.text
-                cited = [item.evidence_id for item in company.sources]
-                status = AnswerStatus.PARTIAL if company.sources else AnswerStatus.NO_EVIDENCE
+            company = self._company(turn, plan.technology_subject, footprint=False)
+            answer += "\n\nלגבי הארגון: " + company.text
+            cited = [item.evidence_id for item in company.sources]
+            status = AnswerStatus.PARTIAL if company.sources else AnswerStatus.NO_EVIDENCE
             return self._finish(turn, answer=answer, status=status, cited=cited)
 
         # -- no transaction: embedding and retrieval ------------------------
@@ -874,6 +935,8 @@ class AssistantService:
         )
         if record_answers.asks_team(question):
             pieces.append(record_answers.team_line(row, fact.table))
+        # The field the question asked about is answered with that field, before the card.
+        pieces.extend(record_answers.field_lines(row, fact.table, question, timezone=turn.zone))
         if assessed.direct:
             pieces.append(assessed.direct)
         pieces.append(render_record(row, fact.table, turn.zone))
@@ -912,6 +975,7 @@ class AssistantService:
         row = facts[0].value[0]
         question = turn.question
         extra: list[str] = []
+        extra.extend(record_answers.field_lines(row, facts[0].table, question, timezone=turn.zone))
         if record_answers.asks_about_record(question):
             assessed = record_answers.assess(
                 row, facts[0].table, question, now=turn.now, timezone=turn.zone
@@ -1057,6 +1121,7 @@ class AssistantService:
             timings=turn.timings,
             gateway_available=gateway_available,
             retrieval_available=retrieval_available,
+            data_trust=servicenow_registry.get_registry().trust,
         )
 
 

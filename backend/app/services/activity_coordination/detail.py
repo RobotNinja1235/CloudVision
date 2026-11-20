@@ -53,6 +53,11 @@ class MirrorSummary:
     actual_start: datetime | None
     actual_end: datetime | None
     change_type: str | None
+    #: What a finished activity overran by: how long it actually took, how late it ended and by what
+    #: percentage it exceeded its plan. ``None`` where the instance holds no value.
+    actual_duration_seconds: int | None = None
+    delay_seconds: int | None = None
+    percents_exceeded: float | None = None
     #: When the activity entered the status it has now, as far as CloudVision observed it;
     #: ``None`` when that moment was never seen (see :func:`read_state_since`).
     state_since: datetime | None = None
@@ -89,6 +94,13 @@ def _summary(row: ChangeRequest) -> MirrorSummary:
         actual_start=row.db_actual_start_date,
         actual_end=row.db_actual_end_date,
         change_type=row.db_change_type,
+        actual_duration_seconds=_seconds(row.db_actual_duration),
+        delay_seconds=_seconds(row.db_delay_duration),
+        percents_exceeded=(
+            None
+            if row.db_actual_percents_exceeded is None
+            else float(row.db_actual_percents_exceeded)
+        ),
     )
 
 

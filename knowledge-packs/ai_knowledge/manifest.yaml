@@ -1,0 +1,162 @@
+# נוצר אוטומטית — python -m app.jobs.build_ai_knowledge --write
+# checksums מוכיחים שקובץ לא השתנה, לא שמישהו קרא אותו; verified_on מוזז ידנית.
+schema_version: 1
+pack_id: ai-knowledge
+pack_version: 2026.10.16
+language: he
+verified_on: '2026-10-16'
+trust: maintainer_documented
+purpose: 'What the closed-network model lacks: the company''s schema and codes, how to filter, count and
+  answer, and how to classify nature. Not general technology knowledge (retired: knowledge-packs/RETIRED.md);
+  not company facts, which come from the database at question time.'
+network: 'none required: no file or field here is an address reachable only online'
+depends_on:
+  registry:
+    path: config/servicenow_schema.toml
+    sha256: b48c20885fae6758bdc05a4bd2de05f19839a69e05a1dc4faa171595a20b38d7
+    profiles:
+    - company
+    - pdi_demo
+  taxonomy:
+    problem_nature_version: 2
+    problem_nature_values: 7
+    activity_nature_values: 7
+files:
+- path: behavior/answer_contract.md
+  layer: 3-answer-contract
+  trust: maintainer_documented
+  generated: false
+  bytes: 4283
+  sha256: da2c0fdade589d5b438d431af4ad3648facee09d1bf73fde44e1169edeb80d3e
+- path: behavior/filter_language.md
+  layer: 3-answer-contract
+  trust: maintainer_documented
+  generated: false
+  bytes: 3384
+  sha256: 50496c685442d28743ac7abba41f22bfe5e64760a991bab805e19cefaae19f2f
+- path: behavior/followups.md
+  layer: 3-answer-contract
+  trust: maintainer_documented
+  generated: false
+  bytes: 3114
+  sha256: 5ce6db505488866b83580f017e8beed0076cce1c03869fedf5173bad3729f498
+- path: behavior/table_formats.md
+  layer: 3-answer-contract
+  trust: maintainer_documented
+  generated: false
+  bytes: 11514
+  sha256: 05ad8cb745a577afe4df8f632618aa7e78f5e77c292ab291abd6e4949bcd30fd
+- path: behavior/time_semantics.md
+  layer: 3-answer-contract
+  trust: maintainer_documented
+  generated: false
+  bytes: 4780
+  sha256: 3499bbfb426701ac69b13990d75080c58fa149122d366365ad0d3ad176eaf769
+- path: classification/abstention_rules.md
+  layer: 4-nature-and-content
+  trust: maintainer_documented
+  generated: false
+  bytes: 5316
+  sha256: 46c2e639cfd477ecb051d4e6fb6fab28004dfdd6886a0a59103613680f0f0532
+- path: classification/activity_examples.jsonl
+  layer: 4-nature-and-content
+  trust: synthetic_example
+  generated: false
+  bytes: 6720
+  sha256: 98e5467e032a455fd39ad4ede0d53434c0c6b08cdb95c04c46913072a41228ab
+- path: classification/how_to_decide.md
+  layer: 4-nature-and-content
+  trust: maintainer_documented
+  generated: false
+  bytes: 15527
+  sha256: 42d8f4cbb2b54503cc20748bde909d7b53f2bf9d8e718086e26086da60018273
+- path: classification/nature_taxonomy.yaml
+  layer: 4-nature-and-content
+  trust: generated_from_code
+  generated: true
+  bytes: 9811
+  sha256: a57f424bc5225965598b086ab2ea1261a2046346da8e06dc53ac63c563cb94d4
+- path: classification/problem_examples.jsonl
+  layer: 4-nature-and-content
+  trust: synthetic_example
+  generated: false
+  bytes: 8848
+  sha256: 66473d0a28b1d8e2ac6711da637656c8c910f69b9d0b704b11619a5a75d23438
+- path: evaluation/acceptance.md
+  layer: support-evaluation
+  trust: maintainer_documented
+  generated: false
+  bytes: 2527
+  sha256: 4edc1e0f8c8ca96681193c93a90056064d3aaaab2a61adc3783f8f5b04507c84
+- path: evaluation/cases.jsonl
+  layer: support-evaluation
+  trust: maintainer_documented
+  generated: false
+  bytes: 5485
+  sha256: 315e81952e048f522b432031ae3c3b9e1c8025b50b94fb257cab3106a38a4d9a
+- path: evaluation/expected_plans.jsonl
+  layer: support-evaluation
+  trust: maintainer_documented
+  generated: false
+  bytes: 5469
+  sha256: 2a75da0eab7a49d45dc124817d5dc1d7b1e70efdca1822c22ea859e49f5ab801
+- path: examples/approved_answer_shapes.jsonl
+  layer: support-examples
+  trust: synthetic_example
+  generated: false
+  bytes: 2880
+  sha256: 912af6781cd953a051804d7538c4e1719a49ebd9f1124a0e7901982c6449f839
+- path: examples/query_cases.jsonl
+  layer: support-examples
+  trust: synthetic_example
+  generated: false
+  bytes: 2532
+  sha256: 5598a84c037338539e2a878fbce39d6e10ab87a9059414ecf93d793642b398cf
+- path: operations/offline_runtime.md
+  layer: support-operations
+  trust: maintainer_documented
+  generated: false
+  bytes: 2710
+  sha256: e85d911a85b00334e867316e653437075d5de2a18c0de84066652759dd85a8f8
+- path: operations/provider_adapter.md
+  layer: support-operations
+  trust: maintainer_documented
+  generated: false
+  bytes: 3777
+  sha256: 51bc7e867212512b0efacd39da77216339161be9509b08cbe9fc06baf00e8928
+- path: operations/refresh_and_reindex.md
+  layer: support-operations
+  trust: maintainer_documented
+  generated: false
+  bytes: 2572
+  sha256: d1f7344fc9d845b01738ab19298f0aee5d0926608dc8eb80c0c3c6ea771d47c1
+- path: schema/company_semantics.md
+  layer: 1-schema-and-company-semantics
+  trust: maintainer_documented
+  generated: false
+  bytes: 7536
+  sha256: 573c746aeec5ddcf601e2fb56d4429cd72b96bbca44004dd87f6476a2f4457a4
+- path: schema/entity_relations.md
+  layer: 1-schema-and-company-semantics
+  trust: maintainer_documented
+  generated: false
+  bytes: 3173
+  sha256: 9b14556e072cc6e8406feb6a468525082f9e6a6538f2a9ae68d5d767c3a9f3a9
+- path: schema/registry_reference.md
+  layer: 1-schema-and-company-semantics
+  trust: generated_from_code
+  generated: true
+  bytes: 10675
+  sha256: 9cafda0ff19cd2ffc6541e760c3a420a4178f52be222e9c0bb00afed3ee3255e
+- path: schema/source_trust.md
+  layer: 1-schema-and-company-semantics
+  trust: maintainer_documented
+  generated: false
+  bytes: 3006
+  sha256: 12931fb256905ba86921a3e10d6ee803a533940b2d75cc26d60096f561e281dc
+- path: START_HERE.md
+  layer: guide
+  trust: maintainer_documented
+  generated: false
+  bytes: 4586
+  sha256: 7fd4ba79a256e64791d9086000a94b7b1fc0e63d9abd4ea17d43f5e8b30c6eac

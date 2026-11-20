@@ -210,7 +210,7 @@ describe("the address helpers", () => {
       fallback,
     );
     expect(canonical.toString()).toBe(
-      "utm=a&team=x&range=custom&from=2026-09-01&b=%26%2B%2C&to=2026-10-02",
+      "utm=a&team=x&requester=all&range=custom&from=2026-09-01&b=%26%2B%2C&to=2026-10-02",
     );
     // Writing it again changes nothing.
     expect(canonicalParams(canonical, spec, fallback).toString()).toBe(canonical.toString());
@@ -229,8 +229,8 @@ describe.each(PAGES)("$name: the range and the team", (page) => {
     mount(page.route);
     await settled(page);
 
-    await waitFor(() => expect(search().get("range")).toBe("last-3-months"));
-    expect(address()).toBe(`${page.route}?range=last-3-months`);
+    await waitFor(() => expect(search().get("range")).toBe("last-week"));
+    expect(address()).toBe(`${page.route}?range=last-week`);
     // The address was put right after the first request, not before a second one.
     expect(boardUrls(api, page)).toHaveLength(1);
   });
@@ -353,7 +353,7 @@ describe.each(PAGES)("$name: the range and the team", (page) => {
     mount(`${page.route}?utm=a%26b&range=forever&team=&team=zzz&from=2026-02-30#top`);
     await settled(page);
 
-    await waitFor(() => expect(address()).toBe(`${page.route}?utm=a%26b&range=last-3-months`));
+    await waitFor(() => expect(address()).toBe(`${page.route}?utm=a%26b&range=last-week`));
     expect(boardUrls(api, page)).toHaveLength(1);
     expect(params(boardUrls(api, page)[0] as string).has("team")).toBe(false);
   });
@@ -482,19 +482,26 @@ describe("Requests: the type of requester", () => {
     mount(`${page.route}?range=last-week&team=${DATA}&impact=urgent`);
     await settled(page);
 
-    await user.selectOptions(screen.getByLabelText("סוג פונה"), "customers");
+    await user.selectOptions(screen.getByLabelText("סוג פונה"), "supporters");
     await waitFor(() =>
       expect(address()).toBe(
-        `${page.route}?range=last-week&team=${DATA}&impact=urgent&requester=customers`,
+        `${page.route}?range=last-week&team=${DATA}&impact=urgent&requester=supporters`,
       ),
     );
     await waitFor(() =>
-      expect(params(api.to(page.board).at(-1) as string).get("requester")).toBe("customers"),
+      expect(params(api.to(page.board).at(-1) as string).get("requester")).toBe("supporters"),
     );
 
-    await user.selectOptions(screen.getByLabelText("סוג פונה"), "all");
+    // The customers are the default: no parameter. Everyone is written.
+    await user.selectOptions(screen.getByLabelText("סוג פונה"), "customers");
     await waitFor(() =>
       expect(address()).toBe(`${page.route}?range=last-week&team=${DATA}&impact=urgent`),
+    );
+    await user.selectOptions(screen.getByLabelText("סוג פונה"), "all");
+    await waitFor(() =>
+      expect(address()).toBe(
+        `${page.route}?range=last-week&team=${DATA}&impact=urgent&requester=all`,
+      ),
     );
   });
 
@@ -505,11 +512,11 @@ describe("Requests: the type of requester", () => {
     expect(screen.getByLabelText("סוג פונה")).toHaveValue("supporters");
   });
 
-  it("falls back to everyone for a kind that is none", async () => {
+  it("falls back to the customers for a kind that is none", async () => {
     stubApi(routes());
     mount(`${page.route}?range=last-week&requester=martians`);
     await settled(page);
-    expect(screen.getByLabelText("סוג פונה")).toHaveValue("all");
+    expect(screen.getByLabelText("סוג פונה")).toHaveValue("customers");
     await waitFor(() => expect(address()).toBe(`${page.route}?range=last-week`));
   });
 
@@ -579,7 +586,7 @@ describe("changes made together", () => {
   });
 });
 
-describe("the Activities dashboard, which keeps its range in the path", () => {
+describe("the Activities dashboard, which keeps its range in the address like the others", () => {
   function Both() {
     const filters = useChangeFilters();
     return (
@@ -600,10 +607,10 @@ describe("the Activities dashboard, which keeps its range in the path", () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={createTestQueryClient()}>
-        <MemoryRouter initialEntries={["/statistics/changes/last-week?keep=1"]}>
+        <MemoryRouter initialEntries={["/statistics/changes?range=last-week&keep=1"]}>
           <TimeRangeProvider>
             <Routes>
-              <Route path="/statistics/changes/:rangeSlug" element={<Both />} />
+              <Route path="/statistics/changes" element={<Both />} />
             </Routes>
           </TimeRangeProvider>
           <Probe />
@@ -613,7 +620,7 @@ describe("the Activities dashboard, which keeps its range in the path", () => {
 
     await user.click(screen.getByRole("button", { name: "both" }));
 
-    expect(address()).toBe("/statistics/changes/today?keep=1&team=t1");
+    expect(address()).toBe("/statistics/changes?range=today&keep=1&team=t1");
   });
 });
 

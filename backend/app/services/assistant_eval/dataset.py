@@ -15,6 +15,7 @@ mirror moves.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -22,6 +23,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from app.core.paths import REPO_ROOT
 
 #: ``dev`` may be used while tuning. ``heldout`` was written before any tuning; once its first
 #: run had been read and its failures diagnosed it stopped being independent evidence, and is
@@ -103,8 +106,25 @@ PLAN_KEYS = frozenset({"technology", "tables", "services", "exact", "axis"})
 SOURCE_KEYS = frozenset({"kind", "table", "number", "name", "key_any", "identity"})
 
 
+#: The categories that ask what the general technology library said, by their definition. The
+#: library was retired on 2026-10-16 (``knowledge-packs/RETIRED.md``): a case here no longer has an
+#: answer to be right about, and a run that scored it would report the retirement as a failure.
+LIBRARY_CATEGORIES = frozenset({"general_definition", "advanced_explanation", "spelling_variants"})
+
+RETIRED_MANIFEST = REPO_ROOT / "knowledge-packs" / "cloud-technologies" / "manifest.json"
+
+
 class DatasetError(ValueError):
     """The dataset is malformed. Raised at load, never discovered mid-run."""
+
+
+def retired_keys(manifest: Path = RETIRED_MANIFEST) -> frozenset[str]:
+    """The canonical keys the pack withdrew; empty when there is no pack to read."""
+    try:
+        listed = json.loads(manifest.read_text(encoding="utf-8")).get("retired") or []
+    except (OSError, ValueError):
+        return frozenset()
+    return frozenset(str(key) for key in listed)
 
 
 @dataclass(frozen=True)
@@ -124,6 +144,9 @@ class Case:
     turns: tuple[Turn, ...]
     #: Where it came from, for the report. Not used for scoring.
     source_file: str = field(default="", compare=False)
+    #: The case is about a library that no longer exists: it asks what a retired article said, or
+    #: expects one to be cited. Kept in the dataset as history; not run by default.
+    retired: bool = field(default=False, compare=False)
 
     @property
     def weight(self) -> float:
@@ -236,6 +259,7 @@ def parse_case(raw: dict[str, Any], source_file: str = "") -> Case:
 def load_dataset(path: Path) -> list[Case]:
     """Every case under ``path`` (a directory of ``*.jsonl`` files, or one file)."""
     files: Iterable[Path] = [path] if path.is_file() else sorted(path.glob("*.jsonl"))
+    gone = retired_keys()
     cases: list[Case] = []
     seen: set[str] = set()
     for file in files:
@@ -250,10 +274,20 @@ def load_dataset(path: Path) -> list[Case]:
             if case.id in seen:
                 raise DatasetError(f"{file.name}:{number}: duplicate case id {case.id}")
             seen.add(case.id)
-            cases.append(case)
+            cases.append(_flag_retired(case, gone))
     if not cases:
         raise DatasetError(f"no cases found under {path}")
     return cases
+
+
+def _flag_retired(case: Case, gone: frozenset[str]) -> Case:
+    """The case marked retired when it depends on an article that was withdrawn."""
+    names_one = bool(gone) and any(
+        key in json.dumps(turn.expect, ensure_ascii=False) for turn in case.turns for key in gone
+    )
+    if case.category in LIBRARY_CATEGORIES or names_one:
+        return dataclasses.replace(case, retired=True)
+    return case
 
 
 def select(
@@ -262,7 +296,9 @@ def select(
     split: str = "all",
     categories: Iterable[str] = (),
     ids: Iterable[str] = (),
+    include_retired: bool = True,
 ) -> list[Case]:
+    """The cases a run covers; ``include_retired=False`` leaves out the retired library's."""
     wanted_categories = set(categories)
     wanted_ids = set(ids)
     chosen = [
@@ -271,6 +307,7 @@ def select(
         if (split == "all" or case.split == split)
         and (not wanted_categories or case.category in wanted_categories)
         and (not wanted_ids or case.id in wanted_ids)
+        and (include_retired or not case.retired)
     ]
     return chosen
 
@@ -278,6 +315,7 @@ def select(
 __all__ = [
     "CATEGORIES",
     "CATEGORY_WEIGHTS",
+    "LIBRARY_CATEGORIES",
     "Case",
     "DatasetError",
     "SPLITS",
@@ -285,5 +323,6 @@ __all__ = [
     "fingerprint",
     "load_dataset",
     "parse_case",
+    "retired_keys",
     "select",
 ]

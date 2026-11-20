@@ -32,7 +32,7 @@ from app.jobs.domains.base import (
     JobOutcome,
 )
 from app.services.servicenow.sanitizer import sanitize_message
-from app.services.sync.results import STATUS_ALREADY_RUNNING, SyncResult
+from app.services.sync.results import STATUS_ALREADY_RUNNING, STATUS_SLOT_CLAIMED, SyncResult
 from app.services.sync.servicenow_sync import ServiceNowSyncService
 
 logger = get_logger(__name__)
@@ -102,6 +102,16 @@ class ServiceNowDomainJob:
                 domain=self.domain,
                 status=STATUS_SKIPPED,
                 reason="lock_held",
+                elapsed_ms=elapsed_ms,
+            )
+
+        if result.status == STATUS_SLOT_CLAIMED:
+            # Every table was already requested in this hourly slot (a start-up right after a
+            # round, a second worker). Nothing was asked and nothing is wrong.
+            return JobOutcome(
+                domain=self.domain,
+                status=STATUS_SKIPPED,
+                reason="slot_claimed",
                 elapsed_ms=elapsed_ms,
             )
 

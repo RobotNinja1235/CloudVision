@@ -216,3 +216,12 @@ Kafka, Redis ודפוסי מטמון, **לפני** הרצתם ב־11 באוקט�
 סימון `dirty` אינו צילום מלא של הקוד ששונה. לפני השוואה מחייבת יש לשמור גם
 עותק מאושר של הקוד, חבילת הידע, נתוני הבדיקה והגדרות המודל; אין להסיק זהות
 ריצות רק מכך שמזהה ה-HEAD זהה.
+
+## Retired cases (2026-10-16)
+
+The general technology library was retired, so the cases that asked what one of its articles said are
+marked `retired` at load and **skipped by default** (the run prints how many). `--include-retired`
+runs them; they fail by design. See `backend/tests/ai_eval/dataset/README.md` and
+`knowledge-packs/RETIRED.md`. The package `knowledge-packs/ai_knowledge/evaluation/` holds the matrix
+A01-A24 of what the assistant must do on the company's own data, and its `expected_plans.jsonl` is
+executed against the real planner by a test.

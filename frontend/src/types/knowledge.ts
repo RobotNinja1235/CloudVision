@@ -5,11 +5,10 @@
  * read, and it is carried in the types rather than left to a component to
  * remember.
  *
- * `CloudService` and `KnowledgeDocument` both carry `editable: false` from the
- * backend. Nothing in the UI decides that a service name is read-only by
- * checking a field list it hard-coded - the server says so, and a field added
- * later cannot quietly become editable because somebody forgot to update a
- * constant here.
+ * `CloudService` carries `editable: false` from the backend. Nothing in the UI
+ * decides that a service name is read-only by checking a field list it
+ * hard-coded - the server says so, and a field added later cannot quietly
+ * become editable because somebody forgot to update a constant here.
  */
 
 /** A customer or project the cloud serves. CloudVision-owned, editable. */
@@ -137,46 +136,4 @@ export interface ServiceDetail {
   consumers: ConsumingSystem[];
   requires: ServiceDependency[];
   required_by: ServiceDependency[];
-}
-
-/** Whether a reference document is the current version, replaced, or withdrawn. */
-export type DocumentState = "current" | "superseded" | "retired";
-
-/**
- * One imported reference document.
- *
- * `knowledge_type` is always `general_knowledge` and `editable` is always
- * false. This describes a technology, not this deployment, and the section
- * that renders it says so - a reference page and a service profile read almost
- * identically once excerpted, and only the label separates them.
- */
-export interface KnowledgeDocument {
-  id: number;
-  canonical_key: string;
-  version: number;
-  title: string;
-  topic?: string | null;
-  technology?: string | null;
-  source_title?: string | null;
-  source_reference?: string | null;
-  author?: string | null;
-  organization?: string | null;
-  license?: string | null;
-  license_note?: string | null;
-  state: DocumentState;
-  prepared_at?: string | null;
-  imported_at?: string | null;
-  superseded_at?: string | null;
-  retired_at?: string | null;
-  knowledge_type: "general_knowledge";
-  editable: false;
-}
-
-export interface KnowledgeDocumentDetail extends KnowledgeDocument {
-  body: string;
-}
-
-export interface KnowledgeDocumentListResponse {
-  documents: KnowledgeDocument[];
-  total: number;
 }

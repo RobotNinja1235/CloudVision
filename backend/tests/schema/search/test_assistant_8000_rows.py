@@ -54,6 +54,8 @@ def _rows(prefix: str, time_field: str) -> list[dict[str, object]]:
                 "short_description": f"Synthetic row {index}",
                 "description": text,
                 time_field: NOW,
+                # A visible status: an activity with none, or cancelled, is not listed.
+                **({"u_state": 1} if prefix == "CHG" else {}),
             }
         )
     return rows

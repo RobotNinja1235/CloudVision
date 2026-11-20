@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 
 import { ChevronIcon } from "@/features/changes/icons";
+import { bidiDir } from "@/components/bidi";
+import { useRowSequence, type RowStepping } from "@/features/dashboards/recordSequence";
 
 /**
  * The cards every Cloud Statistics page is built from.
@@ -31,6 +33,53 @@ function ScopeBadge({ scope, className = "" }: { scope: CardScope; className?: s
   );
 }
 
+/** The colour a status wears: the one its shape wears on the page's rail. Gray is "not narrowed". */
+export type StatusTone = "green" | "orange" | "gray";
+
+/**
+ * Which records a chart is about, said in the card's top corner (the owner, 2026-10-27): the status
+ * every record in the chart and in the table under it is in - "נסגרו", "בתחקור", "הסתיימו" - or
+ * "כל הסטטוסים" where the card is not narrowed by one. The colour is the status's own on the page.
+ */
+export interface PanelStatus {
+  label: string;
+  tone: StatusTone;
+}
+
+/**
+ * How much the chart rests on, said in its bottom corner: `סה"כ 185 TB`, `סה"כ 124 טיקטים`. `value`
+ * is the figure with its unit when it has one; `noun` follows it when it is a count of records.
+ */
+export interface PanelTotal {
+  value: string;
+  noun?: string;
+}
+
+function StatusChip({ status }: { status: PanelStatus }) {
+  return (
+    <span className="panel__status" data-tone={status.tone} title="הסטטוס של הרשומות בכרטיס">
+      {status.label}
+    </span>
+  );
+}
+
+function TotalTile({ total }: { total: PanelTotal }) {
+  // A count of records is one sentence, `סה"כ 124 טיקטים`; a quantity has a unit that is not
+  // Hebrew (`53.7 GB`), which is isolated so it reads as one figure inside the Hebrew line.
+  return (
+    <p className="panel__total">
+      {total.noun ? (
+        `סה"כ ${total.value} ${total.noun}`
+      ) : (
+        <>
+          {'סה"כ '}
+          <bdi>{total.value}</bdi>
+        </>
+      )}
+    </p>
+  );
+}
+
 /**
  * A card with a title, a muted subtitle, and its own loading/error states.
  *
@@ -49,6 +98,8 @@ export function ChartPanel({
   subtitle,
   icon,
   scope,
+  status,
+  total,
   titleMark,
   action,
   note,
@@ -64,6 +115,10 @@ export function ChartPanel({
   subtitle?: string;
   icon?: ReactNode;
   scope?: CardScope;
+  /** The status of every record the card is about, in the card's top corner. */
+  status?: PanelStatus;
+  /** How much the chart rests on, in the chart's bottom corner; only while the chart is drawn. */
+  total?: PanelTotal;
   /** A small mark beside the title, such as the one that says a model made the figures. */
   titleMark?: ReactNode;
   /** Something the card offers beside its title - closing it, for a drill-down. */
@@ -87,6 +142,7 @@ export function ChartPanel({
         <h2 className="panel__title">{title}</h2>
         {titleMark}
         {scope ? <ScopeBadge scope={scope} /> : null}
+        {status ? <StatusChip status={status} /> : null}
         {action ? <div className="panel__action">{action}</div> : null}
         {subtitle ? <p className="panel__subtitle">{subtitle}</p> : null}
       </header>
@@ -109,6 +165,13 @@ export function ChartPanel({
         </p>
       ) : isEmpty ? (
         <p className="panel__state">{emptyMessage}</p>
+      ) : total ? (
+        // The frame is only there when there is a total to put in its corner: a card that says
+        // none keeps exactly the markup it had.
+        <div className="panel__frame">
+          {children}
+          <TotalTile total={total} />
+        </div>
       ) : (
         children
       )}
@@ -185,6 +248,7 @@ export function TopSection<T extends { sys_id: string }>({
   emptyMessage,
   onRetry,
   onRowClick,
+  stepping,
 }: {
   isPending: boolean;
   isError: boolean;
@@ -197,6 +261,8 @@ export function TopSection<T extends { sys_id: string }>({
   onRetry?: () => void;
   /** Makes every row a button that opens the record. The number stays a link. */
   onRowClick?: (row: T) => void;
+  /** What the rows are, so the opened record's dialog can step through them with its arrows. */
+  stepping?: RowStepping<T>;
 }) {
   if (isError) {
     return (
@@ -224,6 +290,7 @@ export function TopSection<T extends { sys_id: string }>({
       variant={variant}
       emptyMessage={emptyMessage}
       onRowClick={onRowClick}
+      stepping={stepping}
     />
   );
 }
@@ -234,13 +301,16 @@ function TopTable<T extends { sys_id: string }>({
   variant,
   emptyMessage,
   onRowClick,
+  stepping,
 }: {
   rows: T[];
   columns: TopColumn<T>[];
   variant: string;
   emptyMessage: string;
   onRowClick?: (row: T) => void;
+  stepping?: RowStepping<T>;
 }) {
+  const raise = useRowSequence(rows, stepping);
   if (rows.length === 0) {
     return <p className="panel__state">{emptyMessage}</p>;
   }
@@ -265,7 +335,9 @@ function TopTable<T extends { sys_id: string }>({
               onClick={
                 onRowClick
                   ? (event) => {
-                      if (!(event.target as HTMLElement).closest("a")) onRowClick(row);
+                      if ((event.target as HTMLElement).closest("a")) return;
+                      raise();
+                      onRowClick(row);
                     }
                   : undefined
               }
@@ -275,6 +347,7 @@ function TopTable<T extends { sys_id: string }>({
                       if (event.target !== event.currentTarget) return;
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
+                        raise();
                         onRowClick(row);
                       }
                     }
@@ -282,7 +355,13 @@ function TopTable<T extends { sys_id: string }>({
               }
             >
               {columns.map((column) => (
-                <td key={column.header} className={column.flag ? "top-table__flag" : undefined}>
+                <td
+                  key={column.header}
+                  // Said on the cell, so a phone - where a row is a card, not a line of a table - can
+                  // put each figure's name beside it (`mobile.css`).
+                  data-label={column.header}
+                  className={column.flag ? "top-table__flag" : undefined}
+                >
                   {column.flag ? (
                     <span className="top-table__flag-chip">{column.cell(row)}</span>
                   ) : (
@@ -325,7 +404,7 @@ export function RecordNumber({ number, href }: { number: string | null; href: st
 export function Description({ text }: { text: string | null }) {
   if (!text) return <>—</>;
   return (
-    <span className="top-table__description" title={text}>
+    <span className="top-table__description" title={text} dir={bidiDir(text)}>
       {text}
     </span>
   );

@@ -13,6 +13,7 @@
 
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
@@ -626,6 +627,70 @@ describe("the activity list", () => {
     expect(screen.getByText(/מונחי הפרויקט/)).toBeInTheDocument();
   });
 
+  describe("a row opens the activity", () => {
+
+    function pageAt() {
+      return renderWithProviders(
+        <TimeRangeProvider now={NOW} timezone="Asia/Jerusalem">
+          <BigProjectPage />
+          <Where />
+        </TimeRangeProvider>,
+        { route: ROUTE },
+      );
+    }
+
+    function Where() {
+      const location = useLocation();
+      return <output data-testid="where">{location.search}</output>;
+    }
+
+    it("puts the activity in the address when the row is pressed - the same dialog as every page", async () => {
+      pageAt();
+      const table = await screen.findByRole("table");
+      const row = within(table)
+        .getByRole("link", { name: "CHG0030099" })
+        .closest("tr") as HTMLElement;
+
+      await userEvent.click(row);
+
+      expect(screen.getByTestId("where").textContent).toContain("activity=abc");
+    });
+
+    it("opens from the keyboard too, with Enter and with Space", async () => {
+      pageAt();
+      const table = await screen.findByRole("table");
+      const row = within(table)
+        .getByRole("link", { name: "CHG0030099" })
+        .closest("tr") as HTMLElement;
+      expect(row).toHaveAttribute("tabindex", "0");
+
+      row.focus();
+      await userEvent.keyboard("{Enter}");
+
+      expect(screen.getByTestId("where").textContent).toContain("activity=abc");
+    });
+
+    it("does not open when the number - a link into ServiceNow - is the thing pressed", async () => {
+      pageAt();
+      const table = await screen.findByRole("table");
+      const link = within(table).getByRole("link", { name: "CHG0030099" });
+      link.addEventListener("click", (event) => event.preventDefault());
+
+      await userEvent.click(link);
+
+      expect(screen.getByTestId("where").textContent).not.toContain("activity=");
+    });
+
+    it("keeps the sort buttons of the header what they were: a header is not a row", async () => {
+      pageAt();
+      const table = await screen.findByRole("table");
+
+      await userEvent.click(within(table).getByRole("button", { name: /מספר/ }));
+
+      expect(screen.getByTestId("where").textContent).not.toContain("activity=");
+    });
+  });
+
   it("links each record to ServiceNow safely", async () => {
     renderPage();
 
@@ -904,10 +969,10 @@ function requestCount(section: "messages" | "activities"): number {
 }
 
 /**
- * The range the page opens on - the last three months - against the pinned clock:
- * from the start of 30 June to the start of 1 October, Jerusalem time (UTC+3).
+ * The range the page opens on - the last week - against the pinned clock: the seven days
+ * that end at 12:00 on 30 September, Jerusalem time (UTC+3).
  */
-const DEFAULT_RANGE = { from: "2026-06-29T21:00:00.000Z", to: "2026-09-30T21:00:00.000Z" };
+const DEFAULT_RANGE = { from: "2026-09-23T09:00:00.000Z", to: "2026-09-30T09:00:00.000Z" };
 
 /** The shared range control, found by its label. */
 function rangeSelect(): HTMLElement {
@@ -947,12 +1012,12 @@ describe("the shared range", () => {
     ]);
   });
 
-  it("opens on the last three months, like every other time filter", async () => {
+  it("opens on the last week, like every other time filter", async () => {
     renderPage();
     await screen.findByRole("table");
 
     const header = document.querySelector(".stats-header") as HTMLElement;
-    expect(within(header).getByLabelText("טווח זמן")).toHaveValue("last_3_months");
+    expect(within(header).getByLabelText("טווח זמן")).toHaveValue("last_week");
   });
 
   it("is a compact card, not the wide strip the dashboards give their filters", async () => {

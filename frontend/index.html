@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CloudVision</title>
+    <script>
+      // The dark theme, applied before the first paint so a remembered dark page never flashes
+      // bright. Same key and attribute as src/features/theme/theme.ts; bright is no attribute at all.
+      try {
+        if (window.localStorage.getItem("cloudvision.theme") === "dark") {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      } catch (error) {
+        // Storage is blocked: the page stays bright, as it is by default.
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

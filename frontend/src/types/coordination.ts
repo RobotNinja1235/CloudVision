@@ -78,8 +78,10 @@ export type FormState = "loaded" | "not_configured" | "forbidden" | "not_found" 
 
 /**
  * The Change fields the record shows - the ten the owner named, in the order the
- * Change form lays them out - read live from ServiceNow. A field the instance does
- * not have is absent from `fields`, not present and empty.
+ * Change form lays them out, then the three added on 2026-11-04 (`u_operational_impact_selectbox`
+ * and `u_affected_sites`, lists whose `display` already joins the members with a comma and a
+ * space, and the area `u_merhav`) - read from CloudVision's copy of ServiceNow. A field the
+ * instance does not have is absent from `fields`, not present and empty.
  */
 export interface RecordForm {
   state: FormState;
@@ -132,6 +134,10 @@ export interface ActivitySummary {
   actual_start: string | null;
   actual_end: string | null;
   change_type: string | null;
+  /** What a finished activity overran by; null where the instance holds no value. */
+  actual_duration_seconds: number | null;
+  delay_seconds: number | null;
+  percents_exceeded: number | null;
   /**
    * When the activity entered the status it has now, as CloudVision observed it; null when that
    * moment was never seen. The record words "approved N days ago" and "closed N days ago" from it.

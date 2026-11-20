@@ -25,6 +25,7 @@ from app.api.routes import (
     problem_dashboard,
     request_analytics,
     request_dashboard,
+    servicenow_queries,
     sync,
     ui_config,
 )
@@ -48,6 +49,7 @@ api_router.include_router(activity_coordination.router, tags=["activity-coordina
 api_router.include_router(dci.router, tags=["dci"])
 api_router.include_router(assistant.router, tags=["ai"])
 api_router.include_router(knowledge_sources.router, tags=["sources"])
+api_router.include_router(servicenow_queries.router, tags=["sources"])
 api_router.include_router(company_knowledge.router, tags=["knowledge"])
 
 __all__ = ["api_router"]

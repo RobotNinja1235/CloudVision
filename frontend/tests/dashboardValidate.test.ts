@@ -127,9 +127,29 @@ describe("a resource panel", () => {
     const parsed = validateResource(resource("memory", "GB"));
 
     expect(parsed.unit).toBe("GB");
-    expect(parsed.requests[1]?.status_key).toBeNull();
-    expect(parsed.requests[1]?.status_value).toBe("mystery");
+    // The cards are about the closed requests only, and say how much they asked for in all.
+    expect(parsed.status_key).toBe("closed");
+    expect(parsed.total_quantity).toBe(25);
+    expect(parsed.requests.map((request) => request.status_key)).toEqual(["closed", "closed"]);
+    expect(parsed.requests[1]?.status_value).toBe("3");
     expect(parsed.projects[1]?.project).toBeNull();
+  });
+
+  it("takes a response that says nothing of the stage or the total as the closed requests', total unknown", () => {
+    const body = resource("memory", "GB") as Record<string, unknown>;
+    delete body.status_key;
+    delete body.total_quantity;
+
+    const parsed = validateResource(body);
+
+    expect(parsed.status_key).toBe("closed");
+    expect(parsed.total_quantity).toBeNull();
+  });
+
+  it("rejects a total that is not a quantity", () => {
+    expect(() => validateResource({ ...resource("memory", "GB"), total_quantity: "lots" })).toThrow(
+      MalformedResponseError,
+    );
   });
 
   it.each([
@@ -166,7 +186,7 @@ describe("the nature panel", () => {
       "a nature with no count",
       {
         ...NATURE,
-        natures: [{ key: "network", label: "רשת ותקשורת" }],
+        natures: [{ key: "infrastructure", label: "כשל תשתית" }],
       },
     ],
     ["a negative classified count", { ...NATURE, classified_count: -1 }],
@@ -355,5 +375,120 @@ describe("the records behind a bar", () => {
         }),
       ),
     ).toThrow(MalformedResponseError);
+  });
+});
+
+describe("the registry's parts of a record", () => {
+  const body = (overrides: Record<string, unknown> = {}) => ({
+    ...team("Network"),
+    kind: "incident",
+    sys_id: "r1",
+    number: "INC1",
+    short_description: "x",
+    description: null,
+    status_key: null,
+    status_label: null,
+    status_value: null,
+    impact: null,
+    impact_label: null,
+    urgent: null,
+    service: null,
+    project: null,
+    project_id: null,
+    opened_at: null,
+    resolved_at: null,
+    closed_at: null,
+    first_response_at: null,
+    first_response_minutes: null,
+    resources: [],
+    created_at: null,
+    updated_at: null,
+    ...overrides,
+  });
+
+  const field = (overrides: Record<string, unknown> = {}) => ({
+    key: "environment",
+    label: "סביבה",
+    group: "status",
+    group_label: "מצב",
+    order: 70,
+    evidence: "PHOTO_OBSERVED",
+    value: { kind: "choice", text: "Production", raw: "2", items: [] },
+    ...overrides,
+  });
+
+  it("accepts the fields, the variables and the unbound ones the API sends", () => {
+    const record = validateRecordDetail(
+      body({
+        fields: [field()],
+        variables: [
+          { name: "cpu", label: "CPU", order: 100, value: { kind: "text", text: "8", items: [] } },
+          { name: "x", label: "x", order: null, value: { kind: "reference", text: null } },
+        ],
+        unbound: [{ key: "body_what_happened", label: "מה קרה?", binding: "" }],
+      }),
+    );
+
+    expect(record.fields[0]?.value.text).toBe("Production");
+    expect(record.variables.map((item) => item.order)).toEqual([100, null]);
+    expect(record.variables[1]?.value.items).toEqual([]);
+    expect(record.unbound[0]?.label).toBe("מה קרה?");
+  });
+
+  it("treats an answer without them as having none, which is not an error", () => {
+    const record = validateRecordDetail(body());
+
+    expect([record.fields, record.variables, record.unbound]).toEqual([[], [], []]);
+  });
+
+  it.each([
+    ["a value kind it does not know", { value: { kind: "html", text: "x", items: [] } }],
+    ["an order that is not a number", { order: "70" }],
+    ["a value that is not an object", { value: "Production" }],
+  ])("rejects a field with %s", (_name, override) => {
+    expect(() => validateRecordDetail(body({ fields: [field(override)] }))).toThrow(
+      MalformedResponseError,
+    );
+  });
+
+  it("rejects a variable whose order is not a number or null", () => {
+    expect(() =>
+      validateRecordDetail(
+        body({
+          variables: [
+            {
+              name: "cpu",
+              label: "CPU",
+              order: "1",
+              value: { kind: "text", text: "8", items: [] },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(MalformedResponseError);
+  });
+});
+
+describe("the False Urgent card's environment counts", () => {
+  it("accepts them", () => {
+    const parsed = validateFalseUrgent({
+      ...falseUrgent(),
+      environment_unknown_count: 3,
+      production_excluded_count: 2,
+    });
+
+    expect([parsed.environment_unknown_count, parsed.production_excluded_count]).toEqual([3, 2]);
+  });
+
+  it("reads an older answer without them as nothing counted apart", () => {
+    const parsed = validateFalseUrgent(falseUrgent());
+
+    expect([parsed.environment_unknown_count, parsed.production_excluded_count]).toEqual([0, 0]);
+  });
+
+  it("rejects a count that is not a whole number", () => {
+    expect(() => validateFalseUrgent({ ...falseUrgent(), environment_unknown_count: -1 })).toThrow(
+      MalformedResponseError,
+    );
   });
 });

@@ -109,13 +109,18 @@ class TestSurface:
         }
 
     def test_the_record_page_path_takes_nothing_to_look_for(self, app: FastAPI) -> None:
-        """Only the offset: no filter, no text, no body, so a page can show only what was asked."""
+        """The offset, and the states a chip narrows to: no text, no body, no other filter.
+
+        A page can show only what was asked. ``states`` can only take records out of the stored
+        query's answer - it is intersected with it and never widens it (``test_record_pages_api``).
+        """
         operation = app.openapi()["paths"][RECORD_PAGE_PATH]["get"]
         assert {parameter["name"] for parameter in operation["parameters"]} == {
             "conversation_id",
             "message_id",
             "evidence_id",
             "offset",
+            "states",
         }
         assert "requestBody" not in operation
 
@@ -221,6 +226,7 @@ class TestCors:
         allowed = response.headers.get("access-control-allow-methods", "")
         assert "POST" in allowed
         assert response.headers.get("access-control-allow-origin") != "*"
+
 
 class TestTimezoneContract:
     """The field is documented as a per-turn override, so it must be one.

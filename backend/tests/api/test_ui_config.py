@@ -72,12 +72,16 @@ class TestResponse:
 
         `grafana_dashboard_url` is the third, added so the Knowledge Sources
         card can link a person to the DCI dashboard the way the ServiceNow card
-        links them to the instance. It is a link, not a connection.
+        links them to the instance. It is a link, not a connection. `sights_url`
+        is the fourth: where the header's "Sights" link goes, kept in the
+        environment so the owner can change it without a rebuild - and out of the
+        frontend's source, which the offline gate keeps free of outside addresses.
         """
         assert set(healthy_client.get(UI_CONFIG_PATH).json()) == {
             "timezone",
             "servicenow_base_url",
             "grafana_dashboard_url",
+            "sights_url",
         }
 
 
@@ -281,3 +285,54 @@ class TestSurface:
         """Configuration is set by deployment, never over HTTP."""
         response = healthy_client.request(method, UI_CONFIG_PATH)
         assert response.status_code == 405
+
+
+class TestTheSightsLink:
+    """The header's "Sights" link: an address for a person to open, from the environment."""
+
+    def test_it_is_the_placeholder_until_the_owner_changes_it(self) -> None:
+        settings = Settings(database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db")
+
+        assert settings.sights_link == "https://www.youtube.com"
+
+    def test_the_response_carries_it(self, healthy_client: TestClient) -> None:
+        body = healthy_client.get(UI_CONFIG_PATH).json()
+
+        assert body["sights_url"] == Settings().sights_link
+
+    @pytest.mark.parametrize(
+        ("configured", "served"),
+        [
+            ("https://example.com/watch?v=abc#t=5", "https://example.com/watch?v=abc#t=5"),
+            ("example.com/page", "https://example.com/page"),
+            ("http://intranet:8080/sights", "http://intranet:8080/sights"),
+            ("https://user:secret@example.com/x", "https://example.com/x"),
+            ("  https://example.com  ", "https://example.com"),
+        ],
+    )
+    def test_an_address_is_served_without_any_credential(
+        self, configured: str, served: str
+    ) -> None:
+        settings = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db", sights_url=configured
+        )
+
+        assert settings.sights_link == served
+
+    @pytest.mark.parametrize(
+        "configured",
+        ["", "   ", "javascript:alert(1)", "ftp://example.com", "https://", "file:///etc/passwd"],
+    )
+    def test_anything_that_is_not_a_web_address_hides_the_link(self, configured: str) -> None:
+        settings = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db", sights_url=configured
+        )
+
+        assert settings.sights_link is None
+
+    def test_the_link_is_hidden_when_it_is_not_configured(self) -> None:
+        settings = Settings(
+            database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db", sights_url=None
+        )
+
+        assert settings.sights_link is None

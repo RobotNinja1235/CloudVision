@@ -1,6 +1,9 @@
+import { bidiDir } from "@/components/bidi";
 import { formatDate } from "@/features/changes/formatting";
 import { colourForType } from "@/features/changes/palette";
 import { buildServiceNowRecordUrl } from "@/features/changes/serviceNowLinks";
+import { useRowSequence, type RowStepping } from "@/features/dashboards/recordSequence";
+import { useOpenRecord } from "@/features/dashboards/useOpenRecord";
 import type { ActivitySort, ActivitySortKey, ProjectActivity } from "@/types/bigProject";
 
 import { HighlightedText } from "./highlight";
@@ -46,6 +49,13 @@ import { HighlightedText } from "./highlight";
  * cell wraps (see `.bp-table th, .bp-table td`); the two planned-window cells
  * carry `bp-table__when` so they wrap between the date and the time and never
  * inside either.
+ *
+ * **A row opens the activity.** Pressing a row (or Enter or Space on it) opens the activity in full:
+ * the coordination page's own record dialog - the same fields, files and related lists, with the
+ * arrows that step through this page's list - without the meeting's approval, which is decided on the
+ * coordination page. The address becomes the activity's (`?activity=<sys_id>`), so it has a link and
+ * Back is the way out. The number is still a link into ServiceNow, and following it does not open
+ * the row.
  *
  * Planned start/end are rendered in the **application** timezone
  * (`formatDate`, from `changes/formatting`), never the browser's: a Change
@@ -112,6 +122,12 @@ function SortMark({ direction }: { direction: "asc" | "desc" | null }) {
   );
 }
 
+/** The rows of the list, as a list the opened activity can be stepped through. */
+const ACTIVITY_STEPPING: RowStepping<ProjectActivity> = {
+  kind: "activity",
+  describe: (activity) => ({ number: activity.number, title: activity.short_description }),
+};
+
 export function ActivityList({
   activities,
   serviceNowBaseUrl,
@@ -126,6 +142,12 @@ export function ActivityList({
   sort: ActivitySort | null;
   onSort: (key: ActivitySortKey) => void;
 }) {
+  const openRecord = useOpenRecord();
+  const raise = useRowSequence(activities, ACTIVITY_STEPPING);
+  const open = (activity: ProjectActivity) => {
+    raise();
+    openRecord.open("activity", activity.sys_id, { title: activity.short_description });
+  };
   return (
     <div className="bp-table__wrap">
       <table className="bp-table">
@@ -150,7 +172,23 @@ export function ActivityList({
           {activities.map((activity) => {
             const url = buildServiceNowRecordUrl(serviceNowBaseUrl, activity.sys_id);
             return (
-              <tr key={activity.sys_id}>
+              <tr
+                key={activity.sys_id}
+                className="bp-table__row"
+                tabIndex={0}
+                onClick={(event) => {
+                  // The number is a link into ServiceNow: following it is not opening the row.
+                  if ((event.target as HTMLElement).closest("a")) return;
+                  open(activity);
+                }}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    open(activity);
+                  }
+                }}
+              >
                 <td>
                   {url ? (
                     <a href={url} target="_blank" rel="noopener noreferrer">
@@ -161,7 +199,7 @@ export function ActivityList({
                   )}
                 </td>
                 <td className="bp-table__name-col">
-                  <span className="bp-table__name">
+                  <span className="bp-table__name" dir={bidiDir(activity.short_description)}>
                     <HighlightedText
                       text={activity.short_description ?? "—"}
                       terms={activity.matched_terms}

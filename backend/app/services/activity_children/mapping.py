@@ -54,7 +54,7 @@ from app.models.activity_children import (
     ActivityChildSource,
 )
 from app.services.activity_coordination import metadata, related
-from app.services.activity_coordination.record import RECORD_FIELDS
+from app.services.activity_coordination.record import FORM_FIELDS
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.exceptions import ServiceNowAuthorizationError, ServiceNowError
 
@@ -192,7 +192,9 @@ def _propose_section(
 ) -> Proposal:
     """What the instance says about one related table. Raises on a transient failure."""
     try:
-        meta = metadata.read_related_table(client, spec.table)
+        meta = metadata.read_related_table(
+            client, spec.table, renames=spec.renames, fields=spec.fields
+        )
     except ServiceNowAuthorizationError:
         return Proposal(spec.key, spec.table, SOURCE_FORBIDDEN, "metadata_forbidden")
     if not meta.exists:
@@ -439,7 +441,7 @@ def discover(
     form: Proposal | None = None
     files: Proposal | None = None
     try:
-        record_meta = metadata.read_record_meta(client, metadata.CHANGE_TABLE, RECORD_FIELDS)
+        record_meta = metadata.read_record_meta(client, metadata.CHANGE_TABLE, FORM_FIELDS)
         form = Proposal(
             KEY_FORM,
             metadata.CHANGE_TABLE,

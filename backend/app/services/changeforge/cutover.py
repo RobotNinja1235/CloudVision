@@ -230,7 +230,8 @@ def schema_problems(session: Session) -> list[str]:
 
     columns = {column["name"] for column in inspector.get_columns(CHANGE_TABLE)}
 
-    source = {name for name in columns if not name.startswith("db_")}
+    # `attributes` is the registry's open-ended column (the added form fields), not a source fact.
+    source = {name for name in columns if not name.startswith("db_") and name != "attributes"}
     if source != set(CHANGE_SOURCE_CONTRACT):
         unexpected = sorted(source - set(CHANGE_SOURCE_CONTRACT))
         missing = sorted(set(CHANGE_SOURCE_CONTRACT) - source)

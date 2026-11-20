@@ -308,17 +308,16 @@ describe("Requests: a bar opens its requests", () => {
     const table = await card.findByRole("table", {
       name: "הבקשות הגדולות ביותר להגדלת הObject Storage",
     });
-    await user.click(within(table).getByText("הגדלת Object Storage לפרויקט Data Lake"));
+    // The request's name is not a column of these tables; the row opens from its project.
+    await user.click(within(table).getByText("Data Lake"));
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("הטקסט המלא של הטיקט");
-    // The answer was missing: it is unknown, not "no".
-    expect(within(dialog).getByText("קריאה דחופה לפרודקשן").nextSibling).toHaveTextContent(
-      "לא ידוע",
-    );
+    // The urgent answer is the SLA's, not a field of its own: the dialog does not draw it.
+    expect(within(dialog).queryByText("קריאה דחופה לפרודקשן")).not.toBeInTheDocument();
     // Zero is zero; a resource nobody asked for says so; and neither is the other.
     expect(within(dialog).getByText("CPU").nextSibling).toHaveTextContent("0 GB");
-    expect(within(dialog).getByText("זיכרון").nextSibling).toHaveTextContent("לא התבקש");
+    expect(within(dialog).getByText("Memory").nextSibling).toHaveTextContent("לא התבקש");
   });
 });
 
@@ -338,13 +337,13 @@ describe("Problems: a nature segment opens that nature for that team", () => {
 
     const card = within(await screen.findByRole("region", { name: "מהות התקלה לפי צוות" }));
     await drawn();
-    await user.click(await card.findByRole("button", { name: /Network: רשת ותקשורת/ }, LONG));
+    await user.click(await card.findByRole("button", { name: /Network: כשל תשתית/ }, LONG));
 
     await screen.findByRole("dialog");
     await waitFor(() => expect(api.to("/analytics/problems/bar-records")).not.toHaveLength(0));
     const asked = params(api.to("/analytics/problems/bar-records").slice(-1)[0] as string);
     expect(asked.get("panel")).toBe("nature");
-    expect(asked.get("nature")).toBe("network");
+    expect(asked.get("nature")).toBe("infrastructure");
     expect(asked.get("group")).toBe(NATURE.teams[0]?.team_id);
   });
 });
@@ -551,7 +550,7 @@ describe("a problem dialog", () => {
       "/analytics/problems/nature": NATURE,
       "/analytics/problems/record/r1": detail({
         kind: "problem",
-        nature_label: "רשת ותקשורת",
+        nature_label: "כשל תשתית",
         service: "DNS",
       }),
     });
@@ -562,9 +561,9 @@ describe("a problem dialog", () => {
     await user.click(within(table).getByText("שגיאות גישה לשירות API Gateway"));
 
     const dialog = await screen.findByRole("dialog");
-    const nature = await within(dialog).findByText("מהות התקלה");
-    const field = nature.parentElement as HTMLElement;
-    expect(within(field).getByText("רשת ותקשורת")).toBeInTheDocument();
+    const section = await within(dialog).findByRole("region", { name: "מהות התקלה" });
+    const field = section.querySelector<HTMLElement>('[data-field="problem_nature"]')!;
+    expect(within(field).getByText("כשל תשתית")).toBeInTheDocument();
     expect(field.querySelector(".coord-ai")).not.toBeNull();
     expect(within(dialog).queryByText("נוצר")).not.toBeInTheDocument();
     expect(within(dialog).queryByText("עודכן")).not.toBeInTheDocument();
@@ -589,11 +588,12 @@ describe("a segment's list wears the segment's colour", () => {
 
     const card = within(await screen.findByRole("region", { name: "מהות התקלה לפי צוות" }));
     await drawn();
-    await user.click(await card.findByRole("button", { name: /Network: רשת ותקשורת/ }, LONG));
+    await user.click(await card.findByRole("button", { name: /Network: כשל תשתית/ }, LONG));
 
     await screen.findByRole("dialog");
-    // The network nature's own yellow, with ink dark enough to read on it.
-    expect(badge()?.style.getPropertyValue("--badge")).toBe("#f4d122");
+    // The infrastructure nature's own cyan (the one the activities' chart gives a type), with ink
+    // dark enough to read on it.
+    expect(badge()?.style.getPropertyValue("--badge")).toBe("#1dd5d2");
     expect(badge()?.style.getPropertyValue("--badge-ink")).toBe("#10203f");
   });
 });

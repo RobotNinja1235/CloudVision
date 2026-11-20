@@ -34,7 +34,8 @@ synchronises anything. **GET only** — the transport permits no other method an
 there is no write helper to call.
 
 Runs one cycle immediately at startup (`SERVICENOW_SYNC_RUN_ON_START`), then
-every **10 minutes** on an APScheduler `IntervalTrigger`.
+every **hour** (`SERVICENOW_SYNC_INTERVAL_MINUTES=60`) on an APScheduler `IntervalTrigger`.
+See `docs/operations/HOURLY_SYNC.md`.
 
 Fire times follow the schedule, **not** the previous cycle's completion. A
 cycle that overruns does not push the next one back; the next fire time has

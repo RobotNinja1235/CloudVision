@@ -35,7 +35,7 @@ be the authority:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -47,6 +47,7 @@ from app.models.servicenow import (
     REQUEST_ITEM_TABLE,
     SERVICE_TABLE,
 )
+from app.services.assistant import query_ir
 from app.services.search.builders import WHATSAPP_PROJECTION_TABLE
 
 #: The only tables a plan may name. Anything else is a planner mistake, and a
@@ -201,6 +202,13 @@ class TimeAxis(StrEnum):
     #: inside ``ACTUAL_START`` so a question that really does mean "actually
     #: started" can still say so.
     ACTIVITY_START = "activity_start"
+    #: Everything that was happening *during* the window, not only what began in it.
+    #:
+    #: An interval overlap: the record's own start is before the window's end and its own end is
+    #: after the window's start. "מה היה פעיל מחר" includes the change that began last night and is
+    #: still running, which every start-based axis drops. Only a record that has an interval has
+    #: this axis (a change's execution window, a problem's ``work_start``/``work_end``).
+    OVERLAP = "overlap"
 
 
 @dataclass(frozen=True)
@@ -263,6 +271,13 @@ class NameMode(StrEnum):
     EQUALS = "equals"
 
 
+#: The two columns a name search reads: the short description a table shows as the record's
+#: name, and its number ("שמספרן מתחיל ב-RITM"). Nothing else is searchable this way.
+NAME_FIELD = "short_description"
+NUMBER_FIELD = "number"
+NAME_FIELDS: tuple[str, ...] = (NAME_FIELD, NUMBER_FIELD)
+
+
 @dataclass(frozen=True)
 class NameMatch:
     """What a question said about a record's *name*: it starts with, ends with, contains or is
@@ -277,9 +292,25 @@ class NameMatch:
     term: str
     #: "שלא מכילות", "שאינן מתחילות ב": every record whose name does *not* match.
     negate: bool = False
+    #: "או" between this match and the one before it: either may hold. Without it both are
+    #: required. Matches joined by "או" are one group, and the groups are required together:
+    #: [A, B or, C] reads "(A או B) וגם C".
+    or_previous: bool = False
+    #: What the words are compared with: the name (the short description) or the number.
+    field: str = NAME_FIELD
+
+    def __post_init__(self) -> None:
+        if self.field not in NAME_FIELDS:
+            raise ValueError(f"a name search reads {NAME_FIELDS}, not {self.field!r}")
 
     def as_dict(self) -> dict[str, Any]:
-        return {"mode": str(self.mode), "term": self.term, "negate": self.negate}
+        return {
+            "mode": str(self.mode),
+            "term": self.term,
+            "negate": self.negate,
+            "or_previous": self.or_previous,
+            "field": self.field,
+        }
 
     @classmethod
     def from_dict(cls, payload: Any) -> NameMatch:
@@ -293,6 +324,8 @@ class NameMatch:
             mode=NameMode(payload["mode"]),
             term=term,
             negate=bool(payload.get("negate", False)),
+            or_previous=bool(payload.get("or_previous", False)),
+            field=str(payload.get("field", NAME_FIELD)),
         )
 
 
@@ -323,6 +356,10 @@ class PlanFilters:
     text_terms: tuple[str, ...] = ()
     #: What the question said about the record's name: starts with, ends with, contains.
     names: tuple[NameMatch, ...] = ()
+    #: Conditions on the record's other fields, in the closed query language (``query_ir``):
+    #: "רק Urgent", "בפרודקשן", "שמספרן מתחיל ב-RITM". All of them are required together. A field
+    #: is a registry key, so what each means for the live profile is the registry's to say.
+    where: tuple[query_ir.Node, ...] = ()
 
     @property
     def retrievable_only(self) -> bool:
@@ -334,6 +371,7 @@ class PlanFilters:
             or self.lifecycle
             or self.text_terms
             or self.names
+            or self.where
         )
 
     @property
@@ -356,10 +394,17 @@ class PlanFilters:
             change_types=tuple(str(v) for v in raw.get("change_types", [])),
             text_terms=tuple(str(v) for v in raw.get("text_terms", [])),
             names=tuple(NameMatch.from_dict(item) for item in raw.get("names", [])),
+            where=tuple(query_ir.from_dict(item) for item in raw.get("where", [])),
         )
 
-    def inheriting(self, earlier: PlanFilters) -> PlanFilters:
+    def inheriting(self, earlier: PlanFilters, *, same_dataset: bool = True) -> PlanFilters:
         """This turn's filters, with an earlier turn's kept where silent.
+
+        ``same_dataset`` is false when this turn asks about another kind of record than the one
+        before it ("ומה עם בקשות?" after a question about problems). A state code, a change type
+        belong to one dataset's ladder, and carried to another they name a state it cannot hold: the
+        query runs, finds nothing, and reports it. Only what means the same everywhere - team,
+        service, customer, open or closed, the words of a name - travels.
 
         Per dimension, and narrowing only. A follow-up that names a change type
         adds it to the team and window already in play; a follow-up that names
@@ -374,6 +419,8 @@ class PlanFilters:
         intersection, answered with a confident zero, having been asked twice
         about two populations that each really exist.
         """
+        if not same_dataset:
+            earlier = replace(earlier, states=(), change_types=())
         # One group, replaced whole. Silence on both keeps what was in play.
         if self.states or self.lifecycle is not None:
             states, lifecycle = self.states, self.lifecycle
@@ -389,6 +436,7 @@ class PlanFilters:
             change_types=self.change_types or earlier.change_types,
             text_terms=self.text_terms or earlier.text_terms,
             names=self.names or earlier.names,
+            where=_kept_conditions(self.where, earlier.where),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -405,7 +453,24 @@ class PlanFilters:
             "change_types": list(self.change_types),
             "text_terms": list(self.text_terms),
             "names": [match.as_dict() for match in self.names],
+            "where": [node.as_dict() for node in self.where],
         }
+
+
+def _kept_conditions(
+    asked: tuple[query_ir.Node, ...], earlier: tuple[query_ir.Node, ...]
+) -> tuple[query_ir.Node, ...]:
+    """This turn's conditions, with an earlier turn's kept for every field this one is silent on.
+
+    "ועכשיו רק Low" replaces "רק Urgent" - they are two answers to one question, which level - while
+    "ועכשיו בפרודקשן" adds to it. Per field, then: a condition on a field the new turn also
+    constrains is replaced, any other stays.
+    """
+    touched = (
+        frozenset().union(*(query_ir.fields_of(node) for node in asked)) if asked else frozenset()
+    )
+    kept = tuple(node for node in earlier if not (query_ir.fields_of(node) & touched))
+    return kept + asked
 
 
 @dataclass(frozen=True)
@@ -426,6 +491,9 @@ class StructuredRequest:
     #: one already on screen - "תראה לי עוד" is a request for the *next* ten,
     #: and answering it with the same ten is answering nothing.
     offset: int = 0
+    #: The optional columns a person asked the listing's table to carry ("עם עמודה של מהות"):
+    #: keys of ``record_tables.OPTIONAL_COLUMNS``, which is the one that checks them.
+    extra_columns: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # The catalogue is queryable for three operations only: a lookup of the
@@ -452,6 +520,8 @@ class StructuredRequest:
             raise ValueError("offset cannot be negative")
         if self.offset and self.operation is not StructuredOperation.LIST_RECORDS:
             raise ValueError("only a listing can resume from an offset")
+        if self.extra_columns and self.operation is not StructuredOperation.LIST_RECORDS:
+            raise ValueError("only a listing has columns to add")
 
 
 @dataclass(frozen=True)
@@ -524,6 +594,8 @@ class ConversationContext:
     #: The company question the last turn answered about one service ("מי הצוות האחראי"),
     #: so "ועל Redis?" asks the same of another. The question, never its answer.
     company_clause: str = ""
+    #: The optional columns the listing on screen was drawn with, so "תראה לי עוד" keeps them.
+    listed_columns: tuple[str, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -564,6 +636,7 @@ class ConversationContext:
             "group_by": self.group_by,
             "technology_subject": self.technology_subject,
             "company_clause": self.company_clause,
+            "listed_columns": list(self.listed_columns),
         }
 
     @classmethod
@@ -619,6 +692,11 @@ class ConversationContext:
             ),
             technology_subject=str(payload.get("technology_subject") or "")[:128],
             company_clause=str(payload.get("company_clause") or "")[:300],
+            listed_columns=tuple(
+                str(key)[:32]
+                for key in (payload.get("listed_columns") or [])[:8]
+                if isinstance(key, str)
+            ),
         )
 
 
@@ -775,6 +853,7 @@ class QuestionPlan:
             group_by=str(request.group_by) if request and request.group_by else "",
             technology_subject=self.technology_subject,
             company_clause=self.company_clause if self.company_only else "",
+            listed_columns=request.extra_columns if request is not None else (),
         )
 
     def as_dict(self) -> dict[str, object]:

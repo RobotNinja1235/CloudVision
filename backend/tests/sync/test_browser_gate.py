@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from app.core.ai_policy import DeploymentProfile
 from app.core.config import Settings
 from app.jobs import cloudvision_scheduler as scheduler
 from app.jobs.domains.base import (
@@ -106,6 +107,57 @@ class TestWithABrowserOpen:
 
         assert outcome.status == STATUS_OK and job.runs == ["interval"]
         assert looking["asked"] == [180]  # the configured grace
+
+
+class TestTheDefaultFollowsTheDeployment:
+    """'Hourly' must not silently mean 'hourly while somebody has the page open' in production."""
+
+    @staticmethod
+    def settings(profile: DeploymentProfile, forced: bool | None = None) -> Settings:
+        # Constructed without validation: only the two fields the policy reads matter here.
+        return Settings.model_construct(
+            deployment_profile=profile, servicenow_sync_requires_browser=forced
+        )
+
+    def test_the_company_deployment_is_unattended_by_default(self) -> None:
+        policy = self.settings(DeploymentProfile.COMPANY)
+
+        assert policy.servicenow_polling_needs_browser is False
+        assert policy.servicenow_polling_policy == "unattended"
+
+    def test_a_development_deployment_waits_for_a_browser_by_default(self) -> None:
+        policy = self.settings(DeploymentProfile.DEVELOPMENT)
+
+        assert policy.servicenow_polling_needs_browser is True
+        assert policy.servicenow_polling_policy == "while_a_browser_is_open"
+
+    def test_an_explicit_choice_wins_over_the_deployment(self) -> None:
+        assert self.settings(DeploymentProfile.COMPANY, True).servicenow_polling_needs_browser
+        assert not self.settings(
+            DeploymentProfile.DEVELOPMENT, False
+        ).servicenow_polling_needs_browser
+
+    def test_the_policy_is_said_at_start_up_for_the_servicenow_jobs_only(self) -> None:
+        described = scheduler.describe_jobs(
+            [FakeJob(DOMAIN_SERVICENOW), FakeJob(DOMAIN_GRAFANA)],  # type: ignore[list-item]
+            self.settings(DeploymentProfile.COMPANY),
+        )
+
+        assert described[0]["polling"] == "unattended"
+        assert "polling" not in described[1]
+
+    def test_a_company_interval_run_goes_ahead_with_nobody_looking(
+        self, looking: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            scheduler, "get_settings", lambda: self.settings(DeploymentProfile.COMPANY)
+        )
+        job = FakeJob(DOMAIN_SERVICENOW)
+
+        outcome = scheduler.run_job(job, trigger=scheduler.TRIGGER_INTERVAL)
+
+        assert outcome.status == STATUS_OK and job.runs == ["interval"]
+        assert looking["asked"] == []
 
 
 class TestTheSwitch:

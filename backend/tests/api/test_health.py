@@ -18,7 +18,7 @@ def test_health_returns_ok_when_database_is_reachable(healthy_client: TestClient
         "service": "cloudvision-api",
         "database": "ok",
         "environment": "test",
-        "version": "0.1.0",
+        "version": "0.2.0",
     }
 
 

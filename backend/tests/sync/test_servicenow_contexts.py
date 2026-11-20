@@ -115,7 +115,7 @@ class TestTheChildrenJobTakesItsTurnAfterTheMirror:
 
         assert isinstance(mirror.trigger, IntervalTrigger)
         assert isinstance(children.trigger, IntervalTrigger)
-        assert mirror.trigger.interval == children.trigger.interval == timedelta(minutes=10)
+        assert mirror.trigger.interval == children.trigger.interval == timedelta(minutes=60)
         offset = children.trigger.start_date - mirror.trigger.start_date
         # A head start of about the configured offset (the two were registered a moment apart).
         assert (

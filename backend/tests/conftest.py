@@ -27,6 +27,10 @@ os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("FRONTEND_ORIGIN", "http://localhost:5173")
 # The scheduler tests run interval jobs with nobody looking; the browser gate has its own tests.
 os.environ.setdefault("SERVICENOW_SYNC_REQUIRES_BROWSER", "false")
+# The product writes the time of every address in Israel's clock (a `gs.dateGenerate` expression);
+# most of the suite asserts the plain-text form that the zone UTC sends, so it runs on that,
+# whatever the shell or a `.env` says. The tests of the Israel form set the zone themselves.
+os.environ["SERVICENOW_QUERY_LITERAL_ZONE"] = "UTC"
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -52,6 +56,31 @@ def pytest_configure() -> None:
     Settings.model_config["env_file"] = ()
 
 
+#: Every request URL the code under test handed to the transport in this session (they all passed
+#: ``request_rules.require_valid``, or the test that sent them failed). Written out at the end as
+#: the inventory of request templates the suite actually exercises.
+SEEN_REQUESTS: list[str] = []
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _record_requests_that_reach_the_transport() -> Iterator[None]:
+    from app.services.servicenow import request_rules
+
+    original = request_rules.require_valid
+
+    def recording(url: str) -> None:
+        original(url)
+        SEEN_REQUESTS.append(str(url))
+
+    request_rules.require_valid = recording  # type: ignore[assignment]
+    yield
+    request_rules.require_valid = original  # type: ignore[assignment]
+    if SEEN_REQUESTS:
+        from tests.request_inventory import write_inventory
+
+        write_inventory(SEEN_REQUESTS)
+
+
 @pytest.fixture(autouse=True)
 def _clear_settings_cache() -> Iterator[None]:
     reset_settings_cache()
@@ -71,6 +100,23 @@ def _servicenow_manual_context() -> Iterator[None]:
     makes - so API tests still prove that serving a page reaches nothing.
     """
     with access.synchronization(access.CONTEXT_MANUAL):
+        yield
+
+
+@pytest.fixture
+def variables_plan_on() -> Iterator[None]:
+    """Switch the request-variables plan (``sc_item_option_mtom``) on for a test.
+
+    The registry has it off since 2026-11-07 (the variables are asked for by name in the request's
+    own read); its code stays, and the tests that pin the plan itself run with it on, exactly as the
+    people plan's do.
+    """
+    import dataclasses
+
+    from app.services.servicenow.registry import get_registry, use_registry
+
+    source = dataclasses.replace(get_registry().source("request_variables"), enabled=True)
+    with use_registry(request_variables=source):
         yield
 
 

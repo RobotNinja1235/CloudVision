@@ -21,6 +21,70 @@ Three things are true of this subsystem and worth stating before anything else:
 
 ---
 
+## 0. The general technology library was retired (2026-10-16)
+
+This document was written for a library of general technology articles (Redis, Kubernetes,
+PostgreSQL …). That library no longer ships. The closed-network model already knows what those
+technologies are, and carrying the explanation in again costs embeddings, prompt budget and — worse —
+the risk of an article being read as a fact about the company. The decision is the owner's; the
+ledger is [`knowledge-packs/RETIRED.md`](../../knowledge-packs/RETIRED.md).
+
+What changed:
+
+- `knowledge-packs/cloud-technologies/` holds **one document**, `cloudvision/terminology` (the
+  product's own words for its records), and a `retired` list of the 55 keys that left.
+- Importing it (`knowledge_import --confirm`) marks those keys **not current**. Nothing is deleted:
+  their versions stay in `knowledge_documents` with `retired_at`, so an answer given last month can
+  still be checked.
+- Their chunks and vectors stay in the active search generation until the next refresh, **but are not
+  returned**: retrieval accepts a general-knowledge result only when its document is current and its
+  hash is the one the builder would produce today (`retrieval_adapter._indexed_current`). The reverse
+  pass `reconcile_search_index --confirm` (the forward refresh only ever adds) or a full
+  `build_search_index --confirm` removes them from the index.
+- A question about a technology the library does not hold is answered with what CloudVision does have:
+  "לא נמצא מסמך ידע טכני מאומת על X …", followed by "לגבי הארגון:" — the catalogue row and its
+  records, or that the catalogue has no such service. The model's own general knowledge is **not** used
+  to fill the gap (`generation.py` rule 1). If the owner later wants an explicitly-labelled general
+  answer from the model, that is a separate decision and a separate route - **and the route exists,
+  on by default since 2026-11-03** (`AI_ASSISTANT_GENERAL_EXPLANATIONS_ENABLED=true`; `false` restores the refusal): when it is on, a
+  definition or an explanation of such a technology is asked of the model alone, with the general part
+  of the question and nothing of the company's, and shown under a label the code writes ("הסבר כללי
+  (ידע כללי של המודל, לא מקור ארגוני)"), apart from the company's half. A reply that is not Hebrew,
+  holds another script, a link, an evidence marker or a sentence about the organisation - or a model
+  that is unsure, down or absent - leaves the refusal above. It has **not** been evaluated against the
+  deployment's model: its Hebrew, its abstention and its tables must be before it is switched on.
+- Nothing in `backend/app` or `frontend/src` names a retired key (a test greps for it).
+- **The library's page and its API were removed (2026-10-27).** The AI page had a "ידע כללי"
+  button that opened a read-only dialog over the library (the same panel was a fourth tab of the
+  knowledge-management section), served by `GET /api/knowledge/documents` and
+  `GET /api/knowledge/documents/{id}`. The owner's reason: the future model brings its own general
+  knowledge, and the general-knowledge work continues only in the copy of the project that was
+  made for it. Gone: the button, the dialog, the panel, their client hooks and types, the two
+  routes with their schemas, `services/company_knowledge/library.py`, and the tests and styles
+  that served them (the contract test now asserts no path under `/documents` is served). **Kept,
+  deliberately:** the import pipeline, the `knowledge_documents` and `knowledge_imports` tables
+  (no migration - history is not deleted), and the search index and the assistant's use of a
+  document as evidence, which still carry `cloudvision/terminology` (the product's own words for
+  its records). Nothing here lists, browses or edits documents any more.
+
+To apply on an existing environment:
+
+```bash
+cd backend
+python -m app.jobs.knowledge_import ../knowledge-packs/cloud-technologies --dry-run   # retired: 55
+python -m app.jobs.knowledge_import ../knowledge-packs/cloud-technologies --confirm
+python -m app.jobs.refresh_search_index --dry-run
+python -m app.jobs.refresh_search_index --confirm      # adds what changed
+python -m app.jobs.reconcile_search_index --dry-run
+python -m app.jobs.reconcile_search_index --confirm    # retires what was withdrawn
+```
+
+The rest of this document describes the mechanism (packs, versions, retirement, refresh), which is
+unchanged, and is the procedure for any **company** document added in future. Examples below that name
+a technology are illustrations of the format, not files that exist.
+
+---
+
 ## 1. What a pack is
 
 A directory containing `manifest.json` and Markdown or plain-text documents:
@@ -28,10 +92,8 @@ A directory containing `manifest.json` and Markdown or plain-text documents:
 ```text
 knowledge-packs/cloud-technologies/
     manifest.json
-    redis/overview.md
-    redis/persistence.md
-    kubernetes/overview.md
-    ...
+    cloudvision/terminology.md
+    (further documents, each listed in manifest.json)
 ```
 
 Files may sit in sub-folders: a `path` is relative to the pack directory and
@@ -274,6 +336,10 @@ must not happen.
 ---
 
 ## 9. נוהל עריכה: להוסיף, לשנות ולבדוק מאמר
+
+> **מאז 2026-10-16 לא נכתבים מאמרי עיון על טכנולוגיות כלליות** (ראו §0 ו־`knowledge-packs/RETIRED.md`).
+> הנוהל שלהלן חל על מסמך שמוסיף **מידע ארגוני ייחודי** בלבד; מסמך שמסביר מהו שירות טכנולוגי כללי לא
+> יוחזר. הדוגמאות עם שמות טכנולוגיות הן להמחשת הפורמט.
 
 הסעיף הזה בעברית. הוא הנוהל שמחבר מאמרים עובר, מהקובץ הראשון ועד לתשובה שמצטטת אותו. אין בו
 שלב שפונה לאינטרנט; ההכנה על מכונה מחוברת היא עניין של המחבר, והייצור נשאר סגור.

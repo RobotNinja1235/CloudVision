@@ -39,8 +39,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import ColumnElement, exists, select, update
+from sqlalchemy import ColumnElement, exists, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -200,7 +201,9 @@ def activate(
     Called for a new live Change, and for a retained baseline Change on its
     first post-cutover ``short_description``/``description`` edit. Never on a
     fingerprint change, a restart or a non-text field change - those must not
-    activate a row that was never live.
+    activate a row that was never live. The one other caller is an operator's
+    explicit command, ``classify_changes --include-baseline``, which makes the
+    whole retained baseline eligible at once (:func:`baseline_batch`).
 
     Idempotent: a Change that already has a current row keeps whatever value it
     has, so re-activation cannot overwrite a real classification with a
@@ -228,6 +231,49 @@ def activate(
         .values(db_change_type=DEFAULT_CHANGE_TYPE_VALUE)
     )
     return True
+
+
+def _has_current_row() -> ColumnElement[bool]:
+    """``current_row`` as an expression: this Change participates in classification."""
+    classification = ChangeClassification.__table__
+    return exists().where(
+        classification.c.change_sys_id == ChangeRequest.__table__.c.sys_id,
+        classification.c.classification_type == CLASSIFICATION_TYPE_CHANGE_TYPE,
+        classification.c.is_current.is_(True),
+        classification.c.status.in_(CURRENT_STATUSES),
+    )
+
+
+def count_baseline(session: Session) -> int:
+    """How many Changes are in state A: no current row, so never offered to the model.
+
+    After a cutover that is the whole retained baseline, and it stays so until a live edit of a
+    Change's text activates it - or until the operator decides otherwise (:func:`baseline_batch`).
+    """
+    return session.execute(
+        select(func.count()).select_from(ChangeRequest.__table__).where(~_has_current_row())
+    ).scalar_one()
+
+
+def baseline_batch(session: Session, *, after: str | None, limit: int) -> list[Any]:
+    """The next page of Changes in state A, locked for the caller's transaction.
+
+    Each row is ``(sys_id, short_description, description)``. ``FOR UPDATE SKIP LOCKED``: a row the
+    synchronisation is writing at this moment is left for the next run rather than waited on, and
+    a row returned here cannot be written by it until the caller's transaction ends - so an
+    activation by the caller and the synchronisation's own cannot both create the current row.
+    """
+    change = ChangeRequest.__table__
+    statement = (
+        select(change.c.sys_id, change.c.short_description, change.c.description)
+        .where(~_has_current_row())
+        .order_by(change.c.sys_id.asc())
+        .limit(limit)
+        .with_for_update(skip_locked=True, of=change)
+    )
+    if after is not None:
+        statement = statement.where(change.c.sys_id > after)
+    return list(session.execute(statement).all())
 
 
 def verify_acceptable(

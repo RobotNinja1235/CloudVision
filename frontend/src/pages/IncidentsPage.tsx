@@ -1,5 +1,4 @@
-import { useState } from "react";
-
+import { BidiText } from "@/components/BidiText";
 import { useBoard, useTicketDuration } from "@/api/dashboards";
 import { useUiConfig } from "@/api/uiConfig";
 import { ClockIcon } from "@/features/changes/icons";
@@ -11,7 +10,8 @@ import { useDashboardUrl } from "@/features/dashboards/useDashboardUrl";
 import { useRangeParam } from "@/features/dashboards/useRangeParam";
 import { durationBars } from "@/features/dashboards/durations";
 import { formatShortStamp, formatTableDuration } from "@/features/dashboards/format";
-import { RecordDetailDialog } from "@/features/dashboards/RecordDetail";
+import { OpenRecordDialog } from "@/features/dashboards/OpenRecordDialog";
+import { useOpenRecord } from "@/features/dashboards/useOpenRecord";
 import { FalseUrgentCard } from "@/features/dashboards/FalseUrgentCard";
 import { ImpactPill } from "@/features/dashboards/Pills";
 import { TICKET_STAGE_DIALOG } from "@/features/dashboards/recordsDialogParams";
@@ -25,7 +25,13 @@ import { RecordNumber } from "@/features/statistics/panels";
 import { buildStatisticsRecordUrl } from "@/features/statistics/serviceNowTables";
 import { useTeamParam } from "@/features/statistics/useTeamParam";
 import { resolveTeamLabel } from "@/features/teams/identity";
-import type { DurationRecord, DurationResponse, StageKey, TeamDuration } from "@/types/dashboards";
+import type {
+  DurationRecord,
+  DurationResponse,
+  FirstResponseBasis,
+  StageKey,
+  TeamDuration,
+} from "@/types/dashboards";
 
 /**
  * The Tickets dashboard.
@@ -37,7 +43,7 @@ import type { DurationRecord, DurationResponse, StageKey, TeamDuration } from "@
  *
  * Built to `visual-references/dashboard-tickets.png`: a status rail across the top, two cards in
  * which a chart sits over the records behind it, and one card across the bottom. The rail is a
- * current-state distribution read from the instance's `u_new_status`, not a pipeline - a ticket
+ * current-state distribution read from the instance's `state`, not a pipeline - a ticket
  * can go back and forth between waiting for the caller and in progress before it closes.
  *
  * The False Urgent card counts the tickets that carry a particular SLA and are not marked Urgent -
@@ -59,9 +65,17 @@ export function IncidentsPage() {
   const timezone = range?.timezone ?? "";
   const dialog = useUrlRecordsDialog<StageKey>(TICKET_STAGE_DIALOG);
   const barDialog = useRecordsDialog<BarSelection>();
-  const [detail, setDetail] = useState<{ sysId: string; number: string | null } | null>(null);
+  // A row opens the ticket in full, and the address becomes the ticket's: `?incident=<sys_id>`.
+  const openRecord = useOpenRecord();
+  const describeRecord = (record: DurationRecord) => ({
+    number: record.number,
+    title: record.short_description,
+  });
   const openRow = (record: DurationRecord) =>
-    setDetail({ sysId: record.sys_id, number: record.number });
+    openRecord.open("incident", record.sys_id, {
+      number: record.number,
+      title: record.short_description,
+    });
   const openBar =
     (panelName: string, title: string, teams: readonly TeamDuration[]) => (index: number) => {
       const bar = teams[index];
@@ -88,35 +102,23 @@ export function IncidentsPage() {
     { key: "number", header: "מספר", width: "11%", cell: recordLink },
     {
       key: "subject",
-      header: "נושא",
+      header: "שם טיקט",
       align: "start",
-      cell: (record) => (
-        <span className="ops-clip" dir="auto">
-          {record.short_description ?? "—"}
-        </span>
-      ),
+      cell: (record) => <BidiText className="ops-clip">{record.short_description ?? "—"}</BidiText>,
       title: (record) => record.short_description,
     },
     {
       key: "service",
       header: "שירות",
       width: "13%",
-      cell: (record) => (
-        <span className="ops-clip" dir="auto">
-          {record.service ?? "—"}
-        </span>
-      ),
+      cell: (record) => <BidiText className="ops-clip">{record.service ?? "—"}</BidiText>,
       title: (record) => record.service,
     },
     {
       key: "project",
       header: "פרויקט",
       width: "18%",
-      cell: (record) => (
-        <span className="ops-clip" dir="auto">
-          {record.project ?? "—"}
-        </span>
-      ),
+      cell: (record) => <BidiText className="ops-clip">{record.project ?? "—"}</BidiText>,
       title: (record) => record.project,
     },
     {
@@ -142,14 +144,14 @@ export function IncidentsPage() {
     },
     {
       key: "created",
-      header: "נוצר בתאריך",
+      header: "נפתחה בתאריך",
       width: "13%",
       cell: (record) => <bdi>{formatShortStamp(record.opened_at, timezone)}</bdi>,
     },
   ];
 
   const responseColumns = columns("זמן תגובה ראשוני", true);
-  const handlingColumns = columns("משך טיפול כולל");
+  const handlingColumns = columns("זמן טיפול סהכ");
 
   return (
     <main className="page all-dashboards-and-big-project ops-dashboard" aria-labelledby={TITLE_ID}>
@@ -189,6 +191,8 @@ export function IncidentsPage() {
               title="זמן טיפול ממוצע לפי צוות"
               subtitle="משך הזמן הממוצע מרגע פתיחת הטיקט ועד לסגירתו."
               icon={<ClockIcon className="panel__mark" />}
+              // Handling time is a closed ticket's: every ticket in this card is closed.
+              status={{ label: "נסגרו", tone: "green" }}
               isPending={handling.isPending}
               isError={handling.isError}
               onRetry={() => void handling.refetch()}
@@ -207,6 +211,7 @@ export function IncidentsPage() {
                   columns={handlingColumns}
                   caption="טיקטים עם זמן הטיפול הארוך ביותר"
                   onRowClick={openRow}
+                  stepping={{ kind: "incident", describe: describeRecord }}
                 />
               }
             />
@@ -215,6 +220,8 @@ export function IncidentsPage() {
               title="זמן תגובה ראשוני ממוצע לפי צוות"
               subtitle="משך הזמן הממוצע מרגע פתיחת הטיקט ועד לתגובה הראשונה של הצוות."
               icon={<ClockIcon className="panel__mark" />}
+              // A first answer is read for a ticket in any stage: the card is not narrowed by one.
+              status={{ label: "כל הסטטוסים", tone: "gray" }}
               isPending={firstResponse.isPending}
               isError={firstResponse.isError}
               onRetry={() => void firstResponse.refetch()}
@@ -237,6 +244,7 @@ export function IncidentsPage() {
                   columns={responseColumns}
                   caption="טיקטים עם זמן תגובה ראשוני הארוך ביותר"
                   onRowClick={openRow}
+                  stepping={{ kind: "incident", describe: describeRecord }}
                 />
               }
             />
@@ -278,19 +286,11 @@ export function IncidentsPage() {
               showImpact
             />
           ) : null}
-
-          {detail ? (
-            <RecordDetailDialog
-              page="incidents"
-              sysId={detail.sysId}
-              number={detail.number}
-              onClose={() => setDetail(null)}
-              timezone={timezone}
-              recordUrl={(sysId) => buildStatisticsRecordUrl(baseUrl, "tickets", sysId)}
-            />
-          ) : null}
         </>
       )}
+
+      {/* The ticket the address names, whatever the range: a link to a ticket opens it. */}
+      <OpenRecordDialog kinds={["incident"]} />
     </main>
   );
 }
@@ -340,7 +340,52 @@ function FirstResponseChart({
         caption={`זמן תגובה ראשוני ממוצע (${axis})`}
         onSelect={onSelect}
       />
+      <FirstResponseBasisNote basis={data.basis ?? null} />
     </>
+  );
+}
+
+/**
+ * Where the figure comes from, said once under the chart: the instance's own time, the end of the
+ * ticket's first SLA cycle, the Urgent tickets read from their journal, the Urgent tickets still
+ * waiting, and the tickets with no measurement at all. A part that is zero is not mentioned.
+ */
+function FirstResponseBasisNote({ basis }: { basis: FirstResponseBasis | null }) {
+  if (!basis) return null;
+  const parts: string[] = [];
+  if (basis.instance_recorded > 0) {
+    parts.push(
+      `${basis.instance_recorded} טיקטים נמדדו לפי מועד התגובה הראשונה שנרשם ב-ServiceNow`,
+    );
+  }
+  if (basis.sla_recorded > 0) {
+    parts.push(`${basis.sla_recorded} טיקטים נמדדו לפי סיום מחזור ה-SLA הראשון של הטיקט`);
+  }
+  if (basis.journal_urgent > 0) {
+    parts.push(
+      `${basis.journal_urgent} טיקטי Urgent נמדדו לפי יומן הטיקט (נקרא פעם בשעה, ל-Urgent בלבד)`,
+    );
+  }
+  if (basis.awaiting_urgent > 0) {
+    parts.push(`${basis.awaiting_urgent} טיקטי Urgent עדיין ממתינים לתגובה ואינם נכללים בממוצע`);
+  }
+  if (basis.not_measured > 0) {
+    parts.push(`ל-${basis.not_measured} טיקטים אין מדידת תגובה ראשונה`);
+  }
+  if (basis.unverified_journal > 0) {
+    // A stored journal result that is not counted: said apart so it is not mistaken for "no data".
+    parts.push(
+      `מתוכם ${basis.unverified_journal} עם תוצאת יומן שאינה מאומתת ולכן לא נכללה (היא נקראת מחדש)`,
+    );
+  }
+  if (basis.negative_interval > 0) {
+    parts.push(`${basis.negative_interval} טיקטים עם תגובה מוקדמת מהפתיחה (חריגת נתונים) לא נכללו`);
+  }
+  if (parts.length === 0) return null;
+  return (
+    <p className="chart__caption" role="note">
+      {parts.join(". ")}.
+    </p>
   );
 }
 

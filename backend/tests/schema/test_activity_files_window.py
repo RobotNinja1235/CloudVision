@@ -1,12 +1,14 @@
-"""The files of the activities from last week to next month: one list per cycle.
+"""The files of the activities the round pulled: one list per cycle, and never a list of everything.
 
 Executed against real PostgreSQL, with an in-memory ServiceNow that answers the encoded queries
 the synchronisation really sends (and counts every request it receives).
 
-What is pinned here is what the owner asked for: the files of the window's activities are listed
-in ONE request each cycle; what is new, replaced or deleted in them is applied from that one
-answer - including what the incremental scan cannot see; a list that is not provably complete
-changes nothing; and nothing a person does on the page is involved.
+What is pinned here is what the owner asked for (2026-11-06): the files of the activities the
+Change mirror pulled in the round are listed - all of them - in ONE request each cycle, beside the
+files that changed by the attachment table's own clock, and the request names no other activity and
+no ``sysparm_limit``; what is new, replaced or deleted in them is applied from that one answer; a
+list that is not provably complete changes nothing and moves no position; and nothing a person does
+on the page is involved.
 """
 
 from __future__ import annotations
@@ -15,15 +17,19 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.activity_children import ActivityAttachmentFile, ActivityChildState
 from app.models.servicenow import ChangeRequest
-from app.services.activity_children import content, streams, window_files
+from app.models.sync import SyncState
+from app.services.activity_children import content, window_files
+from app.services.activity_children.mapping import SOURCE_NAME
 from app.services.activity_coordination import detail, record_db
 from app.services.servicenow import access
+from app.services.servicenow.client import RecordsPage
 from app.services.servicenow.exceptions import ServiceNowPolicyViolation
+from app.services.sync import watermark
 
 from .activity_children_support import sys_id
 from .attachment_world import (
@@ -46,10 +52,17 @@ from .attachment_world import (
 pytestmark = pytest.mark.integration
 
 ZONE = "Asia/Jerusalem"
-#: A version older than the cursor the cycle starts from (five minutes behind NOW), and newer than
-#: the first one: invisible to the incremental scan, which only reads what changed after it.
+#: A version older than any position the files read stands at: invisible to the attachment table's
+#: own window, which only reads what changed after its position. Such a file is found only when its
+#: activity is one the round pulled.
 UNSEEN_V2 = "2026-10-03 09:00:00"
 CONFIRM = 360
+OVERLAP = timedelta(seconds=300)
+MIRROR_TABLE = "change_request"
+
+
+def stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%d %H:%M:%S")
 
 
 @pytest.fixture
@@ -57,11 +70,22 @@ def session_factory(schema_engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(bind=schema_engine, expire_on_commit=False)
 
 
+def _forget_the_mirror_position(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            delete(SyncState).where(
+                SyncState.source_name == "servicenow", SyncState.source_table == MIRROR_TABLE
+            )
+        )
+
+
 @pytest.fixture(autouse=True)
 def clean(schema_engine: Engine) -> Iterator[None]:
     wipe(schema_engine)
+    _forget_the_mirror_position(schema_engine)
     yield
     wipe(schema_engine)
+    _forget_the_mirror_position(schema_engine)
 
 
 def cycle(fake, session_factory, minutes: int = 0, **overrides):  # noqa: ANN001, ANN201
@@ -72,13 +96,9 @@ def cycle(fake, session_factory, minutes: int = 0, **overrides):  # noqa: ANN001
     ).run_cycle()
 
 
-def window_lists(fake) -> list:  # noqa: ANN001
-    """The requests that list the files of named activities - what the window sends."""
-    return [
-        request
-        for request in fake.calls_to("sys_attachment")
-        if "table_sys_idIN" in request.url.params.get("sysparm_query", "")
-    ]
+def lists(fake) -> list:  # noqa: ANN001
+    """Every request that lists files: the one the files read sends (downloads are not tables)."""
+    return fake.calls_to("sys_attachment")
 
 
 def refresh_directly(fake, session_factory, *, minutes: int = 0, **overrides):  # noqa: ANN001, ANN201
@@ -93,11 +113,55 @@ def refresh_directly(fake, session_factory, *, minutes: int = 0, **overrides):  
 
 
 def published(session_factory: sessionmaker[Session], *ids: str) -> None:
-    """Mark activities as published, without a cycle: what the window needs to list them."""
+    """Mark activities as published, without a cycle: what the files read needs to list them."""
     with session_factory() as session:
         for activity in ids:
             session.merge(ActivityChildState(activity_sys_id=activity, synced_at=NOW))
         session.commit()
+
+
+def pulled(
+    session_factory: sessionmaker[Session],
+    *ids: str,
+    at: datetime,
+    mirror_at: datetime | None = None,
+) -> None:
+    """The Change mirror pulled these activities: they moved at ``at``; the mirror stands there
+    (or at ``mirror_at``, when it has read on past them)."""
+    with session_factory() as session:
+        for activity in ids:
+            session.get(ChangeRequest, activity).sys_updated_on = at  # type: ignore[union-attr]
+        watermark.set_watermark(session, source_table=MIRROR_TABLE, watermark=mirror_at or at)
+        session.commit()
+
+
+def positions(
+    session_factory: sessionmaker[Session], *, cohort: datetime | None, files: datetime | None
+) -> None:
+    """Where the two positions of the files read stand (None: not set, the first round)."""
+    with session_factory() as session:
+        if cohort is not None:
+            watermark.set_watermark(
+                session,
+                source_table=window_files.COHORT_POSITION,
+                watermark=cohort,
+                source_name=SOURCE_NAME,
+            )
+        if files is not None:
+            watermark.set_watermark(
+                session,
+                source_table=window_files.FILES_POSITION,
+                watermark=files,
+                source_name=SOURCE_NAME,
+            )
+        session.commit()
+
+
+def position_of(session_factory: sessionmaker[Session], table: str) -> datetime | None:
+    with session_factory() as session:
+        value = watermark.get_watermark(session, source_table=table, source_name=SOURCE_NAME)
+        session.commit()
+    return value
 
 
 def listed(session_factory: sessionmaker[Session], activity: str) -> list[str]:
@@ -125,6 +189,13 @@ def collected_at(session_factory: sessionmaker[Session], file_id: str) -> dateti
         ).scalar_one()
         session.commit()
     return value
+
+
+def settled(fake, session_factory, *activities: str):  # noqa: ANN001, ANN201
+    """A world after its first cycle: every activity published, both positions standing at NOW."""
+    cycle(fake, session_factory, 0)
+    fake.requests.clear()
+    return activities
 
 
 class TestTheWindowItself:
@@ -195,37 +266,87 @@ class TestTheWindowItself:
         assert dates.start < dates.end
 
 
-class TestOneListPerCycle:
-    def test_an_idle_cycle_asks_one_list_for_the_files_of_every_activity_in_the_window(
+class TestWhatTheRequestNames:
+    """The owner's rule (2026-11-06): the activities the round pulled, never every activity."""
+
+    def test_it_names_the_pulled_activities_and_the_files_own_window_and_nothing_more(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        published(session_factory, A, B, C)
+        pulled(session_factory, A, B, at=NOW - timedelta(minutes=10))
+        positions(session_factory, cohort=NOW - timedelta(hours=1), files=NOW - timedelta(hours=1))
+
+        outcome = refresh_directly(fake, session_factory)
+
+        (listing,) = lists(fake)
+        first, second = listing.url.params["sysparm_query"].split("^NQ")
+        # C was not pulled: it is named nowhere. The two others are named, in the first branch only.
+        assert A in first and B in first and C not in listing.url.params["sysparm_query"]
+        assert "table_sys_idIN" in first and "table_sys_idIN" not in second
+        # The second branch is the attachment table's own clock, from its position to the round.
+        assert f"sys_updated_on>={stamp(NOW - timedelta(hours=1) - OVERLAP)}" in second
+        assert f"sys_updated_on<={stamp(NOW)}" in second
+        # Both branches carry the scope (a condition on one branch of a union narrows no other).
+        assert all("table_nameINchange_request,ZZ_YYchange_request" in b for b in (first, second))
+        assert (outcome.activities, outcome.listed_activities, outcome.list_requests) == (2, 2, 1)
+
+    def test_it_sends_no_sysparm_limit(self, session_factory: sessionmaker[Session]) -> None:
+        fake = world(session_factory)
+        published(session_factory, A)
+        pulled(session_factory, A, at=NOW - timedelta(minutes=10))
+        positions(session_factory, cohort=NOW - timedelta(hours=1), files=NOW - timedelta(hours=1))
+
+        refresh_directly(fake, session_factory)
+
+        (listing,) = lists(fake)
+        assert "sysparm_limit" not in listing.url.params
+        assert "sysparm_offset" not in listing.url.params  # and it never pages
+
+    def test_an_hour_in_which_nothing_was_pulled_names_no_activity_at_all(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        published(session_factory, A, B, C)
+        pulled(session_factory, A, B, C, at=NOW - timedelta(days=1))  # long before the position
+        positions(session_factory, cohort=NOW - timedelta(hours=1), files=NOW - timedelta(hours=1))
+
+        outcome = refresh_directly(fake, session_factory)
+
+        (listing,) = lists(fake)
+        query = listing.url.params["sysparm_query"]
+        assert "table_sys_idIN" not in query and "^NQ" not in query
+        assert query.startswith("table_nameINchange_request,ZZ_YYchange_request^sys_updated_on>=")
+        assert (outcome.activities, outcome.listed_activities) == (0, 0)
+        assert outcome.list_requests == 1  # the files that changed are still asked for
+
+    def test_an_idle_cycle_asks_one_list_and_no_list_of_activities(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
         put_file(fake, 1, A, "a.txt", b"first")
-        assert cycle(fake, session_factory, 0).status == "succeeded"
-        fake.requests.clear()
+        settled(fake, session_factory)
 
         result = cycle(fake, session_factory, 10)
 
-        (listing,) = window_lists(fake)
-        # The whole cycle asks the files table ONCE: the window list stands in for the scan.
-        assert len(fake.calls_to("sys_attachment")) == 1
-        query = listing.url.params["sysparm_query"]
-        assert all(activity in query for activity in (A, B, C))
-        assert listing.url.params["sysparm_limit"] == str(streams.ATTACHMENT_ROWS)
+        # The whole cycle asks the files table ONCE, and that request names no activity.
+        (listing,) = lists(fake)
+        assert len(lists(fake)) == 1
+        assert "table_sys_idIN" not in listing.url.params["sysparm_query"]
+        assert "sysparm_limit" not in listing.url.params
         assert result.files_window is not None
-        assert (result.files_window.list_requests, result.files_window.listed_activities) == (1, 3)
+        assert (result.files_window.list_requests, result.files_window.listed_activities) == (1, 0)
         assert downloads_of(fake) == 0  # nothing changed: not one byte was asked for
 
     def test_the_request_says_in_the_sources_own_log_what_it_is_for(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
-        cycle(fake, session_factory, 0)
-        fake.requests.clear()
+        settled(fake, session_factory)
 
         cycle(fake, session_factory, 10)
 
-        (listing,) = window_lists(fake)
+        (listing,) = lists(fake)
         agent = listing.headers["User-Agent"]
         assert "context=" in agent and "purpose=files_window_list" in agent
 
@@ -238,12 +359,13 @@ class TestOneListPerCycle:
 
         result = cycle(fake, session_factory, 10, activity_files_window_enabled=False)
 
-        assert window_lists(fake) == []
         assert result.files_window is None
+        assert not any("purpose=files_window_list" in r.headers["User-Agent"] for r in lists(fake))
 
-    def test_only_the_windows_activities_are_in_the_list(
+    def test_the_activity_is_listed_whatever_its_dates_and_state(
         self, session_factory: sessionmaker[Session]
     ) -> None:
+        """The board's window decides whose bytes come first, not which activity is listed."""
         fake = world(session_factory)
         far, long_ago, cancelled = sys_id("d"), sys_id("e"), sys_id("f")
         with session_factory() as session:
@@ -266,27 +388,30 @@ class TestOneListPerCycle:
                     )
                 )
             session.commit()
-        published(session_factory, A, B, C, far, long_ago, cancelled)
+        published(session_factory, A, far, long_ago, cancelled)
+        pulled(session_factory, A, far, long_ago, cancelled, at=NOW - timedelta(minutes=5))
+        positions(session_factory, cohort=NOW - timedelta(hours=1), files=NOW - timedelta(hours=1))
 
         outcome = refresh_directly(fake, session_factory, activity_coordination_excluded_states="4")
 
-        (listing,) = window_lists(fake)
+        (listing,) = lists(fake)
         query = listing.url.params["sysparm_query"]
-        assert all(activity in query for activity in (A, B, C))
-        assert not any(activity in query for activity in (far, long_ago, cancelled))
-        assert outcome.activities == 3
+        assert all(activity in query for activity in (A, far, long_ago, cancelled))
+        assert outcome.listed_activities == 4
 
     def test_an_activity_the_copy_has_not_published_yet_is_not_listed(
         self, session_factory: sessionmaker[Session]
     ) -> None:
-        # Its first refresh reads all of its files whatever their timestamps; the window is
-        # for what the copy already holds.
+        # Its first refresh reads all of its files whatever their timestamps; the files read is for
+        # what the copy already holds.
         fake = world(session_factory)
         published(session_factory, A)
+        pulled(session_factory, A, B, C, at=NOW - timedelta(minutes=10))
+        positions(session_factory, cohort=NOW - timedelta(hours=1), files=NOW - timedelta(hours=1))
 
         outcome = refresh_directly(fake, session_factory)
 
-        (listing,) = window_lists(fake)
+        (listing,) = lists(fake)
         query = listing.url.params["sysparm_query"]
         assert A in query and B not in query and C not in query
         assert (outcome.activities, outcome.listed_activities, outcome.skipped_unpublished) == (
@@ -295,35 +420,59 @@ class TestOneListPerCycle:
             2,
         )
 
-    def test_nothing_published_asks_nothing(self, session_factory: sessionmaker[Session]) -> None:
-        fake = world(session_factory)
-
-        outcome = refresh_directly(fake, session_factory)
-
-        assert window_lists(fake) == []
-        assert outcome.list_requests == 0 and outcome.state == window_files.STATE_OK
-
-    def test_a_window_longer_than_one_address_is_read_in_the_fewest_requests_that_fit(
+    def test_more_pulled_than_one_address_names_wait_for_the_next_round(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
         published(session_factory, A, B, C)
+        for activity, minutes in ((A, 50), (B, 40), (C, 30)):
+            pulled(session_factory, activity, at=NOW - timedelta(minutes=minutes))
+        pulled(session_factory, A, at=NOW - timedelta(minutes=50))  # (the mirror stands at C's)
+        positions(session_factory, cohort=NOW - timedelta(hours=2), files=NOW - timedelta(hours=1))
 
-        outcome = refresh_directly(fake, session_factory, activity_files_window_max_activities=2)
+        first = refresh_directly(fake, session_factory, activity_files_window_max_activities=2)
 
-        assert len(window_lists(fake)) == 2 == outcome.list_requests
-        assert outcome.listed_activities == 3
+        (listing,) = lists(fake)
+        assert A in listing.url.params["sysparm_query"] and B in listing.url.params["sysparm_query"]
+        assert C not in listing.url.params["sysparm_query"]
+        assert (first.listed_activities, first.truncated, first.list_requests) == (2, 1, 1)
+        assert first.complete is False  # a backlog is said, not hidden
+        # The position stopped at the last one named - nothing is forgotten.
+        assert position_of(session_factory, window_files.COHORT_POSITION) == NOW - timedelta(
+            minutes=40
+        )
 
-    def test_it_never_pages(self, session_factory: sessionmaker[Session]) -> None:
-        # A list that does not fit one request is split by activities, never read with an
-        # offset - the answer to an offset moves under it.
+        fake.requests.clear()
+        second = refresh_directly(
+            fake, session_factory, minutes=10, activity_files_window_max_activities=2
+        )
+
+        (again,) = lists(fake)
+        assert C in again.url.params["sysparm_query"]
+        assert second.truncated == 0
+        assert position_of(session_factory, window_files.COHORT_POSITION) == NOW - timedelta(
+            minutes=30
+        )
+
+    def test_a_second_is_never_cut_in_two_when_more_are_pulled_than_one_address_names(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        """The position is a time: the half of a second left behind would be named first, always."""
         fake = world(session_factory)
         published(session_factory, A, B, C)
+        same = NOW - timedelta(minutes=30)
+        pulled(session_factory, A, B, at=same)
+        pulled(session_factory, C, at=NOW - timedelta(minutes=20))
+        positions(session_factory, cohort=NOW - timedelta(hours=2), files=NOW - timedelta(hours=1))
 
-        refresh_directly(fake, session_factory)
+        # The limit is one, yet A and B moved in the same second: both are named, C waits.
+        outcome = refresh_directly(fake, session_factory, activity_files_window_max_activities=1)
 
-        assert all("sysparm_offset" not in r.url.params for r in window_lists(fake))
-        assert all(r.url.params.get("sysparm_offset", "0") == "0" for r in window_lists(fake))
+        (listing,) = lists(fake)
+        query = listing.url.params["sysparm_query"]
+        assert A in query and B in query and C not in query
+        assert (outcome.listed_activities, outcome.truncated) == (2, 1)
+        assert position_of(session_factory, window_files.COHORT_POSITION) == same
 
     def test_a_request_a_person_made_cannot_make_it_happen(
         self, session_factory: sessionmaker[Session]
@@ -341,33 +490,106 @@ class TestOneListPerCycle:
         finally:
             access.leave(tokens)
 
-        assert window_lists(fake) == []
+        assert lists(fake) == []
 
 
-class TestWhatTheListFinds:
-    def test_a_file_the_incremental_scan_cannot_see_is_found(
+class TestThePositions:
+    def test_the_first_round_starts_from_now_and_names_no_activity(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
-        cycle(fake, session_factory, 0)
-        # Added with a timestamp older than the scan's cursor: a scan for what changed after the
-        # cursor will never meet it, and it cannot prove a list complete either way.
+        published(session_factory, A, B, C)
+        pulled(
+            session_factory, A, B, C, at=NOW - timedelta(days=3), mirror_at=NOW - timedelta(days=1)
+        )
+
+        outcome = refresh_directly(fake, session_factory)
+
+        (listing,) = lists(fake)
+        assert "table_sys_idIN" not in listing.url.params["sysparm_query"]
+        assert outcome.state == window_files.STATE_OK
+        # Both positions are written: the next round has somewhere to start from.
+        assert position_of(session_factory, window_files.COHORT_POSITION) == NOW - timedelta(days=1)
+        assert position_of(session_factory, window_files.FILES_POSITION) == NOW
+
+    def test_the_positions_move_only_after_a_complete_answer(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        published(session_factory, A)
+        pulled(session_factory, A, at=NOW - timedelta(minutes=10))
+        before = NOW - timedelta(hours=1)
+        positions(session_factory, cohort=before, files=before)
+        fake.failing["sys_attachment"] = 500
+
+        outcome = refresh_directly(fake, session_factory)
+
+        assert outcome.state == window_files.STATE_FAILED
+        assert position_of(session_factory, window_files.COHORT_POSITION) == before
+        assert position_of(session_factory, window_files.FILES_POSITION) == before
+
+    def test_a_late_round_asks_for_the_whole_gap(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        """After a night asleep the next round reaches back to the last complete one."""
+        fake = world(session_factory)
+        published(session_factory, A, B)
+        pulled(session_factory, A, at=NOW - timedelta(hours=9))
+        pulled(session_factory, B, at=NOW - timedelta(hours=2))
+        positions(
+            session_factory, cohort=NOW - timedelta(hours=10), files=NOW - timedelta(hours=10)
+        )
+
+        refresh_directly(fake, session_factory)
+
+        (listing,) = lists(fake)
+        first, second = listing.url.params["sysparm_query"].split("^NQ")
+        assert A in first and B in first
+        assert f"sys_updated_on>={stamp(NOW - timedelta(hours=10) - OVERLAP)}" in second
+
+
+class TestWhatTheListFinds:
+    def test_a_file_added_to_a_pulled_activity_is_found_even_with_an_old_clock(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        published(session_factory, A, B, C)
+        positions(session_factory, cohort=NOW - timedelta(hours=1), files=NOW - timedelta(hours=1))
+        # Its own clock is older than the files position: the attachment table's window will never
+        # meet it. It is found because its activity is one the round pulled.
         new = put_file(fake, 1, A, "late.txt", b"found by the list", version="2026-10-01 07:00:00")
+        control = refresh_directly(fake, session_factory)
+        assert stored_of(session_factory, new)[0] is None  # nothing was pulled: nothing found
+        assert control.files_added == 0
 
-        control = cycle(fake, session_factory, 10, activity_files_window_enabled=False)
-        assert stored_of(session_factory, new)[0] is None
-        assert control.files_window is None
+        pulled(session_factory, A, at=NOW + timedelta(minutes=5))
+        result = refresh_directly(fake, session_factory, minutes=10)
 
-        result = cycle(fake, session_factory, 20)
+        file, _ = stored_of(session_factory, new)
+        assert file is not None and file.content_status == "pending"  # its bytes come next
+        assert result.files_added == 1 and result.listed_activities == 1
+        assert listed(session_factory, A) == ["late.txt"]
+
+    def test_a_file_added_to_an_activity_nobody_touched_is_found_by_its_own_clock(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        settled(fake, session_factory)
+        # Attaching a file does not move the activity's own clock: the file's does the finding.
+        new = put_file(
+            fake, 1, A, "own.txt", b"by its own clock", version=stamp(NOW + timedelta(minutes=7))
+        )
+
+        result = cycle(fake, session_factory, 10)
 
         file, stored = stored_of(session_factory, new)
-        assert (
-            file is not None
-            and stored is not None
-            and bytes(stored.content) == b"found by the list"
-        )
-        assert result.files_window is not None and result.files_window.files_added == 1
-        assert listed(session_factory, A) == ["late.txt"]
+        assert file is not None and stored is not None
+        assert bytes(stored.content) == b"by its own clock"
+        assert result.files_window is not None
+        assert result.files_window.files_added == 1
+        assert result.files_window.files_from_own_clock == 1
+        assert result.files_window.listed_activities == 0  # no activity was pulled, none named
+        assert listed(session_factory, A) == ["own.txt"]
 
     def test_a_newer_version_is_applied_and_its_bytes_are_fetched_in_the_same_cycle(
         self, session_factory: sessionmaker[Session]
@@ -377,15 +599,30 @@ class TestWhatTheListFinds:
         cycle(fake, session_factory, 0)
         assert downloads_of(fake, existing) == 1
         change_file(fake, existing, body=b"version two", version=UNSEEN_V2)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
 
-        result = cycle(fake, session_factory, 10)
+        cycle(fake, session_factory, 10)
 
         _, stored = stored_of(session_factory, existing)
         assert stored is not None and bytes(stored.content) == b"version two"
-        assert result.files_window is not None and result.files_window.files_changed == 1
         assert downloads_of(fake, existing) == 2
 
-    def test_a_deleted_file_is_removed_with_its_bytes(
+    def test_the_list_applies_a_newer_version_of_a_pulled_activitys_file(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        existing = put_file(fake, 1, A, "report.txt", b"version one")
+        cycle(fake, session_factory, 0)
+        change_file(fake, existing, body=b"version two", version=UNSEEN_V2)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
+
+        result = refresh_directly(fake, session_factory, minutes=10)
+
+        assert result.files_changed == 1 and result.files_added == 0
+        file, _ = stored_of(session_factory, existing)
+        assert file is not None and file.content_status == "pending"
+
+    def test_a_deleted_file_is_removed_with_its_bytes_when_its_activity_is_pulled(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
@@ -393,25 +630,48 @@ class TestWhatTheListFinds:
         kept = put_file(fake, 2, A, "kept.txt", b"to be kept")
         cycle(fake, session_factory, 0)
         remove_file(fake, gone)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
 
-        result = cycle(fake, session_factory, 10)
+        result = refresh_directly(fake, session_factory, minutes=10)
 
         file, stored = stored_of(session_factory, gone)
         assert file is not None and file.missing_at is not None and stored is None
         assert stored_of(session_factory, kept)[1] is not None
         assert listed(session_factory, A) == ["kept.txt"]
-        assert result.files_window is not None and result.files_window.files_retired == 1
+        assert result.files_retired == 1
+
+    def test_a_deletion_on_an_activity_nobody_touched_waits_until_it_moves(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        """A deleted file leaves no row for a clock to find: only a whole list of the activity can
+        say it is gone, and that list is asked for when the activity moves."""
+        fake = world(session_factory)
+        gone = put_file(fake, 1, A, "gone.txt", b"to be deleted")
+        cycle(fake, session_factory, 0)
+        remove_file(fake, gone)
+
+        cycle(fake, session_factory, 10)
+
+        file, stored = stored_of(session_factory, gone)
+        assert file is not None and file.missing_at is None and stored is not None
+
+        pulled(session_factory, A, at=NOW + timedelta(minutes=18))
+        cycle(fake, session_factory, 20)
+
+        file, stored = stored_of(session_factory, gone)
+        assert file is not None and file.missing_at is not None and stored is None
 
     def test_the_only_file_of_an_activity_is_removed_by_the_next_cycle(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         # The commonest deletion there is. The batch refresh holds this for six hours as a
-        # possible read problem; the window - one complete list of every activity at once, where a
-        # read problem would show as many files vanishing together - does not.
+        # possible read problem; the files read - one complete list of every pulled activity at
+        # once, where a read problem would show as many files vanishing together - does not.
         fake = world(session_factory)
         only = put_file(fake, 1, A, "only.txt", b"the only one")
         cycle(fake, session_factory, 0)
         remove_file(fake, only)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
 
         cycle(fake, session_factory, 10)
 
@@ -428,6 +688,7 @@ class TestWhatTheListFinds:
         cycle(fake, session_factory, 0)
         for gone in ids[:5]:
             remove_file(fake, gone)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
 
         first = cycle(fake, session_factory, 10)
 
@@ -439,7 +700,9 @@ class TestWhatTheListFinds:
         assert "files" in pending_removals(session_factory, A)
 
         # A later list that still reports it, past the confirmation time, applies it.
-        cycle(fake, session_factory, 10 + CONFIRM + 1)
+        later = 10 + CONFIRM + 1
+        pulled(session_factory, A, at=NOW + timedelta(minutes=later - 2))
+        cycle(fake, session_factory, later)
 
         assert all(stored_of(session_factory, f)[1] is None for f in ids[:5])
         assert stored_of(session_factory, ids[5])[1] is not None
@@ -455,10 +718,12 @@ class TestWhatTheListFinds:
         cycle(fake, session_factory, 0)
         for gone in ids[:5]:
             remove_file(fake, gone)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
         cycle(fake, session_factory, 10)
         assert pending_removals(session_factory, A)
         for gone in ids[:5]:
             fake.put("sys_attachment", records[gone])
+        pulled(session_factory, A, at=NOW + timedelta(minutes=18))
 
         cycle(fake, session_factory, 20)
 
@@ -471,7 +736,7 @@ class TestWhatTheListFinds:
         fake = world(session_factory)
         moving = put_file(fake, 1, A, "moves.txt", b"moves")
         cycle(fake, session_factory, 0)
-        change_file(fake, moving, activity=B)
+        change_file(fake, moving, activity=B, version=stamp(NOW + timedelta(minutes=7)))
 
         cycle(fake, session_factory, 10)
 
@@ -480,8 +745,8 @@ class TestWhatTheListFinds:
         assert listed(session_factory, A) == [] and listed(session_factory, B) == ["moves.txt"]
 
 
-class TestAnUnchangedWindowCostsNothingToStore:
-    def test_listing_the_same_files_again_rewrites_nothing_and_fetches_nothing(
+class TestAnUnchangedHourCostsNothingToStore:
+    def test_listing_nothing_again_rewrites_nothing_and_fetches_nothing(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
@@ -497,7 +762,25 @@ class TestAnUnchangedWindowCostsNothingToStore:
 
         assert collected_at(session_factory, one) == before  # the wait for bytes is not restarted
         assert downloads_of(fake) == 0
-        assert len(window_lists(fake)) == 3  # one list per cycle, and only that
+        assert len(lists(fake)) == 3  # one list per cycle, and only that
+
+    def test_a_pulled_activity_whose_files_did_not_change_is_listed_and_rewrites_nothing(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        one = put_file(fake, 1, A, "a.txt", b"first")
+        cycle(fake, session_factory, 0)
+        before = collected_at(session_factory, one)
+        fake.requests.clear()
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
+
+        result = cycle(fake, session_factory, 10)
+
+        assert result.files_window is not None
+        assert result.files_window.listed_activities == 1 and result.files_window.rows == 1
+        assert (result.files_window.files_added, result.files_window.files_changed) == (0, 0)
+        assert collected_at(session_factory, one) == before
+        assert downloads_of(fake) == 0
 
     def test_a_file_too_big_to_store_is_not_asked_for_again_because_it_was_listed_again(
         self, session_factory: sessionmaker[Session], small_limit: int
@@ -509,6 +792,7 @@ class TestAnUnchangedWindowCostsNothingToStore:
         assert stored_of(session_factory, liar)[0].content_status == "oversize"  # type: ignore[union-attr]
 
         for minutes in (10, 20):
+            pulled(session_factory, A, at=NOW + timedelta(minutes=minutes - 2))
             cycle(fake, session_factory, minutes)
 
         assert downloads_of(fake, liar) == asked
@@ -523,6 +807,7 @@ class TestAnUnchangedWindowCostsNothingToStore:
         assert file is not None and file.content_status == "failed"
         retry_after = file.content_retry_after
         asked = downloads_of(fake, flaky)
+        pulled(session_factory, A, at=NOW + timedelta(seconds=30))
 
         cycle(fake, session_factory, 1)  # inside the back-off
 
@@ -541,44 +826,35 @@ def small_limit(monkeypatch: pytest.MonkeyPatch) -> int:
 
 
 class TestACompleteAnswerOrNothing:
-    def test_a_list_that_is_cut_short_is_split_until_each_piece_is_complete(
-        self, session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+    def test_an_answer_the_instance_cut_off_is_not_applied_and_moves_no_position(
+        self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
         for n, activity in enumerate((A, B, C), start=1):
             put_file(fake, n, activity, f"{n}.txt", b"x" * n)
         published(session_factory, A, B, C)
-        monkeypatch.setattr(streams, "ATTACHMENT_ROWS", 2)  # three files do not fit one list
-
-        outcome = refresh_directly(fake, session_factory)
-
-        assert outcome.state == window_files.STATE_OK
-        assert outcome.list_requests > 1
-        assert outcome.rows == 3 and outcome.files_added == 3
-
-    def test_an_activity_whose_files_do_not_fit_one_list_is_left_as_it_was(
-        self, session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake = world(session_factory)
-        for n in range(1, 4):
-            put_file(fake, n, A, f"{n}.txt", b"x" * n)
-        published(session_factory, A)
-        monkeypatch.setattr(streams, "ATTACHMENT_ROWS", 2)
+        pulled(session_factory, A, B, C, at=NOW - timedelta(minutes=10))
+        before = NOW - timedelta(hours=1)
+        positions(session_factory, cohort=before, files=before)
+        fake.default_limit = 2  # the instance's own page holds two of the three (and says so)
 
         outcome = refresh_directly(fake, session_factory)
 
         assert outcome.state == window_files.STATE_FAILED
-        assert outcome.incomplete_activities == 1
+        assert outcome.incomplete_activities == 3
         assert outcome.files_added == 0
         assert file_count(session_factory) == 0  # nothing concluded from a cut list
+        assert position_of(session_factory, window_files.COHORT_POSITION) == before
+        assert position_of(session_factory, window_files.FILES_POSITION) == before
 
     def test_an_incomplete_list_removes_nothing(
-        self, session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+        self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
         ids = [put_file(fake, n, A, f"{n}.txt", b"x" * n) for n in range(1, 4)]
         cycle(fake, session_factory, 0)
-        monkeypatch.setattr(streams, "ATTACHMENT_ROWS", 2)
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
+        fake.default_limit = 2
 
         outcome = refresh_directly(fake, session_factory, minutes=10)
 
@@ -590,6 +866,7 @@ class TestACompleteAnswerOrNothing:
         gone = put_file(fake, 1, A, "gone.txt", b"bytes")
         cycle(fake, session_factory, 0)
         remove_file(fake, gone)  # deleted at the source - but the list cannot be had
+        pulled(session_factory, A, at=NOW + timedelta(minutes=8))
         fake.failing["sys_attachment"] = 500
 
         outcome = refresh_directly(fake, session_factory, minutes=10)
@@ -599,24 +876,40 @@ class TestACompleteAnswerOrNothing:
         file, stored = stored_of(session_factory, gone)
         assert file is not None and file.missing_at is None and stored is not None
 
-    def test_a_count_that_is_missing_or_larger_than_the_rows_is_not_a_complete_list(self) -> None:
+    def test_a_count_that_is_missing_or_different_from_the_rows_is_not_a_complete_list(
+        self,
+    ) -> None:
         class Source:
-            def __init__(self, total: int | None) -> None:
-                self.total = total
+            def __init__(
+                self, total: int | None, *, state: str = "present", has_next: bool = False
+            ) -> None:
+                self.page = RecordsPage(
+                    rows=[{"sys_id": "1"}, {"sys_id": "2"}],
+                    total=total,
+                    total_state=state,
+                    has_next=has_next,
+                )
 
-            def get_records_page(self, *_a: object, **_k: object):  # noqa: ANN202
-                return [{"sys_id": "1"}, {"sys_id": "2"}], self.total
+            def get_records_envelope(self, *_a: object, **_k: object) -> RecordsPage:
+                return self.page
 
-        assert window_files._list_files(Source(2), ["a"])[1] is True  # type: ignore[arg-type]  # noqa: SLF001
-        assert window_files._list_files(Source(None), ["a"])[1] is False  # type: ignore[arg-type]  # noqa: SLF001
-        assert window_files._list_files(Source(3), ["a"])[1] is False  # type: ignore[arg-type]  # noqa: SLF001
+        assert window_files._list_files(Source(2), "q")[1] is True  # type: ignore[arg-type]  # noqa: SLF001
+        assert window_files._list_files(Source(None, state="absent"), "q")[1] is False  # type: ignore[arg-type]  # noqa: SLF001
+        assert window_files._list_files(Source(3), "q")[1] is False  # type: ignore[arg-type]  # noqa: SLF001
+        # A count below the rows contradicts them, and a named next page says there is more.
+        assert window_files._list_files(Source(1), "q")[1] is False  # type: ignore[arg-type]  # noqa: SLF001
+        assert window_files._list_files(Source(2, has_next=True), "q")[1] is False  # type: ignore[arg-type]  # noqa: SLF001
 
-    def test_a_file_listed_for_an_activity_that_was_not_asked_about_is_ignored(
+    def test_a_file_listed_for_an_activity_that_was_not_published_is_ignored(
         self, session_factory: sessionmaker[Session]
     ) -> None:
         fake = world(session_factory)
         published(session_factory, A)
-        stray = put_file(fake, 1, B, "stray.txt", b"not ours")  # B is not published: not asked
+        # B is not published: its file comes by its own clock and is still not ours to store.
+        stray = put_file(
+            fake, 1, B, "stray.txt", b"not ours", version=stamp(NOW - timedelta(minutes=1))
+        )
+        positions(session_factory, cohort=None, files=NOW - timedelta(hours=1))
 
         refresh_directly(fake, session_factory)
 
@@ -710,6 +1003,7 @@ class TestWhatThePageReads:
         fake = world(session_factory)
         put_file(fake, 1, A, "a.txt", b"x")
         cycle(fake, session_factory, 0)
+        pulled(session_factory, A, B, C, at=NOW + timedelta(minutes=8))
         cycle(fake, session_factory, 10)
 
         current = self.read(session_factory, now=NOW + timedelta(minutes=11))
@@ -754,5 +1048,5 @@ class TestWhatThePageReads:
 
         assert entry is not None
         assert entry["complete"] is True and entry["list_requests"] == 1
-        assert entry["rows"] == 1 and entry["activities"] == 3
         assert entry["start_date"] == "2026-09-27"
+        assert "files_from_own_clock" in entry and "truncated" in entry

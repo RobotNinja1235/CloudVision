@@ -244,7 +244,7 @@ stray manual CLI safe.
 
 | Domain | Default cadence | Setting |
 |---|---|---|
-| ServiceNow | 10 minutes | `SERVICENOW_SYNC_INTERVAL_MINUTES` |
+| ServiceNow (the mirror, the activity children and the record-facts feeds) | 60 minutes | `SERVICENOW_SYNC_INTERVAL_MINUTES` |
 | WhatsApp | 10 minutes | `WHATSAPP_MONITOR_INTERVAL_MINUTES` |
 | Grafana | 60 minutes (inert) | `GRAFANA_SYNC_INTERVAL_MINUTES` |
 
@@ -432,3 +432,27 @@ still interrupt a working service to make a file look tidier.
 | `status=ok reason=resumed` | A previous cycle's later stage was owed and has now been completed |
 | `status=disabled` | Not configured. Never a claim that anything synchronised |
 | Sync sees many records every cycle | Check `sync_state`: a watermark that is not advancing means the cycle is not committing its position |
+
+## Choosing the environment: 5173 or 5273
+
+`start-cloudvision.cmd` (and `.ps1`) takes an optional environment as its first argument:
+
+```
+.\start-cloudvision.cmd -Restart 5273   # the fresh database: API 8100, frontend 5273
+.\start-cloudvision.cmd -Restart 5173   # the development stack (the default)
+.\start-cloudvision.cmd -Restart        # whichever ran last
+```
+
+- **5173** is the development stack this script has always started: the database and ports from `.env`.
+- **5273** is the fresh-database environment, run by `scripts\rehearsal.ps1`: its own database
+  (`cloudvision_fresh_20261019`), API on 8100, frontend on 5273, scheduler and logs
+  (`.runtime\rehearsal\`). `-Restart` replaces all three processes after migrating that database;
+  without `-Restart` only the processes that are not running are started.
+- **One environment runs at a time**, because both ask the one ServiceNow instance. Choosing 5273
+  stops the development stack's processes (`stop-cloudvision.ps1 -KeepContainers`); choosing 5173
+  stops the 5273 processes. PostgreSQL and the embedding service are never stopped by the choice -
+  both environments use them.
+- The choice is remembered in `.runtime\last-environment.txt`; a run that names none starts the
+  environment that ran last (5173 when nothing was ever chosen).
+- `scripts\rehearsal.ps1` also has `-Action Migrate`, `Ensure` and `Restart` for the 5273 processes
+  on their own (it never touches the development stack).

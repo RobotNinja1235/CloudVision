@@ -2,7 +2,7 @@
 
 This is a **schema and authority guide**, not a snapshot of the DEVELOPMENT rows.
 The exhaustive machine-readable inventory of the **local SQLAlchemy schema** is
-`schema-inventory.json` (currently 51 tables and 539 columns). Regenerate it
+`schema-inventory.json` (currently 71 tables and 781 columns). Regenerate it
 from `backend/` with `python -m app.jobs.export_assistant_schema --out
 ..\knowledge-packs\assistant-handoff\schema-inventory.json` and validate the
 result with `python -m app.jobs.validate_handoff_catalog`. It marks each local

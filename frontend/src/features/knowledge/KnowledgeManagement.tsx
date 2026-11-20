@@ -1,10 +1,9 @@
 /**
- * Knowledge management, as one section with four tabs.
+ * Knowledge management, as one section with three tabs.
  *
- * Tabs rather than four stacked panels because these are four different jobs -
- * filling in a customer, wiring a system to its services, writing up a service,
- * checking what reference material exists - and somebody doing one of them
- * should not have to scroll past the other three.
+ * Tabs rather than three stacked panels because these are three different jobs -
+ * filling in a customer, wiring a system to its services, writing up a service -
+ * and somebody doing one of them should not have to scroll past the other two.
  *
  * The customer selection is held here rather than inside a panel: choosing a
  * customer in the first tab is how somebody narrows the second, and state that
@@ -19,7 +18,6 @@
 import { useRef, useState } from "react";
 
 import { CustomersPanel } from "./CustomersPanel";
-import { LibraryPanel } from "./LibraryPanel";
 import { ServicesPanel } from "./ServicesPanel";
 import { SystemsPanel } from "./SystemsPanel";
 
@@ -29,7 +27,6 @@ const TABS = [
   { id: "customers", label: "לקוחות ופרויקטים" },
   { id: "systems", label: "מערכות" },
   { id: "services", label: "שירותי ענן" },
-  { id: "library", label: "ידע כללי" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -70,8 +67,8 @@ export function KnowledgeManagement() {
         {SECTION_TITLE}
       </h2>
       <p className="knowledge-management__intro">
-        כאן מנהלים את הידע שהארגון מחזיק על הענן שלו. קטלוג השירותים מגיע מ-ServiceNow ומוצג
-        לקריאה בלבד.
+        כאן מנהלים את הידע שהארגון מחזיק על הענן שלו. קטלוג השירותים מגיע מ-ServiceNow ומוצג לקריאה
+        בלבד.
       </p>
 
       <div className="knowledge-tabs" role="tablist" aria-label={SECTION_TITLE}>
@@ -87,9 +84,7 @@ export function KnowledgeManagement() {
             aria-selected={active === tab.id}
             aria-controls={`knowledge-tabpanel-${tab.id}`}
             tabIndex={active === tab.id ? 0 : -1}
-            className={
-              active === tab.id ? "knowledge-tab knowledge-tab--active" : "knowledge-tab"
-            }
+            className={active === tab.id ? "knowledge-tab knowledge-tab--active" : "knowledge-tab"}
             onClick={() => setActive(tab.id)}
             onKeyDown={(event) => onTabKey(event, index)}
           >
@@ -110,7 +105,6 @@ export function KnowledgeManagement() {
         ) : null}
         {active === "systems" ? <SystemsPanel customerId={customerId} /> : null}
         {active === "services" ? <ServicesPanel /> : null}
-        {active === "library" ? <LibraryPanel /> : null}
       </div>
     </section>
   );

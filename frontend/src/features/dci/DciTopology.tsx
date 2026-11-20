@@ -56,6 +56,9 @@ export const DCI_TOPOLOGY_HEADING_ID = "dci-topology-heading";
 /** The width the stage lays out for before the browser has measured it. */
 const UNMEASURED_WIDTH = 1000;
 
+/** A screen this narrow (CSS pixels) is a phone: the topology opens as its list, not its map. */
+const PHONE_WIDTH = 640;
+
 function useContentWidth(): [RefObject<HTMLDivElement | null>, number] {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(UNMEASURED_WIDTH);
@@ -473,7 +476,11 @@ export function DciTopologyPanel({
   notice: string | null;
   onDismissNotice: () => void;
 }) {
-  const [preferred, setPreferred] = useState<"map" | "list">("map");
+  // The map is a picture of the whole estate and wants a wide screen; on a phone the list of the same
+  // links is what can be read, so that is where it opens (one press brings the map back).
+  const [preferred, setPreferred] = useState<"map" | "list">(() =>
+    typeof window !== "undefined" && window.innerWidth <= PHONE_WIDTH ? "list" : "map",
+  );
   const slots = useMemo(() => (topology ? assignSlots(topology.sites) : null), [topology]);
   const names = useMemo(() => siteNames(topology?.sites ?? []), [topology]);
   const view = slots ? preferred : "list";

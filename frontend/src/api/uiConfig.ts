@@ -32,6 +32,12 @@ export interface UiConfig {
    * http(s) on this side as well.
    */
   grafana_dashboard_url: string | null;
+  /**
+   * Where the header's "Sights" link goes, or null when none is configured (the link is then not
+   * drawn). It lives in the backend's settings (`SIGHTS_URL`), not in this source: the owner changes
+   * it without a rebuild, and the page's source carries no address of another site.
+   */
+  sights_url: string | null;
 }
 
 export const UI_CONFIG_QUERY_KEY = ["ui-config"] as const;
@@ -86,6 +92,7 @@ export async function fetchUiConfig(): Promise<UiConfig> {
     // check is the only thing between the API and the address bar.
     servicenow_base_url: usableBaseUrl(raw?.servicenow_base_url),
     grafana_dashboard_url: usableBaseUrl(raw?.grafana_dashboard_url),
+    sights_url: usableBaseUrl(raw?.sights_url),
   };
 }
 
@@ -96,4 +103,21 @@ export function useUiConfig() {
     // Deployment configuration does not change while a tab is open.
     staleTime: Infinity,
   });
+}
+
+/**
+ * The zone every instant is shown in: the application's, never the reader's workstation's.
+ *
+ * It reads what the shell has already loaded and asks for nothing itself, so a component that only
+ * needs the zone to write an instant (a message's source, a request's time) adds no request. Until
+ * the configuration is there it is the application's own default.
+ */
+export function useAppTimeZone(): string {
+  const { data } = useQuery({
+    queryKey: UI_CONFIG_QUERY_KEY,
+    queryFn: fetchUiConfig,
+    staleTime: Infinity,
+    enabled: false,
+  });
+  return data?.timezone ?? FALLBACK_TIMEZONE;
 }

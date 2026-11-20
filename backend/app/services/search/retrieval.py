@@ -50,7 +50,7 @@ from app.services.search.exceptions import (
     IncompatibleGenerationError,
     NoActiveGenerationError,
 )
-from app.services.search.filters import NO_FILTERS, SearchFilters
+from app.services.search.filters import NO_FILTERS, SearchFilters, visibility_predicates
 
 #: The similarity metric, fixed for Phase 10. Cosine distance: 0 identical,
 #: 2 opposite. Recorded on every result so a caller never has to guess whether
@@ -248,6 +248,9 @@ def build_query(
     for predicate in filters.merged_with(
         source_kinds=source_kinds, source_tables=source_tables
     ).predicates():
+        matches = matches.where(predicate)
+    # What is shown nowhere is ranked nowhere: a hidden request is not evidence for an answer.
+    for predicate in visibility_predicates():
         matches = matches.where(predicate)
 
     # Ordering is (distance, document_id, chunk_index). Ties are real - two

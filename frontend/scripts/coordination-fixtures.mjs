@@ -367,12 +367,12 @@ export const RELATED = {
     "participants",
     "u_list_activity_promotions",
     [
-      col("u_user", "משתתף", "reference"),
-      col("u_facility", "אתר"),
-      col("u_number_mobile", "טלפון"),
+      col("u_name", "שם"),
+      col("u_facility", "מתקן בו נדרש להתייצב"),
+      col("u_number_mobile", "טלפון נייד"),
       col("u_role", "תפקיד"),
-      col("u_seniority", "ותק"),
-      col("u_team", "צוות"),
+      col("u_seniority", "ותק/נסיון"),
+      col("u_team", "צוות/חברה"),
     ],
     [
       ["Dana Levi", "TLV-DC1", "050-000-0001", "Team Lead", "5+", "Cloud Migration"],

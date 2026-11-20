@@ -42,6 +42,7 @@ from app.services.assistant.plans import RecordRef
 # Phase 10 already maps table names to mirror models. Reused rather than
 # rebuilt: two mappings that must agree are one mapping too many.
 from app.services.search.sources import SERVICENOW_MODELS
+from app.services.servicenow.visibility import request_state_is_visible
 
 #: Record-number prefixes and the table each belongs to. ServiceNow's defaults,
 #: kept in one place because a company instance can differ - Phase 25 validates
@@ -115,7 +116,7 @@ def resolve(session: Session, extracted: ExtractedIdentifiers) -> tuple[RecordRe
         row = session.execute(
             select(model.sys_id).where(model.number == number)
         ).scalar_one_or_none()
-        if row is not None:
+        if row is not None and not _is_hidden(session, table, row):
             resolved.append(RecordRef(table=table, number=number, sys_id=row))
 
     for sys_id in extracted.sys_ids:
@@ -124,10 +125,26 @@ def resolve(session: Session, extracted: ExtractedIdentifiers) -> tuple[RecordRe
                 select(model.number).where(model.sys_id == sys_id)
             ).scalar_one_or_none()
             if row is not None or session.get(model, sys_id) is not None:
-                resolved.append(RecordRef(table=table, number=row, sys_id=sys_id))
+                if not _is_hidden(session, table, sys_id):
+                    resolved.append(RecordRef(table=table, number=row, sys_id=sys_id))
                 break
 
     return tuple(_deduplicate(resolved))
+
+
+def _is_hidden(session: Session, table: str, sys_id: str) -> bool:
+    """Whether the record is a request in a state shown nowhere (Closed Incomplete, On Hold).
+
+    A hidden request is not held, as far as an answer is concerned: naming it outright must not
+    make it a subject, an exact record, or a thing the assistant can describe. The mirror's current
+    state decides - the same rule the lists, counts and dialogs apply.
+    """
+    if table != REQUEST_ITEM_TABLE:
+        return False
+    state = session.execute(
+        select(SERVICENOW_MODELS[table].state).where(SERVICENOW_MODELS[table].sys_id == sys_id)
+    ).scalar_one_or_none()
+    return not request_state_is_visible(state)
 
 
 def _deduplicate(refs: list[RecordRef]) -> list[RecordRef]:

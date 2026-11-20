@@ -47,10 +47,7 @@ from enum import StrEnum
 
 from app.models.servicenow import (
     CHANGE_TABLE,
-    CHANGE_U_STATE_LABELS,
-    INCIDENT_STATE_HEBREW,
     INCIDENT_TABLE,
-    PROBLEM_STATE_HEBREW,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
     SERVICE_TABLE,
@@ -58,6 +55,7 @@ from app.models.servicenow import (
 )
 from app.services.assistant.identifiers import NUMBER_PREFIXES
 from app.services.assistant.plans import GroupDimension, StructuredOperation, TimeAxis
+from app.services.assistant.record_tables import state_ladder
 from app.services.assistant.structured_queries import (
     default_axis,
     supports_axis,
@@ -244,8 +242,8 @@ class Entity:
 
     @property
     def states(self) -> dict[int, str]:
-        """This entity's own state ladder, in Hebrew. Empty when unverified."""
-        return dict(_STATE_LADDERS.get(self.key, {}))
+        """This entity's own state ladder, in Hebrew. Empty when the table has none."""
+        return state_ladder(self.key)
 
     @property
     def has_lifecycle(self) -> bool:
@@ -260,17 +258,10 @@ _STRUCTURED_TABLES: frozenset[str] = frozenset(
     {CHANGE_TABLE, INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE}
 )
 
-#: State ladders, per entity, from the constants that already define them.
-#:
-#: ``sc_req_item`` is absent and that absence is the knowledge: discovery
-#: captured its choices from sample records rather than from the instance's
-#: choice dictionary, so CloudVision refuses a named state there instead of
-#: guessing a code. Open and closed still work, from ``active``.
-_STATE_LADDERS: dict[str, dict[int, str]] = {
-    CHANGE_TABLE: dict(CHANGE_U_STATE_LABELS),
-    INCIDENT_TABLE: dict(INCIDENT_STATE_HEBREW),
-    PROBLEM_TABLE: dict(PROBLEM_STATE_HEBREW),
-}
+# State ladders are not kept here: a change's is a contract in code, and the others come from
+# the registry for the live profile (``servicenow.vocabulary.state_ladder``) - the company's
+# problem ladder has 101 and 102 sharing "בתחקור", and a request has six states since the owner
+# confirmed them.
 
 #: Number prefix per table, inverted from the identifier parser so the two
 #: cannot disagree about what a ``CHG`` is.
@@ -310,9 +301,16 @@ _ENTITY_LIST: tuple[Entity, ...] = (
                 "db_actual_start_date",
                 "התחלה בפועל",
                 "מתי הפעילות באמת התחילה. ריק כל עוד לא בוצעה - ולכן 'מתי קרה' נקבע לפי "
-                "התחלה בפועל, ובהיעדרה לפי ההתחלה המתוכננת.",
+                "התחלה בפועל, ובהיעדרה לפי ההתחלה המתוכננת. היא נחשבת רק לפעילות שהתחילה: "
+                "בביצוע או הסתיימה. פעילות שממתינה לאישור או לביצוע, או שבוטלה, ממוקמת לפי "
+                "התכנון גם אם בשדה יש ערך (ChangeForge מעתיק אליו את ההתחלה המתוכננת), "
+                "ובטבלה ובתשובה ההתחלה בפועל שלה ריקה.",
             ),
-            DomainField("db_actual_end_date", "סיום בפועל", "מתי הפעילות באמת הסתיימה."),
+            DomainField(
+                "db_actual_end_date",
+                "סיום בפועל",
+                "מתי הפעילות באמת הסתיימה. כמו ההתחלה בפועל: רק לפעילות שהתחילה.",
+            ),
             DomainField(
                 "db_change_type",
                 "מהות הפעילות",
@@ -369,6 +367,11 @@ _ENTITY_LIST: tuple[Entity, ...] = (
                 "שהוא מתי השורה נוצרה ב-ServiceNow ונבדל ממנו בכמחצית הרשומות.",
             ),
             DomainField("resolved_at", "נפתרה", "מתי הטיפול הסתיים."),
+            DomainField(
+                "u_project_name",
+                "פרויקט",
+                "שם הפרויקט שהטיקט שייך לו. עמודה בטבלת הטיקטים; ריק אם אין.",
+            ),
             DomainField("company", "לקוח", "מזהה לקוח. ל-CloudVision אין קטלוג לקוחות מקומי."),
         ),
         relationships=(
@@ -460,8 +463,20 @@ _ENTITY_LIST: tuple[Entity, ...] = (
             DomainField(
                 "state",
                 "סטטוס",
-                "מספר גולמי בלבד. סולם המצבים של הטבלה הזו לא אומת מול המופע, ולכן "
-                "CloudVision מסרב לתרגם מצב מפורש כאן.",
+                "סולם ששת המצבים של בקשה (נפתחה, בטיפול, נסגרה, ממתינה לפונה, ושניים שאינם "
+                "מוצגים: נסגרה לא הושלמה ובהמתנה). המילים הן של הדשבורדים; מצב שאינו ברשימה "
+                "נשאר כמספר ואינו מנוחש למילה.",
+            ),
+            DomainField(
+                "u_project_name",
+                "פרויקט",
+                "שם הפרויקט שהבקשה שייכת לו. עמודה בטבלת הבקשות; ריק אם אין.",
+            ),
+            DomainField(
+                "business_service",
+                "שירות",
+                "מזהה השירות שהבקשה מבקשת. בטבלה מוצג השם. העמודה נוספה ב-2026-10-22 וריקה "
+                "בבקשה שלא נקראה מחדש מאז - ריק כאן אינו 'אין שירות'.",
             ),
             DomainField("opened_at", "נפתחה", "השעון של 'לאחרונה' לבקשות."),
             DomainField("priority", "עדיפות", "מספר גולמי."),
@@ -477,8 +492,10 @@ _ENTITY_LIST: tuple[Entity, ...] = (
         ),
         distinct_from=(INCIDENT_TABLE,),
         notes=(
-            "לבקשה אין עמודת שירות, ולכן אי אפשר לסנן בקשות לפי שירות.",
-            "פתוח וסגור עובדים כאן דרך active, למרות שמצב מפורש אינו נתמך.",
+            "שם הבקשה הוא שם פריט הקטלוג, ולכן הוא זהה בכל הבקשות של אותו פריט.",
+            "שירות של בקשה מוצג בטבלה, אך אי אפשר עדיין לסנן בקשות לפיו: העמודה חדשה וריקה "
+            "בבקשות שלא נקראו מחדש.",
+            "פתוח וסגור עובדים כאן דרך active.",
         ),
     ),
     Entity(
@@ -841,6 +858,7 @@ _AXIS_MEANING: dict[TimeAxis, str] = {
     TimeAxis.PLANNED_START: "מתי היה מתוכנן להתחיל",
     TimeAxis.ACTUAL_START: "מתי התחיל בפועל",
     TimeAxis.ACTIVITY_START: "מתי הפעילות התרחשה - התחלה בפועל, ובהיעדרה ההתחלה המתוכננת",
+    TimeAxis.OVERLAP: "מה היה פעיל במהלך הטווח - גם מה שהתחיל לפניו והמשיך לתוכו",
 }
 
 

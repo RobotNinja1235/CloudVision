@@ -1,0 +1,1308 @@
+/* ---------------------------------------------------------------------------
+   The dark theme
+   ---------------------------------------------------------------------------
+   Switched by `data-theme="dark"` on <html> (the header's toggle, remembered in the browser). Bright
+   is the default and is exactly what it was: nothing here is read until that attribute is set, and
+   every rule below is prefixed with it, so no bright-mode selector is changed.
+
+   Three layers, in this order:
+
+   1. TOKENS - the design tokens of `global.css` and the families some pages keep for themselves
+      (`--ai-*`, `--coord-*`, `--dci-*`, `--exc-*`), re-valued for a dark surface. Most of the
+      product is drawn from these, so most of it follows without a rule of its own.
+   2. DERIVED RULES - every rule of the bright sheets that writes a literal colour has its dark
+      counterpart: surfaces re-lit on a navy ladder (a tint keeps its hue), text lifted for contrast,
+      borders lightened against the dark surface, shadows blackened. Vivid fills (the stage shapes,
+      the chart blues) are kept, and so is the text on them. They were derived from the bright sheets
+      and are maintained by hand from here: a bright rule that writes a literal colour and has no
+      rule here is named by `tests/darkTheme.test.ts`, which holds the list of those that
+      deliberately have none (`tests/darkThemeKept.json`: the header and its controls, the vivid
+      fills, the focus rings).
+   3. REFINEMENTS - what a derivation cannot know: the page wallpapers, the chart furniture, the
+      pills that mix a colour with white, the team cards, the fills under white words.
+
+   The ladder: page #0a111e < card #101a2b < tinted #15233a < raised #1a2b47 - an elevated surface is
+   lighter, as on every dark interface. Text is #e3eaf6 (muted #9db0cc); the accent is #3d8bfd as a
+   line or a word on a card, #8ab8ff as a word on a tint, and #1f6fe0 under white words. The header
+   stays the navy it is in both themes, and the switch in it is drawn by `theme-toggle.css`.
+   --------------------------------------------------------------------------- */
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* The header: the same navy, a little deeper, so it sits in the page and not on it. */
+  --brand-900: #071a3f;
+  --brand-700: #0c2a63;
+
+  --color-accent: #3d8bfd;
+  --color-accent-strong: #8ab8ff;
+  --color-accent-soft: #13253f;
+  --color-accent-border: #26466f;
+
+  --color-heading: #dbe7ff;
+
+  --color-background: #0a111e;
+  --color-surface: #101a2b;
+  --color-surface-muted: #15233a;
+  --color-border: #223148;
+  --color-border-strong: #31456a;
+  --color-text: #e3eaf6;
+  --color-text-muted: #9db0cc;
+  --color-text-soft: #8aa2c8;
+
+  --color-ok: #4ad295;
+  --color-ok-surface: #0f2a20;
+  --color-warn: #f0bd4d;
+  --color-warn-surface: #2c2310;
+  --color-error: #ff8f8f;
+  --color-error-surface: #341719;
+
+  /* The queries window's families (see the bright tokens): lifted edges and text, deep grounds. */
+  --sn-family-1: #5aa2f5;
+  --sn-family-1-ground: #13253f;
+  --sn-family-1-text: #9cc7fa;
+  --sn-family-2: #f08a43;
+  --sn-family-2-ground: #2d1d10;
+  --sn-family-2-text: #f6b583;
+  --sn-family-3: #a78bfa;
+  --sn-family-3-ground: #221a3a;
+  --sn-family-3-text: #c8b6fc;
+  --sn-family-4: #3fc3b3;
+  --sn-family-4-ground: #0d2825;
+  --sn-family-4-text: #84dcd0;
+  --sn-family-5: #94a3b8;
+  --sn-family-5-ground: #1d2430;
+  --sn-family-5-text: #b8c3d2;
+  --sn-family-6: #f472a8;
+  --sn-family-6-ground: #2e1623;
+  --sn-family-6-text: #f9a8cb;
+
+  /* The lifecycle: vivid fills stay vivid (their ink is dark on them); the two dark ones are lifted
+     so they are seen on a dark card. */
+  --stage-open: #566177;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 2px 10px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+
+/* --- the families a page keeps for itself ----------------------------------------------------- */
+
+html[data-theme="dark"] .page--ai {
+  --ai-surface: #101a2b;
+  --ai-surface-soft: #131f33;
+  --ai-line: #223148;
+  --ai-line-strong: #2d405f;
+  --ai-tint: #14253f;
+  --ai-tint-line: #254468;
+  --ai-ink: #e3eaf6;
+  --ai-ink-soft: #94a8c6;
+}
+
+html[data-theme="dark"] .ops-records {
+  --ai-surface: #101a2b;
+  --ai-surface-soft: #131f33;
+  --ai-line: #223148;
+  --ai-line-strong: #2d405f;
+  --ai-tint: #14253f;
+  --ai-ink-soft: #94a8c6;
+}
+
+html[data-theme="dark"] .coord-page,
+html[data-theme="dark"] .coord-dialog {
+  --coord-grid: #1b2942;
+  --coord-grid-strong: #2c4066;
+  --coord-weekend: #0a111f;
+  --coord-ink: #e6edfa;
+  --coord-muted: #93a7c9;
+  --coord-active: #1f6fe0;
+  --coord-approved: #4ad295;
+  --coord-approved-surface: #0f2a20;
+  --coord-approved-border: #1c5a40;
+  --coord-stale: #ffb27a;
+  --coord-today: rgba(240, 180, 41, 0.09);
+  --coord-today-edge: #f0b429;
+  /* The activities page ladder: the board sits a step above the page, its headers a step above the
+     board, the team column and the weekends a step below it; a control is a step above a header. */
+  --coord-board: #0f1a2d;
+  --coord-head: #14223b;
+  --coord-gutter: #0d1727;
+  --coord-control: #131f36;
+  --coord-control-hover: #1a2a47;
+  --coord-control-line: #2a3b5c;
+  --coord-control-line-hover: #3d5584;
+}
+
+html[data-theme="dark"] .ops-detail {
+  --coord-ink: #e3eaf6;
+  --coord-muted: #9db0cc;
+}
+
+html[data-theme="dark"] .dci-page {
+  --dci-link: #7fb0ff;
+  --dci-healthy: #4ad295;
+  --dci-healthy-surface: #0f2a20;
+  --dci-healthy-border: #1c5a40;
+  --dci-partial: #f0bd4d;
+  --dci-partial-surface: #2c2310;
+  --dci-partial-border: #6b5217;
+  --dci-at-risk: #ffa56b;
+  --dci-at-risk-surface: #33200f;
+  --dci-at-risk-border: #7a4417;
+  --dci-critical: #ff8f8f;
+  --dci-critical-surface: #341719;
+  --dci-critical-border: #7a2c2f;
+  --dci-unknown: #a9b7cf;
+  --dci-unknown-surface: #172033;
+  --dci-unknown-border: #33425f;
+  /* The line of a connection is a graphic and needs 3:1 against the canvas (dciContrast.test.ts holds
+     the bright ones to it, darkTheme.test.ts these): the bright red is too dark to be a line on a dark
+     canvas, so it is lifted; the others already clear it and stay as they are. */
+  --dci-critical-line: #e5484d;
+}
+
+/* The exceptions section: a rose ground in bright; in dark a wine one, a touch redder than the navy
+   surfaces around it, with the cards on it as dark as every other card. */
+html[data-theme="dark"] .coord-exceptions {
+  --exc-line: #5c2b32;
+  --exc-wash-top: #2a161b;
+  --exc-wash: #361c22;
+  --exc-card: #101a2b;
+  --exc-card-line: #45293a;
+  --exc-rule: #2b2233;
+  --exc-ink: #b9c8e2;
+  --exc-icon-bg: #14253f;
+  --exc-icon: #8ab8ff;
+}
+
+/* ===== derived from global.css ===== */
+
+html[data-theme="dark"] .chat__transcript {
+  scrollbar-color: #222e40 transparent;
+}
+
+html[data-theme="dark"] .ai-hero__badge {
+  box-shadow: 0 16px 30px -14px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .chat-message--assistant .chat-message__avatar {
+  box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .chat-message__notice-icon {
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .chat-message__notice--warn {
+  border-color: #32280e;
+}
+
+html[data-theme="dark"] .source-card:hover {
+  border-color: #2f3744;
+  box-shadow: 0 10px 22px -16px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .assistant-record-results__table tbody tr:hover {
+  background: #131d2b;
+}
+
+html[data-theme="dark"] .assistant-record-results__match {
+  background-color: #2b2000;
+}
+
+html[data-theme="dark"] .ai-suggestions__card {
+  border: 1px solid #252b35;
+  background-color: #131d2b;
+}
+
+html[data-theme="dark"] .chat--empty .ai-suggestions__card:hover:enabled {
+  box-shadow: 0 12px 24px -16px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .composer {
+  box-shadow:
+    0 14px 32px -18px rgba(0, 0, 0, 0.68),
+    0 2px 6px rgba(0, 0, 0, 0.102);
+}
+
+html[data-theme="dark"] .composer:focus-within {
+  box-shadow:
+    0 14px 32px -18px rgba(0, 0, 0, 0.68),
+    0 0 0 3px rgba(0, 0, 0, 0.272);
+}
+
+html[data-theme="dark"] .composer__send {
+  box-shadow: 0 10px 18px -10px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .composer__send:disabled {
+  background-color: #243247;
+}
+
+html[data-theme="dark"] .ai-sidebar__new {
+  box-shadow: 0 10px 18px -12px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .ai-sidebar__search:focus-within {
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.238);
+}
+
+html[data-theme="dark"] .ai-sidebar__list {
+  scrollbar-color: #222e40 transparent;
+}
+
+html[data-theme="dark"] .ai-sidebar__row:hover {
+  background-color: #151f2e;
+}
+
+html[data-theme="dark"] .ai-sidebar__row-icon {
+  color: #87a3cc;
+}
+
+html[data-theme="dark"] .ai-sidebar__menu button:hover,
+html[data-theme="dark"] .ai-sidebar__confirm button:hover {
+  background-color: #151f2e;
+}
+
+html[data-theme="dark"] .lifecycle__shape--circle[data-u-state] {
+  box-shadow:
+    0 0 0 0.35rem rgba(0, 0, 0, 0.238),
+    0 0.55rem 1.6rem rgba(0, 0, 0, 0.68);
+}
+
+html[data-theme="dark"] .top-table th {
+  background-color: #182232;
+}
+
+html[data-theme="dark"] .top-table tbody tr:nth-child(even) td {
+  background-color: #121b29;
+}
+
+html[data-theme="dark"] .top-table td.top-table__flag {
+  color: #fc8b7f;
+}
+
+html[data-theme="dark"] .panel__badge[data-scope="now"] {
+  border-color: #1e413a;
+  background-color: #151f2e;
+  color: #84c3b0;
+}
+
+html[data-theme="dark"] .knowledge__panel {
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.306);
+}
+
+html[data-theme="dark"] .knowledge__import-note--error {
+  color: var(--color-danger, #ff7883);
+}
+
+html[data-theme="dark"] .skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-muted) 25%,
+    #151f2d 37%,
+    var(--color-surface-muted) 63%
+  );
+}
+
+html[data-theme="dark"] .bp-mark {
+  background-color: #262000;
+}
+
+html[data-theme="dark"] .modal-dialog {
+  background-color: #111a27;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.51);
+}
+
+html[data-theme="dark"] .coord-dialog__back {
+  background: #111a27;
+}
+
+html[data-theme="dark"] .coord-dialog__back:hover {
+  background-color: #151f2d;
+}
+
+html[data-theme="dark"] .coord-dialog__side {
+  background-color: #111a27;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.51);
+}
+
+html[data-theme="dark"] .coord-dialog__side:hover:not(:disabled) {
+  background-color: #151f2d;
+}
+
+html[data-theme="dark"] .coord-dialog__close:hover {
+  background-color: #151f2d;
+}
+
+html[data-theme="dark"] .coord-approval__button {
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .coord-approval__button:hover {
+  background-color: #131d2b;
+}
+
+html[data-theme="dark"] .coord-tech {
+  border: 1px solid #202b3c;
+  background-color: #141e2d;
+  color: #9ab5e1;
+}
+
+html[data-theme="dark"] .coord-state {
+  border: 1px solid #202b3c;
+  background-color: #141e2d;
+}
+
+html[data-theme="dark"] .coord-state--open {
+  border-color: #232f40;
+  background-color: #151f2e;
+  color: #b1bbcb;
+}
+
+html[data-theme="dark"] .coord-state--waiting {
+  border-color: #362900;
+  background-color: #211d14;
+  color: #c8a15e;
+}
+
+html[data-theme="dark"] .coord-state--active {
+  border-color: #222f3f;
+  background-color: #16202f;
+  color: #85b2fb;
+}
+
+html[data-theme="dark"] .coord-state--scheduled,
+html[data-theme="dark"] .coord-state--done {
+  border-color: #203d2f;
+  background-color: #151f2e;
+  color: #6ebd8e;
+}
+
+html[data-theme="dark"] .coord-related {
+  border: 1px solid #1c2738;
+}
+
+html[data-theme="dark"] .coord-related__head button {
+  background-color: #151f2e;
+}
+
+html[data-theme="dark"] .coord-related__table th {
+  border-bottom: 1px solid #1c2738;
+  background-color: #131c2a;
+}
+
+html[data-theme="dark"] .coord-related__table td {
+  border-bottom: 1px solid #1c2738;
+}
+
+html[data-theme="dark"] .coord-related__table tbody tr:hover td {
+  background-color: #121b29;
+}
+
+html[data-theme="dark"] .coord-related__divider {
+  border-top: 1px dashed #253041;
+}
+
+html[data-theme="dark"] .coord-files__head {
+  background-color: #151f2e;
+}
+
+html[data-theme="dark"] .coord-file {
+  border: 1px solid #1c2738;
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .coord-file__preview,
+html[data-theme="dark"] .coord-file__icon {
+  background-color: #141e2d;
+  color: #9ab5e1;
+}
+
+html[data-theme="dark"] .coord-file__download:hover {
+  background-color: #151f2d;
+}
+
+html[data-theme="dark"] .coord-hero {
+  border: 1px solid #1c2738;
+  background: linear-gradient(180deg, #111a27 0%, #121c2a 100%);
+}
+
+html[data-theme="dark"] .coord-number {
+  border: 1px solid #232c37;
+  background-color: #151f2d;
+  color: #85b2fb;
+}
+
+html[data-theme="dark"] .coord-hero__body {
+  border-top: 1px dashed #1e293a;
+}
+
+html[data-theme="dark"] .coord-sched {
+  border: 1px solid #222933;
+  background:
+    radial-gradient(120% 140% at 100% 0%, #151f2d 0%, rgba(234, 243, 255, 0) 55%),
+    linear-gradient(180deg, #111a27, #131c2a);
+}
+
+html[data-theme="dark"] .coord-sched__weekday {
+  color: #9ab5e1;
+}
+
+html[data-theme="dark"] .coord-sched__date {
+  color: #9ab5e1;
+}
+
+html[data-theme="dark"] .coord-sched__pill {
+  border: 1px solid #263343;
+  background-color: #111a27;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.204);
+  color: #85b2fb;
+}
+
+html[data-theme="dark"] .coord-sched__days {
+  border: 1px solid #252c35;
+  background-color: #141d2c;
+}
+
+html[data-theme="dark"] .coord-sched__day {
+  border-inline-start: 1px solid #252c35;
+  background-image: repeating-linear-gradient(
+    to left,
+    transparent 0,
+    transparent calc(25% - 1px),
+    rgba(50, 65, 86, 0.35) calc(25% - 1px),
+    rgba(50, 65, 86, 0.35) 25%
+  );
+}
+
+html[data-theme="dark"] .coord-sched__day-label {
+  color: #90a5c7;
+}
+
+html[data-theme="dark"] .coord-sched__window {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.765);
+}
+
+html[data-theme="dark"] .coord-sched__now {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .coord-sched__standing--upcoming {
+  color: #85b2fb;
+}
+
+html[data-theme="dark"] .coord-sched__standing--running {
+  color: #6ebd8e;
+}
+
+html[data-theme="dark"] .coord-fact {
+  border: 1px solid #1c2738;
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .coord-fact__icon {
+  background-color: #151f2d;
+  color: #78abfa;
+}
+
+html[data-theme="dark"] .coord-tech--own {
+  border-color: #322c3e;
+  background-color: #16202e;
+  color: #b6a3f9;
+}
+
+html[data-theme="dark"] .coord-ai {
+  background:
+    linear-gradient(#111a27, #111a27) padding-box,
+    linear-gradient(120deg, #7c4dff, #1d9bf0, #19c3a6, #7c4dff) border-box;
+}
+
+html[data-theme="dark"] .coord-ai__spark {
+  color: #9e8dfd;
+}
+
+html[data-theme="dark"] .coord-ai--default {
+  background: #141e2d;
+  border-color: #202b3c;
+}
+
+html[data-theme="dark"] .coord-ai__tip {
+  border: 1px solid #322c3e;
+  background-color: #111a27;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.374);
+}
+
+html[data-theme="dark"] .coord-similar-value--yes .coord-similar-value__answer {
+  color: #d69f66;
+}
+
+html[data-theme="dark"] .coord-similar-value--no .coord-similar-value__answer {
+  color: #b1bbcb;
+}
+
+html[data-theme="dark"] .coord-similar-value__count {
+  background-color: #2a2008;
+  color: #d8ad7c;
+}
+
+html[data-theme="dark"] .coord-similar__head {
+  background-color: #221d11;
+  color: #d7b486;
+}
+
+html[data-theme="dark"] .coord-similar {
+  border-color: #32290d;
+}
+
+html[data-theme="dark"] .coord-similar__row {
+  border-top: 1px solid #2c2616;
+}
+
+html[data-theme="dark"] .coord-similar__more {
+  border-top: 1px solid #2c2616;
+}
+
+html[data-theme="dark"] .coord-similar__row--open:hover,
+html[data-theme="dark"] .coord-similar__row--open:focus-within {
+  background-color: #2b2412;
+}
+
+html[data-theme="dark"] .coord-files-note {
+  background-color: #141e2c;
+}
+
+/* The activity's area chip and the section "מהות הפעילות" (2026-11-04). */
+html[data-theme="dark"] .coord-area--government {
+  border-color: #566175;
+  background-color: #182130;
+  color: #b9c3d3;
+}
+
+html[data-theme="dark"] .coord-area--other {
+  border-color: #b8484a;
+  background-color: #2d1b1c;
+  color: #ff948b;
+}
+
+html[data-theme="dark"] .coord-essence {
+  border: 1px solid #1c2738;
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .coord-essence__heading {
+  border-bottom: 1px solid #1c2738;
+  background-color: #151f2e;
+}
+
+html[data-theme="dark"] .coord-files__head-icon,
+html[data-theme="dark"] .coord-essence__icon {
+  color: #78abfa;
+}
+
+html[data-theme="dark"] .coord-essence__field {
+  border: 1px solid #1c2738;
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .dci-banner--error {
+  border-color: #4c2f30;
+}
+
+html[data-theme="dark"] .dci-banner--warn {
+  border-color: #3a2c04;
+}
+
+html[data-theme="dark"] .dci-notice--warn {
+  border-color: #3a2c04;
+}
+
+html[data-theme="dark"] .dci-canvas {
+  background-color: #131c2a;
+}
+
+html[data-theme="dark"] .dci-drawer {
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.204);
+}
+
+@media (max-width: 1099px) {
+  html[data-theme="dark"] .dci-drawer {
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.408);
+  }
+}
+
+html[data-theme="dark"] .dci-line--unknown {
+  background-color: #141d2b;
+}
+
+html[data-theme="dark"] .dci-type--data {
+  border-color: #283244;
+  background-color: #16202f;
+  color: #88b0fc;
+}
+
+html[data-theme="dark"] .dci-type--oob {
+  border-color: #382f48;
+  background-color: #221e28;
+  color: #b4a4fa;
+}
+
+html[data-theme="dark"] .dci-outages__row--ongoing {
+  background-color: rgba(23, 33, 48, 0.55);
+}
+
+html[data-theme="dark"] .assistant-record-results__table th,
+html[data-theme="dark"] .dashboard__table th,
+html[data-theme="dark"] .bp-table thead th,
+html[data-theme="dark"] .coord-related__table th,
+html[data-theme="dark"] .dci-outages thead th {
+  background-color: #182232;
+}
+
+html[data-theme="dark"] .coord-exceptions__none {
+  color: #b1bbcb;
+}
+
+/* On time stays green in the dark: the product's own green, lifted for a dark ground (--color-ok). */
+html[data-theme="dark"] .coord-exceptions__none.coord-exceptions__on-time {
+  color: var(--color-ok);
+}
+
+html[data-theme="dark"] .coord-exceptions__note {
+  color: #fb887c;
+}
+
+/* ===== derived from dashboards.css ===== */
+
+html[data-theme="dark"] .ops-impact__chip {
+  background-color: #172130;
+}
+
+html[data-theme="dark"] .ops-impact__chip[data-level="low"] {
+  background-color: #19231c;
+  border-color: #1e3226;
+  color: #7dc291;
+}
+
+html[data-theme="dark"] .ops-impact__chip[data-level="normal"] {
+  background-color: #251e08;
+  border-color: #332900;
+  color: #cfa76d;
+}
+
+html[data-theme="dark"] .ops-impact__chip[data-level="high"] {
+  background-color: #2b1f16;
+  border-color: #452d19;
+  color: #ee8c63;
+}
+
+html[data-theme="dark"] .ops-impact__remove:hover:not(:disabled) {
+  background-color: #242831;
+}
+
+html[data-theme="dark"] .ops-rail .lifecycle__shape--circle {
+  box-shadow:
+    0 0 0 0.35rem rgba(0, 0, 0, 0.306),
+    0 0.55rem 1.6rem rgba(0, 0, 0, 0.714);
+}
+
+html[data-theme="dark"] .ops-pair__segment {
+  border: 1px solid color-mix(in srgb, var(--segment) 45%, #1c2738);
+  background:
+    radial-gradient(
+      18rem 9rem at 12% 0%,
+      color-mix(in srgb, var(--segment) 26%, #111a27),
+      transparent 70%
+    ),
+    linear-gradient(135deg, var(--tint), #111a27 85%);
+  box-shadow: 0 14px 28px -20px color-mix(in srgb, var(--segment) 80%, rgba(0, 0, 0, 0.85));
+  color: #b9cdf2;
+}
+
+html[data-theme="dark"] .ops-pair__segment:has(.ops-pair__body--button):hover {
+  box-shadow: 0 18px 30px -18px color-mix(in srgb, var(--segment) 90%, rgba(0, 0, 0, 0.85));
+}
+
+html[data-theme="dark"] .ops-pair__link svg {
+  border: 2px solid #1c2738;
+  box-shadow: 0 8px 16px -8px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .ops-table th {
+  background-color: #182232;
+}
+
+html[data-theme="dark"] .ops-pill--impact[data-impact="high"] {
+  background-color: #2b1f16;
+  border-color: #452d19;
+  color: #ee8c63;
+}
+
+html[data-theme="dark"] .ops-pill--impact[data-impact="normal"] {
+  background-color: #251e08;
+  border-color: #332900;
+  color: #cfa76d;
+}
+
+html[data-theme="dark"] .ops-pill--impact[data-impact="low"] {
+  background-color: #19231c;
+  border-color: #1e3226;
+  color: #7dc291;
+}
+
+/* A status wears its colour as a tint of it; Urgent is the red of "חדש" - the same formula on the same
+   `--pill`, in the pill and in the filter's chip - so a red is one red. */
+html[data-theme="dark"] .ops-pill--status,
+html[data-theme="dark"] .ops-pill--impact[data-impact="urgent"],
+html[data-theme="dark"] .ops-impact__chip[data-level="urgent"] {
+  background-color: color-mix(in srgb, var(--pill) 22%, #111a27);
+  border-color: color-mix(in srgb, var(--pill) 45%, #1c2738);
+  color: color-mix(in srgb, var(--pill) 45%, #bfcbe3);
+}
+
+html[data-theme="dark"] .ops-records__close:hover {
+  background-color: #151f2d;
+}
+
+html[data-theme="dark"] .ops-records__search input {
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .ops-records__table th {
+  background-color: #182232;
+}
+
+html[data-theme="dark"] .ops-detail__hero {
+  border: 1px solid #1c2738;
+  background: linear-gradient(180deg, #111a27 0%, #121c2a 100%);
+}
+
+html[data-theme="dark"] .ops-detail__hero-text {
+  border-top: 1px dashed #1e293a;
+}
+
+html[data-theme="dark"] .ops-detail .ops-detail__field {
+  border: 1px solid #1c2738;
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .ops-detail .ops-detail__section {
+  border: 1px solid #1c2738;
+  background-color: #111b28;
+}
+
+html[data-theme="dark"] .ops-detail__back:hover {
+  background-color: #151f2d;
+}
+
+html[data-theme="dark"] .ops-detail__list li {
+  background-color: #131d2b;
+}
+
+html[data-theme="dark"] .ops-sla-info__mark {
+  background-color: #2e3c51;
+}
+
+html[data-theme="dark"] .ops-sla-info:hover .ops-sla-info__mark,
+html[data-theme="dark"] .ops-sla-info:focus-visible .ops-sla-info__mark {
+  background-color: #414955;
+}
+
+html[data-theme="dark"] .ops-sla-info__tip {
+  background-color: #111a27;
+  box-shadow: 0 18px 38px -16px rgba(0, 0, 0, 0.765);
+}
+
+html[data-theme="dark"] .ops-sla-info__table thead th {
+  background-color: #182232;
+}
+
+html[data-theme="dark"] .ops-sla-value[data-state="ok"] {
+  background-color: #19231c;
+  color: #7dc291;
+}
+
+html[data-theme="dark"] .ops-sla-value[data-state="warn"] {
+  background-color: #251e08;
+  color: #cfa76d;
+}
+
+html[data-theme="dark"] .ops-sla-value[data-state="late"] {
+  background-color: #2d1f1f;
+  color: #fc8b7f;
+}
+
+html[data-theme="dark"] .ops-chip--orange {
+  background-color: #2a1f1a;
+  border-color: #4a2e22;
+  color: #f1855f;
+}
+
+/* ===== derived from record-detail.css ===== */
+
+html[data-theme="dark"] .record-detail .ops-detail__section {
+  border: 1px solid #1c2738;
+  background: #111a27;
+}
+
+html[data-theme="dark"] .record-detail .ops-detail__heading {
+  border-bottom: 1px solid #1c2738;
+  background: #151f2e;
+}
+
+html[data-theme="dark"] .record-detail__section-icon {
+  color: #78abfa;
+}
+
+html[data-theme="dark"] .record-detail__urgency {
+  border: 1px solid #202b3c;
+  background: #141e2d;
+}
+
+html[data-theme="dark"] .record-detail__urgency[data-urgent="true"] {
+  border-color: #4f2e2f;
+  background: #2d1f1f;
+  color: #fb887c;
+}
+
+html[data-theme="dark"] .record-detail .ops-detail__coverage,
+html[data-theme="dark"] .record-detail .ops-detail__unbound {
+  border: 1px solid #1c2738;
+  background: #121c2a;
+}
+
+html[data-theme="dark"] .record-detail .record-detail__strip-divider {
+  background: #202934;
+}
+
+html[data-theme="dark"] .record-detail .record-detail__strip .ops-detail__field {
+  border: 1px solid #1c2738;
+  background: #111a27;
+}
+
+html[data-theme="dark"] .record-detail__similar {
+  border: 1px solid #32290d;
+  background-color: #111a27;
+}
+
+html[data-theme="dark"] .record-timeline__segment {
+  border-top: 2px solid #29394d;
+}
+
+html[data-theme="dark"] .record-timeline__segment[data-done="false"] {
+  border-top: 2px dashed #384456;
+}
+
+html[data-theme="dark"] .record-timeline__dot {
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .record-timeline__step[data-done="false"] .record-timeline__dot {
+  border-color: #303843;
+  background: #111a27;
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .record-timeline__gap {
+  background: #151f2d;
+  color: #78abfa;
+}
+
+/* ===== refinements ===================================================================================== */
+
+/* --- the page wallpapers ----------------------------------------------------------------------------- */
+
+/* The dashboards' halo (global.css, "the atmosphere"): the same blue pressed against the left, right and
+   lower edges, as light on a dark page - a deeper blue at a lower strength - and the pale core the cards
+   sit on is a faint lift of the page, so the cards' edges stay findable. Fixed and unrepeated, as there. */
+html[data-theme="dark"] .app-shell:has(.all-dashboards-and-big-project) .app-shell__content {
+  background-color: #0a111e;
+  background-image:
+    radial-gradient(
+      48% 40% at 1% 84%,
+      rgba(34, 108, 230, 0.66) 0%,
+      rgba(38, 100, 214, 0.3) 42%,
+      rgba(30, 80, 190, 0) 75%
+    ),
+    radial-gradient(
+      35% 64% at 101% 50%,
+      rgba(52, 96, 222, 0.56) 0%,
+      rgba(48, 90, 206, 0.26) 44%,
+      rgba(40, 80, 190, 0) 77%
+    ),
+    radial-gradient(
+      46% 44% at 100% 99%,
+      rgba(24, 66, 196, 0.76) 0%,
+      rgba(30, 78, 196, 0.38) 40%,
+      rgba(30, 80, 190, 0) 76%
+    ),
+    radial-gradient(
+      32% 60% at -1% 55%,
+      rgba(44, 106, 224, 0.44) 0%,
+      rgba(40, 96, 208, 0.2) 44%,
+      rgba(30, 80, 190, 0) 77%
+    ),
+    radial-gradient(
+      30% 44% at -3% 11%,
+      rgba(66, 116, 232, 0.3) 0%,
+      rgba(58, 106, 220, 0.14) 46%,
+      rgba(50, 96, 210, 0) 79%
+    ),
+    radial-gradient(
+      88% 28% at 50% 105%,
+      rgba(34, 98, 224, 0.42) 0%,
+      rgba(34, 96, 212, 0.18) 50%,
+      rgba(30, 80, 190, 0) 81%
+    ),
+    radial-gradient(
+      54% 40% at 50% 36%,
+      rgba(28, 48, 88, 0.5) 0%,
+      rgba(22, 38, 70, 0.3) 48%,
+      rgba(16, 28, 52, 0) 79%
+    ),
+    linear-gradient(180deg, #0b1424 0%, #0d1830 34%, #0b1527 68%, #0a1a38 100%);
+}
+
+/* The AI page's pastel wash (a picture in bright) is a deep indigo-and-blue one in dark: the same
+   places - a violet cloud top left, blue top right, violet bottom right - as light in the dark. */
+html[data-theme="dark"] .ai-main {
+  background:
+    radial-gradient(54% 46% at 10% 14%, rgba(92, 78, 206, 0.3) 0%, rgba(92, 78, 206, 0) 70%),
+    radial-gradient(46% 42% at 90% 12%, rgba(38, 104, 238, 0.26) 0%, rgba(38, 104, 238, 0) 72%),
+    radial-gradient(52% 46% at 86% 94%, rgba(128, 82, 255, 0.22) 0%, rgba(128, 82, 255, 0) 70%),
+    radial-gradient(46% 42% at 8% 92%, rgba(24, 136, 206, 0.2) 0%, rgba(24, 136, 206, 0) 70%),
+    #0b1322;
+}
+
+html[data-theme="dark"] .page--ai .ai-hero__title {
+  background-image: linear-gradient(100deg, #b9d3ff 20%, #4f9bff 50%, #b9d3ff 80%);
+}
+
+/* --- charts: the furniture the library draws with presentation attributes ---------------------------- */
+
+html[data-theme="dark"] .recharts-cartesian-grid line {
+  stroke: #263650;
+}
+
+html[data-theme="dark"] .recharts-cartesian-axis-line,
+html[data-theme="dark"] .recharts-cartesian-axis-tick-line {
+  stroke: #46597b;
+}
+
+html[data-theme="dark"] .recharts-reference-line line {
+  stroke: #5b6f94;
+}
+
+html[data-theme="dark"] .recharts-text,
+html[data-theme="dark"] .recharts-legend-item-text {
+  fill: var(--color-text-muted);
+}
+
+html[data-theme="dark"] .recharts-legend-item-text {
+  color: var(--color-text-muted) !important;
+}
+
+html[data-theme="dark"] .recharts-default-tooltip {
+  border-color: #31456a !important;
+  background-color: #101a2b !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55) !important;
+}
+
+html[data-theme="dark"] .recharts-tooltip-label,
+html[data-theme="dark"] .recharts-tooltip-item {
+  color: var(--color-text) !important;
+}
+
+html[data-theme="dark"] .recharts-tooltip-cursor {
+  fill: rgba(96, 156, 255, 0.12);
+}
+
+/* --- the team cards of the activities board ---------------------------------------------------------- */
+
+/* A card's fill is its team's pastel in bright (a custom property set from the team's palette). In dark
+   it is the team's accent sunk into the board - the same hue, a tenth of the light - with light text. */
+/* --- the problems' pair of cards --------------------------------------------------------------------- */
+
+html[data-theme="dark"] .ops-pair__segment {
+  --tint: color-mix(in srgb, var(--segment) 20%, #0f1a2b);
+}
+
+html[data-theme="dark"] .ops-pair__track {
+  stroke: color-mix(in srgb, var(--segment) 24%, #0f1a2b);
+}
+
+/* --- the blue chips: the impact list and the dates of similar records -------------------------------- */
+
+html[data-theme="dark"] .record-detail [data-field="impact_list"] .ops-detail__list li,
+html[data-theme="dark"] .coord-similar__when {
+  border: 1px solid #2d548f;
+  background-color: #14305a;
+  color: #a9ccff;
+}
+
+/* --- translucent whites that sit on a page, not on the header ------------------------------------------ */
+
+html[data-theme="dark"] .dci-ratio {
+  background-color: rgba(10, 17, 30, 0.72);
+}
+
+html[data-theme="dark"] .dci-metrics {
+  background-color: rgba(16, 26, 43, 0.72);
+}
+
+html[data-theme="dark"] .coord-ai {
+  color: #cdbdff;
+}
+
+/* --- the accent as a fill ------------------------------------------------------------------------------ */
+
+/* `--color-accent` is the blue that reads as text and as a line on a dark surface (5.2:1 on a card); white
+   on it is 3.3:1, which is not enough for the words on a button. A control with white words on an accent
+   fill takes a deeper blue (white on it: 4.8:1; on its hover, 6:1) - the same hue, a step down. The
+   navigation's pill is the top-level one only: the active row of its dropdown is a soft tint with a
+   blue word, as in bright. */
+html[data-theme="dark"] .app-nav__list > .app-nav__item > .app-nav__link--active,
+html[data-theme="dark"] .app-nav__list > .app-nav__item > .app-nav__link--active:hover,
+html[data-theme="dark"] .ai-sidebar__new,
+html[data-theme="dark"] .composer__send,
+html[data-theme="dark"] .answer-text__count {
+  background-color: #1f6fe0;
+}
+
+html[data-theme="dark"] .ai-sidebar__new:hover,
+html[data-theme="dark"] .composer__send:hover:not(:disabled) {
+  background-color: #1a5fc4;
+}
+
+/* The light that blooms from a dropdown row while it is pressed: the menu's blue, a step lighter on a
+   dark card (the header's own press light is white on navy in both themes). */
+html[data-theme="dark"]
+  .app-nav__submenu
+  .app-nav__link:not(.app-nav__link--active):active::before {
+  background-image: radial-gradient(
+    closest-side,
+    rgba(138, 184, 255, 0.24),
+    rgba(138, 184, 255, 0)
+  );
+}
+
+/* The name, the number and the description of a record sit bare on the hero card, as in bright: the
+   derived field rule above must not draw a square box around them. */
+html[data-theme="dark"] .record-detail .record-detail__identity .ops-detail__field,
+html[data-theme="dark"] .record-detail .record-detail__description-fields .ops-detail__field {
+  border: 0;
+  background: none;
+}
+
+/* ===== the activities page ============================================================================ */
+
+/* The page: the same navy as the others with a faint blue light from above and a violet one from a corner,
+   so a board of hairlines is not drawn on a flat black. */
+html[data-theme="dark"] .app-shell:has(.coord-page) .app-shell__content {
+  background:
+    radial-gradient(70% 38% at 50% -6%, rgba(46, 108, 230, 0.17), transparent 70%),
+    radial-gradient(42% 30% at 4% 100%, rgba(80, 70, 210, 0.1), transparent 70%),
+    var(--color-background);
+}
+
+/* --- toolbar ----------------------------------------------------------------------------------------- */
+
+html[data-theme="dark"] .coord-btn {
+  border-color: var(--coord-control-line);
+  background-color: var(--coord-control);
+  color: #dce7fb;
+}
+
+html[data-theme="dark"] .coord-btn:hover {
+  border-color: var(--coord-control-line-hover);
+  background-color: var(--coord-control-hover);
+}
+
+/* A pressed view or week keeps its blue under the pointer: the hover above is the more specific rule. */
+html[data-theme="dark"] .coord-btn[aria-pressed="true"],
+html[data-theme="dark"] .coord-btn[aria-pressed="true"]:hover {
+  border-color: #3f86f0;
+  background-color: var(--coord-active);
+  color: #ffffff;
+  box-shadow: 0 6px 16px -8px rgba(31, 111, 224, 0.8);
+}
+
+html[data-theme="dark"] .coord-btn:focus-visible,
+html[data-theme="dark"] .coord-step:focus-visible {
+  outline: 2px solid #5ea2ff;
+  outline-offset: 2px;
+}
+
+html[data-theme="dark"] .coord-toolbar__title {
+  color: #f1f6ff;
+}
+
+html[data-theme="dark"] .coord-toolbar__subtitle {
+  color: #9db4dc;
+}
+
+html[data-theme="dark"] .coord-step:hover {
+  background-color: var(--coord-control-hover);
+}
+
+/* --- search ------------------------------------------------------------------------------------------ */
+
+html[data-theme="dark"] .coord-search__input {
+  border-color: var(--coord-control-line);
+  background-color: var(--coord-board);
+}
+
+html[data-theme="dark"] .coord-search__input:hover {
+  border-color: var(--coord-control-line-hover);
+}
+
+html[data-theme="dark"] .coord-search__input:focus-visible {
+  border-color: #4a90ff;
+  outline: 2px solid rgba(74, 144, 255, 0.5);
+  outline-offset: 1px;
+}
+
+html[data-theme="dark"] .coord-search__clear:hover {
+  background-color: var(--coord-control-hover);
+}
+
+html[data-theme="dark"] .coord-search__panel {
+  border-color: var(--coord-control-line);
+  background-color: #101b2e;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme="dark"] .coord-search__count {
+  background-color: var(--coord-control);
+}
+
+html[data-theme="dark"] .coord-search__hit--active,
+html[data-theme="dark"] .coord-search__hit:hover {
+  background-color: #16253f;
+}
+
+html[data-theme="dark"] .coord-search__mark {
+  background-color: rgba(255, 214, 102, 0.28);
+  color: #ffe9a8;
+}
+
+/* --- notices ----------------------------------------------------------------------------------------- */
+
+html[data-theme="dark"] .coord-notice {
+  border-color: #25446c;
+  background-color: #10213a;
+}
+
+html[data-theme="dark"] .coord-notice--warn {
+  border-color: #5c4716;
+  background-color: var(--color-warn-surface);
+}
+
+html[data-theme="dark"] .coord-notice--error {
+  border-color: #6e2f33;
+  background-color: var(--color-error-surface);
+}
+
+/* --- the board --------------------------------------------------------------------------------------- */
+
+html[data-theme="dark"] .coord-board {
+  border-color: var(--coord-grid-strong);
+  background-color: var(--coord-board);
+  box-shadow: 0 14px 34px -16px rgba(0, 0, 0, 0.7);
+}
+
+html[data-theme="dark"] .coord-weekhead,
+html[data-theme="dark"] .coord-dayhead {
+  background-color: var(--coord-head);
+  color: #dbe6fa;
+}
+
+html[data-theme="dark"] .coord-dayhead__date {
+  color: var(--coord-muted);
+}
+
+html[data-theme="dark"] .coord-headbutton:hover {
+  background-color: rgba(74, 144, 255, 0.12);
+}
+
+html[data-theme="dark"] .coord-dayhead--weekend,
+html[data-theme="dark"] .coord-cell--weekend {
+  background-color: var(--coord-weekend);
+}
+
+html[data-theme="dark"] .coord-dayhead--weekend {
+  color: var(--coord-muted);
+}
+
+html[data-theme="dark"] .coord-cell--today,
+html[data-theme="dark"] .coord-day--today .coord-day__area {
+  background-color: var(--coord-today);
+}
+
+html[data-theme="dark"] .coord-dayhead--today {
+  background-image: linear-gradient(rgba(240, 180, 41, 0.14), rgba(240, 180, 41, 0.14));
+  box-shadow: inset 0 -3px 0 var(--coord-today-edge);
+}
+
+html[data-theme="dark"] .coord-gutter {
+  background-color: var(--coord-gutter);
+  box-shadow: 8px 0 12px -8px rgba(0, 0, 0, 0.65);
+  color: #cfdcf5;
+}
+
+/* The dot of a team is the accent of its cards; the darkest accents (navy, slate) are lifted to be seen. */
+html[data-theme="dark"] .coord-gutter__dot {
+  filter: brightness(1.3) saturate(1.1);
+}
+
+/* --- the cards: the colour of each team, as a deep tint of one lightness ------------------------------- */
+
+/* Bright draws a pastel fill with dark words. Dark keeps the hue of the team at a single dark lightness
+   (so no team draws louder than another) with light words, and a bright edge on the side. The first
+   declaration is the fallback for a browser without relative colours. */
+html[data-theme="dark"] .coord-card {
+  background-color: color-mix(in srgb, var(--card-accent) 26%, #0f1a2c);
+  background-color: oklch(from var(--card-accent) 0.33 0.075 h);
+  border-left-color: oklch(from var(--card-accent) max(l, 0.64) c h);
+  color: #eef3fc;
+}
+
+html[data-theme="dark"] .coord-card__time {
+  color: #b9c7e2;
+  color: oklch(from var(--card-accent) 0.86 0.04 h);
+}
+
+html[data-theme="dark"] .coord-card--short::before {
+  background-color: oklch(from var(--card-accent) max(l, 0.64) c h);
+}
+
+html[data-theme="dark"] .coord-card:hover {
+  filter: brightness(1.14);
+}
+
+html[data-theme="dark"] .coord-card:focus-visible {
+  outline-color: #5ea2ff;
+}
+
+/* --- the day ----------------------------------------------------------------------------------------- */
+
+html[data-theme="dark"] .coord-day__more {
+  border-color: var(--coord-control-line);
+  background-color: var(--coord-head);
+  color: var(--color-accent-strong);
+}
+
+/* --- the month --------------------------------------------------------------------------------------- */
+
+html[data-theme="dark"] .coord-month__cell--outside {
+  background-color: #0c1424;
+}
+
+html[data-theme="dark"] .coord-month__cell--outside .coord-month__date {
+  color: #5f7295;
+}
+
+html[data-theme="dark"] .coord-month__date--today {
+  background-color: var(--coord-today-edge);
+  color: #1b1300;
+}

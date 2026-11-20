@@ -24,7 +24,7 @@ and provenance only.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -40,6 +40,7 @@ from app.models.common import SOURCE_SERVICENOW
 from app.models.servicenow import SERVICE_TABLE
 from app.models.sync import SourceRecord
 from app.services.company_knowledge import publication
+from app.services.servicenow import registry
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
@@ -54,7 +55,7 @@ from app.services.servicenow.datasets import (
     display_value_fields,
     display_value_mode,
     requested_fields,
-    writable_columns,
+    upsert_batches,
 )
 from app.services.servicenow.exceptions import (
     ServiceNowError,
@@ -205,9 +206,13 @@ def get_importable_source_columns(table_name: str) -> dict[str, Any]:
     the importer.
     """
     table: Table = Base.metadata.tables[table_name]
-    return {
-        name: column for name, column in table.columns.items() if name not in CHANGE_DERIVED_COLUMNS
-    }
+    # `attributes` is the registry's open-ended column, filled by `convert_record` from the same
+    # response; it is not a typed source field. A column the registry no longer asks for
+    # (`fetch = false`) is neither requested nor overwritten: its old value stays where it was.
+    not_written = (
+        set(CHANGE_DERIVED_COLUMNS) | {"attributes"} | registry.excluded_columns(table_name)
+    )
+    return {name: column for name, column in table.columns.items() if name not in not_written}
 
 
 class InitialServiceNowImporter:
@@ -221,7 +226,12 @@ class InitialServiceNowImporter:
         *,
         page_size: int = 500,
         refresh_existing: bool = False,
+        page_writer: Callable[[ResolvedTable, Sequence[dict[str, Any]]], Any] | None = None,
     ) -> None:
+        #: Where the first load's pages are written. Default: the import's own write. The bootstrap
+        #: passes the sync service's :meth:`load_page`, so a loaded row is projected like a
+        #: delta row.
+        self._page_writer = page_writer
         self._client = client
         self._session_factory = session_factory
         self._schema = schema
@@ -534,6 +544,16 @@ class InitialServiceNowImporter:
             )
         return types
 
+    def write_page(self, resolved: ResolvedTable, page: Sequence[dict[str, Any]]) -> UpsertCounts:
+        """Convert and persist rows the first load (staged or from a file) has read."""
+        if self._page_writer is not None:
+            return self._page_writer(resolved, page)
+        return self._write_page(resolved, page)
+
+    def column_types(self, resolved: ResolvedTable) -> dict[str, str]:
+        """Mirror column -> ServiceNow type, for checking a row converts before it is written."""
+        return self._column_types(resolved)
+
     def _write_page(self, resolved: ResolvedTable, page: Sequence[dict[str, Any]]) -> UpsertCounts:
         """Convert and persist one page inside a single transaction."""
         column_types = self._column_types(resolved)
@@ -550,15 +570,20 @@ class InitialServiceNowImporter:
             # An initial import is the most likely thing to be running while
             # somebody builds the first generation.
             join_source_publication(session)
-            counts = upsert_rows(
-                session,
-                mirror,
-                rows,
-                conflict_columns=["sys_id"],
-                update_columns=writable_columns(resolved.internal_name, list(source_columns), rows),
-                only_if_newer_column="sys_updated_on",
-                at_same_version=self._refresh_existing,
-            )
+            counts = EMPTY_COUNTS
+            for update_columns, batch in upsert_batches(
+                resolved.internal_name, list(source_columns), rows
+            ):
+                counts += upsert_rows(
+                    session,
+                    mirror,
+                    batch,
+                    conflict_columns=["sys_id"],
+                    update_columns=update_columns,
+                    only_if_newer_column="sys_updated_on",
+                    at_same_version=self._refresh_existing,
+                    merge_json_columns=("attributes",),
+                )
             # Registered in the same transaction: a mirror row without its
             # cross-source identity would be invisible to correlation.
             self._register_source_records(session, resolved.internal_name, rows)

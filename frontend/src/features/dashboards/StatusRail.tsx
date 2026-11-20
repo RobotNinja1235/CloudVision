@@ -16,7 +16,7 @@ import { formatShare } from "./format";
  * It is a current-state distribution, not a pipeline. A ticket can go from waiting for the caller
  * back to in progress and forth again before it closes, so the arrows say which stage a record is
  * in, not that every record walks the same line - and a record is counted once, in the stage its
- * `u_new_status` names today.
+ * the `state` ladder names today.
  *
  * Tickets and Requests draw the Change strip's chevrons and terminal circle from the shared strip,
  * running right to left as the process does: three arrows - the stage *before* closing - and the
@@ -53,8 +53,6 @@ function Outside({ board }: { board: BoardResponse | undefined }) {
   if (board.unsupported_count > 0) {
     parts.push(`${board.unsupported_count} רשומות עם סטטוס לא נתמך`);
   }
-  if (parts.length === 0) return null;
-  return <p className="ops-rail__outside">{`${parts.join(" ו-")} אינן מוצגות בציר.`}</p>;
 }
 
 export function StatusRail({

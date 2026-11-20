@@ -12,8 +12,7 @@ import { jsonResponse, renderWithProviders } from "./testUtils";
  * Most of these are ordinary CRUD assertions. The ones that matter more are
  * about the boundary: a service is chosen from the catalogue and never typed,
  * ServiceNow's fields are rendered as text rather than as inputs somebody
- * could be given permission to edit, and the reference library carries no edit
- * control at all.
+ * could be given permission to edit.
  *
  * Read-only is asserted by the absence of a control rather than by a disabled
  * one. A disabled input still looks like a field a permission could unlock,
@@ -73,33 +72,11 @@ function service(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function document(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 5,
-    canonical_key: "postgresql/overview",
-    version: 1,
-    title: "PostgreSQL",
-    topic: "cloud-platform",
-    technology: "PostgreSQL",
-    source_title: "CloudVision curated technical reference",
-    source_reference: null,
-    author: "CloudVision",
-    organization: "CloudVision",
-    license: "CC0-1.0",
-    license_note: null,
-    state: "current",
-    prepared_at: "2026-09-09",
-    imported_at: "2026-09-09T12:00:00+00:00",
-    superseded_at: null,
-    retired_at: null,
-    knowledge_type: "general_knowledge",
-    editable: false,
-    ...overrides,
-  };
-}
-
 /** Route each request to a body, so a test states only what it cares about. */
-function stub(routes: Record<string, unknown>, onWrite?: (url: string, init?: RequestInit) => void) {
+function stub(
+  routes: Record<string, unknown>,
+  onWrite?: (url: string, init?: RequestInit) => void,
+) {
   vi.mocked(fetch).mockImplementation(async (input, init): Promise<Response> => {
     const url = String(input);
     if (init?.method && init.method !== "GET") {
@@ -119,7 +96,6 @@ const EMPTY = {
   "/knowledge/customers": { customers: [], total: 0 },
   "/knowledge/systems": { systems: [] },
   "/knowledge/services": { services: [], total: 0 },
-  "/knowledge/documents": { documents: [], total: 0 },
 };
 
 beforeEach(() => {
@@ -143,12 +119,12 @@ describe("the section", () => {
     expect(screen.getByRole("heading", { name: SECTION_TITLE })).toBeInTheDocument();
   });
 
-  it("offers the four areas as tabs", () => {
+  it("offers the three areas as tabs", () => {
     stub(EMPTY);
     renderWithProviders(<KnowledgeManagement />);
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["לקוחות ופרויקטים", "מערכות", "שירותי ענן", "ידע כללי"]);
+    expect(tabs).toEqual(["לקוחות ופרויקטים", "מערכות", "שירותי ענן"]);
   });
 
   it("keeps only the active tab in the tab order", () => {
@@ -365,9 +341,7 @@ describe("systems", () => {
     renderWithProviders(<KnowledgeManagement />);
     await openTab("מערכות");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "הסרת PostgreSQL מBilling" }),
-    );
+    await userEvent.click(await screen.findByRole("button", { name: "הסרת PostgreSQL מBilling" }));
 
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]).toContain(`/knowledge/systems/10/services/${PG}`);
@@ -465,10 +439,10 @@ describe("cloud services", () => {
     });
     await openService();
 
-    expect(await screen.findByRole("heading", { name: "השירותים שהוא תלוי בהם" })).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "שירותים שתלויים בשירות הזה" }),
+      await screen.findByRole("heading", { name: "השירותים שהוא תלוי בהם" }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "שירותים שתלויים בשירות הזה" })).toBeInTheDocument();
     expect(screen.getByText("Redis")).toBeInTheDocument();
     expect(screen.getByText("SSO")).toBeInTheDocument();
   });
@@ -532,72 +506,5 @@ describe("cloud services", () => {
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]?.url).toContain(`/knowledge/services/${PG}/knowledge`);
     expect(writes[0]?.method).toBe("PUT");
-  });
-});
-
-describe("the reference library", () => {
-  it("marks every document as general knowledge", async () => {
-    stub({ ...EMPTY, "/knowledge/documents": { documents: [document()], total: 1 } });
-    renderWithProviders(<KnowledgeManagement />);
-    await openTab("ידע כללי");
-
-    expect(await screen.findByText("ידע כללי", { selector: ".knowledge-badge" })).toBeInTheDocument();
-  });
-
-  it("says the material does not describe this deployment", async () => {
-    stub({ ...EMPTY, "/knowledge/documents": { documents: [document()], total: 1 } });
-    renderWithProviders(<KnowledgeManagement />);
-    await openTab("ידע כללי");
-
-    expect(await screen.findByText(/ולא את הענן של הארגון/)).toBeInTheDocument();
-  });
-
-  it("shows the provenance and licence", async () => {
-    stub({ ...EMPTY, "/knowledge/documents": { documents: [document()], total: 1 } });
-    renderWithProviders(<KnowledgeManagement />);
-    await openTab("ידע כללי");
-
-    expect(await screen.findByText("CC0-1.0")).toBeInTheDocument();
-    expect(screen.getByText("CloudVision curated technical reference")).toBeInTheDocument();
-  });
-
-  it("distinguishes a superseded version from a current one", async () => {
-    stub({
-      ...EMPTY,
-      "/knowledge/documents": {
-        documents: [document(), document({ id: 6, title: "Redis", state: "superseded" })],
-        total: 2,
-      },
-    });
-    renderWithProviders(<KnowledgeManagement />);
-    await openTab("ידע כללי");
-
-    expect(await screen.findByText("נוכחי")).toBeInTheDocument();
-    expect(screen.getByText("הוחלף")).toBeInTheDocument();
-  });
-
-  it("has no edit control anywhere", async () => {
-    /**
-     * An editor here would let somebody correct a reference page to match how
-     * this company runs the technology, while the row went on claiming to be
-     * general. New material arrives by importing a pack.
-     */
-    stub({ ...EMPTY, "/knowledge/documents": { documents: [document()], total: 1 } });
-    renderWithProviders(<KnowledgeManagement />);
-    await openTab("ידע כללי");
-    await screen.findByText("CC0-1.0");
-
-    for (const label of ["עריכה", "מחיקה", "מסמך חדש", "שמירה"]) {
-      expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-  });
-
-  it("shows an empty state when nothing has been imported", async () => {
-    stub(EMPTY);
-    renderWithProviders(<KnowledgeManagement />);
-    await openTab("ידע כללי");
-
-    expect(await screen.findByText("עדיין לא יובאו חבילות ידע.")).toBeInTheDocument();
   });
 });

@@ -53,6 +53,8 @@ SYNC_TO = datetime(2026, 8, 19, 12, 30, tzinfo=UTC)
 CROWDED = "2026-08-19 12:05:00"
 NEXT_SECOND = "2026-08-19 12:06:00"
 CROWDED_MOMENT = datetime(2026, 8, 19, 12, 5, tzinfo=UTC)
+#: Where a window that ends at SYNC_TO is closed: the second it falls in, and the skew, stay open.
+CLOSED = datetime(2026, 8, 19, 12, 29, 58, tzinfo=UTC)
 
 TABLES = (
     "change_state_history",
@@ -442,12 +444,11 @@ class TestDatasetsAreIndependent:
             datasets=[LogicalDataset.CHANGES, LogicalDataset.INCIDENTS]
         )
 
+        # The failed table did not move at all; the other read its window to the end and closed it.
         assert get_watermark(db, source_table=CHANGE_TABLE) == BASE
-        assert get_watermark(db, source_table=INCIDENT_TABLE) == datetime(
-            2026, 8, 19, 12, 5, tzinfo=UTC
-        )
+        assert get_watermark(db, source_table=INCIDENT_TABLE) == CLOSED
 
-    def test_each_dataset_keeps_its_own_tie_breaker(
+    def test_each_dataset_keeps_its_own_position(
         self, session_factory: sessionmaker[Session], sync_schema: Any
     ) -> None:
         place_cursor(session_factory, CHANGE_TABLE, BASE)
@@ -463,9 +464,11 @@ class TestDatasetsAreIndependent:
             datasets=[LogicalDataset.CHANGES, LogicalDataset.INCIDENTS]
         )
 
+        # Each read its own window to the end: each position is the closed second of it, written
+        # for that table alone (the crowded second the rows share is inside the window).
         with session_factory() as session:
-            assert require_cursor(session, source_table=CHANGE_TABLE).sys_id == A
-            assert require_cursor(session, source_table=INCIDENT_TABLE).sys_id == B
+            assert require_cursor(session, source_table=CHANGE_TABLE) == SyncCursor(CLOSED, None)
+            assert require_cursor(session, source_table=INCIDENT_TABLE) == SyncCursor(CLOSED, None)
 
 
 class TestWhatACycleCosts:
@@ -924,14 +927,15 @@ class TestALateRowInASecondAlreadyWalked:
         # Never the narrowing form, which is what lost the row.
         assert "sys_id>" not in first_query
 
-    def test_a_closed_second_is_exactified(
+    def test_a_closed_second_closes_the_window(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
         """And the conservative case does not become the only case.
 
-        Once the run's upper bound is safely past T, T is closed, its
-        membership is fixed, and the cursor names the exact row - which is what
-        keeps a quiet dataset from re-reading the same second for ever.
+        Once the run's upper bound is safely past T, T is closed, its membership is fixed, and
+        the window is closed with it: the position is the newest closed second of the window,
+        which is what keeps a quiet dataset from re-reading the same second for ever (an exact
+        row would be handed back by every read that reaches back by the overlap).
         """
         place_cursor(session_factory, CHANGE_TABLE, BASE)
 
@@ -942,4 +946,5 @@ class TestALateRowInASecondAlreadyWalked:
             now=datetime(2026, 8, 19, 12, 30, tzinfo=UTC),
         )
 
-        assert cursor_sys_id(db, CHANGE_TABLE) == self.EARLY
+        assert get_watermark(db, source_table=CHANGE_TABLE) == CLOSED
+        assert cursor_sys_id(db, CHANGE_TABLE) is None

@@ -1,50 +1,55 @@
 import type { ReactNode } from "react";
 
-import type { FieldValue, RecordNature, RecordSimilar } from "@/types/coordination";
+import { bidiDir } from "@/components/bidi";
+import type { FieldValue } from "@/types/coordination";
 
-import { NatureValue } from "./AiMark";
 import { fieldMap, stateTone } from "./fieldLayout";
-import {
-  HistoryIcon,
-  ServiceIcon,
-  SparkleIcon,
-  StatusIcon,
-  TeamIcon,
-  TypeIcon,
-} from "./recordIcons";
+import { ImpactIcon, ServiceIcon, SitesIcon, StatusIcon, TeamIcon, TypeIcon } from "./recordIcons";
+import { RecordNumber } from "@/features/statistics/panels";
 import { ScheduleRibbon } from "./ScheduleRibbon";
 import { usePaletteFor } from "./teamPaletteContext";
 import { displayValue } from "./text";
 import { EMPTY, TechName, Value } from "./Value";
 
+/** The instance's label for the impact value that means there is none (999): drawn green. */
+const NO_IMPACT = "אין השפעה";
+
 /**
  * The record's own fields, arranged by what each one is.
  *
  * - **The hero**: the number, the short description (large) and the description
- *   (large, and comfortable to read - it is the thing the meeting reads).
+ *   (large, and comfortable to read - it is the thing the meeting reads). The note that
+ *   there are no files is a small chip in the hero's left corner.
  * - **The schedule**: the start, the planned duration and the end drawn as one
  *   interval (`ScheduleRibbon`).
  * - **The facts**: who (team), what service, where it stands (status), what kind of
- *   activity (type), what it is in essence (the nature - with the mark that a model
- *   decided it) and whether there were similar activities lately.
+ *   activity (type), what is unique about its impact (`u_operational_impact_selectbox`) and
+ *   which sites it affects (`u_affected_sites`) - the last two lists, each member after a
+ *   comma and a space.
+ *
+ * The nature and "were there similar activities lately?" are not here: they are the section
+ * "מהות הפעילות" (`EssenceSection`), above the rule of "נוהל מתח".
  *
  * Every field keeps the instance's own label; with "show field names" on, the real
- * ServiceNow technical name stands beside it. The two fields CloudVision makes itself
- * are marked as its own so they are never taken for something on the ServiceNow form.
+ * ServiceNow technical name stands beside it.
  */
 
 function Caption({
   field,
   fallback,
+  fixed,
   showNames,
 }: {
   field: FieldValue | undefined;
   fallback: string;
+  /** The label the product gives the field, whatever the instance calls it. */
+  fixed?: string;
   showNames: boolean;
 }) {
+  const text = fixed ?? field?.label ?? fallback;
   return (
     <>
-      <span dir="auto">{field?.label ?? fallback}</span>
+      <span dir={bidiDir(text)}>{text}</span>
       {showNames ? <TechName name={field?.name ?? fallback} /> : null}
     </>
   );
@@ -70,51 +75,23 @@ function Fact({
   );
 }
 
-const NOT_COMPARABLE: Record<NonNullable<RecordSimilar["reason"]>, string> = {
-  no_service: "לפעילות אין שירות להשוואה",
-  no_planned_start: "לפעילות אין מועד התחלה מתוכנן",
-};
-
-function SimilarValue({ similar }: { similar: RecordSimilar }) {
-  if (similar.state === "unknown") {
-    return (
-      <span className="coord-similar-value coord-similar-value--unknown">
-        {"לא ניתן לבדוק"}
-        <span className="coord-fact__note">
-          {similar.reason ? NOT_COMPARABLE[similar.reason] : ""}
-        </span>
-      </span>
-    );
-  }
-  return (
-    <span
-      className={`coord-similar-value coord-similar-value--${similar.state === "found" ? "yes" : "no"}`}
-    >
-      <span className="coord-similar-value__answer">
-        {similar.state === "found" ? "כן" : "לא"}
-        {similar.state === "found" ? (
-          <span className="coord-similar-value__count">{similar.total}</span>
-        ) : null}
-      </span>
-    </span>
-  );
-}
-
 export function RecordFields({
   fields,
-  nature,
-  similar,
   stateSince,
   timeZone,
   showNames,
+  recordUrl = null,
+  filesNote = null,
 }: {
   fields: readonly FieldValue[];
-  nature: RecordNature;
-  similar: RecordSimilar;
   /** When the activity entered its status, ISO; null when it was never observed. */
   stateSince: string | null;
   timeZone: string;
   showNames: boolean;
+  /** The record in ServiceNow: the number links to it when there is one. */
+  recordUrl?: string | null;
+  /** The chip that says there are no files (or why they cannot be shown): the hero's left corner. */
+  filesNote?: ReactNode;
 }) {
   const paletteFor = usePaletteFor();
   const by = fieldMap(fields);
@@ -125,30 +102,41 @@ export function RecordFields({
   const service = by.get("business_service");
   const state = by.get("u_state");
   const type = by.get("u_type");
+  const impact = by.get("u_operational_impact_selectbox");
+  const sites = by.get("u_affected_sites");
   const teamText = team ? displayValue(team, timeZone) : null;
   const stateText = state ? displayValue(state, timeZone) : null;
 
   return (
     <>
       <section className="coord-hero" aria-label="פרטי הפעילות">
+        {filesNote}
         {number || title ? (
           <div className="coord-hero__head">
             {number ? (
               <div className="coord-hero__number" data-field="number">
                 <span className="coord-hero__caption">
-                  <Caption field={number} fallback="Number" showNames={showNames} />
+                  <Caption field={number} fallback="Number" fixed="מספר" showNames={showNames} />
                 </span>
                 <span className="coord-number" dir="ltr">
-                  {displayValue(number, timeZone) ?? EMPTY}
+                  <RecordNumber number={displayValue(number, timeZone) ?? EMPTY} href={recordUrl} />
                 </span>
               </div>
             ) : null}
             {title ? (
               <div className="coord-hero__title-block" data-field="short_description">
                 <span className="coord-hero__caption">
-                  <Caption field={title} fallback="Short description" showNames={showNames} />
+                  <Caption
+                    field={title}
+                    fallback="Short description"
+                    fixed="שם פעילות"
+                    showNames={showNames}
+                  />
                 </span>
-                <p className="coord-hero__title" dir="auto">
+                <p
+                  className="coord-hero__title"
+                  dir={bidiDir(displayValue(title, timeZone) ?? EMPTY)}
+                >
                   {displayValue(title, timeZone) ?? EMPTY}
                 </p>
               </div>
@@ -158,9 +146,17 @@ export function RecordFields({
         {description ? (
           <div className="coord-hero__body" data-field="description">
             <span className="coord-hero__caption">
-              <Caption field={description} fallback="Description" showNames={showNames} />
+              <Caption
+                field={description}
+                fallback="Description"
+                fixed="תיאור"
+                showNames={showNames}
+              />
             </span>
-            <p className="coord-hero__text" dir="auto">
+            <p
+              className="coord-hero__text"
+              dir={bidiDir(displayValue(description, timeZone) ?? EMPTY)}
+            >
               {displayValue(description, timeZone) ?? EMPTY}
             </p>
           </div>
@@ -182,7 +178,14 @@ export function RecordFields({
           <Fact
             name="assignment_group"
             icon={<TeamIcon />}
-            label={<Caption field={team} fallback="Assignment group" showNames={showNames} />}
+            label={
+              <Caption
+                field={team}
+                fallback="Assignment group"
+                fixed="צוות"
+                showNames={showNames}
+              />
+            }
           >
             {teamText ? (
               <span className="coord-team">
@@ -202,7 +205,9 @@ export function RecordFields({
           <Fact
             name="business_service"
             icon={<ServiceIcon />}
-            label={<Caption field={service} fallback="Service" showNames={showNames} />}
+            label={
+              <Caption field={service} fallback="Service" fixed="שירות" showNames={showNames} />
+            }
           >
             <Value text={displayValue(service, timeZone)} />
           </Fact>
@@ -233,30 +238,41 @@ export function RecordFields({
             <Value text={displayValue(type, timeZone)} />
           </Fact>
         ) : null}
-        <Fact
-          name="nature"
-          icon={<SparkleIcon />}
-          label={
-            <>
-              <span>מהות הפעילות</span>
-              {showNames ? <TechName name="change_type" own /> : null}
-            </>
-          }
-        >
-          <NatureValue nature={nature} timeZone={timeZone} />
-        </Fact>
-        <Fact
-          name="similar"
-          icon={<HistoryIcon />}
-          label={
-            <>
-              <span>האם היו פעילויות דומות לאחרונה?</span>
-              {showNames ? <TechName name="similar_activities" own /> : null}
-            </>
-          }
-        >
-          <SimilarValue similar={similar} />
-        </Fact>
+        {impact ? (
+          <Fact
+            name="u_operational_impact_selectbox"
+            icon={<ImpactIcon />}
+            label={
+              <Caption
+                field={impact}
+                fallback="u_operational_impact_selectbox"
+                fixed="השפעה ייחודית"
+                showNames={showNames}
+              />
+            }
+          >
+            <Value
+              text={displayValue(impact, timeZone)}
+              tone={displayValue(impact, timeZone) === NO_IMPACT ? "ok" : undefined}
+            />
+          </Fact>
+        ) : null}
+        {sites ? (
+          <Fact
+            name="u_affected_sites"
+            icon={<SitesIcon />}
+            label={
+              <Caption
+                field={sites}
+                fallback="u_affected_sites"
+                fixed="אתרים מושפעים"
+                showNames={showNames}
+              />
+            }
+          >
+            <Value text={displayValue(sites, timeZone)} />
+          </Fact>
+        ) : null}
       </dl>
     </>
   );

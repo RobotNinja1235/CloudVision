@@ -60,6 +60,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine
+from app.jobs.manual_context import manual_context
 from app.models.changeforge import (
     STAGE_BASELINE_RESET,
     STAGE_LEGACY_CLASSIFICATIONS_RETIRED,
@@ -73,7 +74,6 @@ from app.services.changeforge import cutover, population
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import require_embedding_backend
 from app.services.search.generations import GenerationBuilder
-from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
@@ -429,7 +429,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
-    with access.synchronization(access.CONTEXT_MANUAL):
+    # A tool, not a sync: it reads outside the hourly budget and every request is recorded as such.
+    with manual_context("changeforge_cutover", unbudgeted=True):
         return _main(argv)
 
 

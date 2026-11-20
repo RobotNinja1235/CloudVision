@@ -1,6 +1,4 @@
-import { useState } from "react";
-
-import { ActivityDialog } from "@/features/coordination/ActivityDialog";
+import { BidiText } from "@/components/BidiText";
 import { AiMark } from "@/features/coordination/AiMark";
 import {
   Bar,
@@ -25,6 +23,8 @@ import {
 } from "@/api/changeDashboard";
 import { useUiConfig } from "@/api/uiConfig";
 import { ChangeBarRecordsDialog } from "@/features/dashboards/RecordsDialogs";
+import type { RowStepping } from "@/features/dashboards/recordSequence";
+import { useOpenRecord } from "@/features/dashboards/useOpenRecord";
 import { useRecordsDialog } from "@/features/dashboards/useRecordsDialog";
 
 import {
@@ -70,6 +70,7 @@ import {
   RecordNumber,
   TopPanel,
   TopSection,
+  type PanelStatus,
 } from "@/features/statistics/panels";
 
 /**
@@ -104,6 +105,12 @@ function Stamp({ iso, timezone }: { iso: string | null; timezone: string }) {
   return <bdi title={formatDateTime(iso, timezone)}>{formatDayMonthTime(iso, timezone)}</bdi>;
 }
 
+/**
+ * Every chart here describes the activities that have finished (`u_state = 3`) - the endpoints
+ * filter it in SQL - and says so in its top corner, in the grey the lifecycle strip draws "הסתיים".
+ */
+const FINISHED_STATUS: PanelStatus = { label: "הסתיימו", tone: "gray" };
+
 /** What the Top tables say when their own request fails or returns nothing. */
 const TOP_ERROR = "לא ניתן לטעון את רשימת הפעילויות.";
 /** The tables list only what really was late or over, so an empty one is good news, said as such. */
@@ -114,6 +121,21 @@ const TOP_OVERRUN_EMPTY = "אין פעילויות עם חריגה בטווח ש
 function ActivityNumber({ row, baseUrl }: { row: TopActivity; baseUrl: string | null }) {
   return <RecordNumber number={row.number} href={buildServiceNowRecordUrl(baseUrl, row.sys_id)} />;
 }
+
+/**
+ * A row of a Top table opens the activity in full: the coordination page's own record dialog - the
+ * same fields, files and related lists - without the meeting's approval, which is decided there
+ * and not here. The address becomes the activity's (`?activity=<sys_id>`), so it has a link.
+ */
+function openActivity(openRecord: ReturnType<typeof useOpenRecord>, row: TopActivity): void {
+  openRecord.open("activity", row.sys_id, { title: row.short_description });
+}
+
+/** The rows of a Top table, as a list the opened activity can be stepped through. */
+const ACTIVITY_STEPPING: RowStepping<TopActivity> = {
+  kind: "activity",
+  describe: (row) => ({ number: row.number, title: row.short_description }),
+};
 
 /** One bar per team, drawn from values a caller has already put in axis units. */
 interface TeamBar {
@@ -204,13 +226,14 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
   const all = query.data?.teams ?? [];
   const teams = teamsWithBar(all);
   const dialog = useRecordsDialog<BarSelection>();
-  const [open, setOpen] = useState<TopActivity | null>(null);
+  const openRecord = useOpenRecord();
 
   return (
     <ChartPanel
       title={OVERRUN_TITLE}
       subtitle={OVERRUN_SUBTITLE}
       icon={<ClockIcon className="panel__mark" />}
+      status={FINISHED_STATUS}
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={teams.length === 0}
@@ -219,7 +242,8 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
         <TopPanel title={TOP_OVERRUN_TITLE}>
           <TopSection
             variant="overrun"
-            onRowClick={setOpen}
+            onRowClick={(row) => openActivity(openRecord, row)}
+            stepping={ACTIVITY_STEPPING}
             isPending={top.isPending}
             isError={top.isError}
             errorMessage={TOP_ERROR}
@@ -231,7 +255,10 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
                 header: ACTIVITY_NAME_HEADER,
                 cell: (row) => <Description text={row.short_description} />,
               },
-              { header: "צוות", cell: (row) => row.team },
+              {
+                header: "צוות",
+                cell: (row) => <BidiText className="ops-clip">{row.team}</BidiText>,
+              },
               {
                 header: "משך מתוכנן",
                 cell: (row) => formatDuration(row.planned_duration_seconds),
@@ -263,12 +290,6 @@ export function AverageOverrunChart({ filters }: { filters: ChangeFilters }) {
         }}
       />
       <BarDialog dialog={dialog} filters={filters} baseUrl={baseUrl} />
-      <ActivityRecord
-        row={open}
-        onClose={() => setOpen(null)}
-        filters={filters}
-        baseUrl={baseUrl}
-      />
     </ChartPanel>
   );
 }
@@ -282,13 +303,14 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
   const teams = teamsWithBar(all);
   const delayUnit = pickUnit(Math.max(0, ...teams.map((team) => team.value ?? 0)));
   const dialog = useRecordsDialog<BarSelection>();
-  const [open, setOpen] = useState<TopActivity | null>(null);
+  const openRecord = useOpenRecord();
 
   return (
     <ChartPanel
       title={DELAY_TITLE}
       subtitle={DELAY_SUBTITLE}
       icon={<ClockIcon className="panel__mark" />}
+      status={FINISHED_STATUS}
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={teams.length === 0}
@@ -297,7 +319,8 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
         <TopPanel title={TOP_DELAY_TITLE}>
           <TopSection
             variant="delay"
-            onRowClick={setOpen}
+            onRowClick={(row) => openActivity(openRecord, row)}
+            stepping={ACTIVITY_STEPPING}
             isPending={top.isPending}
             isError={top.isError}
             errorMessage={TOP_ERROR}
@@ -309,7 +332,10 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
                 header: ACTIVITY_NAME_HEADER,
                 cell: (row) => <Description text={row.short_description} />,
               },
-              { header: "צוות", cell: (row) => row.team },
+              {
+                header: "צוות",
+                cell: (row) => <BidiText className="ops-clip">{row.team}</BidiText>,
+              },
               {
                 header: "סיום מתוכנן",
                 cell: (row) => <Stamp iso={row.planned_end} timezone={filters.timezone} />,
@@ -353,12 +379,6 @@ export function AverageDelayChart({ filters }: { filters: ChangeFilters }) {
         }}
       />
       <BarDialog dialog={dialog} filters={filters} baseUrl={baseUrl} />
-      <ActivityRecord
-        row={open}
-        onClose={() => setOpen(null)}
-        filters={filters}
-        baseUrl={baseUrl}
-      />
     </ChartPanel>
   );
 }
@@ -407,6 +427,7 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
       titleMark={<AiMark />}
       subtitle={TYPES_SUBTITLE}
       icon={<BarsIcon className="panel__mark" />}
+      status={FINISHED_STATUS}
       isLoading={query.isPending}
       isError={query.isError}
       isEmpty={rows.length === 0}
@@ -494,41 +515,6 @@ export function ChangeTypeByTeamChart({ filters }: { filters: ChangeFilters }) {
   );
 }
 
-/**
- * One activity, in full: the coordination page's own record dialog - the same fields, files and
- * related lists - without the meeting's approval, which is decided there and not here.
- */
-function ActivityRecord({
-  row,
-  onClose,
-  filters,
-  baseUrl,
-}: {
-  row: TopActivity | null;
-  onClose: () => void;
-  filters: ChangeFilters;
-  baseUrl: string | null;
-}) {
-  const [current, setCurrent] = useState<{ sysId: string; title: string | null } | null>(null);
-  const shown = current ?? (row ? { sysId: row.sys_id, title: row.short_description } : null);
-  if (!shown) return null;
-  return (
-    <ActivityDialog
-      key={shown.sysId}
-      sysId={shown.sysId}
-      timeZone={filters.timezone}
-      serviceNowBaseUrl={baseUrl}
-      fallbackTitle={shown.title}
-      onClose={() => {
-        setCurrent(null);
-        onClose();
-      }}
-      onOpenActivity={(sysId) => setCurrent({ sysId, title: null })}
-      approval={false}
-    />
-  );
-}
-
 /** What a clicked bar (or segment) opens: the measure and the team, in the endpoint's words. */
 interface BarSelection {
   params: Record<string, string>;
@@ -561,6 +547,7 @@ function BarDialog({
       range={filters.range}
       team={filters.team}
       baseUrl={baseUrl}
+      natureColour={colourForType}
     />
   );
 }

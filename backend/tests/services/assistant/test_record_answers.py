@@ -218,3 +218,33 @@ class TestListingText:
 
         assert "נמצאה בקשה אחת שמזכירה" in one
         assert "שמזכירות" not in one
+
+
+class TestParticipantsAreNamedByText:
+    """The participants table keeps six plain-text columns (2026-11-07): a person is `u_name`."""
+
+    @staticmethod
+    def lines(*rows: dict) -> list[str]:
+        return record_answers.render_sections({"participants": list(rows)}, "CHG0030001")
+
+    def test_a_participant_is_named_by_u_name(self) -> None:
+        lines = self.lines(
+            {
+                "u_name": {"value": "Dana Levi", "display_value": "Dana Levi"},
+                "u_role": "מנהל פעילות",
+            }
+        )
+
+        assert lines[-1] == "1. מנהל פעילות: Dana Levi"
+
+    def test_a_row_read_before_the_user_column_went_still_has_its_name(self) -> None:
+        lines = self.lines(
+            {"u_role": "בודק", "u_user": {"value": "u1", "display_value": "Noa Cohen"}}
+        )
+
+        assert lines[-1] == "1. בודק: Noa Cohen"
+
+    def test_a_row_with_no_name_says_only_the_role(self) -> None:
+        lines = self.lines({"u_role": "בודק"})
+
+        assert lines[-1] == "1. בודק"

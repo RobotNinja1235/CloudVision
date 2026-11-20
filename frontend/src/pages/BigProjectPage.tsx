@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useProjectActivities, useProjectMessages, type ActivityFilters } from "@/api/bigProject";
 import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { ActivityList } from "@/features/big-project/ActivityList";
+import { OpenRecordDialog } from "@/features/dashboards/OpenRecordDialog";
 import { MessageList } from "@/features/big-project/MessageList";
 import { StatisticsHeader } from "@/features/statistics/StatisticsHeader";
 import { useTimeRange } from "@/features/time-range/timeRangeState";
@@ -490,6 +491,10 @@ export function BigProjectPage() {
           )}
         </section>
       </div>
+
+      {/* The activity the address names (`?activity=<sys_id>`): the same record dialog as the
+          coordination page's, without the meeting's approval. A row of the list opens it. */}
+      <OpenRecordDialog kinds={["activity"]} />
     </main>
   );
 }

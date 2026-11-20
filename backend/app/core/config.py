@@ -12,7 +12,7 @@ from typing import Literal
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.ai_policy import (
@@ -97,7 +97,25 @@ class Settings(BaseSettings):
     #: Validated below, because a typo here has no local symptom: it reaches
     #: the browser through `/api/ui-config` and only fails there.
     app_timezone: str = "Asia/Jerusalem"
-    app_version: str = "0.1.0"
+    #: The instance's own display zone (its system property): what a user of the ServiceNow UI sees.
+    #: Since 2026-11-02 the instance shows Israel time, the same zone this application shows - so
+    #: the hour a person reads in ServiceNow is the hour they read here. Used only to *show* an
+    #: instant the way that UI shows it (the request time trace, the doctor); it never decides
+    #: what is stored, queried or counted - stored instants are UTC.
+    servicenow_timezone: str = "Asia/Jerusalem"
+    #: The zone of the API account CloudVision reads with, when it differs from the instance's.
+    #: Empty means "the same as SERVICENOW_TIMEZONE". Informational for the same reason.
+    servicenow_api_account_timezone: str = ""
+    #: The zone the *time written in the address* of every request is in (the owner, 2026-11-06:
+    #: Israel's clock is the only one, so the address says the hour on the wall). The instance reads
+    #: plain text as UTC whatever zone the account shows (a stored ``12:30:56`` UTC matched
+    #: ``>=12:30:55`` and not ``>=12:30:57``), so any zone but ``UTC`` is written with
+    #: ``javascript:gs.dateGenerate('2026-11-06','17:03:42')``, which the instance reads in the
+    #: *account's* zone - the zone named here must be the API account's own. ``UTC`` sends plain
+    #: text and depends on no setting. A wrong pairing is caught from the answers
+    #: (:mod:`app.services.servicenow.zone_guard`), not trusted.
+    servicenow_query_literal_zone: str = "Asia/Jerusalem"
+    app_version: str = "0.2.0"
     service_name: str = "cloudvision-api"
 
     # --- Database ----------------------------------------------------------
@@ -121,6 +139,10 @@ class Settings(BaseSettings):
 
     # --- Frontend / CORS ---------------------------------------------------
     frontend_origin: str = "http://localhost:5173"
+    #: The folder of the built web page (``frontend/dist``). Set, and holding an ``index.html``, the
+    #: API serves the page itself at ``/`` (the Docker image: one process for the page and the API).
+    #: Unset - a development machine, or a server whose web server serves the page - it serves none.
+    frontend_dist_dir: str | None = None
 
     # --- ServiceNow (read-only source; discovery lands in Phase 02) --------
     servicenow_url: str | None = None
@@ -142,8 +164,27 @@ class Settings(BaseSettings):
     # Page size for the historical import. Large enough to be efficient,
     # small enough that one page stays comfortably in memory.
     servicenow_import_page_size: int = 500
+    #: How much of the instance's answer to the last request of each table is kept, for the
+    #: "ServiceNow queries" window's output view: the whole body when it fits, else its first
+    #: records as valid JSON. One row per table, replaced by the next request, so the most this can
+    #: hold is this many bytes per table. ``0`` keeps no answer at all (the address and the count
+    #: of the rows still are).
+    servicenow_last_answer_bytes: int = 200_000
     # How far back the one-time historical import reaches.
     servicenow_import_years: int = 1
+    #: The general sync - the system's first sync (the owner, 2026-11-10): every record created in
+    #: the last ``months`` calendar months of every table the system reads, read once in pages, and
+    #: then the hourly sync carries on from where the pass read up to.
+    servicenow_general_sync_months: int = 12
+    #: Rows asked for in one request of the general sync. The rows of a page are written in one
+    #: transaction. At most 10 000 (the instance's own ceiling).
+    servicenow_general_sync_page_size: int = 1000
+    #: A pause between two requests of the general sync, in seconds: a first sync is many requests
+    #: to an instance other people are using, and is asked of it gently.
+    servicenow_general_sync_pause_seconds: float = 1.0
+    #: The most pages one table's read may take. A guard against a read that never ends (an instance
+    #: that ignores the position and answers the same page); far above what a real table needs.
+    servicenow_general_sync_max_pages: int = 5000
     # Applied by the incremental sync when it READS, never baked into the
     # stored watermark - applying it in both places would compound. It covers
     # boundary precision and query-timing tolerance, not missed records.
@@ -160,13 +201,70 @@ class Settings(BaseSettings):
     # here run against the same clock discipline, and the cost of the extra
     # second is one replayed second per cycle.
     servicenow_sync_clock_skew_seconds: int = 1
-    #: Production cadence. Tests and development may override it.
-    servicenow_sync_interval_minutes: int = 10
-    #: The interval synchronisations of ServiceNow run only while a browser has CloudVision open
-    #: (it says so once a minute) and for this long after the last one was seen. The nightly
-    #: comparison and the run at start-up do not look at it.
-    servicenow_sync_requires_browser: bool = True
+    #: Production cadence: one round an hour. Every table the round reads is asked for once,
+    #: so the instance sees one request per table per hour. Tests and development may override it.
+    servicenow_sync_interval_minutes: int = 60
+    #: One request per source table per round (STRICT_SINGLE_REQUEST). A table's answer that may
+    #: be cut off - it fills the page limit, or the instance says more rows match - is not
+    #: written and does not move the table's position: the table is reported as blocked, and
+    #: nothing is skipped. Off, the older walk (page after page, a position per page) runs, which
+    #: is what an operator catching up a long gap sets for that one run.
+    servicenow_sync_strict_single_request: bool = True
+    #: Where the hourly budget is enforced: at the transport, for every GET. ``enforce`` admits a
+    #: request only against the claim of its table in the slot it leaves in, once, and refuses the
+    #: rest before they leave; ``record`` admits everything and writes down what it admitted as
+    #: unbudgeted (an operator who has chosen to run unbudgeted, or a deployment with the
+    #: single-request mode off, looks like this); ``off`` writes nothing and enforces nothing. Only
+    #: the schedule's own executions are enforced, and only while the single-request mode is on.
+    servicenow_dispatch_gate: Literal["enforce", "record", "off"] = "enforce"
+    #: The database remembers the one ServiceNow instance it belongs to, and the gate refuses a
+    #: request to another until an operator adopts it on purpose (``servicenow_instance
+    #: --adopt``). Off, a changed ``SERVICENOW_URL`` is read into the old instance's
+    #: positions and rows without a word.
+    servicenow_instance_guard: bool = True
+    #: A new installation on an instance another database's readers already ask: read
+    #: nothing - not at start-up, not by hand - until a handoff is declared
+    #: (``servicenow_handoff --declare``) and its slot boundary has passed. An empty budget
+    #: ledger is not evidence that the slot was not already spent elsewhere.
+    servicenow_handoff_required: bool = False
+    #: How many rows one answer may hold before the hourly pull takes it for cut off. The hourly
+    #: requests send NO ``sysparm_limit`` (the owner's rule, 2026-11-06): the instance answers with
+    #: its own default page (10,000 rows), so this is the number an answer is *judged* against, not
+    #: a parameter sent. A round whose window holds that many rows is blocked_capacity, never a
+    #: partial success. Lowering it makes the pull stricter; raising it past 10,000 changes nothing.
+    servicenow_sync_strict_page_limit: int = 10000
+    #: A table's one answer is taken for the whole window only when the instance *says so*: its
+    #: ``X-Total-Count`` equals the rows received, they are fewer than the limit, and no next page
+    #: is named. An answer with no count is not "nothing more" - it proves nothing - so it blocks
+    #: the table (``incomplete_response``). Turn this off only for an instance that cannot send a
+    #: count (a proxy that strips the header); a short answer is then accepted without one, and
+    #: what it may have left out (a limit applied before access rules) is not detected.
+    servicenow_sync_require_total_count: bool = True
+    #: Which profile of ``config/servicenow_schema.toml`` is live. Empty follows
+    #: ``DEPLOYMENT_PROFILE`` (``company`` reads the company's profile, anything else the
+    #: development PDI's); set it only to force one, for a test or a deliberate comparison.
+    servicenow_schema_profile: str | None = None
+    #: Whether the interval synchronisations of ServiceNow run only while a browser has CloudVision
+    #: open (it says so once a minute) and for this long after the last one was seen. The nightly
+    #: comparison and the run at start-up do not look at it. Unset follows the deployment: the
+    #: company deployment is **unattended** (the hourly round runs whether or not anybody is
+    #: looking - a start-up catch-up followed by hours of silence is not an hourly sync), anything
+    #: else is demand-based, which spares a development instance. Read it through
+    #: :attr:`servicenow_polling_needs_browser`.
+    servicenow_sync_requires_browser: bool | None = None
     servicenow_sync_browser_grace_seconds: int = 180
+
+    @property
+    def servicenow_polling_needs_browser(self) -> bool:
+        """Whether the interval rounds wait for an open browser (see the setting above)."""
+        if self.servicenow_sync_requires_browser is not None:
+            return self.servicenow_sync_requires_browser
+        return self.deployment_profile is not DeploymentProfile.COMPANY
+
+    @property
+    def servicenow_polling_policy(self) -> str:
+        """``unattended`` or ``while_a_browser_is_open``: how the hourly rounds are triggered."""
+        return "while_a_browser_is_open" if self.servicenow_polling_needs_browser else "unattended"
 
     @property
     def servicenow_public_base_url(self) -> str | None:
@@ -218,18 +316,73 @@ class Settings(BaseSettings):
         base = f"{parsed.scheme}://{host}{port}{parsed.path.rstrip('/')}"
         return f"{base}/d/{quote(uid, safe='')}"
 
+    #: The "Sights" link in the header, after DCI: an address for a person to open in a new tab, and
+    #: nothing the application requests. The owner chose it as a placeholder and will change it
+    #: later (``SIGHTS_URL`` in the environment, no rebuild); empty hides the link.
+    sights_url: str | None = "https://www.youtube.com"
+
+    @property
+    def sights_link(self) -> str | None:
+        """The Sights address a person can open, or None.
+
+        Only an absolute http(s) address with a host survives, and an embedded credential
+        (``user:pass@``) is dropped: a URL that reaches a browser carries an address and nothing
+        that authenticates. The path, query and fragment are kept - unlike the dashboards'
+        addresses this one is the owner's own choice of page, and may be a playlist or a search.
+        """
+        raw = (self.sights_url or "").strip()
+        if not raw:
+            return None
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        try:
+            port = f":{parsed.port}" if parsed.port else ""
+        except ValueError:
+            return None
+        query = f"?{parsed.query}" if parsed.query else ""
+        fragment = f"#{parsed.fragment}" if parsed.fragment else ""
+        return f"{parsed.scheme}://{host}{port}{parsed.path}{query}{fragment}"
+
     #: Run one catch-up sync when the scheduler starts, so downtime is not
     #: carried for a whole interval.
     servicenow_sync_run_on_start: bool = True
+    #: What keeps the pull alive through a sleep, a lost network and a database that is not back
+    #: (:mod:`app.jobs.resilience`). A ServiceNow round first waits up to ``ready_wait`` seconds for
+    #: the database to answer and the instance's host to accept a connection; a round that gets
+    #: neither does not start - and so spends nothing of the slot's budget - and is tried again
+    #: ``not_ready_retry`` seconds later, at most ``not_ready_max_attempts`` times in a row. The
+    #: resume watch beats every ``resume_beat`` seconds on the wall clock and calls a gap longer
+    #: than the beat by ``resume_gap`` seconds a sleep.
+    scheduler_ready_wait_seconds: int = 120
+    scheduler_not_ready_retry_seconds: int = 120
+    scheduler_not_ready_max_attempts: int = 30
+    scheduler_resume_beat_seconds: int = 15
+    scheduler_resume_gap_seconds: int = 60
     #: A table whose watermark is older than this is reported as stale.
-    servicenow_sync_stale_after_minutes: int = 90
+    servicenow_sync_stale_after_minutes: int = 180
     #: Below this a table is fresh; between the two it is delayed.
-    servicenow_sync_delayed_after_minutes: int = 45
+    servicenow_sync_delayed_after_minutes: int = 90
+
+    @field_validator(
+        "scheduler_ready_wait_seconds",
+        "scheduler_not_ready_retry_seconds",
+        "scheduler_not_ready_max_attempts",
+        "scheduler_resume_beat_seconds",
+        "scheduler_resume_gap_seconds",
+    )
+    @classmethod
+    def _scheduler_resilience_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
 
     @field_validator(
         "servicenow_sync_interval_minutes",
         "servicenow_sync_stale_after_minutes",
         "servicenow_sync_delayed_after_minutes",
+        "servicenow_sync_strict_page_limit",
     )
     @classmethod
     def _must_be_positive(cls, value: int) -> int:
@@ -264,6 +417,32 @@ class Settings(BaseSettings):
             raise ValueError(
                 "APP_TIMEZONE is not a timezone this system knows; "
                 "use an IANA name such as 'Asia/Jerusalem'"
+            ) from exc
+        return cleaned
+
+    @field_validator(
+        "servicenow_timezone",
+        "servicenow_api_account_timezone",
+        "servicenow_query_literal_zone",
+    )
+    @classmethod
+    def _servicenow_zones_must_be_known(cls, value: str, info: ValidationInfo) -> str:
+        """An IANA name the platform knows (tzdata is bundled, so this needs no network).
+
+        ``servicenow_api_account_timezone`` may be empty: the account then has the instance's zone.
+        The rejected value is not echoed.
+        """
+        cleaned = value.strip()
+        if not cleaned:
+            if info.field_name == "servicenow_api_account_timezone":
+                return ""
+            raise ValueError(f"{str(info.field_name).upper()} must be an IANA timezone name")
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(
+                f"{str(info.field_name).upper()} is not a timezone this system knows; "
+                "use an IANA name such as 'Asia/Jerusalem' (never an abbreviation like IST)"
             ) from exc
         return cleaned
 
@@ -322,6 +501,102 @@ class Settings(BaseSettings):
     #: timezone would make the same file import differently on a laptop and on
     #: the server, so the zone is configuration. Empty means APP_TIMEZONE.
     whatsapp_export_timezone: str = ""
+
+    @field_validator("servicenow_general_sync_months", "servicenow_general_sync_max_pages")
+    @classmethod
+    def _general_sync_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("servicenow_general_sync_page_size")
+    @classmethod
+    def _general_sync_page_bounded(cls, value: int) -> int:
+        if not 1 <= value <= 10_000:
+            raise ValueError("must be between 1 and 10000 (the instance's own ceiling)")
+        return value
+
+    @field_validator("servicenow_general_sync_pause_seconds")
+    @classmethod
+    def _general_sync_pause_not_negative(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("must not be negative")
+        return value
+
+    @field_validator("false_urgent_sla_sys_id", "resolved_incident_sla_sys_id", mode="before")
+    @classmethod
+    def _sla_sys_id_is_an_id_or_nothing(cls, value: object) -> object:
+        """A ``sys_id`` is 32 lower-case hex characters, or it is not set.
+
+        A typo here would not fail anywhere else: the ``task_sla`` request would ask for a
+        definition
+        that does not exist and come back empty every hour. Blank is no value; capitals are read as
+        the instance writes them.
+        """
+        if value is None:
+            return None
+        text = str(value).strip().lower()
+        if not text:
+            return None
+        if len(text) != 32 or any(char not in "0123456789abcdef" for char in text):
+            raise ValueError(
+                "an SLA definition's sys_id is 32 hexadecimal characters "
+                "(copy it from the definition's record on the instance)"
+            )
+        return text
+
+    @field_validator("first_response_sla_sys_ids", mode="before")
+    @classmethod
+    def _first_response_ids_are_ids(cls, value: object) -> str:
+        """A comma separated list of ``sys_id``s: 32 lower-case hex each, none twice, at most ten.
+
+        Written back normalised (lower case, one comma, no blanks) so the property reads it
+        without guessing. A typo would not fail anywhere else - the request would come back empty
+        every hour - so it stops the start, naming the entry.
+        """
+        if value is None:
+            return ""
+        entries = [part.strip().lower() for part in str(value).split(",") if part.strip()]
+        for entry in entries:
+            if len(entry) != 32 or any(char not in "0123456789abcdef" for char in entry):
+                raise ValueError(
+                    f"{entry!r} is not an SLA definition's sys_id: 32 hexadecimal characters "
+                    "(copy it from the definition's record on the instance)"
+                )
+        if len(entries) != len(set(entries)):
+            raise ValueError("an SLA definition's sys_id is written once")
+        if len(entries) > 10:
+            raise ValueError("at most ten SLA definitions")
+        return ",".join(entries)
+
+    @property
+    def first_response_sla_ids(self) -> tuple[str, ...]:
+        """The first-response SLA definitions' ids, in the order they were written."""
+        return tuple(part for part in self.first_response_sla_sys_ids.split(",") if part)
+
+    @field_validator("false_urgent_sla_name", "resolved_incident_sla_name")
+    @classmethod
+    def _sla_name_can_be_written_in_a_query(cls, value: str) -> str:
+        """A definition's name goes into an encoded query: ``^`` would end the condition."""
+        text = value.strip()
+        if not text or "^" in text:
+            raise ValueError("an SLA definition's name is not empty and holds no '^'")
+        return text
+
+    @model_validator(mode="after")
+    def _the_two_sla_definitions_are_two(self) -> Settings:
+        ids = (self.false_urgent_sla_sys_id, self.resolved_incident_sla_sys_id)
+        if ids[0] is not None and ids[0] == ids[1]:
+            raise ValueError(
+                "FALSE_URGENT_SLA_SYS_ID and RESOLVED_INCIDENT_SLA_SYS_ID are the same id; "
+                "they are two definitions"
+            )
+        if self.false_urgent_sla_name == self.resolved_incident_sla_name:
+            raise ValueError(
+                "FALSE_URGENT_SLA_NAME and RESOLVED_INCIDENT_SLA_NAME are the same name; "
+                "they are two definitions"
+            )
+        return self
 
     @field_validator("whatsapp_export_date_order")
     @classmethod
@@ -453,15 +728,44 @@ class Settings(BaseSettings):
     incident_impact_urgent_value: int | None = None
     #: The SLA definition the False Urgent card is about, by name. The card counts the tickets
     #: that carry it and whose Impact is not Urgent; there is no date condition.
-    false_urgent_sla_name: str = "Priority Critical"
+    false_urgent_sla_name: str = "Priority Critical - Iron Swords"
     #: The exact ``sys_id`` of that definition on *this* instance (NP, PREP and PROD each have their
     #: own). When set it is the identity, and the name is only what the card calls it: a name can be
     #: shared by two definitions or edited, an id cannot.
     false_urgent_sla_sys_id: str | None = None
+    #: The other definition an incident gets when it is opened (the owner, 2026-11-10): an incident
+    #: opened as Urgent carries ``false_urgent_sla_name``, any other (High, Normal, Low) carries
+    #: this
+    #: one. Together they are the only SLA rows the ``task_sla`` request asks for
+    #: (:mod:`app.services.sync.sla_scope`).
+    resolved_incident_sla_name: str = "Resolved Incident"
+    #: The exact ``sys_id`` of that definition on *this* instance - the global variable the owner
+    #: writes, like ``FALSE_URGENT_SLA_SYS_ID``. Unset, the request names the definition by its name
+    #: (a dot-walked condition) instead.
+    resolved_incident_sla_sys_id: str | None = None
+    #: The SLA definitions whose first completed cycle says when a ticket was first answered (the
+    #: owner, 2026-11-19): ``Priority Low``, ``Priority Moderate``, ``Priority High - Iron Swords``
+    #: and ``Priority Critical - Iron Swords`` on the company instance. Comma separated ``sys_id``s,
+    #: any order; each is per instance. Unset, the first-response read of ``task_sla`` is not built
+    #: at all - a read with no definition named would ask for the whole table
+    #: (:mod:`app.services.sync.sla_response`).
+    first_response_sla_sys_ids: str = ""
+    #: What the False Urgent card does with a ticket that carries the SLA, is not Urgent, and has
+    #: no readable environment. ``apart`` (the company's rule): counted apart and said, never in
+    #: the bars. ``count``: counted as a false urgent, because an instance that carries no
+    #: environment on its tickets would otherwise show none at all. ``auto`` (default): ``count``
+    #: for the demonstration profile, ``apart`` for the company's.
+    false_urgent_unknown_environment: Literal["auto", "count", "apart"] = "auto"
 
     #: Whether the activity children synchronisation (the six tables and the
     #: files' metadata) runs on the ServiceNow cycle's own schedule.
     activity_children_sync_enabled: bool = True
+    #: The nightly comparison that looks for activities that lost rows or files (a deletion
+    #: detector: a complete inventory read of the children, once a night). Off by default: the
+    #: business process deletes nothing in ServiceNow, so nothing is read to find deletions and
+    #: no local row is retired because a delta did not mention it. A refresh of an activity that
+    #: is read for another reason still replaces that activity's whole child set, as before.
+    activity_children_nightly_reconcile_enabled: bool = False
     #: Rows of one page of a related-table read. A starting point to measure from.
     activity_children_page_size: int = 200
     #: Activities refreshed together: every ServiceNow request in a batch asks for
@@ -475,7 +779,7 @@ class Settings(BaseSettings):
     activity_children_cycle_budget_seconds: int = 480
     #: A record whose last successful synchronisation is older than this is
     #: shown with a warning that its data may be out of date.
-    activity_children_stale_after_minutes: int = 15
+    activity_children_stale_after_minutes: int = 90
     #: The nightly comparison refuses to retire rows when more than this share of
     #: the stored activities appear to have lost rows at once: that looks like a
     #: read problem, not a thousand deletions.
@@ -484,6 +788,11 @@ class Settings(BaseSettings):
     #: bound one execution so a backfill of many files is several cycles, not one that
     #: never ends, and so a large changed file cannot starve the rest.
     #:
+    #: Whether the bytes of the files are downloaded at all. On is what the system has always
+    #: done (the metadata of every file is kept either way); off keeps the metadata only and makes
+    #: no download request - the choice between keeping the bytes and not is the owner's, so it is
+    #: a setting and not an edit. Every download is a request recorded as a ``binary`` dispatch.
+    activity_attachments_download_enabled: bool = True
     #: Downloads in flight at once. Modest on purpose: each is a long GET against an
     #: instance other people are using.
     activity_attachments_concurrency: int = 2
@@ -517,7 +826,7 @@ class Settings(BaseSettings):
 
     #: The files window: the files of the activities from ``past_days`` days ago to
     #: ``future_months`` months ahead - widened to whole weeks, so a week the reader reaches is
-    #: complete - are listed in ONE request per cycle (the cycle's cadence, ten minutes), and new,
+    #: complete - are listed in ONE request per cycle (the cycle's cadence, an hour), and new,
     #: changed and deleted files are applied from that one complete answer. Nothing a person does
     #: on the page asks ServiceNow for anything.
     activity_files_window_enabled: bool = True
@@ -541,6 +850,13 @@ class Settings(BaseSettings):
         if value < 1:
             raise ValueError("must be at least 1")
         return value
+
+    #: A read that hangs on another table - the six related ``u_*`` tables and the files list on
+    #: the Change mirror, the journal on the incident mirror - is not sent while its parent table
+    #: gave no output (the owner's rule, 2026-11-07; see :mod:`app.services.sync.quiet`). There
+    #: is no longest age and no exception: skipping only waits, and the next read that is sent
+    #: asks for the whole gap from the stored position. ``False`` asks every dependent every hour.
+    dependent_quiet_enabled: bool = True
 
     #: A removal that looks like a read problem - a section that was populated and now
     #: reads empty, or a large share of a batch's rows vanishing at once - is not
@@ -726,6 +1042,15 @@ class Settings(BaseSettings):
     #: from the front, and the instructions go first. The default fits a 4,096-token
     #: window; a deployment with a longer one raises it.
     ai_assistant_prompt_budget_tokens: int = Field(default=2600, ge=800, le=120_000)
+    #: Whether a question about a technology the reference library does not hold may be
+    #: answered from the model's own general knowledge, under a label the code writes and
+    #: apart from the company's records. Off: such a question gets the refusal that stood
+    #: (no verified document, plus what the company's records say). **On by default since
+    #: 2026-11-03, at the product owner's request**: the assistant tells a question about the
+    #: company's records (a table, a count, one record) from a general question by itself. The
+    #: deployment's model has not been evaluated on its Hebrew, its abstention and its tables;
+    #: until it is, a reply that fails the checks is not shown and the refusal stands.
+    ai_assistant_general_explanations_enabled: bool = True
 
     #: Which embedding implementation to build, or "disabled" - the default,
     #: and never an error. Ingestion, synchronisation and the dashboards do
@@ -880,6 +1205,20 @@ class Settings(BaseSettings):
         if value is None:
             return None
         return value if value.get_secret_value().strip() else None
+
+    @field_validator("embedding_dimension", mode="before")
+    @classmethod
+    def _a_blank_dimension_is_no_dimension(cls, value: object) -> object:
+        """``EMBEDDING_DIMENSION=`` with nothing after it is "not written", not a number to parse.
+
+        The company's settings template ships the embedding lines empty (search by meaning is off
+        until the company has a service), and an empty value is what an operator leaves in a line
+        they have no answer for. Left to the integer parser it stopped the first start of every
+        container - the migration included - with a message about an integer.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("embedding_dimension")
     @classmethod
@@ -1092,6 +1431,22 @@ class Settings(BaseSettings):
         return [origin for origin in origins if origin and origin != "*"]
 
     @property
+    def database_name(self) -> str:
+        """The database the DSN names (no credentials)."""
+        return urlparse(self.database_url.get_secret_value()).path.lstrip("/")
+
+    @property
+    def database_host(self) -> str:
+        """``host:port`` of the DSN (no credentials)."""
+        parsed = urlparse(self.database_url.get_secret_value())
+        return f"{parsed.hostname or ''}:{parsed.port or ''}"
+
+    @property
+    def servicenow_host(self) -> str:
+        """The bare host of ``SERVICENOW_URL``, or an empty string."""
+        return (urlparse(str(self.servicenow_url)).hostname or "") if self.servicenow_url else ""
+
+    @property
     def servicenow_is_configured(self) -> bool:
         """True when every value required to reach ServiceNow is present."""
         return bool(
@@ -1116,6 +1471,14 @@ class Settings(BaseSettings):
             "app_timezone": self.app_timezone,
             "service_name": self.service_name,
             "database_configured": bool(self.database_url.get_secret_value()),
+            # Which database and which instance this process is bound to - the proof that a
+            # second installation on the same machine is not reading the first one's data. Name
+            # and host only; the DSN's credentials are never part of it.
+            "database_name": self.database_name,
+            "database_host": self.database_host,
+            "servicenow_instance": self.servicenow_host or "",
+            "servicenow_handoff_required": self.servicenow_handoff_required,
+            "servicenow_query_literal_zone": self.servicenow_query_literal_zone,
             "allowed_origin_count": len(self.allowed_origins),
             "servicenow_configured": self.servicenow_is_configured,
             # Where the activity record is read from, and whether the synchronisation that

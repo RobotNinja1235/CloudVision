@@ -70,6 +70,7 @@ def _service(settings: SettingsDep) -> AssistantService:
         context_turns=settings.ai_assistant_max_conversation_turns,
         default_recent_days=settings.ai_assistant_default_recent_days,
         prompt_budget_tokens=settings.ai_assistant_prompt_budget_tokens,
+        general_explanations=settings.ai_assistant_general_explanations_enabled,
     )
 
 
@@ -99,6 +100,7 @@ def chat(payload: ChatRequest, settings: SettingsDep) -> ChatResponse:
         insufficient_evidence=result.insufficient_evidence,
         model=ModelProvenance(name=result.model_name, version=result.model_version),
         timings_ms=TimingsMs(**result.timings.as_dict()),
+        data_trust=result.data_trust,  # type: ignore[arg-type]
     )
 
 
@@ -239,15 +241,28 @@ def read_record_page(
     evidence_id: str,
     session: SessionDep,
     offset: int = Query(default=0, ge=0, le=pages.MAX_OFFSET),
+    states: str | None = Query(
+        default=None,
+        pattern=r"^-?\d{1,6}(,-?\d{1,6}){0,19}$",
+        description="Stored states to narrow the listing to, comma separated (a click on a chip)",
+    ),
 ) -> RecordPageResponse:
     """The ten records at ``offset`` of the listing a stored answer cited.
 
     The caller names the answer and the evidence, never what to look for: the query is the one
     stored with that evidence, so a page can only show what the question had already
-    established. Anything else - a hidden conversation, evidence that is not a listing - is the
-    same 404.
+    established. The one thing it may add is a narrowing to some of the answer's own stored
+    states (``states``): the records of the answer that a status chip stands for. Anything else -
+    a hidden conversation, evidence that is not a listing - is the same 404.
     """
-    page = pages.read_page(session, conversation_id, message_id, evidence_id, offset)
+    page = pages.read_page(
+        session,
+        conversation_id,
+        message_id,
+        evidence_id,
+        offset,
+        states=tuple(int(state) for state in states.split(",")) if states else (),
+    )
     if page is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="listing not found")
     return RecordPageResponse(

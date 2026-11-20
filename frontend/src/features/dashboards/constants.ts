@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 import type { StageKey } from "@/types/dashboards";
 import type { TimePreset } from "@/types/timeRange";
 
@@ -118,22 +120,27 @@ export const STATUS_COLOURS: Record<StageKey, string> = {
 };
 
 /**
+ * "Urgent" is the red of "חדש": the same colour, drawn by the same formula (`--pill`, which the status
+ * pill and the Urgent pill, chip and dot all derive their tint, border and word from). So a red
+ * pill on a Tickets or Requests page is one red, whatever it says; the other levels keep their own.
+ */
+export function impactColourStyle(level: string | null): CSSProperties | undefined {
+  return level === "urgent" ? ({ "--pill": STATUS_COLOURS.new } as CSSProperties) : undefined;
+}
+
+/**
  * One colour per nature of a problem, **keyed by the nature** and not by its place in the data:
- * a team that has no storage faults must not shift every colour after it, and a colour that
- * means "network" in one bar means it in all of them. The first ten are the design's.
+ * a team that has no resource faults must not shift every colour after it, and a colour that
+ * means "infrastructure" in one bar means it in all of them. They are the colours of the nature
+ * of the activities (`features/changes/palette.ts`), the same seven shades, so the two charts
+ * "by team" read as one family (2026-11-20).
  */
 export const NATURE_COLOURS: Record<string, string> = {
-  availability: "#2d84f7",
-  performance: "#e8615a",
-  network: "#f4d122",
-  storage: "#47c182",
-  database: "#9c2fe5",
-  security: "#63728b",
-  identity: "#76c2f6",
-  configuration: "#f297b0",
-  containers: "#7c6cf0",
-  integration: "#23a9ae",
-  monitoring: "#fca33c",
-  application: "#b07a4f",
-  other: "#aab4c5",
+  configuration: "#1052e2",
+  software: "#8f4ffd",
+  resources: "#ff9e2e",
+  infrastructure: "#1dd5d2",
+  security: "#e05353",
+  external: "#11b44d",
+  other: "#dfd400",
 };

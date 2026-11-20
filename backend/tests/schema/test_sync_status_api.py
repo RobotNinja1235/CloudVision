@@ -32,14 +32,18 @@ STATUS_PATH = "/api/sync/servicenow/status"
 #: missing here would be one the endpoint claims is stale forever.
 #: `sys_user_group` joined in Phase 17.1 on the same terms: it is synchronised
 #: by the same cycle, so the endpoint reports its freshness too.
+#: ``sys_user_group`` is not here since 2026-11-07: the registry does not read it (the names come
+#: with the records), so the status does not list it; nor ``cmdb_ci_service`` since 2026-11-09 (its
+#: names come with the records, its teams from a weekly read of ``kb_category``). ``WEEKLY`` is
+#: empty: no mirror table has a weekly rhythm now, and the status code for one is kept (tested
+#: with a table the registry would declare so).
 TABLES = (
     "problem",
     "change_request",
     "incident",
     "sc_req_item",
-    "cmdb_ci_service",
-    "sys_user_group",
 )
+WEEKLY: tuple[str, ...] = ()
 
 
 @pytest.fixture
@@ -80,7 +84,7 @@ def seed(
     session_factory: sessionmaker[Session],
     *,
     lag: timedelta = timedelta(minutes=5),
-    tables: tuple[str, ...] = TABLES,
+    tables: tuple[str, ...] = (*TABLES, *WEEKLY),
     runs: bool = True,
 ) -> datetime:
     """Leave the mirror as a cycle that finished ``lag`` ago would leave it.
@@ -143,7 +147,7 @@ class TestPayload:
 
         assert payload["source"] == "servicenow"
         assert payload["overall"] == "ok"
-        assert {table["source_table"] for table in payload["tables"]} == set(TABLES)
+        assert {table["source_table"] for table in payload["tables"]} == {*TABLES, *WEEKLY}
         assert all(table["freshness"] == "fresh" for table in payload["tables"])
 
     def test_lag_is_reported_per_table(
@@ -162,10 +166,10 @@ class TestPayload:
         # A reader looking at changes does not care that incidents are current.
         # The lagging table is seeded first: set_watermark never moves a
         # watermark backwards, which is the behaviour the sync relies on.
-        seed(session_factory, lag=timedelta(minutes=60), tables=("change_request",))
+        seed(session_factory, lag=timedelta(minutes=120), tables=("change_request",))
         seed(
             session_factory,
-            tables=("incident", "problem", "sc_req_item", "cmdb_ci_service", "sys_user_group"),
+            tables=("incident", "problem", "sc_req_item"),
         )
 
         payload = client.get(STATUS_PATH).json()
@@ -256,6 +260,38 @@ class TestPayload:
         assert payload["overlap_seconds"] == settings.servicenow_sync_overlap_seconds
         assert payload["delayed_after_minutes"] == settings.servicenow_sync_delayed_after_minutes
         assert payload["stale_after_minutes"] == settings.servicenow_sync_stale_after_minutes
+
+
+class TestTheServiceCatalogueIsNotRead:
+    """2026-11-09: ``cmdb_ci_service`` is not read, so it is never behind - however old its last
+    mirror row is."""
+
+    def test_it_is_absent_from_the_list_and_cannot_make_the_source_stale(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        seed(session_factory)
+        seed(session_factory, lag=timedelta(days=30), tables=("cmdb_ci_service",))
+
+        payload = client.get(STATUS_PATH).json()
+
+        assert "cmdb_ci_service" not in {table["source_table"] for table in payload["tables"]}
+        assert payload["overall"] == "ok"
+
+
+class TestATableTheRegistryDoesNotReadIsNotListed:
+    """The group names come with the records (2026-11-07): nobody asks for the table, so it is
+    never behind - however old its last mirror row is."""
+
+    def test_it_is_absent_from_the_list_and_cannot_make_the_source_stale(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        seed(session_factory)
+        seed(session_factory, lag=timedelta(days=30), tables=("sys_user_group",))
+
+        payload = client.get(STATUS_PATH).json()
+
+        assert "sys_user_group" not in {table["source_table"] for table in payload["tables"]}
+        assert payload["overall"] == "ok"
 
 
 class TestRunReporting:

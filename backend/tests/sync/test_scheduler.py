@@ -173,11 +173,10 @@ class TestJobRegistration:
             settings.servicenow_sync_interval_minutes * 60
         )
 
-    def test_the_default_cadence_is_ten_minutes(self, settings: Settings) -> None:
-        """30 -> 20 under ChangeForge, 20 -> 10 now. Unchanged by this phase:
-        giving WhatsApp its own job must not alter how often ServiceNow is
-        polled."""
-        assert settings.servicenow_sync_interval_minutes == 10
+    def test_the_default_cadence_is_one_hour(self, settings: Settings) -> None:
+        """One round an hour: every source table is asked for once per round, so the instance
+        sees one request per table per hour. (It was every ten minutes before.)"""
+        assert settings.servicenow_sync_interval_minutes == 60
 
     def test_whatsapp_keeps_the_cadence_it_effectively_had(self, settings: Settings) -> None:
         """Moving it out of the ServiceNow cycle is not also a frequency change."""

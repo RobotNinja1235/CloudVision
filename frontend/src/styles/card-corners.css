@@ -1,0 +1,70 @@
+/* ---------------------------------------------------------------------------
+   The corners of a card
+   ---------------------------------------------------------------------------
+   The chip in a chart card's top corner (which records it is about) and the tile in its bottom
+   corner (how much it rests on). They are drawn by `ChartPanel`, which every statistics page's
+   cards are made of, and they carry classes of their own (`.panel__status`, `.panel__frame`,
+   `.panel__total`) - so this is a stylesheet of its own and not a section of `global.css` or of the
+   three dashboards' `dashboards.css`: it styles nothing that existed, on any page.
+   --------------------------------------------------------------------------- */
+
+/* --- the corners of a card -------------------------------------------------------------------------
+   Which records a chart is about is said in its top corner, and how much it rests on in its bottom
+   corner (the owner, 2026-10-27). The status is the shape's own colour on the page's rail - green for
+   closed and resolved, orange for the investigation, grey where the card is not narrowed by one - and
+   the words say it too, so the colour is never the only signal. On an RTL page the end of a line is
+   its left edge: both sit in the card's left corners. */
+.panel__status {
+  --chip: #b9c3d3;
+  --chip-ink: #2c3548;
+  align-self: center;
+  margin-inline-start: auto;
+  padding: 0.18rem 0.9rem;
+  border-radius: 999px;
+  background-color: var(--chip);
+  color: var(--chip-ink);
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.panel__status[data-tone="green"] {
+  --chip: #5ccca7;
+  --chip-ink: #10203f;
+}
+
+.panel__status[data-tone="orange"] {
+  --chip: #f38562;
+  --chip-ink: #10203f;
+}
+
+.panel__status[data-tone="gray"] {
+  --chip: #b9c3d3;
+  --chip-ink: #2c3548;
+}
+
+.panel__frame {
+  position: relative;
+  min-width: 0;
+}
+
+.panel__total {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.18rem 0.8rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+}

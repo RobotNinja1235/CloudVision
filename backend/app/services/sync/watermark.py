@@ -19,12 +19,13 @@ boundary that is usually a handful of rows.
 total order over source rows - see :mod:`app.services.sync.cursor` - so the
 next run asks for everything after an exact row.
 
-The overlap survives for one case only: a watermark with no ``sys_id``, which
-is what a pre-15.7 row migrates into. There the timestamp names a second whose
-members cannot be told apart, so the read stays conservative. Once a dataset
-has recorded an exact position the overlap buys nothing, and re-reading minutes
-of unchanged history on every cycle is precisely the redundant work this phase
-removes.
+The overlap was dropped for an exact position in that phase, on the argument that
+there is no edge left to protect. That held for the rows *between* reads and not
+for rows that become visible *late*: a row committed after its own timestamp, at
+or before the position, is behind the cursor the moment it appears and the next
+query - strictly after the row - never asks for it. The overlap is read again
+whatever the cursor is (see :func:`resolve_read_cursor`); the few replayed rows
+are what an idempotent upsert is for.
 """
 
 from __future__ import annotations
@@ -108,6 +109,12 @@ def set_cursor(
     already committed, and comparing timestamps alone would let it whenever the
     two positions shared a second.
     """
+    # A worker that lost its run lock writes down no position: the check is in this very
+    # transaction, so the rows it describes are rolled back with it. (Imported here: this module
+    # is a leaf that the lock helpers' importers reach.)
+    from app.services.sync import fencing
+
+    fencing.assert_current(session)
     state = _state(session, source_table=source_table, source_name=source_name)
     if state is None:
         state = SyncState(source_name=source_name, source_table=source_table)
@@ -162,13 +169,19 @@ def resolve_sync_query_start(watermark: datetime, overlap_seconds: int) -> datet
 def resolve_read_cursor(cursor: SyncCursor, overlap_seconds: int) -> SyncCursor:
     """The position a run actually reads from.
 
-    An exact cursor is read as it stands: it names a row, the query asks for
-    what follows it, and there is no edge left for an overlap to protect. The
-    overlap applies only to a cursor that names a second and cannot say which
-    of that second's rows were reached - the pre-15.7 shape - where reaching
-    further back is the conservative direction.
+    It reaches back by the overlap, whatever the cursor is. An exact cursor says which rows were
+    *read*; it says nothing about rows that become visible afterwards at or before it - a
+    transaction that commits after the timestamp it stamped on its rows, a row written late into a
+    second the sync had already left - and a query for what comes strictly after the row would
+    never see them. A timestamp is not sealed because the wall clock has passed it. Reading the
+    overlap again costs a few replayed rows, which the upsert absorbs and counts as unchanged; the
+    stored position still never moves backwards (:func:`set_cursor`).
+
+    With no overlap configured an exact cursor is read as it stands. A finite overlap cannot
+    promise rows that appear arbitrarily late: that is a source limitation to document, not a
+    gap to paper over by asking for more.
     """
-    if cursor.is_exact:
+    if overlap_seconds <= 0 and cursor.is_exact:
         return cursor
     return SyncCursor(
         updated_at=resolve_sync_query_start(cursor.updated_at, overlap_seconds), sys_id=None

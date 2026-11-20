@@ -1,112 +1,106 @@
 /* ---------------------------------------------------------------------------
    The AI page in motion
    ---------------------------------------------------------------------------
-   Every movement here has one job: to say where something came from or where it went.
+   Motion here says one thing: *this just arrived*. It is never decoration, and it never repeats
+   on its own - a page that moves while nobody is doing anything tires the person reading it.
 
-   - The page opens as a reveal that grows out of the header button that opened it, and the
-     greeting assembles itself in order: badge, title, two lines, the five questions, the bar.
+   - One easing for everything (`--ease-out`), short durations (0.16 s to 0.5 s) and small
+     distances (about half a rem). No blur, no spin, no overshoot, no stagger longer than a few
+     tenths of a second in all.
+   - The page opens with a quiet fade, and the greeting assembles itself in order: badge, title,
+     two lines, the five questions, the bar.
    - A question travels from where it was asked (the card pressed, the bar typed in); that part is
      the Web Animations API in `features/ai/motion.ts`, because it needs the measured rectangle of
      its source. What is here is everything that can be said without one.
-   - A conversation opened from the history slides in from the history, turn after turn.
-   - An answer arrives; the wait before it has a shimmer so it never looks stalled.
+   - A conversation opened from the history is simply there: it has been read already, so nothing
+     in it moves - not its turns and not its tables.
+   - An answer that has just been written arrives piece by piece - the line that presents the
+     table, the table (its rows one after another), what follows it (the statuses), the sources.
+     The rows come in once: turning a page of the table is silent.
+   - The only thing that moves for as long as it lasts is the wait for an answer, and that is the
+     point of it: it says the page has not stalled.
 
-   The page's own animations always run - there is no "reduce motion" switch to find; the owner
-   asked for them to simply play.
+   The page's own animations always run - there is no switch to find; the owner asked for them to
+   simply play.
 
    Scoped to `.page--ai`, loaded after the global sheet.
    --------------------------------------------------------------------------- */
 
 .page--ai {
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --rise: 0.55rem;
+}
+
+@keyframes ai-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ai-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise));
+  }
+}
+
+@keyframes ai-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
 }
 
 /* --- opening the page ------------------------------------------------------ */
 
-/* The page is revealed outward from the header button that opened it (the second from the right in
-   the navigation), as a circle that grows to cover it. */
 .page--ai {
-  animation: ai-page-reveal 0.95s var(--ease-out) backwards;
-}
-
-@keyframes ai-page-reveal {
-  from {
-    clip-path: circle(0% at 82% 0);
-    opacity: 0.4;
-  }
-
-  to {
-    clip-path: circle(160% at 82% 0);
-    opacity: 1;
-  }
+  animation: ai-fade 0.4s var(--ease-out) backwards;
 }
 
 .page--ai .ai-sidebar {
-  animation: ai-sidebar-in 0.8s var(--ease-out) 0.15s backwards;
+  animation: ai-sidebar-in 0.45s var(--ease-out) 0.08s backwards;
 }
 
 @keyframes ai-sidebar-in {
   from {
     opacity: 0;
-    transform: translateX(-2.6rem);
+    transform: translateX(-0.9rem);
   }
 }
 
-/* The history's rows fall in one after another. */
+/* The history's rows come in one after another, quickly. */
 .page--ai .ai-sidebar__row {
-  animation: ai-row-in 0.5s var(--ease-out) backwards;
+  animation: ai-row-in 0.3s var(--ease-out) backwards;
 }
 
 .page--ai .ai-sidebar__row:nth-child(1) {
-  animation-delay: 0.45s;
+  animation-delay: 0.22s;
 }
 
 .page--ai .ai-sidebar__row:nth-child(2) {
-  animation-delay: 0.52s;
+  animation-delay: 0.26s;
 }
 
 .page--ai .ai-sidebar__row:nth-child(3) {
-  animation-delay: 0.59s;
+  animation-delay: 0.3s;
 }
 
 .page--ai .ai-sidebar__row:nth-child(4) {
-  animation-delay: 0.66s;
+  animation-delay: 0.34s;
 }
 
 .page--ai .ai-sidebar__row:nth-child(5) {
-  animation-delay: 0.73s;
+  animation-delay: 0.38s;
 }
 
 .page--ai .ai-sidebar__row:nth-child(n + 6) {
-  animation-delay: 0.8s;
+  animation-delay: 0.42s;
 }
 
 @keyframes ai-row-in {
   from {
     opacity: 0;
-    transform: translateX(-1.1rem);
-  }
-}
-
-/* The conversation on screen is the row that is lit: it pulses once when it becomes the one. */
-.page--ai .ai-sidebar__row--active {
-  animation:
-    ai-row-in 0.5s var(--ease-out) backwards,
-    ai-row-lit 0.9s var(--ease-out) 0.5s;
-}
-
-@keyframes ai-row-lit {
-  0% {
-    box-shadow: 0 0 0 0 rgba(22, 119, 242, 0.45);
-  }
-
-  60% {
-    box-shadow: 0 0 0 0.55rem rgba(22, 119, 242, 0);
-  }
-
-  100% {
-    box-shadow: 0 0 0 0 rgba(22, 119, 242, 0);
+    transform: translateX(-0.5rem);
   }
 }
 
@@ -141,8 +135,8 @@
   cursor: progress;
 }
 
-/* A slow aurora behind the conversation: two soft glows that drift, so the page is never still but
-   never loud. Behind the content, in front of the picture. */
+/* A soft wash behind the conversation: two glows that fade in once and stay, so the page has a
+   mood and nothing on it moves. Behind the content, in front of the picture. */
 .page--ai .ai-main {
   position: relative;
   isolation: isolate;
@@ -157,119 +151,36 @@
   background:
     radial-gradient(38rem 26rem at 18% 20%, rgba(91, 156, 255, 0.2), transparent 70%),
     radial-gradient(34rem 24rem at 82% 78%, rgba(171, 120, 255, 0.16), transparent 70%);
-  animation:
-    ai-aurora-in 1.6s ease-out 0.2s backwards,
-    ai-aurora-drift 18s ease-in-out 1.8s infinite alternate;
-}
-
-@keyframes ai-aurora-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes ai-aurora-drift {
-  from {
-    transform: translate3d(-2%, -1.5%, 0) scale(1);
-  }
-
-  to {
-    transform: translate3d(2.5%, 2%, 0) scale(1.06);
-  }
+  animation: ai-fade 0.8s ease-out 0.1s backwards;
 }
 
 /* --- the greeting ----------------------------------------------------------- */
 
 .page--ai .ai-hero__badge {
   position: relative;
-  animation:
-    ai-badge-in 0.9s var(--ease-spring) 0.35s backwards,
-    ai-badge-float 5s ease-in-out 1.4s infinite;
-}
-
-@keyframes ai-badge-in {
-  from {
-    opacity: 0;
-    transform: scale(0.15) rotate(-140deg);
-  }
-}
-
-@keyframes ai-badge-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-
-  50% {
-    transform: translateY(-0.35rem);
-  }
-}
-
-/* A ring leaves the badge now and then, like a pulse through the assistant. */
-.page--ai .ai-hero__badge::after {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border: 2px solid rgba(37, 119, 240, 0.55);
-  border-radius: 50%;
-  pointer-events: none;
-  animation: ai-halo 3.2s ease-out 1.2s infinite;
-}
-
-@keyframes ai-halo {
-  0% {
-    opacity: 0.7;
-    transform: scale(1);
-  }
-
-  70%,
-  100% {
-    opacity: 0;
-    transform: scale(2.1);
-  }
+  animation: ai-pop 0.4s var(--ease-out) 0.1s backwards;
 }
 
 .page--ai .ai-hero__title {
   background: linear-gradient(100deg, #12306b 20%, #2f7cf3 50%, #12306b 80%);
-  background-size: 220% 100%;
+  background-size: 100% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
   color: transparent;
-  animation:
-    ai-rise 0.8s var(--ease-out) 0.55s backwards,
-    ai-title-sheen 6s ease-in-out 1.6s infinite;
-}
-
-@keyframes ai-title-sheen {
-  0%,
-  100% {
-    background-position: 100% 0;
-  }
-
-  50% {
-    background-position: 0 0;
-  }
+  animation: ai-rise 0.45s var(--ease-out) 0.16s backwards;
 }
 
 .page--ai .ai-hero__lead {
-  animation: ai-rise 0.8s var(--ease-out) 0.72s backwards;
+  animation: ai-rise 0.45s var(--ease-out) 0.24s backwards;
 }
 
 .page--ai .ai-hero__sub {
-  animation: ai-rise 0.8s var(--ease-out) 0.86s backwards;
-}
-
-@keyframes ai-rise {
-  from {
-    opacity: 0;
-    transform: translateY(1.4rem);
-    filter: blur(6px);
-  }
+  animation: ai-rise 0.45s var(--ease-out) 0.32s backwards;
 }
 
 /* On its way out - drawn over the transcript while the conversation takes its place - the greeting
-   lifts, shrinks and blurs away. */
+   lifts a little and fades. */
 .page--ai .chat__transcript {
   position: relative;
 }
@@ -280,246 +191,208 @@
   top: max(2rem, 12vh);
   z-index: 2;
   pointer-events: none;
-  animation: ai-hero-out 0.52s cubic-bezier(0.5, 0, 0.9, 0.4) forwards;
+  animation: ai-hero-out 0.3s ease-in forwards;
 }
 
 @keyframes ai-hero-out {
   to {
     opacity: 0;
-    transform: translateY(-2.4rem) scale(0.92);
-    filter: blur(9px);
+    transform: translateY(-0.8rem);
   }
 }
 
 /* --- the examples ------------------------------------------------------------ */
 
 .page--ai .chat--empty .ai-suggestions__title {
-  animation: ai-rise 0.7s var(--ease-out) 0.95s backwards;
+  animation: ai-rise 0.4s var(--ease-out) 0.42s backwards;
 }
 
-/* Five cards, dealt out one after another from below, each tilting flat as it lands. */
+/* Five cards, one after another from below. */
 .page--ai .chat--empty .ai-suggestions__list > li {
-  animation: ai-card-in 0.75s var(--ease-spring) backwards;
+  animation: ai-rise 0.4s var(--ease-out) backwards;
 }
 
 .page--ai .chat--empty .ai-suggestions__list > li:nth-child(1) {
-  animation-delay: 1.02s;
+  animation-delay: 0.48s;
 }
 
 .page--ai .chat--empty .ai-suggestions__list > li:nth-child(2) {
-  animation-delay: 1.12s;
+  animation-delay: 0.53s;
 }
 
 .page--ai .chat--empty .ai-suggestions__list > li:nth-child(3) {
-  animation-delay: 1.22s;
+  animation-delay: 0.58s;
 }
 
 .page--ai .chat--empty .ai-suggestions__list > li:nth-child(4) {
-  animation-delay: 1.32s;
+  animation-delay: 0.63s;
 }
 
 .page--ai .chat--empty .ai-suggestions__list > li:nth-child(5) {
-  animation-delay: 1.42s;
-}
-
-@keyframes ai-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(2.2rem) scale(0.9) rotate(var(--tilt, 2.5deg));
-    filter: blur(5px);
-  }
-}
-
-.page--ai .chat--empty .ai-suggestions__list > li:nth-child(even) {
-  --tilt: -2.5deg;
+  animation-delay: 0.68s;
 }
 
 .page--ai .ai-suggestions__card {
   transition:
-    transform 0.25s var(--ease-out),
-    box-shadow 0.25s ease,
+    transform 0.2s var(--ease-out),
+    box-shadow 0.2s ease,
     border-color 0.2s ease,
     background-color 0.2s ease;
 }
 
 .page--ai .ai-suggestions__card:hover:enabled {
-  transform: translateY(-0.2rem);
+  transform: translateY(-0.15rem);
   border-color: var(--ai-tint-line);
 }
 
 .page--ai .ai-suggestions__card:active:enabled {
-  transform: translateY(0) scale(0.97);
+  transform: translateY(0) scale(0.98);
 }
 
-/* Once a conversation is under way the cards have become pills: they pop in, in turn. */
+/* Once a conversation is under way the cards have become pills: they come in, in turn. */
 .page--ai .chat--active .ai-suggestions__list > li {
-  animation: ai-pill-in 0.5s var(--ease-spring) backwards;
+  animation: ai-rise 0.3s var(--ease-out) backwards;
+  --rise: 0.35rem;
 }
 
 .page--ai .chat--active .ai-suggestions__list > li:nth-child(1) {
-  animation-delay: 0.1s;
+  animation-delay: 0.05s;
 }
 
 .page--ai .chat--active .ai-suggestions__list > li:nth-child(2) {
-  animation-delay: 0.17s;
+  animation-delay: 0.09s;
 }
 
 .page--ai .chat--active .ai-suggestions__list > li:nth-child(3) {
-  animation-delay: 0.24s;
+  animation-delay: 0.13s;
 }
 
 .page--ai .chat--active .ai-suggestions__list > li:nth-child(4) {
-  animation-delay: 0.31s;
+  animation-delay: 0.17s;
 }
 
 .page--ai .chat--active .ai-suggestions__list > li:nth-child(5) {
-  animation-delay: 0.38s;
-}
-
-@keyframes ai-pill-in {
-  from {
-    opacity: 0;
-    transform: translateY(0.8rem) scale(0.8);
-  }
+  animation-delay: 0.21s;
 }
 
 /* --- the bar ------------------------------------------------------------------ */
 
 .page--ai .chat--empty .composer {
-  animation: ai-composer-in 0.9s var(--ease-out) 1.5s backwards;
+  animation: ai-rise 0.45s var(--ease-out) 0.7s backwards;
 }
 
-@keyframes ai-composer-in {
-  from {
-    opacity: 0;
-    transform: translateY(2.6rem) scale(0.96);
-  }
-}
-
-/* The question has left: the bar gives one ring of light, and the send mark flies off up and away
-   (it points to the upper left) and comes back from the lower right. */
+/* The question has left: the bar gives one soft ring of light, and the send mark slips off and
+   comes back. */
 .page--ai .composer--launch {
-  animation: ai-composer-ring 0.7s ease-out;
+  animation: ai-composer-ring 0.5s ease-out;
 }
 
 @keyframes ai-composer-ring {
   0% {
     box-shadow:
-      0 0 0 0 rgba(22, 119, 242, 0.5),
+      0 0 0 0 rgba(22, 119, 242, 0.35),
       0 14px 32px -18px rgba(20, 50, 100, 0.4);
   }
 
   100% {
     box-shadow:
-      0 0 0 1.1rem rgba(22, 119, 242, 0),
+      0 0 0 0.6rem rgba(22, 119, 242, 0),
       0 14px 32px -18px rgba(20, 50, 100, 0.4);
   }
 }
 
 .page--ai .composer--launch .composer__send-icon {
-  animation: ai-plane 0.7s var(--ease-out);
+  animation: ai-plane 0.45s var(--ease-out);
 }
 
 @keyframes ai-plane {
   0% {
-    transform: translate(0, 0) scale(1);
+    transform: translate(0, 0);
     opacity: 1;
   }
 
   45% {
-    transform: translate(-1.9rem, -1.4rem) scale(0.55) rotate(-8deg);
+    transform: translate(-0.9rem, -0.7rem);
     opacity: 0;
   }
 
   46% {
-    transform: translate(1.9rem, 1.4rem) scale(0.55);
+    transform: translate(0.9rem, 0.7rem);
     opacity: 0;
   }
 
   100% {
-    transform: translate(0, 0) scale(1);
+    transform: translate(0, 0);
     opacity: 1;
   }
 }
 
 /* --- the conversation ----------------------------------------------------------- */
 
-/* A conversation opened from the history slides in from the history (on the left), a turn after the
-   turn before it, out of a soft blur. */
-.page--ai .chat__transcript[data-arrival="history"] .chat-message {
-  animation: ai-from-history 0.7s var(--ease-out) backwards;
-  animation-delay: calc(var(--i, 0) * 85ms + 80ms);
-}
-
-@keyframes ai-from-history {
-  from {
-    opacity: 0;
-    transform: translateX(-3.4rem) scale(0.985);
-    filter: blur(7px);
-  }
-}
-
-/* A question just asked: its avatar pops once the bubble has arrived. (The bubble itself travels,
-   measured, from where it was asked.) */
+/* A question just asked: its avatar appears once the bubble has arrived. (The bubble itself
+   travels, measured, from where it was asked.) */
 .page--ai .chat-message--user.chat-message--fresh .chat-message__avatar {
-  animation: ai-avatar-pop 0.55s var(--ease-spring) 0.28s backwards;
+  animation: ai-pop 0.25s var(--ease-out) 0.2s backwards;
 }
 
 .page--ai .chat-message--user.chat-message--fresh .chat-message__time {
-  animation: ai-fade 0.5s ease-out 0.5s backwards;
+  animation: ai-fade 0.3s ease-out 0.3s backwards;
 }
 
-@keyframes ai-avatar-pop {
-  from {
-    opacity: 0;
-    transform: scale(0.2);
-  }
-}
-
-@keyframes ai-fade {
-  from {
-    opacity: 0;
-  }
-}
-
-/* An answer arrives: it rises out of a blur, its mark spins in once and glows. */
-.page--ai .chat-message--assistant.chat-message--fresh {
-  animation: ai-answer-in 0.75s var(--ease-out) backwards;
-}
-
-@keyframes ai-answer-in {
-  from {
-    opacity: 0;
-    transform: translateY(1.3rem);
-    filter: blur(6px);
-  }
-}
-
+/* An answer arrives piece by piece: its mark first, then what it says in the order it is read. */
 .page--ai .chat-message--assistant.chat-message--fresh .chat-message__avatar {
-  animation: ai-spark-in 0.9s var(--ease-spring) backwards;
+  animation: ai-pop 0.3s var(--ease-out) backwards;
 }
 
-@keyframes ai-spark-in {
-  0% {
+.page--ai .chat-message--assistant.chat-message--fresh .chat-message__content > * {
+  animation: ai-rise 0.4s var(--ease-out) backwards;
+}
+
+.page--ai .chat-message--assistant.chat-message--fresh .chat-message__content > :nth-child(1) {
+  animation-delay: 0.04s;
+}
+
+.page--ai .chat-message--assistant.chat-message--fresh .chat-message__content > :nth-child(2) {
+  animation-delay: 0.1s;
+}
+
+.page--ai .chat-message--assistant.chat-message--fresh .chat-message__content > :nth-child(3) {
+  animation-delay: 0.16s;
+}
+
+.page--ai .chat-message--assistant.chat-message--fresh .chat-message__content > :nth-child(4) {
+  animation-delay: 0.22s;
+}
+
+.page--ai .chat-message--assistant.chat-message--fresh .chat-message__content > :nth-child(n + 5) {
+  animation-delay: 0.28s;
+}
+
+/* The rows of a table come in one after another, a little after their card: ten rows take a quarter
+   of a second in all - and **only once**, with the answer that was just written (`data-enter`, which
+   the table sets for a fresh answer and drops at the first press of an arrow). Moving is opt-in: a
+   conversation opened from the history has been read already, and turning a page is not news, so
+   neither moves anything. (An animation that is on by default and switched off for the history came
+   back on by itself once the history's flag was cleared, and the rows rose again.) */
+.page--ai .assistant-record-results[data-enter="true"] .assistant-record-results__table tbody tr {
+  animation: ai-row-rise 0.3s var(--ease-out) backwards;
+  animation-delay: calc(0.26s + var(--row, 0) * 26ms);
+}
+
+@keyframes ai-row-rise {
+  from {
     opacity: 0;
-    transform: scale(0.2) rotate(-200deg);
-    box-shadow: 0 0 0 0 rgba(22, 119, 242, 0.6);
-  }
-
-  70% {
-    box-shadow: 0 0 0 0.9rem rgba(22, 119, 242, 0);
-  }
-
-  100% {
-    box-shadow: 0 8px 18px -10px rgba(22, 104, 220, 0.9);
+    transform: translateY(0.4rem);
   }
 }
 
-/* The wait: the pill rises in, and a light sweeps along it, so it never looks stalled. */
+/* The wait: the pill comes in, and a light sweeps along it, slowly, so it never looks stalled. It is
+   the one thing here that moves for as long as it is on screen - and it is on screen only while
+   the page is waiting. */
 .page--ai .chat__pending {
   position: relative;
   overflow: hidden;
-  animation: ai-rise 0.45s var(--ease-out) backwards;
+  animation: ai-rise 0.3s var(--ease-out) backwards;
 }
 
 .page--ai .chat__pending::after {
@@ -534,7 +407,7 @@
     transparent 80%
   );
   background-size: 220% 100%;
-  animation: ai-pending-sweep 1.7s linear infinite;
+  animation: ai-pending-sweep 2.4s ease-in-out infinite;
 }
 
 @keyframes ai-pending-sweep {

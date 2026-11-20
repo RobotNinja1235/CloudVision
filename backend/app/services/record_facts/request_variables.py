@@ -1,323 +1,196 @@
 """What did each request's catalogue form say?
 
 A request item's *variables* - the answers on the form the requester filled in - are not columns
-of ``sc_req_item`` and are not in an ordinary Table API read of it. They live in three tables:
-``sc_item_option_mtom`` links a request item to its answers, ``sc_item_option`` holds each
-answer's value, and ``item_option_new`` names the question. Variables that belong to a variable
-set are stored the same way and linked the same way, so reading those three covers them too.
+of ``sc_req_item``, but the request's own read can ask for them BY NAME: ``variables.requested_cpu``
+is a field of the one ``sc_req_item`` request like any other (the owner, 2026-11-07, replacing the
+second request to ``sc_item_option_mtom`` and its three clocks). The registry's attribute fields of
+the ``request_item`` source whose source is ``variables.<name>`` are exactly the variables
+CloudVision asks for; the mirror keeps each answer, as the text it arrived as, under
+``sc_req_item.attributes``. Changing a variable moves the request's own ``sys_updated_on`` (the
+owner checked it on the instance), so the request's window sees every change. This step joins
+nothing else: it reads those attributes and turns the answers into the facts the dashboards read.
 
-This step reads them, in batches and never one request at a time, for the request items that need
-it: those with no row yet, those the instance changed after the form was last read, and open ones
-once a day (a variable is edited on the item, not always on the record the mirror watches),
-and those whose urgent answer itself changed after the form was last read - an answer is its own
-record with its own ``sys_updated_on``, which moves when the box is ticked or cleared even though
-the request's does not. What
-the form said is turned into facts by :mod:`app.services.record_facts.forms` and stored in
-``request_item_variables`` along with the variables they were read from, as the evidence - and
-only those: a form can carry anything its owners thought to ask, and what is kept is the evidence
-for the facts, not a copy of the form.
+**It does not ask ServiceNow.** It reads PostgreSQL and nothing else.
+
+What the form said is turned into facts by :mod:`app.services.record_facts.forms` and stored in
+``request_item_variables`` along with the variables they were read from, as the evidence - and only
+those: a form can carry anything its owners thought to ask, and what is kept is the evidence for the
+facts, not a copy of the form.
+
+**What an attribute can say.** A key the request's attributes carry with a value is an answer; a key
+carried *empty* is an answer that was cleared (the fact it fed goes with it); a key the request does
+not carry says nothing - the instance did not return it (a catalogue item without that variable, a
+request read before the field was added), so what the fact stored is kept. ``0`` and ``false`` are
+answers. A request whose form has no variables at all is still read: its title and description may
+carry the project and an explicit block of resources.
 
 The urgent flag is the product's own definition: the catalogue variable
-``is_an_urgent_production_issue``, a *checkbox* - checked is Urgent, unchecked is Normal. A form
-that does not carry it - a request of a catalogue item that has no such variable, or one created
-without the form, which stores no answers at all - or whose answer is not a checkbox's, is stored
-as unanswered, which the dashboard treats as unclassified and never as normal. A missing answer is
-not read as "unchecked": nothing on the instance proves the form would have stored one. A
-request whose form has no variables at all is still read: its title and description may
-carry the project and an explicit block of resources.
+``is_an_urgent_production_issue``, a *checkbox* - checked is Urgent, unchecked is Normal. The
+Requests dashboard reads it from the request's own column (``urgent_production_issue_raw``, kept by
+the same read); this step only adds the answer when a registry attribute carries it, and a form
+that does not is stored as unanswered, which the dashboard treats as unclassified and never as
+normal. A missing answer is not read as "unchecked": nothing on the instance proves the form would
+have stored one.
+
+**When a request is decided again.** A request with no row yet; one that moved since (its
+``sys_updated_on`` is newer than the one the row was decided at); and one whose attributes carry a
+variable name the row has not been decided with - a name appeared (a re-read after the registry
+gained a field). Nothing else: an attribute is never removed from a request (a cleared answer is
+carried as empty), so a name the attributes do not carry says nothing, and what a row stored from an
+earlier source - the old projection of ``sc_item_option_mtom``, the title, the description - is kept
+until a carried answer replaces it. That is what makes the switch from the old plan safe in any
+order: a row decided before the attributes were re-read is not wiped by the step running first.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, false, or_, select
+from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
 from app.models.record_facts import RequestItemVariables
-from app.models.servicenow import RequestItem
 from app.services.record_facts.forms import RESOURCES, FormMapping, read_form
-from app.services.record_facts.results import STEP_FAILED, StepResult
-from app.services.record_facts.source import (
-    PAGE_SIZE,
-    chunked,
-    in_clause,
-    reference_value,
-    text_value,
-)
-from app.services.servicenow import access
-from app.services.servicenow.client import ServiceNowClient
-from app.services.servicenow.conversion import parse_servicenow_datetime
-from app.services.servicenow.exceptions import ServiceNowError
-from app.services.servicenow.sanitizer import sanitize_message
+from app.services.record_facts.results import STEP_DISABLED, StepResult
+from app.services.servicenow.registry import get_registry
 
 logger = get_logger(__name__)
 
 STEP = "request_variables"
 
-#: An item that is not closed is read again after this long, whether or not the mirror moved.
-RECHECK_OPEN_AFTER = timedelta(days=1)
+#: The registry source whose attribute fields name the variables read.
+SOURCE_KEY = "request_item"
 
-#: The most request items one run reads.
-MAX_PER_RUN = 500
+#: Why the step did nothing: the registry asks for no variable by name.
+REASON_NO_VARIABLE_FIELDS = "no_variable_fields"
 
-#: How far back an *answer's* own change is looked for, every run. A cycle that missed a few runs
-#: still finds a box ticked in the days it was away; beyond that, the daily recheck of open items
-#: is what catches up.
-ANSWER_CHANGE_WINDOW = timedelta(days=3)
+#: The most request items one run decides. Local work, so this only bounds a first fill.
+MAX_PER_RUN = 5000
 
-#: How long the identity of the urgent question is remembered. It changes when the catalogue is
-#: edited, which is rare, and one read of it a day is plenty.
-DEFINITION_CACHE = timedelta(days=1)
+_CHUNK = 500
 
-#: Every answer of one form is one row; this bounds how many a single page holds.
-_OPTION_BATCH = 100
+
+def held_answers(attributes: object, fields: Mapping[str, str]) -> dict[str, str | None]:
+    """``lower-cased variable name -> text, or None when cleared`` the attributes hold.
+
+    ``fields`` maps an attribute key to the variable it carries. A key the attributes do not hold
+    is absent from the result (it says nothing); a key held empty maps to ``None`` (cleared).
+    """
+    if not isinstance(attributes, Mapping):
+        return {}
+    found: dict[str, str | None] = {}
+    for key, name in fields.items():
+        if key not in attributes:
+            continue
+        value = attributes[key]
+        if isinstance(value, Mapping):  # a value kept as text and flagged unreadable
+            value = value.get("value")
+        found[name] = None if value is None or not str(value).strip() else str(value)
+    return found
 
 
 class RequestVariablesService:
-    """Reads the catalogue form of each request item that needs it, and stores what it said."""
+    """Decides the catalogue form of each request the mirror holds, and stores it."""
 
     def __init__(
         self,
-        client: ServiceNowClient,
         session_factory: sessionmaker[Session],
         *,
         mapping: FormMapping,
         lookback_days: int,
-        batch_size: int,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._client = client
         self._session_factory = session_factory
         self._mapping = mapping
         self._lookback = timedelta(days=lookback_days)
-        self._batch_size = batch_size
         self._clock = clock
-        #: Question definitions already read this run: ``item_option_new.sys_id -> name``.
-        self._question_names: dict[str, str] = {}
-        #: The urgent question's definition ids, and when they were read.
-        self._urgent_definitions: tuple[datetime, list[str]] | None = None
 
     # -- what is owed ---------------------------------------------------------
 
-    def _candidates(
-        self, session: Session, now: datetime, changed_answers: frozenset[str] = frozenset()
-    ) -> list[Any]:
-        owed = or_(
-            RequestItemVariables.request_item_sys_id.is_(None),
-            RequestItemVariables.source_updated_at < RequestItem.sys_updated_on,
-            and_(
-                RequestItem.u_new_status.is_distinct_from("closed"),
-                RequestItemVariables.checked_at < now - RECHECK_OPEN_AFTER,
-            ),
-            # The urgent answer changed after the form was last read (see `changed_answers`).
-            RequestItem.sys_id.in_(changed_answers) if changed_answers else false(),
-        )
+    def _candidates(self, session: Session, now: datetime, fields: Mapping[str, str]) -> list[Any]:
+        """The requests whose form may now be decided or corrected.
+
+        Three kinds, and nothing else: a request with **no row yet**; a request **that moved**
+        since its row was decided; and one whose attributes carry a **name** the row was not decided
+        with - a variable that appeared (a re-read after the registry gained the field).
+        """
         return list(
             session.execute(
-                select(
-                    RequestItem.sys_id,
-                    RequestItem.short_description,
-                    RequestItem.description,
-                    RequestItem.sys_updated_on,
-                )
-                .select_from(RequestItem.__table__)
-                .outerjoin(
-                    RequestItemVariables.__table__,
-                    RequestItemVariables.request_item_sys_id == RequestItem.sys_id,
-                )
-                .where(RequestItem.opened_at >= now - self._lookback, owed)
-                .order_by(RequestItem.opened_at.desc(), RequestItem.sys_id)
-                .limit(MAX_PER_RUN)
+                text(
+                    """
+                    SELECT r.sys_id, r.short_description, r.description, r.sys_updated_on,
+                           r.attributes, v.variables, v.projection_names,
+                           (v.request_item_sys_id IS NOT NULL) AS has_row
+                    FROM sc_req_item r
+                    LEFT JOIN request_item_variables v ON v.request_item_sys_id = r.sys_id
+                    CROSS JOIN LATERAL (
+                        -- The variable names this request's attributes carry now.
+                        SELECT COALESCE(array_agg(m.name ORDER BY m.name), '{}'::text[]) AS names
+                        FROM unnest(CAST(:keys AS text[]), CAST(:names AS text[])) AS m(key, name)
+                        WHERE r.attributes ? m.key
+                    ) p
+                    WHERE r.opened_at >= :since
+                      AND (
+                        v.request_item_sys_id IS NULL
+                        OR v.source_updated_at < r.sys_updated_on
+                        -- A name the attributes carry and the row was not decided with. (A name
+                        -- the attributes do not carry says nothing: attributes are never removed.)
+                        OR NOT (p.names <@ v.projection_names)
+                      )
+                    ORDER BY r.opened_at DESC, r.sys_id
+                    LIMIT :limit
+                    """
+                ),
+                {
+                    "since": now - self._lookback,
+                    "keys": list(fields),
+                    "names": list(fields.values()),
+                    "limit": MAX_PER_RUN,
+                },
             ).all()
         )
-
-    # -- reading ServiceNow ---------------------------------------------------
-
-    def read_variables(self, item_ids: list[str]) -> dict[str, dict[str, str]]:
-        """``request item sys_id -> {lower-cased variable name: value}`` for a batch.
-
-        Three reads, each over the whole batch: the links, then the answers they point at, then
-        the names of the questions those answers belong to (cached for the run - a catalogue has
-        far fewer questions than answers).
-        """
-        links: dict[str, list[str]] = {}
-        for record in self._client.iter_records(
-            "sc_item_option_mtom",
-            query=f"{in_clause('request_item', item_ids)}^ORDERBYsys_id",
-            fields=["request_item", "sc_item_option"],
-            page_size=PAGE_SIZE,
-        ):
-            item = reference_value(record.get("request_item"))
-            option = reference_value(record.get("sc_item_option"))
-            if item and option:
-                links.setdefault(item, []).append(option)
-
-        option_ids = sorted({option for options in links.values() for option in options})
-        answers: dict[str, tuple[str | None, str]] = {}
-        for chunk in chunked(option_ids, _OPTION_BATCH):
-            for record in self._client.iter_records(
-                "sc_item_option",
-                query=f"{in_clause('sys_id', chunk)}^ORDERBYsys_id",
-                fields=["sys_id", "item_option_new", "value"],
-                page_size=PAGE_SIZE,
-            ):
-                identity = reference_value(record.get("sys_id"))
-                if identity:
-                    answers[identity] = (
-                        reference_value(record.get("item_option_new")),
-                        text_value(record.get("value")) or "",
-                    )
-
-        self._learn_questions({question for question, _ in answers.values() if question})
-
-        found: dict[str, dict[str, str]] = {item: {} for item in item_ids}
-        for item, options in links.items():
-            variables = found.setdefault(item, {})
-            for option in options:
-                question, value = answers.get(option, (None, ""))
-                name = self._question_names.get(question or "")
-                # The first non-empty answer to a name wins; a second, empty one never erases it.
-                if name and value.strip() and name not in variables:
-                    variables[name] = value
-        return found
-
-    def _learn_questions(self, question_ids: set[str]) -> None:
-        unknown = sorted(question_ids - self._question_names.keys())
-        for chunk in chunked(unknown, _OPTION_BATCH):
-            for record in self._client.iter_records(
-                "item_option_new",
-                query=f"{in_clause('sys_id', chunk)}^ORDERBYsys_id",
-                fields=["sys_id", "name"],
-                page_size=PAGE_SIZE,
-            ):
-                identity = reference_value(record.get("sys_id"))
-                name = (text_value(record.get("name")) or "").strip().lower()
-                if identity:
-                    # An unnamed question (a label, a container) is remembered as such, so it
-                    # is not asked about again.
-                    self._question_names[identity] = name
-
-    def urgent_definition_ids(self, now: datetime) -> list[str]:
-        """The ids of the urgent question's definitions - usually one - from the catalogue."""
-        if self._urgent_definitions and now - self._urgent_definitions[0] < DEFINITION_CACHE:
-            return self._urgent_definitions[1]
-        names = [name for name in self._mapping.urgent if name.replace("_", "").isalnum()]
-        if not names:
-            return []
-        query = "^OR".join(f"name={name}" for name in names)
-        ids = sorted(
-            {
-                identity
-                for record in self._client.iter_records(
-                    "item_option_new",
-                    query=f"{query}^ORDERBYsys_id",
-                    fields=["sys_id", "name"],
-                    page_size=PAGE_SIZE,
-                )
-                if (identity := reference_value(record.get("sys_id")))
-            }
-        )
-        self._urgent_definitions = (now, ids)
-        return ids
-
-    def changed_answers(self, now: datetime) -> dict[str, datetime]:
-        """``request item sys_id -> when its urgent answer last changed``, for recent changes.
-
-        A form's answers are records of their own, with their own ``sys_updated_on``; the request
-        item's does not move when somebody ticks or clears the box afterwards, so the mirror alone
-        cannot say the stored facts went stale. Two small reads - the answers to the urgent
-        question changed in the window, then the requests they belong to - and nothing at all when
-        none changed.
-        """
-        definitions = self.urgent_definition_ids(now)
-        if not definitions:
-            return {}
-        since = (now - ANSWER_CHANGE_WINDOW).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
-        updated: dict[str, datetime] = {}
-        for record in self._client.iter_records(
-            "sc_item_option",
-            query=(
-                f"{in_clause('item_option_new', definitions)}^sys_updated_on>={since}^ORDERBYsys_id"
-            ),
-            fields=["sys_id", "sys_updated_on"],
-            page_size=PAGE_SIZE,
-        ):
-            identity = reference_value(record.get("sys_id"))
-            changed = parse_servicenow_datetime(text_value(record.get("sys_updated_on")))
-            if identity and changed:
-                updated[identity] = changed
-        if not updated:
-            return {}
-
-        owners: dict[str, datetime] = {}
-        for chunk in chunked(sorted(updated), _OPTION_BATCH):
-            for record in self._client.iter_records(
-                "sc_item_option_mtom",
-                query=f"{in_clause('sc_item_option', chunk)}^ORDERBYsys_id",
-                fields=["request_item", "sc_item_option"],
-                page_size=PAGE_SIZE,
-            ):
-                item = reference_value(record.get("request_item"))
-                option = reference_value(record.get("sc_item_option"))
-                if item and option and option in updated:
-                    owners[item] = max(updated[option], owners.get(item, updated[option]))
-        return owners
-
-    def _stale_by_answer(self, session: Session, changes: dict[str, datetime]) -> frozenset[str]:
-        """The requests among ``changes`` whose stored facts were read before the change."""
-        if not changes:
-            return frozenset()
-        rows = session.execute(
-            select(RequestItemVariables.request_item_sys_id, RequestItemVariables.checked_at).where(
-                RequestItemVariables.request_item_sys_id.in_(list(changes))
-            )
-        ).all()
-        return frozenset(row[0] for row in rows if row[1] < changes[row[0]])
 
     # -- the step -------------------------------------------------------------
 
     def run(self) -> StepResult:
         result = StepResult(step=STEP)
         now = self._clock()
-        try:
-            with access.purpose(access.PURPOSE_REQUEST_VARIABLES):
-                changes = self.changed_answers(now)
-        except ServiceNowError as exc:
-            # The recheck of open items still catches up; this run just reads without it.
-            changes = {}
-            logger.warning(
-                "record_facts_answer_changes_unavailable",
-                extra={"component": "record_facts", "error": sanitize_message(exc)},
-            )
-        with self._session_factory() as session:
-            stale = self._stale_by_answer(session, changes)
-            candidates = self._candidates(session, now, stale)
-        result.considered = len(candidates)
-        result.detail["answers_changed"] = len(stale)
-        if not candidates:
+        fields = get_registry().source(SOURCE_KEY).variable_attributes()
+        if not fields:
+            result.status = STEP_DISABLED
+            result.reason = REASON_NO_VARIABLE_FIELDS
             return result
-
-        try:
-            with access.purpose(access.PURPOSE_REQUEST_VARIABLES):
-                for batch in chunked(candidates, self._batch_size):
-                    self._read_batch(list(batch), now, result)
-        except ServiceNowError as exc:
-            result.status = STEP_FAILED
-            result.reason = "servicenow_unavailable"
-            logger.warning(
-                "record_facts_request_variables_failed",
-                extra={"component": "record_facts", "error": sanitize_message(exc)},
-            )
+        with self._session_factory() as session:
+            candidates = self._candidates(session, now, fields)
+        result.considered = len(candidates)
+        for start in range(0, len(candidates), _CHUNK):
+            self._decide(candidates[start : start + _CHUNK], fields, now, result)
         return result
 
-    def _read_batch(self, batch: list[Any], now: datetime, result: StepResult) -> None:
-        by_item = self.read_variables([row.sys_id for row in batch])
-        rows = [self._row(row, by_item.get(row.sys_id, {}), now) for row in batch]
+    def _decide(
+        self, batch: list[Any], fields: Mapping[str, str], now: datetime, result: StepResult
+    ) -> None:
+        rows = []
+        for item in batch:
+            # What a request already stored is kept; the attributes' answers replace it by name,
+            # and a name they hold as cleared is removed, so an answer cleared on the instance is
+            # gone and not remembered.
+            variables: dict[str, str] = dict(item.variables or {}) if item.has_row else {}
+            current = held_answers(item.attributes, fields)
+            # Only what the attributes carry changes the stored variables: a name they hold empty is
+            # removed, a name they hold with a value replaces the stored one. A name they do not
+            # carry - from an earlier source, the title, the description - is not touched.
+            for name, value in current.items():
+                if value is None:
+                    variables.pop(name, None)
+                else:
+                    variables[name] = value
+            names = sorted({*(item.projection_names or ()), *current})
+            rows.append(self._row(item, variables, now, projection_names=names))
         with self._session_factory() as session, session.begin():
             statement = pg_insert(RequestItemVariables).values(rows)
             session.execute(
@@ -332,7 +205,14 @@ class RequestVariablesService:
             )
         result.written += len(rows)
 
-    def _row(self, item: Any, variables: dict[str, str], now: datetime) -> dict[str, Any]:
+    def _row(
+        self,
+        item: Any,
+        variables: dict[str, str],
+        now: datetime,
+        *,
+        projection_names: list[str],
+    ) -> dict[str, Any]:
         facts = read_form(
             variables,
             title=item.short_description,
@@ -349,6 +229,9 @@ class RequestVariablesService:
             "planned_date": facts.planned_date,
             # The evidence for the columns above, and nothing else the form said.
             "variables": {k: v for k, v in variables.items() if k in self._mapping.names()},
+            # Every name the attributes have held for this request, answered or cleared, so the
+            # next decision notices only a name that is new.
+            "projection_names": projection_names,
             "source_updated_at": item.sys_updated_on,
             "checked_at": now,
         }
@@ -364,9 +247,10 @@ _COLUMNS: dict[str, str] = {
 assert set(_COLUMNS) == set(RESOURCES)
 
 __all__ = [
-    "ANSWER_CHANGE_WINDOW",
     "MAX_PER_RUN",
-    "RECHECK_OPEN_AFTER",
+    "REASON_NO_VARIABLE_FIELDS",
+    "SOURCE_KEY",
     "STEP",
     "RequestVariablesService",
+    "held_answers",
 ]

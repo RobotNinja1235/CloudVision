@@ -42,9 +42,13 @@ OUTCOME_QUESTION = re.compile(
     # "הצליחה" and "בהצלחה" are different spellings of one root, and a question uses either:
     # the first form was missing, so "האם הפעילות הצליחה?" was answered with the record card
     # and no word about whether success is recorded at all.
-    r"(?:הצלח|הצליח|נכשל|כשל|בוצע|בוצעה|הושלם|הושלמה|הסתיים|הסתיימה|עבר\s+בשלום|עברה\s+בשלום|"
-    r"התאושש|נפתר|נפתרה|נסגר|נסגרה|completed|succeed(?:ed|s)?|fail(?:ed|s)?|successful|executed|"
-    r"resolved)",
+    #
+    # Not after a "ל": "מתי היא אמורה להתחיל ולהסתיים?" asks for the plan, and "להסתיים" is no
+    # report that something ended - it was read as one, and answered "אי אפשר לקבוע שהפעילות
+    # בוצעה בהצלחה".
+    r"(?:(?<!ל)(?:הצלח|הצליח|נכשל|כשל|בוצע|בוצעה|הושלם|הושלמה|הסתיים|הסתיימה|עבר\s+בשלום|"
+    r"עברה\s+בשלום|התאושש|נפתר|נפתרה|נסגר|נסגרה)|completed|succeed(?:ed|s)?|fail(?:ed|s)?|"
+    r"successful|executed|resolved)",
     re.IGNORECASE,
 )
 #: "What was the cause?" - asked of one named record.
@@ -331,6 +335,150 @@ def _assess_ticket(
     return RecordAnswer(direct)
 
 
+# -- one field of the record ----------------------------------------------------------------------
+#
+# "מתי היא אמורה להתחיל?", "באיזה שירות?", "מה המהות?": a question about one field of the record in
+# focus is answered *with that field* - the line first, the card after it - and not with the card
+# alone, in which the reader has to find the answer. Every line is read from a field of the row, in
+# the product's words; a field the record does not hold is said not to be there.
+
+_TIME_ASK = re.compile(r"(?:מתי|באיזה\s+(?:תאריך|שעה|יום)|חלון|מועד|תאריך|שעה)")
+#: What says the question is about the *plan* (a window the activity is meant to run in), not about
+#: what happened: "אמורה", "מתוכננת", "צפויה", "להתחיל", "להסתיים", "חלון".
+_PLANNED_CUE = re.compile(
+    r"(?:אמור(?:ה|ים|ות)?|מתוכנ(?:ן|נת|נים|נות)|צפוי(?:ה|ים|ות)?|מתוזמנ(?:ת|ן)|תוכנ(?:ן|נה)|"
+    r"מתחיל(?:ה|ים)?|מסתיימ(?:ת|ים)|מסתיים|להתחיל|להסתיים|לסיים|להתבצע|חלון)"
+)
+_START_WORDS = re.compile(r"(?:להתחיל|מתחיל(?:ה|ים)?|התחלה|תחילה|פתיחה)")
+_END_WORDS = re.compile(r"(?:להסתיים|לסיים|מסתיימ(?:ת|ים)|מסתיים|סיום|סגירה)")
+_ACTUAL_CUE = re.compile(r"בפועל")
+_LENGTH_ASK = re.compile(r"(?:כמה\s+(?:זמן|שעות|ימים|דקות)|משך)")
+_SERVICE_ASK = re.compile(
+    r"(?:(?:באיזה|איזה|לאיזה|מה)\s+ה?שירות|שירות\s+ה?(?:פעילות|טיקט|תקלה|בקשה))"
+)
+_KIND_ASK = re.compile(r"(?:(?:מה|איזה|איזו)\s+ה?(?:סוג|מהות)|ה?מהות|סוג\s+ה?פעילות)")
+_STATUS_ASK = re.compile(r"(?:מה|באיזה|איזה)\s+ה?(?:סטטוס|מצב|שלב)")
+_UPDATED_ASK = re.compile(r"(?:מתי\s+עודכנ|עדכון\s+אחרון|עודכנ[הו]\s+לאחרונה|ה?עדכון\s+האחרון)")
+_DESCRIPTION_ASK = re.compile(
+    r"(?:(?:מה|תן\s+לי\s+את|הצג\s+את)\s+ה?(?:תיאור|פירוט)|תאר\s+(?:לי\s+)?את)"
+)
+
+
+def _length_text(start: datetime, end: datetime) -> str:
+    """How long a window is, in the words a person says it: "יום ו-4 שעות", "שעתיים"."""
+    minutes = int((end - start).total_seconds() // 60)
+    days, rest = divmod(minutes, 24 * 60)
+    hours, mins = divmod(rest, 60)
+    parts: list[str] = []
+    if days:
+        parts.append("יום" if days == 1 else f"{days} ימים")
+    if hours:
+        parts.append("שעה" if hours == 1 else "שעתיים" if hours == 2 else f"{hours} שעות")
+    if mins and not days:
+        parts.append("דקה" if mins == 1 else f"{mins} דקות")
+    return " ו-".join(parts) if parts else "פחות מדקה"
+
+
+def _planned_line(row: dict[str, Any], question: str, timezone: str) -> str:
+    """The window an activity is planned to run in, or the plain statement that none was set."""
+    number = row.get("number") or ""
+    start = format_moment(row.get("planned_start"), timezone)
+    end = format_moment(row.get("planned_end"), timezone)
+    wants_start = bool(_START_WORDS.search(question))
+    wants_end = bool(_END_WORDS.search(question))
+    if wants_start == wants_end:
+        wants_start = wants_end = True
+    if wants_start and wants_end:
+        if start and end:
+            return f"הפעילות {number} מתוכננת להתחיל ב-{start} ולהסתיים ב-{end}."
+        if start:
+            return f"הפעילות {number} מתוכננת להתחיל ב-{start}; לא נקבע לה מועד סיום מתוכנן."
+        if end:
+            return f"הפעילות {number} מתוכננת להסתיים ב-{end}; לא נקבע לה מועד התחלה מתוכנן."
+        return f"לפעילות {number} לא נקבע חלון מתוכנן."
+    if wants_start:
+        return (
+            f"הפעילות {number} מתוכננת להתחיל ב-{start}."
+            if start
+            else f"לפעילות {number} לא נקבע מועד התחלה מתוכנן."
+        )
+    return (
+        f"הפעילות {number} מתוכננת להסתיים ב-{end}."
+        if end
+        else f"לפעילות {number} לא נקבע מועד סיום מתוכנן."
+    )
+
+
+def field_lines(row: dict[str, Any], table: str, question: str, *, timezone: str) -> list[str]:
+    """The lines that answer a question about one field of the record, each from its own field.
+
+    The planned window and its length (an activity), the service, the nature (an activity), the
+    status, when the record was last updated and its description. A question that asks for none of
+    them gets none, and the card says the rest.
+    """
+    number = row.get("number") or ""
+    noun = _RECORD_NOUN.get(table, "הבקשה")
+    lines: list[str] = []
+
+    if (
+        table == CHANGE_TABLE
+        and _TIME_ASK.search(question)
+        and _PLANNED_CUE.search(question)
+        and not _ACTUAL_CUE.search(question)
+    ):
+        lines.append(_planned_line(row, question, timezone))
+    if table == CHANGE_TABLE and _LENGTH_ASK.search(question):
+        start, end = _moment(row.get("planned_start")), _moment(row.get("planned_end"))
+        if start is not None and end is not None and end >= start:
+            lines.append(
+                f"החלון המתוכנן של הפעילות {number} נמשך {_length_text(start, end)}: "
+                f"מ-{format_moment(start, timezone)} עד {format_moment(end, timezone)}."
+            )
+        else:
+            lines.append(f"לפעילות {number} לא נקבע חלון מתוכנן, ולכן אין לה משך מתוכנן.")
+    if _SERVICE_ASK.search(question):
+        service = str(row.get("service") or "").strip()
+        lines.append(
+            f"השירות של {noun} {number} הוא {service}."
+            if service
+            else f"ברשומה של {noun[1:]} {number} לא משויך שירות."
+        )
+    if table == CHANGE_TABLE and _KIND_ASK.search(question):
+        nature = str(row.get("change_type") or "").strip()
+        lines.append(
+            f"המהות (סוג הפעילות) של {number} היא '{nature}'."
+            if nature
+            else f"ברשומה של פעילות {number} לא מתועדת מהות."
+        )
+    if _STATUS_ASK.search(question):
+        word = row.get("state_label") or state_label(table, row.get("state"))
+        code = row.get("state")
+        if word:
+            lines.append(f"הסטטוס של {noun} {number} הוא '{word}'.")
+        elif code not in (None, ""):
+            lines.append(
+                f"הסטטוס של {noun} {number} הוא {code}, ואין לו מילה מוכרת בסולם הסטטוסים."
+            )
+        else:
+            lines.append(f"ברשומה של {noun[1:]} {number} לא מתועד סטטוס.")
+    if _UPDATED_ASK.search(question):
+        updated = format_moment(row.get("sys_updated_on"), timezone)
+        verb = "עודכן" if table == INCIDENT_TABLE else "עודכנה"
+        lines.append(
+            f"{noun} {number} {verb} לאחרונה ב-ServiceNow ב-{updated}."
+            if updated
+            else f"ברשומה של {noun[1:]} {number} לא מתועד מועד עדכון."
+        )
+    if _DESCRIPTION_ASK.search(question):
+        description = str(row.get("description") or "").strip()
+        lines.append(
+            f"התיאור של {noun} {number}: {description}"
+            if description
+            else f"ל{noun[1:]} {number} לא נכתב תיאור."
+        )
+    return lines
+
+
 # -- the related tables ---------------------------------------------------------------------
 
 
@@ -388,7 +536,7 @@ def render_sections(grouped: dict[str, list[dict[str, Any]]], number: str) -> li
                 lines.append(head + (f" - {tail}" if tail else ""))
             elif key == "preparations":
                 action = _display(values, "u_change_action")
-                comment = _display(values, "u_coments")
+                comment = _display(values, "u_comments") or _display(values, "u_coments")
                 owner = _display(values, "u_operating_factor")
                 lines.append(
                     f"{index}. {action}"
@@ -398,7 +546,7 @@ def render_sections(grouped: dict[str, list[dict[str, Any]]], number: str) -> li
             elif key == "risk":
                 risk = _display(values, "u_risk")
                 level = _display(values, "u_level_risk")
-                response = _display(values, "u_caise_responses")
+                response = _display(values, "u_cases_responses")
                 mitigation = _display(values, "u_reduced_reasonability")
                 lines.append(
                     f"{index}. {risk}"
@@ -408,8 +556,10 @@ def render_sections(grouped: dict[str, list[dict[str, Any]]], number: str) -> li
                 )
             else:
                 role = _display(values, "u_role")
-                user = _display(values, "u_user")
-                lines.append(f"{index}. {role}: {user}".rstrip(": "))
+                # A participant is named by the text `u_name` (the owner, 2026-11-07); a row read
+                # before the table dropped its `u_user` reference still carries that display name.
+                person = _display(values, "u_name") or _display(values, "u_user")
+                lines.append(f"{index}. {role}: {person}".rstrip(": "))
     total = grouped.get("rollback_total")
     if total:
         duration = _display(total[0], "u_duration_roll_back")

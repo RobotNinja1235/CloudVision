@@ -12,6 +12,12 @@ Hebrew inflects the verb for gender and number (מתחיל, מתחילה, מתח
 relative "ש", and glues the preposition ב onto the first word of what follows ("בהחלפת צומת").
 All of that is handled here, and so is the negation ("שלא מכילות", "שאינן מתחילות ב").
 
+**And and or.** Two phrases are both required ("שמתחילות ב-X ונגמרות ב-Y"); "או" between them
+makes either enough ("שמתחילות ב-X או שנגמרות ב-Y"). A quotation followed by "או" and another
+quotation is one phrase with two alternatives ("שמתחילות ב'X' או 'Y'"); under a negation they are
+both excluded ("שלא מתחילות ב'X' או 'Y'" is neither). Matches joined by "או" are one group and the
+groups are required together: "(A או B) וגם C".
+
 **Where the words end.** A quoted phrase ends where the quote does. An unquoted one runs to the
 end of the question, until the question moves on to a team, a service, a period or an open/closed
 word ("... בצוות Software", "... בשבוע האחרון", "... הפתוחות"), or to the next such phrase
@@ -26,7 +32,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.services.assistant.plans import NameMatch, NameMode
+from app.services.assistant.plans import NAME_FIELD, NUMBER_FIELD, NameMatch, NameMode
 
 _HEBREW = "א-ת"
 
@@ -102,7 +108,19 @@ _CLAUSE_START = re.compile(
 
 #: Joins left dangling when the words are cut at the next phrase: "ונגמרות" leaves "ו" behind.
 _TRAILING_JOIN = re.compile(r"(?:\s+(?:וגם|או|ו|גם))+$")
+
+#: A second quotation after the first: ``'X' או 'Y'`` - the words of the same phrase, another way.
+_ALTERNATIVE = re.compile(r"""^\s+(?P<join>או|וגם|ו)\s*(?P<quote>["'])(?P<words>.+?)(?P=quote)""")
 _TRAILING_PUNCTUATION = re.compile(r"[\s,;:?!.]+$")
+
+#: "שמספרן", "מספרם", "whose number": the words that make the phrase after them about the number.
+_NUMBER_MARKER = re.compile(
+    rf"(?<![{_HEBREW}])ש?מספר(?:ן|ם|ה|ו|ים|ות)?(?![{_HEBREW}])|\b(?:whose\s+)?number\b",
+    re.IGNORECASE,
+)
+
+#: Where an unquoted phrase has a second alternative of its own: "מתחילות ב-X או ב-Y".
+_OR_PREPOSITION = re.compile(r"\s+או\s+(?=ב)")
 
 _QUOTES = ('"', "'")
 
@@ -125,6 +143,14 @@ def _quoted(tail: str) -> tuple[str, int] | None:
     return tail[1:closing].strip(), closing + 1
 
 
+def _peel_quotes(words: str) -> str:
+    """The words without one pair of quotation marks around them ("ב-"Y"" names Y, not "Y")."""
+    words = words.strip()
+    if len(words) > 1 and words[0] in _QUOTES and words[-1] == words[0]:
+        return words[1:-1].strip()
+    return words
+
+
 def _strip_preposition(tail: str) -> str:
     """ "בהחלפת צומת" -> "החלפת צומת", "ב-Kafka" -> "Kafka": the ב of "מתחילה ב".
 
@@ -138,7 +164,19 @@ def _strip_preposition(tail: str) -> str:
     return tail
 
 
-def _words_after(tail: str, *, preposition: bool, limit: int) -> tuple[str, int]:
+@dataclass(frozen=True)
+class _Words:
+    """The words a phrase named, how much of the question they took, and how they were joined."""
+
+    words: str
+    consumed: int
+    #: The "או" that ended the words, when one did: the next phrase is an alternative to this one.
+    ends_with_or: bool = False
+    #: A quotation followed by more quotations: the others, each with whether it is an alternative.
+    others: tuple[tuple[str, bool], ...] = ()
+
+
+def _words_after(tail: str, *, preposition: bool, limit: int) -> _Words:
     """The words after a verb, and how much of ``tail`` they took (with what introduced them).
 
     ``limit`` is where the next phrase of the same kind begins. The preposition ב and the words
@@ -161,14 +199,29 @@ def _words_after(tail: str, *, preposition: bool, limit: int) -> tuple[str, int]
         window = window[3:]
     quoted = _quoted(window)
     if quoted is not None:
-        return quoted[0], offset + quoted[1]
+        end = quoted[1]
+        others: list[tuple[str, bool]] = []
+        while (more := _ALTERNATIVE.match(window[end:])) is not None:
+            others.append((more.group("words").strip(), more.group("join") == "או"))
+            end += more.end()
+        return _Words(quoted[0], offset + end, others=tuple(others))
     cut = _CLAUSE_START.search(window)
     if cut is not None:
         window = window[: cut.start()]
     words = _TRAILING_PUNCTUATION.sub("", window)
+    joined = _TRAILING_JOIN.search(words)
     words = _TRAILING_JOIN.sub("", words)
     words = _TRAILING_PUNCTUATION.sub("", words)
-    return words.strip(), offset + len(window)
+    ends_with_or = joined is not None and joined.group().split()[-1] == "או"
+    others: tuple[tuple[str, bool], ...] = ()
+    if preposition:
+        # "מתחילות ב-X או ב-Y": the second "ב" says it is another place to begin, not part of X.
+        first, *rest = _OR_PREPOSITION.split(words)
+        words = first
+        others = tuple(
+            (_peel_quotes(_strip_preposition(part)), True) for part in rest if part.strip()
+        )
+    return _Words(words.strip(), offset + len(window), ends_with_or=ends_with_or, others=others)
 
 
 def _mode(group: str) -> NameMode:
@@ -229,9 +282,11 @@ def extract(question: str, *, record_nouns: tuple[str, ...] = ()) -> Found:
         ):
             triggers.append((found.start(), found.end(), NameMode.EQUALS, False, False))
     triggers.sort()
+    markers = [(found.start(), found.end()) for found in _NUMBER_MARKER.finditer(question)]
 
     matches: list[NameMatch] = []
     spans: list[tuple[int, int]] = []
+    previous_ended_with_or = False
     for index, (start, end, mode, negate, preposition) in enumerate(triggers):
         if spans and start < spans[-1][1]:
             continue  # inside the words of the phrase before it
@@ -241,11 +296,36 @@ def extract(question: str, *, record_nouns: tuple[str, ...] = ()) -> Found:
             (later[0] - (end + gap) for later in triggers[index + 1 :] if later[0] > end + gap),
             len(tail),
         )
-        words, consumed = _words_after(tail, preposition=preposition, limit=following)
-        if not words:
+        named = _words_after(tail, preposition=preposition, limit=following)
+        if not named.words:
             continue
-        matches.append(NameMatch(mode=mode, term=words, negate=negate))
-        spans.append((start, end + gap + consumed))
+        # "שמספרן מתחיל ב-RITM": the number, not the name. The marker is a word or two before the
+        # verb, and goes with the phrase out of the question.
+        marker = next((m for m in markers if m[1] <= start and start - m[1] <= 2), None)
+        column = NUMBER_FIELD if marker is not None else NAME_FIELD
+        matches.append(
+            NameMatch(
+                mode=mode,
+                term=named.words,
+                negate=negate,
+                or_previous=bool(matches) and previous_ended_with_or,
+                field=column,
+            )
+        )
+        for term, is_or in named.others:
+            # "שלא מתחילות ב'X' או 'Y'" is neither: under a negation the alternatives are all
+            # excluded, so they are required together rather than either.
+            matches.append(
+                NameMatch(
+                    mode=mode,
+                    term=term,
+                    negate=negate,
+                    or_previous=is_or and not negate,
+                    field=column,
+                )
+            )
+        previous_ended_with_or = named.ends_with_or
+        spans.append((marker[0] if marker else start, end + gap + named.consumed))
 
     remaining = question
     for start, finish in reversed(spans):

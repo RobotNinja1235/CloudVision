@@ -10,12 +10,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models.servicenow import CmdbCiService
-from app.services.analytics.common import TeamMapping, resolve_team, team_resolution
-from app.services.dashboards.vocabulary import Stage, stage_of
+from app.models.servicenow import CmdbCiService, SysUserGroup
+from app.services.analytics.common import (
+    TeamMapping,
+    like_pattern,
+    resolve_team,
+    search_words,
+    team_resolution,
+)
+from app.services.dashboards.vocabulary import Stage, stage_clause, stage_key, stage_of
+from app.services.servicenow import vocabulary as servicenow_vocabulary
 
 #: Upper bound on a records table, whatever a caller asks for. These are lists that give an
 #: aggregate a path back to its rows, not an export.
@@ -65,15 +72,17 @@ def stage_counts(
     *,
     source: Any,
     status: Any,
+    ladder: str,
     where: list[Any],
     stages: tuple[Stage, ...],
 ) -> dict[str, Any]:
     """The population by stage, with what sits in none of them kept apart.
 
-    One grouped read of the stored status; folding values into stages is done on the handful of
-    buckets that come back, not on rows. A record with no status is **unclassified** and one with
-    a value the page does not know is **unsupported** - both counted, neither dropped, so the
-    rail and the population always reconcile.
+    One grouped read of the stored ``state`` (``status``); folding states into stages by the page's
+    ``ladder`` is done on the handful of buckets that come back, not on rows. A record with no
+    state is **unclassified** and one with a state the page's ladder gives no stage is
+    **unsupported** - both counted, neither dropped, so the rail and the population always
+    reconcile. (A state the registry hides is not in ``where`` at all: it is not shown.)
 
     ``share`` is a stage's fraction of the *classified* records - the ones in a stage - so the
     shares on the rail add up to one. The two counts that sit outside are reported next to it
@@ -90,11 +99,10 @@ def stage_counts(
     unclassified = 0
     unsupported = 0
     for value, count in rows:
-        cleaned = value.strip() if isinstance(value, str) else None
-        if not cleaned:
+        if value is None or str(value).strip() == "":
             unclassified += int(count)
             continue
-        stage = stage_of(stages, value)
+        stage = stage_of(stages, stage_key(ladder, value))
         if stage is None:
             unsupported += int(count)
         else:
@@ -123,6 +131,7 @@ def status_page(
     source: Any,
     where: list[Any],
     status_column: Any,
+    ladder: str,
     stages: tuple[Stage, ...],
     status_key: str,
     columns: list[Any],
@@ -148,7 +157,7 @@ def status_page(
     page = records_page(
         session,
         source=source,
-        where=[*where, status_column == stage.key],
+        where=[*where, stage_clause(status_column, ladder, stage.key)],
         columns=columns,
         order_by=order_by,
         to_record=to_record,
@@ -212,6 +221,69 @@ def records_page(
     }
 
 
+def search_clauses(
+    words: list[str],
+    *,
+    text_columns: list[Any],
+    service_column: Any | None,
+    group_column: Any,
+    state_column: Any,
+    ladder: str,
+    stages: tuple[Stage, ...],
+    extra: Callable[[str], list[Any]] | None = None,
+) -> list[Any]:
+    """One predicate per word typed: the record has that word somewhere a reader would look.
+
+    The number, the title and the project (``text_columns``); the *name* of its business service
+    or of its assignment group, which the record stores as an identity; or the words of the stage
+    it is in - and, through ``extra``, whatever else the page's table shows (the SLA). Case does
+    not matter, and a ``%`` or ``_`` typed is a character, not a wildcard.
+    """
+    clauses: list[Any] = []
+    for word in words:
+        pattern = like_pattern(word)
+        options: list[Any] = [column.ilike(pattern, escape="\\") for column in text_columns]
+        if service_column is not None:
+            options.append(
+                service_column.in_(
+                    select(CmdbCiService.sys_id).where(
+                        CmdbCiService.name.ilike(pattern, escape="\\")
+                    )
+                )
+            )
+        options.append(
+            group_column.in_(
+                select(SysUserGroup.sys_id).where(SysUserGroup.name.ilike(pattern, escape="\\"))
+            )
+        )
+        options.extend(
+            stage_clause(state_column, ladder, stage.key)
+            for stage in stages
+            if word.casefold() in stage.label.casefold()
+        )
+        if extra is not None:
+            options.extend(extra(word))
+        clauses.append(or_(*options))
+    return clauses
+
+
+def state_fields(
+    *, stages: tuple[Stage, ...], ladder: str, table: str, state: object
+) -> dict[str, Any]:
+    """A record's status as a list shows it: its stage, or - when the ladder gives none - its words.
+
+    A state the instance does not list is shown as its number, never guessed.
+    """
+    stage = stage_of(stages, stage_key(ladder, state))
+    if stage is not None:
+        return {"state_key": stage.key, "state_label": stage.label}
+    label = servicenow_vocabulary.state_label(table, state)
+    return {
+        "state_key": None,
+        "state_label": label or (None if state is None else str(state)),
+    }
+
+
 def team_averages(
     session: Session, *, source: Any, group: Any, measured: Any, where: list[Any]
 ) -> list[dict[str, Any]]:
@@ -254,10 +326,14 @@ __all__ = [
     "DEFAULT_RECORDS",
     "MAX_RECORDS",
     "bounded",
+    "like_pattern",
     "measured_count",
     "non_negative_seconds",
     "population_count",
+    "search_clauses",
+    "search_words",
     "stage_counts",
+    "state_fields",
     "status_page",
     "team_averages",
     "team_fields",

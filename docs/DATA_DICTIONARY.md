@@ -357,6 +357,7 @@ Mirror of the ServiceNow `change_request` table: planned operational change acti
 | `number` | VARCHAR(64) | yes | ServiceNow source field | number |
 | `short_description` | TEXT | yes | ServiceNow source field | short_description |
 | `description` | TEXT | yes | ServiceNow source field | description |
+| `attributes` | JSONB | no | CloudVision registry fields (see below) | - |
 
 **Check constraints:**
 
@@ -379,6 +380,8 @@ Mirror of the ServiceNow `change_request` table: planned operational change acti
 **Foreign keys:**
 
 - `db_change_type` -> `change_type_values.key`
+
+**Registry fields (migration 0057).** The thirteen typed source columns above are an exhaustive contract and are not widened. The three form fields the activity record shows beyond them - `u_operational_impact_selectbox` (a glide list of the field's own choices; `attributes.operational_impact` `{values, label}`), `u_affected_sites` (a glide list of `cmdb_ci_datacenter` references, kept by display name; `attributes.affected_sites` `{values, label}`) and `u_merhav` (`attributes.merhav` `{value, label}`) - are declared in `config/servicenow_schema.toml` as `attributes` fields of the code-managed `change_request` source. They ride the one read the table already gets (no request of their own, and the datacenter table is never imported), are merged key by key (a key the response did not carry is left alone, one it carried empty is cleared) and are only shown: nothing is filtered, grouped or derived from them. A Change mirrored before the migration holds `{}` until ServiceNow sends it again or the initial import runs with `--refresh-existing`.
 
 ### `change_state_history`
 
@@ -884,10 +887,12 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
 | `closed_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | closed_at |
-| `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
 | `u_project` | VARCHAR(32) | yes | ServiceNow source field | project |
 | `u_project_name` | TEXT | yes | ServiceNow source field (the same field's display text) | project |
 | `u_first_response_at` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | first_response_at |
+| `category` | VARCHAR(64) | yes | ServiceNow source field | category |
+| `u_environment` | VARCHAR(32) | yes | ServiceNow source field | environment |
+| `attributes` | JSONB | no | CloudVision registry fields (see below) | - |
 
 **Indexes:**
 
@@ -898,13 +903,15 @@ Mirror of the ServiceNow `incident` table: customer tickets.
 - `ix_incident_state` on `state`
 - `ix_incident_sys_updated_on` on `sys_updated_on`
 
-**Status for the dashboards.** `u_new_status` is the instance's own custom status choice (`new`, `awaiting_caller`, `in_progress`, `closed`), stored exactly as ServiceNow holds it - never a label, never a number, never derived from the native `state`. NULL means the instance has not given the record one; a value outside the table's vocabulary is kept verbatim and reported as unsupported. `closed_at` is when the incident was closed, a different instant from `resolved_at`; the Tickets dashboard's handling time ends at it.
+**Registry fields (migration 0043).** `category` is the stored choice value (`usage/configuration issue`, `bug`, ...: spaces and slashes are part of the value), `u_environment` the environment choice, raw: in the company's profile `1` Non production, `4` Pre production, `2` Production, `3` I don't know / Not relevant. Both are NULL until ServiceNow sends the row again; nothing is backfilled, and the development instance has no `u_environment` (NULL is *unknown*, never "not production"). `attributes` holds the fields `config/servicenow_schema.toml` declares with `store = "attributes"` (the caller's name and phone, the project name, the business-impact text, subscribers ...), merged key by key; nothing that is filtered, grouped or searched on lives there. `impact` is the choice value (company: `4` Urgent, `1` High, `2` Normal, `3` Low) - its order of severity is the registry's `rank`, not the number.
+
+**Status for the dashboards.** The stage of a ticket is read from the native `state` and from nothing else: the registry's `incident_state` ladder (`config/servicenow_schema.toml`) gives each state its stage - New, In Progress, and Resolved or Closed as the last shape - and a ticket On Hold or Canceled is not shown. The custom `u_new_status` was dropped in migration `0052`. A NULL `state` is counted as unclassified; a state outside the ladder is kept as stored and reported as unsupported. `closed_at` is when the incident was closed, a different instant from `resolved_at`; the Tickets dashboard's handling time ends at it.
 
 ### `incident_first_responses`
 
 **Ownership:** CloudVision derived
 
-When a ticket was first answered, as its customer-visible journal records it: the timestamp of the first comment written by someone other than the caller, and who wrote it. `first_response_at` NULL means the journal was read and nobody has answered yet, which is a fact; a missing row means the ticket has not been looked at yet. Written only by the first-response step of the record-facts job (GET only, access purpose `first_response`). A deleted row loses nothing ServiceNow cannot give back.
+When a ticket was first answered, as its customer-visible journal records it: the timestamp of the first comment written after the ticket opened by someone other than the caller or an automation author, and who wrote it. `first_response_at` NULL means the journal was read and nobody has answered yet, which is a fact; a missing row means the ticket has not been looked at (a ticket that is not Urgent and has no `u_first_response_at` is never looked at: it has no measurement). Written only by the first-response plan (one GET per round, for the Urgent tickets with no answer yet; the journal entries are kept in memory and forgotten, only this result is stored). `source_journal_id` names the entry the answer rests on, `evidence_level` how it was found, `rule_version` the rule it was found under, `coverage` whether the whole journal of the ticket was read, and `cohort` which tickets were asked about. A deleted row loses nothing ServiceNow cannot give back.
 
 **Primary key:** `incident_sys_id`
 
@@ -914,6 +921,11 @@ When a ticket was first answered, as its customer-visible journal records it: th
 | `first_response_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
 | `responder` | TEXT | yes | CloudVision derived |
 | `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `source_journal_id` | VARCHAR(32) | yes | CloudVision derived |
+| `evidence_level` | VARCHAR(64) | yes | CloudVision derived |
+| `rule_version` | VARCHAR(32) | yes | CloudVision derived |
+| `coverage` | VARCHAR(24) | yes | CloudVision derived |
+| `cohort` | VARCHAR(32) | yes | CloudVision derived |
 
 **Foreign keys:**
 
@@ -936,6 +948,25 @@ A ticket's SLAs were read at this moment, as the ticket was at `source_updated_a
 **Foreign keys:**
 
 - `incident_sys_id` -> `incident.sys_id` (on delete cascade)
+
+### `incident_sla_responses`
+
+**Ownership:** CloudVision derived
+
+When a ticket was first answered, as the end of its first SLA cycle says (the company's source, every priority; migration `0059`). The SLA a ticket is given for its priority (`Priority Low`, `Priority Moderate`, `Priority High - Iron Swords`, `Priority Critical - Iron Swords`) starts a cycle when the ticket opens - or when the customer answers - and stops it when the support team moves the ticket on; the end of the **first** cycle is the first answer. One row per ticket and nothing else: `cycle_started_at` is when that cycle began, `first_response_at` when it ended (the latest stop among its rows: a ticket whose priority was changed has two definitions in the first cycle, started together), `sla_updated_on` the newest `sys_updated_on` of the `task_sla` rows it is made of. The rows of `task_sla` are judged in memory and none is kept; the later cycles (the customer answered again) are ignored. **No foreign key:** the SLA read and the ticket read are separate jobs, so a row may arrive before its ticket and waits. A reader uses `first_response_at` only when `cycle_started_at` is within a day of the ticket's `opened_at` (`SLA_FIRST_CYCLE_MAX_LAG`): a later start means the first cycle was never read, and the ticket is not measured. 17,631 rows measured 2.9 MB. Written only by the first-answer SLA read (`app/services/sync/sla_response.py`), GET only; the two ends of the cycle are wall-clock, as the dashboards always counted time to a first answer.
+
+**Primary key:** `incident_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `incident_sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `cycle_started_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `first_response_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `sla_updated_on` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Check constraints:**
+
+- `ck_incident_sla_responses_cycle_ends_after_it_starts`: `first_response_at >= cycle_started_at`
 
 ### `incident_slas`
 
@@ -1206,7 +1237,11 @@ Mirror of the ServiceNow `problem` table: reported operational problems and outa
 | `state` | INTEGER | yes | ServiceNow source field | state |
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
-| `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
+| `u_internal_info` | TEXT | yes | ServiceNow source field | internal_info |
+| `work_start` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_start |
+| `work_end` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | work_end |
+| `u_reason_incident` | VARCHAR(32) | yes | ServiceNow source field | reason |
+| `attributes` | JSONB | no | CloudVision registry fields (see below) | - |
 
 **Indexes:**
 
@@ -1216,13 +1251,15 @@ Mirror of the ServiceNow `problem` table: reported operational problems and outa
 - `ix_problem_state` on `state`
 - `ix_problem_sys_updated_on` on `sys_updated_on`
 
-**Status for the dashboard.** `u_new_status` (`investigating`, `resolved`) is read as the incident's is: raw, never translated from `state`.
+**Status for the dashboard.** Read from `state`, as the incident's is: the `problem_state` ladder puts Open and Investigating (101, 102) in investigation and Resolved (106) in resolved.
+
+**Registry fields (migration 0043).** In the company's profile **the problem's description is `u_internal_info`** ("Internal info"), not `description`: every consumer (the dialog, the search document, the assistant, the nature classifier, the lists) reads the bound column and a problem whose `u_internal_info` is empty has no description (the standard column is *not* shown in its place). `work_start` / `work_end` are when the fault itself began and ended - not `opened_at`, which is when the record was opened. `state` `101` (Open) and `102` (Investigating) are both "בתחקור" and `107` is Closed; the raw state is stored as it came. `attributes` holds the registry's other problem fields (the service reference, affected services, operational significance, impact list ...). All new columns are NULL until ServiceNow sends the row again.
 
 ### `record_classifications`
 
 **Ownership:** CloudVision derived
 
-What a model decided about one ServiceNow record, for one task - today, the nature of a problem (`problem_nature`, a closed vocabulary of 13 values, version `TAXONOMY_VERSION`). One current row per record and task. A label is stored if and only if the attempt was `accepted`, and then only one of the task's own values: both rules are CHECK constraints, so the vocabulary is closed in the database as well as in code. The row never travels to ServiceNow. `input_fingerprint` hashes the text the model saw plus the classifier version, so a changed record or a changed contract is asked again and an unchanged one is not.
+What a model decided about one ServiceNow record, for one task - today, the nature of a problem (`problem_nature`, a closed vocabulary of 7 causes, version `TAXONOMY_VERSION`). One current row per record and task. A label is stored if and only if the attempt was `accepted`, and then only one of the task's own values: both rules are CHECK constraints, so the vocabulary is closed in the database as well as in code. The row never travels to ServiceNow. `input_fingerprint` hashes the text the model saw plus the classifier version, so a changed record or a changed contract is asked again and an unchanged one is not.
 
 **Primary key:** `source_table`, `source_sys_id`, `task`
 
@@ -1270,7 +1307,7 @@ How the last run of each record-facts step ended: `ok`, `failed` (with `servicen
 
 **Ownership:** CloudVision derived
 
-What a request item's catalogue form said, read as variables: whether it is an urgent production issue (`is_an_urgent_production_issue`, a catalogue **checkbox**: ServiceNow stores it as `true` or `false`; checked is Urgent, unchecked is Normal, and no stored answer - a request of an item without the variable, or one made outside the form, which stores none - or an answer that is not a checkbox's is NULL: unclassified, never Normal), the project, the planned date and the resources asked for, each in one canonical unit named by its column (TB for storage, GB for memory and for the owner's CPU figure - `cpu_gb`; "vCPU" was the dashboard's own word for that number, not a processor count). `project_source` and `resources_source` say where a value was read: the form's `variables`, the explicit resources block of the `description`, or the `title`. `variables` keeps every variable the form carried, exactly as read, as the evidence for the columns beside it. Written only by the request-variables step of the record-facts job, from `sc_item_option_mtom`, `sc_item_option` and `item_option_new`, GET only, one batched read per page of requests (no per-record requests). What the instance calls each variable is `config/request_form_variables.toml`.
+What a request item's catalogue form said, read as variables: whether it is an urgent production issue (`is_an_urgent_production_issue`, a catalogue **checkbox**: ServiceNow stores it as `true` or `false`; checked is Urgent, unchecked is Normal, and no stored answer - a request of an item without the variable, or one made outside the form, which stores none - or an answer that is not a checkbox's is NULL: unclassified, never Normal), the project, the planned date and the resources asked for, each in one canonical unit named by its column (TB for storage, GB for memory and for the owner's CPU figure - `cpu_gb`; "vCPU" was the dashboard's own word for that number, not a processor count). `project_source` and `resources_source` say where a value was read: the form's `variables`, the explicit resources block of the `description`, or the `title`. `variables` keeps every variable the form carried, exactly as read, as the evidence for the columns beside it. Written only by the request-variables step of the record-facts job, from the local `request_variables` projection (which the variables plan fills with one GET of `sc_item_option_mtom`): this step asks ServiceNow nothing. A request older than the plan's baseline is never *decided* from the projection - it is only completed or updated. What the instance calls each variable is `config/request_form_variables.toml`.
 
 **Primary key:** `request_item_sys_id`
 
@@ -1287,8 +1324,13 @@ What a request item's catalogue form said, read as variables: whether it is an u
 | `resources_source` | VARCHAR(16) | yes | CloudVision derived |
 | `planned_date` | DATE | yes | CloudVision derived |
 | `variables` | JSONB | no | CloudVision derived |
+| `projection_names` | TEXT[] | no | CloudVision derived |
 | `source_updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
 | `checked_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+Since 2026-11-07 the answers are read from the request's own `sc_req_item.attributes` (the variables asked for by name in its one read: `variables.requested_cpu`, `requested_ram`, `requested_block_storage`, `requested_object_storage`), not from `request_variables`; a request is decided again when it is new, moved, or its attributes carry a variable name the row was not decided with.
+
+`projection_names` is the set of variable names (lower-cased, trimmed) the row has been decided with, answered or cleared: the names the request's attributes have carried (before 2026-11-07: the names of `request_variables`). It only grows. A request is decided again when its attributes carry a name that is not in it; a name the attributes do not carry says nothing, so what the row stored from an earlier source (the old projection, the title, the description) is kept until a carried answer replaces it - and an answer carried empty removes its variable. `'{}'` for a request decided before the column existed.
 
 **Check constraints:**
 
@@ -1303,11 +1345,53 @@ What a request item's catalogue form said, read as variables: whether it is an u
 
 - `request_item_sys_id` -> `sc_req_item.sys_id` (on delete cascade)
 
+### `request_variables`
+
+**Ownership:** CloudVision derived
+
+**Not written since 2026-11-07.** The registry switched the plan off (`[sources.request_variables] enabled = false`): the variables CloudVision uses are asked for by name in the `sc_req_item` read and kept under its `attributes`. The table keeps its old rows, unused; switching the plan on brings it back.
+
+What each request's catalogue form said - **the only local home of it.** One row per variable ownership (a `sc_item_option_mtom` row), read through **one** dot-walked GET of that table: the answer (`sc_item_option.value`) and the question (`sc_item_option.item_option_new` and its name) arrive in the same rows, so there is no local copy of `sc_item_option` or `item_option_new`. The ownership row and the answer each have their own `sys_updated_on` - an answer is changed on the option row while the ownership row does not move, and a form is re-linked on the ownership row while the answer does not - so both clocks are kept apart and have separate positions. `source_oldest_updated_on` (a stored generated column: the older of the two, only when both are known) is a figure for a person to read and **never a position to resume from**. `request_sys_id` has no foreign key: an answer can arrive before its request does, and it is kept. A variable with content is stored; an empty one only when it is already known (so a cleared answer disappears from the dialog); `0`, `false` and `"0"` are answers; a variable whose name says it is a secret is stored with `masked` and no value. Written only by the variables plan (`app.services.sync.variables_plan`), GET only.
+
+**Primary key:** `ownership_sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `ownership_sys_id` | VARCHAR(32) | no | ServiceNow source field (`sc_item_option_mtom.sys_id`) |
+| `request_sys_id` | VARCHAR(32) | no | ServiceNow source field (`request_item`) |
+| `option_sys_id` | VARCHAR(32) | yes | ServiceNow source field (`sc_item_option`) |
+| `definition_sys_id` | VARCHAR(32) | yes | ServiceNow source field (`sc_item_option.item_option_new`) |
+| `variable_name` | TEXT | no | ServiceNow source field (`item_option_new.name`) |
+| `variable_label` | TEXT | yes | ServiceNow source field (the question's display text) |
+| `variable_type` | VARCHAR(32) | yes | ServiceNow source field (a type code, raw) |
+| `variable_order` | INTEGER | yes | ServiceNow source field |
+| `value_kind` | VARCHAR(16) | no | CloudVision derived |
+| `value_text` | TEXT | yes | ServiceNow source field (`sc_item_option.value`) |
+| `is_empty` | BOOLEAN | no | CloudVision derived |
+| `masked` | BOOLEAN | no | CloudVision derived |
+| `ownership_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field |
+| `ownership_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field |
+| `option_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field |
+| `option_updated_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field |
+| `source_oldest_updated_on` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived (generated, display only) |
+| `run_id` | BIGINT | yes | CloudVision derived |
+| `fetched_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Foreign keys:**
+
+- `run_id` -> `sync_runs.id` (ON DELETE SET NULL)
+
+**Indexes:**
+
+- `ix_request_variables_name` on `variable_name`
+- `ix_request_variables_option` on `option_sys_id` where `option_sys_id IS NOT NULL`
+- `ix_request_variables_request` on `request_sys_id`
+
 ### `sc_req_item`
 
 **Ownership:** ServiceNow mirror
 
-Mirror of the ServiceNow `sc_req_item` table: customer requested items.
+Mirror of the ServiceNow `sc_req_item` table: customer requested items. **States 4 (Closed Incomplete) and 5 (On Hold) are stored and shown nowhere** - not in a list, a count, a dashboard, the assistant, an export or a dialog opened by link (`visible_requests`, driven by the registry's `exclude_states`). The request has no `stage` and no `assigned_to` any more (the owner removed them; the old `assigned_to` column stays, nothing is dropped). `attributes` (JSONB, migration 0043) holds the registry's fields: the catalogue item's name, the requester's name and phone (dot-walked from `u_requested_for`; a snapshot, a phone changed on the user alone does not move the request).
 
 **Primary key:** `sys_id`
 
@@ -1325,20 +1409,22 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 | `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow source field | sys_created_on |
 | `sys_updated_on` | TIMESTAMP WITH TIME ZONE | no | ServiceNow source field | sys_updated_on |
 | `number` | VARCHAR(64) | yes | ServiceNow source field | number |
-| `short_description` | TEXT | yes | ServiceNow source field | short_description |
+| `short_description` | TEXT | yes | Compatibility title from `cat_item.name`; request `short_description` is not fetched | cat_item.name |
 | `description` | TEXT | yes | ServiceNow source field | description |
 | `assignment_group` | VARCHAR(32) | yes | ServiceNow source field | assignment_group |
 | `state` | INTEGER | yes | ServiceNow source field | state |
 | `active` | BOOLEAN | yes | ServiceNow source field | active |
 | `assigned_to` | VARCHAR(32) | yes | ServiceNow source field | assigned_to |
-| `u_new_status` | VARCHAR(64) | yes | ServiceNow source field | new_status |
 | `u_project` | VARCHAR(32) | yes | ServiceNow source field | project |
 | `u_project_name` | TEXT | yes | ServiceNow source field (the same field's display text) | project |
+| `closed_at` | TIMESTAMPTZ | yes | ServiceNow source field | closed_at |
+| `business_service` | VARCHAR(32) | yes | ServiceNow source field (a reference: the `cmdb_ci_service` identity) | business_service |
 | `u_cpu` | NUMERIC(18, 3) | yes | ServiceNow source field | cpu |
 | `u_memory` | NUMERIC(18, 3) | yes | ServiceNow source field | memory |
 | `u_object` | NUMERIC(18, 3) | yes | ServiceNow source field | object_storage |
 | `u_block` | NUMERIC(18, 3) | yes | ServiceNow source field | block_storage |
 | `urgent_production_issue_raw` | TEXT | yes | ServiceNow catalogue variable `variables.is_an_urgent_production_issue`, as returned | - |
+| `attributes` | JSONB | no | CloudVision registry fields (see above) | - |
 
 **Indexes:**
 
@@ -1348,7 +1434,7 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 - `ix_sc_req_item_state` on `state`
 - `ix_sc_req_item_sys_updated_on` on `sys_updated_on`
 
-**Status for the dashboard.** `u_new_status` (`open`, `awaiting_caller`, `in_progress`, `closed`) is read as the incident's is: raw, never translated from `state`.
+**Status for the dashboard.** Read from `state`, as the incident's is: the `request_state` ladder puts Open (1), Awaiting Caller (6), Work in Progress (2) and Closed Complete (3) at the four stages; On Hold (5) and Closed Incomplete (4) are not shown.
 
 **Resources, project and urgency.** `u_cpu` and `u_memory` (GB) and `u_object` and `u_block` (TB) are four independent columns: NULL is not asked for, zero is zero, and a value that does not parse fails the record's conversion instead of becoming zero. `u_project` is a reference, so its identity and its display text (`u_project_name`) come from the same response and the dashboards group by the identity. `urgent_production_issue_raw` is the text of the `is_an_urgent_production_issue` catalogue variable exactly as returned (a variable, not a `u_` column); the dashboards normalise it when they read it, so an explicit `false` stays false and a variable that did not come back is *unknown*, never false. See [`servicenow/FIELD_MAPPING.md`](servicenow/FIELD_MAPPING.md).
 
@@ -1461,6 +1547,355 @@ Mirror of the ServiceNow `sc_req_item` table: customer requested items.
 - `ix_search_index_generations_status` on `status`
 - `uq_search_index_generations_active` on  (unique)
 
+### `servicenow_bootstrap`
+
+**Ownership:** CloudVision metadata
+
+The state of the first load of one table of one instance (`docs/operations/BOOTSTRAP.md`): `NOT_STARTED`, `PLANNED`, `RUNNING`, `PAUSED`, `BLOCKED`, `BASELINE_LOADED`, `CATCHING_UP`, `VERIFIED`. It is separate from the delta's position (`sync_state`) on purpose: the delta reads what changed since a position, the first load reads what was there before it, and the hand-over between them is a recorded act. `scope_fingerprint` is what the load is *of* (table, date field, lower bound, columns, contract version); a load that has begun is not silently given another scope. `anchor_at` is the upper bound of the current pass (the moment it began, or the moment an export was taken); `continuation` is where to resume (`{"updated_at", "sys_id"}`, or `{"file", "row"}` for an import). Rows that could not be converted are kept in `failures` (capped), not dropped. `evidence` is what a verification checked. Nothing writes here until an operator plans a load.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_instance` | VARCHAR(255) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `state` | VARCHAR(24) | no | CloudVision metadata |
+| `strategy` | VARCHAR(24) | yes | CloudVision metadata |
+| `scope_fingerprint` | VARCHAR(64) | no | CloudVision metadata |
+| `contract_version` | INTEGER | no | CloudVision metadata |
+| `field_projection` | JSONB | no | CloudVision metadata |
+| `plan` | JSONB | no | CloudVision metadata |
+| `lower_bound_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `anchor_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `continuation` | JSONB | yes | CloudVision metadata |
+| `pass_number` | INTEGER | no | CloudVision metadata |
+| `expected_rows` | BIGINT | yes | CloudVision metadata |
+| `batches` | INTEGER | no | CloudVision metadata |
+| `rows_received` | BIGINT | no | CloudVision metadata |
+| `rows_written` | BIGINT | no | CloudVision metadata |
+| `rows_failed` | BIGINT | no | CloudVision metadata |
+| `bytes_received` | BIGINT | no | CloudVision metadata |
+| `failures` | JSONB | no | CloudVision metadata |
+| `blockage` | TEXT | yes | CloudVision metadata |
+| `note` | TEXT | yes | CloudVision metadata |
+| `evidence` | JSONB | no | CloudVision metadata |
+| `created_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `started_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `loaded_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `verified_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+
+**Unique constraints:**
+
+- `uq_servicenow_bootstrap_table` on `(source_instance, source_table)`
+
+### `classification_decisions`
+
+**Ownership:** CloudVision derived
+
+The decision a classification made, kept apart from the model that made it (`docs/operations/CLASSIFICATION_MEMORY.md`): one row per (task, content), where the key is a SHA-256 over what the classifier reads (an activity's title and description; a problem's title, description and context), never the model, the prompt or the classifier's version. Before a model is asked this table is asked; a hit is used as it stands, so the same content gets the same label whichever model runs. A label is used only while it is in the closed vocabulary. `origin` is `human` over `imported` (carried from another database) over `model`; a model never overwrites an earlier decision.
+
+**Primary key:** `task`, `content_key`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `task` | VARCHAR(32) | no | CloudVision derived |
+| `content_key` | VARCHAR(64) | no | CloudVision derived |
+| `label` | VARCHAR(64) | no | CloudVision derived |
+| `confidence` | NUMERIC(4, 3) | yes | CloudVision derived |
+| `reason` | TEXT | yes | CloudVision derived |
+| `origin` | VARCHAR(16) | no | CloudVision derived |
+| `model_name` | TEXT | yes | CloudVision derived |
+| `classifier_version` | VARCHAR(64) | yes | CloudVision derived |
+| `source_note` | TEXT | yes | CloudVision derived |
+| `title` | TEXT | yes | CloudVision derived |
+| `recorded_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Check constraints:**
+
+- `ck_classification_decisions_origin_allowed`: `origin` is `model`, `imported` or `human`
+
+### `servicenow_handoff`
+
+**Ownership:** CloudVision metadata
+
+Who may read a ServiceNow instance for this database, and from which slot on (`docs/operations/FIRST_CONNECTION.md`, `app/services/sync/handoff.py`). At most one row per instance, written once and never edited by `python -m app.jobs.servicenow_handoff --declare`. A database that runs with `SERVICENOW_HANDOFF_REQUIRED=true` sends nothing to the instance - at start-up, scheduled or by hand - until the row exists and `not_before` has passed. It hands over *admission* (may we ask now), not coverage: positions and baselines are never copied.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_instance` | VARCHAR(255) | no | CloudVision metadata |
+| `not_before` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `grid_anchor` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `interval_seconds` | INTEGER | no | CloudVision metadata |
+| `previous_reader` | TEXT | no | CloudVision metadata |
+| `previous_reader_stopped_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `declared_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `note` | TEXT | yes | CloudVision metadata |
+
+**Unique constraints:**
+
+- `uq_servicenow_handoff_instance` on `(source_instance)`
+
+### `servicenow_feed_baselines`
+
+**Ownership:** CloudVision derived
+
+Where each hourly plan's coverage starts, and who said so. A plan that reads by time (the request variables, `sc_item_option_mtom`; the SLA tables when switched on) with no row here is **not read at all**: "everything from now" and "everything" are both guesses, and the wrong one loses data without a sign. Written only by the bootstrap command (`python -m app.jobs.servicenow_feed --bootstrap`), which makes no request to ServiceNow and refuses to move a baseline that exists. `mode` is `from_now` (history is deliberately not covered) or `since` (the operator named a start).
+
+**Primary key:** `source_table`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_table` | VARCHAR(128) | no | CloudVision derived |
+| `baseline_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `mode` | VARCHAR(16) | no | CloudVision derived |
+| `established_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `note` | TEXT | yes | CloudVision derived |
+
+### `servicenow_feed_rows`
+
+**Ownership:** CloudVision derived
+
+What the generic window plan read from a source table, one row per source row, replaced when the row is read again and never replaced by an older answer. **Since migration 0044 the only tables staged here are `task_sla` and `contract_sla`, and the owner has switched those pulls off** (the registry keeps `enabled = false`); the rows of the ticket journal, the user table and the request-variable tables are gone (the request variables live in `request_variables`, the first response in `incident_first_responses`), and no user table is read. `payload` holds only the fields the plan asked for, each as ServiceNow's raw text (a reference as its `sys_id`, an empty value as `null`). The SLA step reads this instead of asking ServiceNow. Nothing is removed because a later answer did not mention a row (deletions are not read); event tables are pruned by age. The feed's position is a row of `sync_state` with source `servicenow_feed`.
+
+**Primary key:** `source_table`, `sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_table` | VARCHAR(128) | no | CloudVision derived |
+| `sys_id` | VARCHAR(32) | no | ServiceNow |
+| `sys_created_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow |
+| `sys_updated_on` | TIMESTAMP WITH TIME ZONE | yes | ServiceNow |
+| `payload` | JSONB | no | ServiceNow |
+| `run_id` | BIGINT | yes | CloudVision derived |
+| `read_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+
+**Foreign keys:**
+
+- `run_id` -> `sync_runs.id` (ON DELETE SET NULL)
+
+**Indexes:**
+
+- `ix_servicenow_feed_rows_table_updated` on `source_table`, `sys_updated_on`
+- `ix_feed_rows_task_sla_task` on `(payload ->> 'task')` where `source_table = 'task_sla'`
+
+(Migration 0044 dropped the three partial indexes that served the retired journal and request-variable rows.)
+
+### `servicenow_request_claims`
+
+**Ownership:** CloudVision metadata
+
+The hourly request budget, kept durable. A *slot* is one turn of the schedule on a fixed grid (`anchor + k * interval`, the anchor being a row of `sync_state` with source `servicenow_schedule`). A table's request in a slot is **claimed before it is sent**: one row here, inserted `ON CONFLICT DO NOTHING`, so exactly one caller wins and every other finds the row - a second worker that starts after the first finished, a start-up catch-up inside the same hour, a manual command run twice. A fresh run id changes nothing: the budget is the slot, not the run. `state` is `attempting`, `completed` or `failed`; a process that dies after claiming leaves `attempting`, and in strict mode that table is not asked again until the next slot, which takes the whole gap (whether the request had left cannot be known after a crash).
+
+Since migration 0046 the budget is the **physical instance's table**, whoever asks: the key is `(source_instance, source_table, slot_start)` and the consumer's name (`source_name`) is attribution only. A claim is a reservation; the transport **dispatches** it - `dispatch_count` goes 0 -> 1 in one atomic `UPDATE` as the request is about to leave - and refuses a request for which no claim is waiting or whose claim was already dispatched (see `docs/operations/HOURLY_SYNC.md`, section 6.1). A claim with `dispatch_count = 0` is a request that never left. `source_instance = ''` is a claim written before the instance was part of the key; it binds its slot for whichever instance asks.
+
+**Primary key:** `source_instance`, `source_table`, `slot_start`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_instance` | VARCHAR(255) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `slot_start` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `source_name` | VARCHAR(64) | no | CloudVision metadata |
+| `claimed_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `run_id` | BIGINT | yes | CloudVision metadata |
+| `state` | VARCHAR(16) | no | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `note` | VARCHAR(200) | yes | CloudVision metadata |
+| `dispatch_count` | INTEGER | no | CloudVision metadata |
+| `dispatched_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+
+**Foreign keys:**
+
+- `run_id` -> `sync_runs.id` (ON DELETE SET NULL)
+
+### `servicenow_dispatches`
+
+**Ownership:** CloudVision metadata
+
+The transport's own record of what it admitted - and of what it refused before it left. One row per physical GET: a table read (`resource = 'table'`) or one file's bytes (`resource = 'binary'`, `resource_key` the attachment's `sys_id`). Written by the dispatch gate in the same transaction that spends the slot's budget, so the evidence and the budget cannot disagree. `slot_start` is the slot the request **left** in (a request planned at the end of one slot and sent in the next is the next slot's); `budgeted` says it was admitted against a claim, `false` that it was an explicit unbudgeted action of an operator (a catch-up, discovery, the nightly comparison) or ran with the gate in record mode; `admitted = false` is a request that did not leave, with `refusal` (`unreserved`, `already_dispatched`, `claim_closed`, `unknown_endpoint`, `lease_lost`, `budget_store_unavailable`). `status_code` / `error` (a class name, never a message) / `finished_at` are filled when the request ends. The traffic report (`python -m app.jobs.servicenow_metrics`) counts these rows; it never counts claims as requests.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_instance` | VARCHAR(255) | no | CloudVision metadata |
+| `resource` | VARCHAR(16) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `resource_key` | VARCHAR(64) | yes | CloudVision metadata |
+| `slot_start` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `dispatched_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `context` | VARCHAR(16) | no | CloudVision metadata |
+| `purpose` | VARCHAR(48) | yes | CloudVision metadata |
+| `run_id` | BIGINT | yes | CloudVision metadata |
+| `budgeted` | BOOLEAN | no | CloudVision metadata |
+| `admitted` | BOOLEAN | no | CloudVision metadata |
+| `refusal` | VARCHAR(32) | yes | CloudVision metadata |
+| `status_code` | INTEGER | yes | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `error` | VARCHAR(64) | yes | CloudVision metadata |
+| `pid` | INTEGER | yes | CloudVision metadata |
+
+**Foreign keys:**
+
+- `run_id` -> `sync_runs.id` (ON DELETE SET NULL)
+
+**Indexes:**
+
+- `ix_servicenow_dispatches_key` on `(source_instance, source_table, slot_start)`
+- `ix_servicenow_dispatches_dispatched_at` on `dispatched_at`
+
+### `servicenow_last_requests`
+
+**Ownership:** CloudVision metadata
+
+The last request of the regular pull that left for each table of an instance, with its **exact address**. The dispatch gate replaces the table's row in the same transaction that admits the request (one row per `(source_instance, source_table, phase)`, so the table never grows: the hourly pull's last request of a table and the general sync's last request of the same table are two rows, and neither takes the other's place - `phase` is `hourly` or `general`, migration `0058`), and fills the end of the request when it ends: `status_code` (or `error`, a class name, never a message), `finished_at`, and `result_rows` - how many rows the answer held, `0` being `{"result": []}`. `request_url` is the address as the client sent it (percent-encoded; never a credential - the `Authorization` header is not part of it). Only the regular pull is kept (`delta_scan`, `feed_sync`, `first_response`, `request_variables`, `sla_matches`, `parent_refresh`, `version_revalidation`, `files_window_list`) and the general sync (`general_sync`, phase `general`): a tool's read (schema discovery, a comparison, the nightly inventory), a request with no purpose, a file's bytes and a request the budget refused never replace it. It also keeps **the answer** (`output_json`, `output_bytes`, `output_omitted`; migration `0055`): the body the instance sent, byte for byte, when it fits `SERVICENOW_LAST_ANSWER_BYTES` (default 200000; `0` keeps none), else its first records as valid JSON with the number of records left out. `output_json` is deferred - the window's list reads only `output_bytes` to know there is something to show - and is NULL for a request that ended without an answer, so a row never carries the answer of the request before it. `output_dispatch_id` is the request the answer is the answer *of*: the answer is shown only while it equals `dispatch_id`, so a writer that replaces the row and does not know about answers (the scheduler of the version before this column, during a rolling restart) cannot leave its old answer beside the address of another request. Read by `GET /api/servicenow/queries` and `GET /api/servicenow/queries/{table}/output` (the "ServiceNow queries" window of the knowledge sources popup). A failure to write it is logged and never stops the request.
+
+**Primary key:** `(source_instance, source_table, phase)`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_instance` | VARCHAR(255) | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `phase` | VARCHAR(16) | no | CloudVision metadata |
+| `request_url` | TEXT | no | CloudVision metadata |
+| `requested_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `context` | VARCHAR(16) | no | CloudVision metadata |
+| `purpose` | VARCHAR(48) | yes | CloudVision metadata |
+| `run_id` | BIGINT | yes | CloudVision metadata |
+| `dispatch_id` | BIGINT | yes | CloudVision metadata |
+| `status_code` | INTEGER | yes | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `error` | VARCHAR(64) | yes | CloudVision metadata |
+| `result_rows` | INTEGER | yes | CloudVision metadata |
+| `output_json` | TEXT | yes | CloudVision metadata |
+| `output_bytes` | INTEGER | yes | CloudVision metadata |
+| `output_omitted` | INTEGER | yes | CloudVision metadata |
+| `output_dispatch_id` | BIGINT | yes | CloudVision metadata |
+
+**Foreign keys:**
+
+- `run_id` -> `sync_runs.id` (ON DELETE SET NULL)
+- `dispatch_id` -> `servicenow_dispatches.id` (ON DELETE SET NULL)
+
+**Indexes:**
+
+- `ix_servicenow_last_requests_dispatch` on `dispatch_id`
+
+### `servicenow_general_syncs`
+
+**Ownership:** CloudVision metadata
+
+One run of the **general sync** - the system's first sync (the owner, 2026-11-10; migration `0058`). The hourly sync reads what *changed* since a position and cannot begin on an empty database, so the first sync reads, of every table the system reads, every record **created** in the last `months` calendar months, once, in pages, and then gives the hourly sync its position. The row is the run's window and where it ended: `window_from` .. `anchor_at` (the anchor is the moment the run began, in whole seconds, the upper bound of every request of every table), `handover_at` (the position the hourly sync was handed: the anchor less the clock-skew allowance - the moment the run *read up to*, never the moment it ended, so what changed while it read is the hourly sync's), `started_at`, `finished_at` and how it ended (`running`, `succeeded`, `partial`, `failed`). A run that did not end is continued with the same window by running the command again; another run, with a new window, is begun only when the last one succeeded. While a run is `running` and has written within the last six hours, the hourly rounds wait (see `docs/operations/GENERAL_SYNC.md`). Read by the general-sync category of `GET /api/servicenow/queries` and by the doctor.
+
+**Primary key:** `id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `id` | BIGINT | no | CloudVision metadata |
+| `source_instance` | VARCHAR(255) | no | CloudVision metadata |
+| `status` | VARCHAR(16) | no | CloudVision metadata |
+| `months` | INTEGER | no | CloudVision metadata |
+| `window_from` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `anchor_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `handover_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `started_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `note` | TEXT | yes | CloudVision metadata |
+
+**Check constraints:**
+
+- `ck_servicenow_general_syncs_months_positive`: `months >= 1`
+- `ck_servicenow_general_syncs_status_allowed`: `status IN ('running', 'succeeded', 'partial', 'failed')`
+
+**Indexes:**
+
+- `ix_servicenow_general_syncs_instance` on `source_instance`, `id`
+
+### `servicenow_general_sync_tables`
+
+**Ownership:** CloudVision metadata
+
+One table of a run of the general sync: where it stands, the position of its last committed page (`continuation`, so a run resumes after the last page that was written), and its counters. `family` says how the table's rows are written and its hourly position handed over: `mirror` (the four record tables, through the hourly round's own page writer), `feed` (the staged tables - `task_sla`, `contract_sla`, `kb_category` - into `servicenow_feed_rows`), `children` (the activity's related `u_*` tables), `files` (the files' metadata) and `journal` (the Urgent tickets' first answer, kept in memory). `status` walks `pending -> running -> loaded -> handed_over`, or ends `failed` or `skipped` (`detail.reason` says why a table was not read). `window_from` is NULL for a reference table, which is read whole. `scope` is the extra condition every request of the table carries beside the window (a journal's `name=incident`, the two SLA definitions of `task_sla`). `expected_rows` is the instance's own count of the table's window at the first page.
+
+**Primary key:** `(run_id, source_table)`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `run_id` | BIGINT | no | CloudVision metadata |
+| `source_table` | VARCHAR(128) | no | CloudVision metadata |
+| `family` | VARCHAR(16) | no | CloudVision metadata |
+| `status` | VARCHAR(16) | no | CloudVision metadata |
+| `date_field` | VARCHAR(48) | no | CloudVision metadata |
+| `window_from` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `scope` | TEXT | yes | CloudVision metadata |
+| `continuation` | JSONB | yes | CloudVision metadata |
+| `expected_rows` | BIGINT | yes | CloudVision metadata |
+| `requests` | INTEGER | no | CloudVision metadata |
+| `rows_received` | BIGINT | no | CloudVision metadata |
+| `rows_written` | BIGINT | no | CloudVision metadata |
+| `rows_failed` | BIGINT | no | CloudVision metadata |
+| `started_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `finished_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `handed_over_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision metadata |
+| `updated_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `error` | TEXT | yes | CloudVision metadata |
+| `detail` | JSONB | no | CloudVision metadata |
+
+**Check constraints:**
+
+- `ck_servicenow_general_sync_tables_family_allowed`: `family IN ('mirror', 'feed', 'children', 'files', 'journal')`
+- `ck_servicenow_general_sync_tables_status_allowed`: `status IN ('pending', 'running', 'loaded', 'handed_over', 'failed', 'skipped')`
+
+**Foreign keys:**
+
+- `run_id` -> `servicenow_general_syncs.id` (ON DELETE CASCADE)
+
+### `servicenow_fences`
+
+**Ownership:** CloudVision metadata
+
+The fencing counter of each run lock. A cycle is serialised by a PostgreSQL advisory lock, which is released when its holder's connection ends and cannot tell a holder that lost it. Whoever takes a lock increments `token` here (`lock:<advisory key>`) and carries the value through its run; the dispatch gate and `watermark.set_cursor` check, in the transaction that does the work, that the value is still the current one (`SELECT ... FOR SHARE`). A worker that lost its lock finds a newer token and sends nothing more and commits nothing more. One row per lock name, written only by the holder of that lock.
+
+**Primary key:** `name`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `name` | VARCHAR(80) | no | CloudVision metadata |
+| `token` | BIGINT | no | CloudVision metadata |
+| `holder` | VARCHAR(64) | yes | CloudVision metadata |
+| `acquired_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+
+### `servicenow_users`
+
+**Ownership:** CloudVision derived
+
+The people a record shows: a name and a phone per ServiceNow user, with a clock of their own. Not a mirror of `sys_user`: the narrow people plan (`docs/operations/HOURLY_SYNC.md`, section 4) reads `sys_id,name,mobile_phone,sys_updated_on` of the users the local records name, in the round's one request. `checked_through` is the moment up to which the row was confirmed against the source (a user asked about and not returned is still confirmed through that round); `source_updated_at` is the user's own `sys_updated_on`. `resolution = 'not_found'` keeps an identity the instance did not return so it is not asked for every hour. `phone_state` tells a phone the source returned empty (`empty`: cleared, nothing older is shown in its place) from one it did not return at all (`unknown`: access rules may have omitted it, the stored one stands) and from a phone it returned (`known`). The phone is a string; it is never an identity.
+
+**Primary key:** `sys_id`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `sys_id` | VARCHAR(32) | no | CloudVision derived |
+| `name` | TEXT | yes | CloudVision derived |
+| `mobile_phone` | TEXT | yes | CloudVision derived |
+| `resolution` | VARCHAR(16) | no | CloudVision derived |
+| `phone_state` | VARCHAR(16) | no | CloudVision derived |
+| `source_updated_at` | TIMESTAMP WITH TIME ZONE | yes | CloudVision derived |
+| `checked_through` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `fetched_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision derived |
+| `run_id` | BIGINT | yes | CloudVision derived |
+
+**Indexes:**
+
+- `ix_servicenow_users_checked_through` on `checked_through`
+
 ### `sla_definitions`
 
 **Ownership:** CloudVision derived
@@ -1569,7 +2004,7 @@ One execution of an import or synchronisation job, with its counters.
 **Check constraints:**
 
 - `ck_sync_runs_records_seen_non_negative`: `records_seen >= 0`
-- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync', 'activity_children_sync', 'activity_children_reconcile')`
+- `ck_sync_runs_run_type_allowed`: `run_type IN ('initial_import', 'incremental_sync', 'manual_sync', 'whatsapp_import', 'grafana_sync', 'activity_children_sync', 'activity_children_reconcile', 'feed_sync', 'variables_sync', 'first_response_sync', 'user_contacts_sync', 'general_sync')`
 - `ck_sync_runs_status_allowed`: `status IN ('running', 'succeeded', 'failed', 'partial')`
 
 **Indexes:**
@@ -1626,6 +2061,10 @@ Persisted per-source, per-table synchronisation watermark.
 
 - `ix_sys_user_group_name` on `name`
 - `ix_sys_user_group_sys_updated_on` on `sys_updated_on`
+
+**Since 2026-11-07** the table is filled from the records (the record-facts step `team_names`: name from
+`assignment_group_ref`, parent from a request's `group_parent`), not read from the instance; its
+`sys_updated_on` is the newest record's that names the group. Rows the old mirror left are kept.
 
 ### `team_memberships`
 

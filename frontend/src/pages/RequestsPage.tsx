@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
+import { BidiText } from "@/components/BidiText";
 import { useBoard, useRequestResource, type Requester } from "@/api/dashboards";
 import { useUiConfig } from "@/api/uiConfig";
 import { HorizontalBars } from "@/features/dashboards/charts";
@@ -7,6 +8,7 @@ import { ChartTableCard } from "@/features/dashboards/ChartTableCard";
 import { REQUEST_IMPACT_LEVELS, REQUEST_IMPACT_OPTIONS } from "@/features/dashboards/constants";
 import { DashboardHeader } from "@/features/dashboards/DashboardHeader";
 import { useDashboardUrl } from "@/features/dashboards/useDashboardUrl";
+import { useClusterParam } from "@/features/dashboards/useClusterParam";
 import { useRangeParam } from "@/features/dashboards/useRangeParam";
 import { formatQuantity, formatShortStamp } from "@/features/dashboards/format";
 import {
@@ -15,10 +17,11 @@ import {
   MemoryIcon,
   ObjectStorageIcon,
 } from "@/features/dashboards/icons";
-import { ImpactPill, StatusPill } from "@/features/dashboards/Pills";
-import { RecordDetailDialog } from "@/features/dashboards/RecordDetail";
+import { ImpactPill } from "@/features/dashboards/Pills";
+import { OpenRecordDialog } from "@/features/dashboards/OpenRecordDialog";
 import { BarRecordsDialog, StatusRecordsDialog } from "@/features/dashboards/RecordsDialogs";
 import { REQUEST_STAGE_DIALOG } from "@/features/dashboards/recordsDialogParams";
+import { useOpenRecord } from "@/features/dashboards/useOpenRecord";
 import { useRecordsDialog } from "@/features/dashboards/useRecordsDialog";
 import { useUrlRecordsDialog } from "@/features/dashboards/useUrlRecordsDialog";
 import { RankingTable, type RankingColumn } from "@/features/dashboards/RankingTable";
@@ -41,15 +44,22 @@ import type { ResolvedTimeRange } from "@/types/timeRange";
  *
  * Built to `visual-references/dashboard-requests.png`. What the references call Impact is the
  * catalogue variable `is_an_urgent_production_issue` (true is Urgent, false is Normal; a form
- * without an answer is unclassified), and the rail is the instance's `u_new_status`.
+ * without an answer is unclassified), and the rail is the instance's `state`.
+ *
+ * The four cards are about the **closed** requests only (the owner, 2026-10-27): what was asked for
+ * and delivered. Each says so in its top corner - "נסגרו", in the green the rail's closed circle is -
+ * and says in its bottom corner how much the chart rests on, all of it and not only the bars drawn.
+ * The rail above them still counts every request by the stage it is in, which is why the tables have
+ * no status column: it would say the same word on every row.
  *
  * A request that did not ask for a resource is in neither the chart nor the table - it is never
- * counted as an allocation of zero - and each card says how many of the period's requests asked.
- * Quantities are in one unit per resource - TB for storage, GB for memory and for the owner's CPU
- * figure - and unlike units are never added.
+ * counted as an allocation of zero - and each card says how many of the period's closed requests
+ * asked. Quantities are in one unit per resource - TB for storage, GB for memory and for the
+ * owner's CPU figure - and unlike units are never added.
  *
- * The header adds a type of requester - everyone, the customers' teams, or the supporters' - and
- * every shape of the rail opens the list of the requests it counts.
+ * The header adds a type of requester - everyone, the customers' teams, or the supporters' - and a
+ * cluster (the request's catalogue variable `cluster`), both kept in the address, and every shape of
+ * the rail opens the list of the requests it counts.
  */
 
 const TITLE_ID = "requests-title";
@@ -91,10 +101,10 @@ const RESOURCES: Record<ResourceKey, Resource> = {
   },
   memory: {
     key: "memory",
-    name: "זיכרון",
-    title: "הפרויקטים עם הביקוש זכרון הגבוהה ביותר",
-    subtitle: "סך כמות הזיכרון שהתבקשה לפי פרויקט.",
-    tableTitle: "הבקשות הגדולות ביותר להגדלת הזכרון  ",
+    name: "Memory",
+    title: "הפרויקטים עם הביקוש Memory הגבוהה ביותר",
+    subtitle: "סך כמות הMemory שהתבקשה לפי פרויקט.",
+    tableTitle: "הבקשות הגדולות ביותר להגדלת הMemory",
     quantity: "כמות מבוקשת",
     axis: "כמות מבוקשת (GB)",
     Icon: MemoryIcon,
@@ -120,14 +130,16 @@ export function RequestsPage() {
   const { team, setTeam } = useTeamParam();
   const impact = useImpactParam(REQUEST_IMPACT_LEVELS);
   const { requester, setRequester } = useRequesterParam();
-  useDashboardUrl({ impactLevels: REQUEST_IMPACT_LEVELS, requester: true });
+  const { cluster, setCluster } = useClusterParam();
+  useDashboardUrl({ impactLevels: REQUEST_IMPACT_LEVELS, requester: true, cluster: true });
   const { data: config } = useUiConfig();
   const baseUrl = config?.servicenow_base_url ?? null;
   const dialog = useUrlRecordsDialog<StageKey>(REQUEST_STAGE_DIALOG);
 
-  const board = useBoard("requests", range, team, impact.query, requester);
+  const board = useBoard("requests", range, team, impact.query, requester, cluster);
   const barDialog = useRecordsDialog<BarSelection>();
-  const [detail, setDetail] = useState<{ sysId: string; number: string | null } | null>(null);
+  // A row opens the request in full, and the address becomes the request's: `?request=<sys_id>`.
+  const openRecord = useOpenRecord();
 
   return (
     <main className="page all-dashboards-and-big-project ops-dashboard" aria-labelledby={TITLE_ID}>
@@ -147,6 +159,7 @@ export function RequestsPage() {
           onChange: impact.setSelected,
         }}
         requester={{ value: requester, onChange: setRequester }}
+        cluster={{ value: cluster, onChange: setCluster }}
       />
 
       {rangeError ? null : (
@@ -160,6 +173,10 @@ export function RequestsPage() {
             onSelect={dialog.open}
           />
 
+          <p className="ops-rail-note">
+            כל הגרפים הבאים פועלים רק על הבקשות &quot;Increase Your Budget&quot; שנסגרו
+          </p>
+
           <div className="ops-grid">
             {ORDER.map((key) => (
               <ResourceCard
@@ -169,10 +186,16 @@ export function RequestsPage() {
                 team={team}
                 impacts={impact.query}
                 requester={requester}
+                cluster={cluster}
                 baseUrl={baseUrl}
                 timezone={range?.timezone ?? ""}
                 onBar={barDialog.open}
-                onRow={(request) => setDetail({ sysId: request.sys_id, number: request.number })}
+                onRow={(request) =>
+                  openRecord.open("request", request.sys_id, {
+                    number: request.number,
+                    title: request.short_description,
+                  })
+                }
               />
             ))}
           </div>
@@ -189,6 +212,7 @@ export function RequestsPage() {
               team={team}
               impacts={impact.query}
               requester={requester}
+              cluster={cluster}
               baseUrl={baseUrl}
               showImpact
               noun="בקשות"
@@ -209,23 +233,16 @@ export function RequestsPage() {
               team={team}
               impacts={impact.query}
               requester={requester}
+              cluster={cluster}
               baseUrl={baseUrl}
               showImpact
             />
           ) : null}
-
-          {detail ? (
-            <RecordDetailDialog
-              page="requests"
-              sysId={detail.sysId}
-              number={detail.number}
-              onClose={() => setDetail(null)}
-              timezone={range?.timezone ?? ""}
-              recordUrl={(sysId) => buildStatisticsRecordUrl(baseUrl, "requests", sysId)}
-            />
-          ) : null}
         </>
       )}
+
+      {/* The request the address names, whatever the range: a link to a request opens it. */}
+      <OpenRecordDialog kinds={["request"]} />
     </main>
   );
 }
@@ -243,6 +260,7 @@ function ResourceCard({
   team,
   impacts,
   requester,
+  cluster,
   baseUrl,
   timezone,
   onBar,
@@ -253,12 +271,13 @@ function ResourceCard({
   team: string | null;
   impacts: readonly string[];
   requester: Requester;
+  cluster: string | null;
   baseUrl: string | null;
   timezone: string;
   onBar: (selection: BarSelection) => void;
   onRow: (request: ResourceRequest) => void;
 }) {
-  const query = useRequestResource(resource.key, range, team, impacts, requester);
+  const query = useRequestResource(resource.key, range, team, impacts, requester, cluster);
   const data = query.data;
 
   const columns: RankingColumn<ResourceRequest>[] = [
@@ -274,19 +293,8 @@ function ResourceCard({
       ),
     },
     {
-      key: "name",
-      header: "שם הבקשה",
-      align: "start",
-      cell: (request) => (
-        <span className="ops-clip ops-clip--two" dir="auto">
-          {request.short_description ?? "—"}
-        </span>
-      ),
-      title: (request) => request.short_description,
-    },
-    {
       key: "impact",
-      header: "Impact",
+      header: "SLA",
       width: "11%",
       cell: (request) => <ImpactPill impact={request.impact} label={request.impact_label} />,
     },
@@ -294,12 +302,15 @@ function ResourceCard({
       key: "project",
       header: "פרויקט",
       width: "13%",
-      cell: (request) => (
-        <span className="ops-clip" dir="auto">
-          {request.project ?? "—"}
-        </span>
-      ),
+      cell: (request) => <BidiText className="ops-clip">{request.project ?? "—"}</BidiText>,
       title: (request) => request.project,
+    },
+    {
+      key: "cluster",
+      header: "קלאסטר",
+      width: "12%",
+      cell: (request) => <BidiText className="ops-clip">{request.cluster ?? "—"}</BidiText>,
+      title: (request) => request.cluster,
     },
     {
       key: "quantity",
@@ -313,18 +324,6 @@ function ResourceCard({
       width: "12%",
       cell: (request) => <bdi>{formatShortStamp(request.opened_at, timezone)}</bdi>,
     },
-    {
-      key: "status",
-      header: "סטטוס נוכחי",
-      width: "14%",
-      cell: (request) => (
-        <StatusPill
-          statusKey={request.status_key}
-          label={request.status_label}
-          value={request.status_value}
-        />
-      ),
-    },
   ];
 
   return (
@@ -332,6 +331,14 @@ function ResourceCard({
       title={resource.title}
       subtitle={resource.subtitle}
       icon={<resource.Icon className="panel__mark" />}
+      status={{ label: "נסגרו", tone: "green" }}
+      // The whole quantity the closed requests asked for, with its unit; not said when the server
+      // did not say it (an answer from before it existed).
+      total={
+        data && data.total_quantity !== null
+          ? { value: formatQuantity(data.total_quantity, data.unit) }
+          : undefined
+      }
       isPending={query.isPending}
       isError={query.isError}
       onRetry={() => void query.refetch()}
@@ -362,6 +369,10 @@ function ResourceCard({
           columns={columns}
           caption={resource.tableTitle}
           onRowClick={onRow}
+          stepping={{
+            kind: "request",
+            describe: (request) => ({ number: request.number, title: request.short_description }),
+          }}
         />
       }
     />
@@ -390,16 +401,17 @@ function ResourceChart({
         decimals
         onSelect={onSelect}
       />
-      <p className="ops-coverage">{`${data.measured_count} מתוך ${data.population_count} בקשות ביקשו ${resource.name}`}</p>
+      <p className="ops-coverage">{`${data.measured_count} מתוך ${data.population_count} בקשות שנסגרו ביקשו ${resource.name}`}</p>
     </>
   );
 }
 
 function emptyMessage(data: ResourceResponse | undefined, resource: Resource): string {
-  if (!data || data.population_count === 0) return "לא נפתחו בקשות בטווח שנבחר.";
+  // The cards are about the closed requests of the period; a period with none says so.
+  if (!data || data.population_count === 0) return "לא קיימות בקשות בטווח שנבחר.";
   // One request is "the only request", not "none of 1".
   if (data.population_count === 1) {
-    return `הבקשה היחידה שקיימת בטווח לא ביקשה ${resource.name}.`;
+    return `הבקשה היחידה שנסגרה מבין אלה שנפתחו בטווח לא ביקשה ${resource.name}.`;
   }
-  return `אף אחת מ${data.population_count} הבקשות לא ביקשה ${resource.name}.`;
+  return `אף אחת מ${data.population_count} הבקשות שנסגרו לא ביקשה ${resource.name}.`;
 }

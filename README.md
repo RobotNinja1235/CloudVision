@@ -194,6 +194,9 @@ non-production local development values.
 `frontend/.env` is optional: the API client falls back to
 `http://localhost:8000/api` when `VITE_API_BASE_URL` is unset.
 
+The top of `.env.example` lists the few lines a company install changes. The company's own server,
+step by step (in Hebrew): [`docs/operations/COMPANY_SETUP.he.md`](docs/operations/COMPANY_SETUP.he.md).
+
 > **Database port.** The container publishes PostgreSQL on host port
 > **5433** (`POSTGRES_HOST_PORT`), not 5432. A natively installed PostgreSQL
 > commonly owns 5432, and the application would then silently connect to the

@@ -3,6 +3,7 @@
     python -m app.jobs.classify_changes --dry-run
     python -m app.jobs.classify_changes --confirm
     python -m app.jobs.classify_changes --confirm --force
+    python -m app.jobs.classify_changes --confirm --include-baseline
 
 Local PostgreSQL plus the configured LLM gateway. ServiceNow is never
 contacted, no sync run is written and no watermark moves - classification is
@@ -14,6 +15,13 @@ is skipped without inference, so a re-run over a settled table costs almost
 nothing. ``--force`` overrides that, which is the escape hatch after swapping
 the underlying model: the model identifier is provenance rather than part of
 the currentness key, so a swap needs a deliberate operator decision.
+
+A Change loaded before ChangeForge (the retained baseline) has no classification row, and the
+specification keeps it out of inference until a live edit of its text: the model is never asked
+about it, and the product shows it as the default type. ``--include-baseline`` is the operator's
+explicit decision to classify that history too, as at the first connection of a model: each such
+Change is made eligible (its type is the default until the model answers) and is classified in the
+same run. A ``--dry-run`` with it counts them and writes nothing.
 
 Exit codes:
 
@@ -75,8 +83,11 @@ from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
 from app.services.change_classification import repository
 from app.services.change_classification.factory import build_classification_service
+from app.services.change_classification.prompt import classifier_fingerprint
 from app.services.change_classification.service import ChangeClassificationService
 from app.services.change_classification.types import ClassificationOutcome
+from app.services.changeforge import classification as eligibility
+from app.services.changeforge import cutover
 from app.services.sync.locking import advisory_lock_key, servicenow_sync_lock
 
 logger = get_logger(__name__)
@@ -107,6 +118,11 @@ It reads local PostgreSQL and calls the gateway only - ServiceNow is never
 contacted, and no watermark or sync run is touched.
 
 Re-run with --confirm to proceed, or --dry-run to see what would be classified.\
+"""
+
+CUTOVER_MESSAGE = """\
+The ChangeForge cutover is in progress, so nothing was made eligible and nothing was classified.
+Run this again when the cutover has finished.\
 """
 
 NOT_CONFIGURED_MESSAGE = """\
@@ -141,6 +157,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Reclassify even when the stored fingerprint and versions still "
         "match. Use after swapping the underlying model.",
+    )
+    parser.add_argument(
+        "--include-baseline",
+        action="store_true",
+        help="Also classify the retained baseline: Changes loaded before ChangeForge, which have "
+        "no classification row and are otherwise never offered to the model. They are made "
+        "eligible (the default type until the model answers) and classified in this run. With "
+        "--dry-run they are only counted.",
     )
     parser.add_argument(
         "--batch-size",
@@ -180,7 +204,41 @@ def classify_all(
         cursor = sys_ids[-1]
 
 
-def print_summary(outcome: ClassificationOutcome, *, dry_run: bool, model_id: str) -> None:
+def activate_baseline(session_factory: sessionmaker[Session], *, batch_size: int) -> int:
+    """Make every Change that has no classification row eligible, a batch at a time.
+
+    Returns how many were made eligible. One short transaction per batch, with the batch's rows
+    locked ``SKIP LOCKED``: the synchronisation is never waited on, and a row it holds is picked up
+    by the next run. Idempotent - a Change that has a row is not in the page, so a second run finds
+    nothing - and a Change that already has a real classification is never touched.
+    """
+    fingerprint = classifier_fingerprint()
+    activated = 0
+    cursor: str | None = None
+    while True:
+        with session_factory() as session, session.begin():
+            rows = eligibility.baseline_batch(session, after=cursor, limit=batch_size)
+            for row in rows:
+                if eligibility.activate(
+                    session,
+                    row.sys_id,
+                    short_description=row.short_description,
+                    description=row.description,
+                    fingerprint=fingerprint,
+                ):
+                    activated += 1
+        if not rows:
+            return activated
+        cursor = rows[-1].sys_id
+
+
+def print_summary(
+    outcome: ClassificationOutcome,
+    *,
+    dry_run: bool,
+    model_id: str,
+    baseline: int | None = None,
+) -> None:
     """Operator-facing summary. Identifiers and counters only."""
     heading = (
         "Change classification - DRY RUN (nothing was written)"
@@ -190,6 +248,9 @@ def print_summary(outcome: ClassificationOutcome, *, dry_run: bool, model_id: st
     print(heading)
     print()
     print(f"model: {model_id}")
+    if baseline is not None:
+        verb = "that would be made eligible" if dry_run else "made eligible"
+        print(f"baseline changes {verb}: {baseline}")
     print(f"scanned: {outcome.scanned}")
     print()
     # Selection: which records were even considered worth asking about.
@@ -197,7 +258,11 @@ def print_summary(outcome: ClassificationOutcome, *, dry_run: bool, model_id: st
     print(f"  eligible:             {outcome.eligible}")
     print(f"  skipped_current:      {outcome.skipped_current}")
     print(f"  skipped_locked:       {outcome.skipped_locked}")
+    print(f"  skipped_ineligible:   {outcome.skipped_ineligible}")
     print(f"  model_called:         {outcome.model_called}")
+    if outcome.skipped_ineligible and baseline is None:
+        # Not a fault: by the ChangeForge specification these were never offered to the model.
+        print("  (the retained baseline; --include-baseline makes it eligible and classifies it)")
     print()
     # Result: what came back. `accepted` splits into the two label counters
     # below it, which overlap with it rather than adding to it.
@@ -254,21 +319,37 @@ def main(argv: list[str] | None = None) -> int:
             print("Another classification run is already in progress; this one did nothing.")
             return EXIT_LOCKED
 
+        session_factory = get_session_factory()
+        baseline: int | None = None
+        if args.include_baseline:
+            with session_factory() as session:
+                fenced = not cutover.writes_permitted(session)
+                owed = eligibility.count_baseline(session)
+            if args.dry_run:
+                baseline = owed
+            elif fenced:
+                print(CUTOVER_MESSAGE)
+                return EXIT_FAILED
+            else:
+                baseline = activate_baseline(session_factory, batch_size=batch_size)
+
         outcome = classify_all(
-            get_session_factory(),
+            session_factory,
             service,
             dry_run=args.dry_run,
             force=args.force,
             batch_size=batch_size,
         )
 
-    print_summary(outcome, dry_run=args.dry_run, model_id=service.model_id)
+    print_summary(outcome, dry_run=args.dry_run, model_id=service.model_id, baseline=baseline)
     logger.info(
         "change_classification_run_finished",
         extra={
             "component": "change_classification",
             "dry_run": args.dry_run,
             "force": args.force,
+            "include_baseline": args.include_baseline,
+            "baseline_made_eligible": baseline,
             "scanned": outcome.scanned,
             "eligible": outcome.eligible,
             "model_called": outcome.model_called,

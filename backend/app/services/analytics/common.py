@@ -352,6 +352,25 @@ def bucket_series(range_: TimeRange, size: str) -> list[datetime]:
     return buckets
 
 
+#: The most words one search takes into account, and the longest a word may be.
+MAX_SEARCH_WORDS = 8
+MAX_SEARCH_WORD_LENGTH = 64
+
+
+def search_words(query: str | None) -> list[str]:
+    """The words typed in a search box: at most eight, each cut short; every one must match."""
+    return [word[:MAX_SEARCH_WORD_LENGTH] for word in (query or "").split()][:MAX_SEARCH_WORDS]
+
+
+def like_pattern(word: str) -> str:
+    """``word`` as the middle of a ``LIKE`` pattern, with its own wildcards made literal.
+
+    Used with ``escape="\\"``: a ``%`` or ``_`` typed is a character to find, not a wildcard.
+    """
+    escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 __all__ = [
     "DAY_BUCKET_MAX_DAYS",
     "MAPPING_AMBIGUOUS",
@@ -365,6 +384,8 @@ __all__ = [
     "bucket_series",
     "bucket_size",
     "build_average",
+    "like_pattern",
+    "search_words",
     "mapping_from_claimants",
     "resolve_team",
     "source_group_name",

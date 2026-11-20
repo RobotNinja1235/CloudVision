@@ -21,6 +21,13 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 
+from app.api.dashboard_support import (
+    SearchLimit,
+    SearchOffset,
+    SearchSpecDep,
+    SearchText,
+    search_error,
+)
 from app.api.deps import SessionDep
 from app.schemas.analytics import (
     AppliedRange,
@@ -46,9 +53,15 @@ from app.schemas.analytics import (
     VolumeBucket,
     VolumeResponse,
 )
-from app.schemas.dashboards import StatusRecordsResponse
+from app.schemas.dashboards import (
+    SearchField,
+    SearchFieldsResponse,
+    SearchRecordsResponse,
+    StatusRecordsResponse,
+)
 from app.schemas.time_range import TimeRange, TimeRangeDep
 from app.services.analytics import change_activity, change_dashboard
+from app.services.dashboards.search_filters import FilterError, describe
 
 router = APIRouter(prefix="/analytics/changes")
 
@@ -134,6 +147,49 @@ def read_lifecycle(
             LifecycleStatus(u_state=item.u_state, label=item.label, count=item.count)
             for item in counts
         ],
+    )
+
+
+@router.get(
+    "/search-records",
+    response_model=SearchRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of every activity, narrowed by the words typed in the page's search",
+)
+def read_search_records(
+    session: SessionDep,
+    spec: SearchSpecDep,
+    q: SearchText = "",
+    offset: SearchOffset = 0,
+    limit: SearchLimit = 10,
+) -> SearchRecordsResponse:
+    try:
+        page = change_dashboard.search(
+            session,
+            q,
+            offset=offset,
+            limit=limit,
+            conditions=spec.conditions,
+            match=spec.match,
+            sort=spec.sort,
+        )
+    except FilterError as exc:
+        raise search_error(exc) from exc
+    return SearchRecordsResponse(query=q, date_kind="planned_start", **page)
+
+
+@router.get(
+    "/search-fields",
+    response_model=SearchFieldsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The fields the activities list can be filtered and ordered by, with their choices",
+)
+def read_search_fields(session: SessionDep) -> SearchFieldsResponse:
+    return SearchFieldsResponse(
+        fields=[
+            SearchField.model_validate(item)
+            for item in describe(change_dashboard.search_fields(), session)
+        ]
     )
 
 

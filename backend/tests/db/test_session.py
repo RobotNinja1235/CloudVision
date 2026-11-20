@@ -52,3 +52,11 @@ def test_engine_password_is_not_exposed_by_repr() -> None:
         assert "not-a-real-password" not in str(engine.url)
     finally:
         engine.dispose()
+
+
+def test_the_pool_has_room_for_the_threads_a_busy_page_runs() -> None:
+    """The default 5 + 10 made the 16th simultaneous request wait ten seconds for a connection."""
+    options = engine_options(make_settings())
+
+    assert options["pool_size"] == 20
+    assert options["max_overflow"] == 20

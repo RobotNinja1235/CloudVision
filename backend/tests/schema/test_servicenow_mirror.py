@@ -23,6 +23,7 @@ from app.models.servicenow import (
     REQUEST_ITEM_TABLE,
     ChangeRequest,
 )
+from app.services.servicenow import registry
 from app.services.servicenow.datasets import REQUESTED_AS, companion_columns
 
 pytestmark = pytest.mark.integration
@@ -89,6 +90,11 @@ class TestColumnNamesMatchDiscovery:
             # that already exists - see `servicenow/datasets.py` and FIELD_MAPPING.md.
             modelled -= set(companion_columns(model_table))
             modelled -= set(REQUESTED_AS.get(model_table, {}))
+            # Two more kinds, both declared by the registry rather than found by discovery: the
+            # open-ended `attributes` column, and the typed columns of the company's own fields
+            # (a field the discovery run never looked at, typed by `config/servicenow_schema.toml`).
+            modelled -= {"attributes"}
+            modelled -= set(registry.column_types_of(model_table))
             verified = {
                 field["internal_name"]
                 for field in discovery["tables"][dataset]["fields"].values()
@@ -279,10 +285,12 @@ class TestSourceVersusDerived:
         removal. Written as a set comparison so the next extra column fails
         here rather than being normalised into the expectation.
         """
+        # `attributes` is the registry's open-ended column - the added form fields live in it - and
+        # not a typed source fact: the contract is about the typed columns.
         columns = {
             column.name
             for column in Base.metadata.tables[CHANGE_TABLE].columns
-            if not column.name.startswith("db_")
+            if not column.name.startswith("db_") and column.name != "attributes"
         }
 
         assert columns == self.CHANGE_SOURCE_CONTRACT

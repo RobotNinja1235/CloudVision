@@ -74,7 +74,7 @@ class TestHowCurrentTheCopyIs:
         assert service(fake, session_factory).run_cycle().status == "succeeded"
 
         soon = self.read(session_factory, datetime.now(UTC) + timedelta(minutes=2))
-        later = self.read(session_factory, datetime.now(UTC) + timedelta(minutes=40))
+        later = self.read(session_factory, datetime.now(UTC) + timedelta(minutes=120))
 
         assert soon.state == "fresh"
         assert later.state == "stale"

@@ -22,6 +22,9 @@ is a different question from whether it opened during the selected period, and a
 request that has since closed did still open in that period. So R1-R5 select on
 ``opened_at`` alone. Mixing the snapshot's membership into a range query is an
 easy and invisible error: the numbers stay plausible and simply under-report.
+The one exception is *visibility*, decided by the owner: requests in the states the
+registry hides (Closed Incomplete and On Hold) are in no figure at all - they are
+still read and stored, so a request that leaves those states is followed.
 
 **Raw integers are the identity; labels are a neutral function of them.**
 Discovery captured request ``state`` choices from *sample records*, not from the
@@ -54,6 +57,8 @@ from app.services.analytics.common import (
     team_filter,
     team_resolution,
 )
+from app.services.servicenow.request_names import request_name_expression
+from app.services.servicenow.visibility import visible_requests
 
 #: The one business-event column every range metric is filtered on. Named
 #: rather than implied, so no query has to decide for itself.
@@ -69,6 +74,15 @@ DEFAULT_OLDEST_LIMIT = 10
 NO_STATE_LABEL = "ללא מצב"
 NO_URGENCY_LABEL = "ללא דחיפות"
 NO_PRIORITY_LABEL = "ללא עדיפות"
+
+
+def owned_by(team: str | None) -> list[Any]:
+    """The requests a figure may rest on: the team's, and only those whose state may be shown.
+
+    A request in Closed Incomplete or On Hold is read and stored but is in no figure, list or chart
+    (``app.services.servicenow.visibility``).
+    """
+    return [*team_filter(RequestItem.assignment_group, team), *visible_requests(RequestItem.state)]
 
 
 def _seconds(expression: Any) -> Any:
@@ -139,7 +153,7 @@ def summary(session: Session, range_: TimeRange, *, team: str | None = None) -> 
             .select_from(RequestItem.__table__)
             .where(
                 *_in_range(range_, OPENED_AXIS),
-                *team_filter(RequestItem.assignment_group, team),
+                *owned_by(team),
             )
         ).scalar_one()
     )
@@ -167,7 +181,7 @@ def opened_by_team(
         select(RequestItem.assignment_group, func.count().label("count"))
         .where(
             *_in_range(range_, OPENED_AXIS),
-            *team_filter(RequestItem.assignment_group, team),
+            *owned_by(team),
         )
         .group_by(RequestItem.assignment_group)
         .order_by(func.count().desc(), nullslast(RequestItem.assignment_group.asc()))
@@ -222,7 +236,7 @@ def _grouped_by_number(
         select(column, func.count().label("count"))
         .where(
             *_in_range(range_, OPENED_AXIS),
-            *team_filter(RequestItem.assignment_group, team),
+            *owned_by(team),
         )
         .group_by(column)
         .order_by(nullslast(column.asc()))
@@ -292,7 +306,7 @@ def opened_trend(session: Session, range_: TimeRange, *, team: str | None = None
         select(bucket.label("bucket"), func.count().label("count"))
         .where(
             *_in_range(range_, OPENED_AXIS),
-            *team_filter(RequestItem.assignment_group, team),
+            *owned_by(team),
         )
         .group_by(bucket)
     )
@@ -332,7 +346,7 @@ def lifecycle(
         select(RequestItem.state, func.count().label("count"))
         .where(
             *_in_range(range_, OPENED_AXIS),
-            *team_filter(RequestItem.assignment_group, team),
+            *owned_by(team),
         )
         .group_by(RequestItem.state)
         .order_by(nullslast(RequestItem.state.asc()))
@@ -384,7 +398,7 @@ def open_by_state(session: Session, *, team: str | None = None) -> dict[str, Any
     open requests still returns the capture instant and the unknown count rather
     than no rows at all.
     """
-    owned = team_filter(RequestItem.assignment_group, team)
+    owned = owned_by(team)
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
     totals = (
         select(
@@ -470,7 +484,7 @@ def oldest_open(
     invisible.
     """
     bounded = max(1, min(limit, MAX_OLDEST_LIMIT))
-    owned = team_filter(RequestItem.assignment_group, team)
+    owned = owned_by(team)
 
     capture = select(func.statement_timestamp().label("captured_at")).cte("capture")
 
@@ -501,7 +515,7 @@ def oldest_open(
         select(
             RequestItem.sys_id.label("sys_id"),
             RequestItem.number.label("number"),
-            RequestItem.short_description.label("short_description"),
+            request_name_expression().label("short_description"),
             RequestItem.assignment_group.label("assignment_group"),
             RequestItem.opened_at.label("opened_at"),
             _seconds(capture.c.captured_at - RequestItem.opened_at).label("age_seconds"),

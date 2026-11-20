@@ -1,5 +1,13 @@
 # ServiceNow field mapping - the owner's updated incident, problem and request-item fields
 
+> **Superseded for fields by the registry (2026-10-16).** The per-field mapping is now
+> `config/servicenow_schema.toml`, and [`FIELD_CATALOG.md`](FIELD_CATALOG.md) is **generated** from it
+> (`python -m app.jobs.export_servicenow_schema --write`; a test fails when it drifts): every field, the
+> path asked for in each profile (`company`, `pdi_demo`), its type, where it is stored, whether it is shown
+> and exposed to the assistant, and how sure we are of it (`USER_CONFIRMED`, `PHOTO_OBSERVED`, `REPO_VERIFIED`,
+> `DEV_VERIFIED`, `COMPANY_UNVERIFIED`, `UNKNOWN`). This document stays as the 2026-10-14 record of what was
+> changed and of the inventory of reads; the tables below are history, not the current list of fields.
+
 Written 2026-10-14. This is the per-field mapping of the fields the owner added or re-pointed on the
 Tickets (`incident`), Problems (`problem`) and Requests (`sc_req_item`) pages, and the inventory of
 every place CloudVision reads ServiceNow, so that it can be seen - and a test pins - that adding the
@@ -23,6 +31,21 @@ fields **edited existing reads and added none**.
 
 ## 2. The inventory of reads
 
+**Update 2026-10-16.** The seven-table feed design below was replaced by plans: the request variables are one
+dot-walked read of `sc_item_option_mtom` (`services/sync/variables_plan.py`), the first answer to an Urgent ticket one
+journal read per round (`services/sync/first_response_plan.py`), and the SLA tables stay off. `sc_item_option`,
+`item_option_new`, `sys_user` and `sys_journal_field` are not staged or mirrored at all. See
+`docs/operations/HOURLY_SYNC.md` §3. **Update 2026-11-19:** the company's first answer, for every priority,
+comes from the completed rows of the four Priority SLA definitions in `task_sla`, one row per ticket
+(`services/sync/sla_response.py`, `incident_sla_responses`); the journal read is the demonstration's only.
+
+**Moved (hourly sync).** `services/record_facts/{first_response,request_variables,sla}.py` no longer
+read ServiceNow: their six call sites are gone. The tables they read (`sys_user`,
+`sys_journal_field`, `task_sla`, `contract_sla`, `sc_item_option_mtom`, `sc_item_option`,
+`item_option_new`) are read by `services/sync/feeds.py` - one `get_records_page` per table per round, by
+time, for every consumer - and the steps read what it kept (`servicenow_feed_rows`). That is a read
+replaced, not added: see `docs/operations/HOURLY_SYNC.md` for the table, the fields and the consumers.
+
 Every call site of `get_records` / `iter_records` in `backend/app`, by module. The count per module
 is pinned by `tests/servicenow/test_updated_fields.py::TestNoReadIsAddedOrRemoved`; a change to it is
 a read added or taken away and has to be a decision, written down here.
@@ -33,9 +56,6 @@ a read added or taken away and has to be a decision, written down here.
 | `services/servicenow/importer.py` | 2 | The same datasets | The same field list, by the same function (`requested_fields`) | Same | The initial import / `--refresh-existing`, run by an operator | `sysparm_limit` + `sysparm_offset` |
 | `services/servicenow/client.py` | 7 | Connectivity probe, schema reads, a Table API page | `sys_id`, or the caller's list | - | Probe at start-up; the rest on behalf of the callers above | `sysparm_limit`/`offset` |
 | `services/servicenow/discovery.py` | 3 | Connectivity table; schema discovery (`sys_dictionary`, ...) | Dictionary columns | - | Only when discovery is run on purpose | One page per table |
-| `services/record_facts/first_response.py` | 2 | `sys_user`, `sys_journal_field` | `sys_id`, `user_name`; `element_id`, `sys_created_on`, `sys_created_by` | `name=incident^element=comments`, `IN` batches | Record-facts job; **kept running, but the Tickets page no longer reads its result** (it reads `u_first_response_at`) | `iter_records`, `PAGE_SIZE` |
-| `services/record_facts/request_variables.py` | 6 | `sc_item_option_mtom`, `sc_item_option`, `item_option_new` | The option/definition identities and values | `IN` batches, `sys_updated_on>=` | Record-facts job. **Kept**: it still supplies the form values the Requests page falls back to when `variables.is_an_urgent_production_issue` did not come back on the item read | `iter_records` |
-| `services/record_facts/sla.py` | 3 | `contract_sla`, `task_sla` | `sys_id`, `name`; `task`, `sys_created_on`; `sys_id`, `task`, `sla` | `sys_created_on>=`, `IN` batches | Record-facts job (False Urgent, unchanged) | `iter_records` |
 | `services/activity_children/{detect,reconcile,streams}.py` | 1 + 1 + 3 | `change_request` children, `sys_attachment` | Activity and attachment fields | `IN` batches, cursors | The activity-children cycle (Activities, unchanged) | `limit`/`offset` |
 | `services/activity_coordination/{metadata,record}.py` | 7 + 2 | `sys_dictionary`, `sys_ui_*`, `sys_db_object`, `change_request`, `sys_attachment` | Metadata and the change's fields | `IN` batches | Activity coordination (unchanged) | one page |
 
@@ -52,7 +72,7 @@ internal name, as everywhere in the mirror (migration `0041_updated_ticket_field
 | ServiceNow field | Type | Local column | Notes |
 |---|---|---|---|
 | `number`, `opened_at`, `short_description`, `description`, `impact`, `assignment_group`, `business_service`, `sys_created_on`, `sys_updated_on` | as before | as before | Unchanged. `business_service` is a reference to `cmdb_ci_service`; the page shows that table's `name`, found by the stored identity in one lookup per page |
-| `u_new_status` | choice | `u_new_status` | Unchanged mapping, raw value kept; a value the page does not know is shown as stored (never as a stage it is not in) |
+| `state` | choice (integer) | `state` | The stage of a ticket: New, In Progress, and Resolved or Closed as the last shape. On Hold and Canceled are not shown. The custom `u_new_status` is no longer read |
 | `u_first_response_at` | glide_date_time | `u_first_response_at` | UTC instant. Time to first response = `u_first_response_at - opened_at`, averaged **per assignment-group id**; only a valid, non-negative pair counts. Zero counts as a response; missing is *no data*; negative is a source fault and is excluded; none is shown as 0 |
 | `u_project` | **reference** | `u_project` (identity, `sys_id`) and `u_project_name` (display text) | Both sides arrive in the same response (`sysparm_display_value=all`). Grouping and filtering use the identity; two projects with one name are two projects. **Not** `u_cloudvision_project` |
 
@@ -60,7 +80,7 @@ internal name, as everywhere in the mirror (migration `0041_updated_ticket_field
 
 | ServiceNow field | Local column | Notes |
 |---|---|---|
-| `number`, `u_new_status`, `short_description`, `description`, `assignment_group`, `business_service`, `opened_at`, `sys_created_on`, `sys_updated_on` | as before | Unchanged |
+| `number`, `state`, `short_description`, `description`, `assignment_group`, `business_service`, `opened_at`, `sys_created_on`, `sys_updated_on` | as before | Unchanged |
 | `closed_at` | `closed_at` | New. A resolved problem may have **no** closing time; none is invented and `sys_updated_on` is never used for it. The resolution duration is still `resolved_at - opened_at` (unchanged) |
 
 A problem has no Project and no first response; neither is read or shown for it.
@@ -69,7 +89,8 @@ A problem has no Project and no first response; neither is read or shown for it.
 
 | ServiceNow field | Type | Local column | Notes |
 |---|---|---|---|
-| `number`, `short_description`, `description`, `u_new_status`, `opened_at`, `sys_created_on`, `sys_updated_on` | as before | as before | Unchanged |
+| `number`, `description`, `state`, `opened_at`, `sys_created_on`, `sys_updated_on` | as before | as before | Unchanged |
+| `cat_item.name` | `short_description` (compatible title column) and `attributes.catalog_item_name` | text | The request's name. The company has no request `short_description` source field, so it is never requested; the dot-walked name travels in the same read, once. The dialog and request lists prefer the existing catalogue-name snapshot immediately, without a backfill or migration. |
 | `u_project` | reference | `u_project`, `u_project_name` | As on an incident |
 | `u_cpu`, `u_memory` | decimal | `u_cpu`, `u_memory` (`NUMERIC(18,3)`) | GB. Each its own column |
 | `u_object`, `u_block` | decimal | `u_object`, `u_block` | TB. Each its own column |

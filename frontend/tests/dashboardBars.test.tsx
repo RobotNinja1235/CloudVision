@@ -124,3 +124,54 @@ describe("a chart's bars", () => {
     expect(label?.textContent).toBe("Compute-Switch-CTS");
   });
 });
+
+describe("a chart with more than five bars", () => {
+  const MANY = [
+    { label: "Network", value: 7, text: "7" },
+    { label: "Core", value: 1, text: "1" },
+    { label: "NocNoc", value: 6, text: "6" },
+    { label: "Storage", value: 5, text: "5" },
+    { label: "NocBen", value: 4, text: "4" },
+    { label: "Noc", value: 3, text: "3" },
+    { label: "Data", value: 2, text: "2" },
+  ];
+
+  it("draws the five largest, in the order the page gave them", () => {
+    render(<HorizontalBars bars={MANY} name="x" caption="ימים" onSelect={() => undefined} />);
+
+    const bars = screen
+      .getAllByRole("button")
+      .filter((button) => button.classList.contains("ops-bar-button"));
+
+    expect(bars.map((button) => button.getAttribute("aria-label")?.split(":")[0])).toEqual([
+      "Network",
+      "NocNoc",
+      "Storage",
+      "NocBen",
+      "Noc",
+    ]);
+  });
+
+  it("still opens the list of the bar that was pressed, by its place in the page's own list", async () => {
+    const user = userEvent.setup();
+    const pressed: number[] = [];
+    render(
+      <HorizontalBars
+        bars={MANY}
+        name="x"
+        caption="ימים"
+        onSelect={(index) => pressed.push(index)}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /^NocBen:/ }));
+
+    expect(pressed).toEqual([4]);
+  });
+
+  it("says nothing about a limit when five or fewer are drawn", () => {
+    render(<HorizontalBars bars={MANY.slice(0, 5)} name="x" caption="ימים" />);
+
+    expect(screen.queryByText(/מוצגים/)).toBeNull();
+  });
+});

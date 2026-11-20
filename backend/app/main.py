@@ -14,10 +14,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
+from app.core.compression import CompressExceptFiles
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import RequestContextMiddleware
+from app.core.static_frontend import mount_frontend
 from app.db.session import dispose_engine
 
 logger = get_logger(__name__)
@@ -86,6 +88,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
 
     app.add_middleware(RequestContextMiddleware)
+    # Smaller answers (the owner asked for speed, 2026-11-09): JSON and text of a kilobyte or more
+    # are compressed; a client that does not ask for it gets them as they were.
+    app.add_middleware(CompressExceptFiles, minimum_size=1024, compresslevel=5)
 
     allowed_origins = settings.allowed_origins
     if not allowed_origins and settings.is_production:
@@ -119,6 +124,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(api_router, prefix=API_PREFIX)
+    # After the router, so that every route of the API wins over a file of the page.
+    if mount_frontend(app, settings.frontend_dist_dir):
+        logger.info("frontend_served", extra={"component": "api", "directory": "frontend_dist_dir"})
     return app
 
 

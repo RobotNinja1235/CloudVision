@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Integer, Select, and_, cast, or_
+from sqlalchemy import Integer, Select, and_, cast, literal, or_, select
 
 from app.models.search import SearchDocument
 from app.models.servicenow import (
@@ -57,7 +57,9 @@ from app.models.servicenow import (
     INCIDENT_TABLE,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
+    RequestItem,
 )
+from app.services.servicenow import vocabulary
 
 #: Metadata keys this module reads, and the builders that write them. Kept
 #: explicit so a reader can check the claim without going hunting.
@@ -99,6 +101,40 @@ OPENED_AT_KEY = "opened_at"
 
 def _metadata(key: str) -> Any:
     return SearchDocument.__table__.c["metadata"][key].astext
+
+
+def visibility_predicates() -> list[Any]:
+    """What no query may rank, whatever it asked: requests in a state the registry hides.
+
+    Applied by the retrieval statement itself, beside whatever the question constrained, so a
+    request in Closed Incomplete or On Hold is not found by a search or an assistant answer. The
+    document stays indexed (the request may come back); it is only never returned.
+
+    **The mirror decides, not the index.** The document's own ``state`` metadata is a copy taken
+    when it was indexed, and the index can lag the mirror by as long as a refresh takes or fails: a
+    request that moved to a hidden state would be returned from the stale document until then (and
+    one that came back would stay hidden). So the state is read from the mirror row the document
+    describes - one primary-key lookup per candidate - and the metadata is only an optimisation
+    that is never believed over it.
+    """
+    hidden = vocabulary.hidden_request_states()
+    if not hidden:
+        return []
+    hidden_now = (
+        select(literal(1))
+        .select_from(RequestItem)
+        .where(
+            RequestItem.sys_id == SearchDocument.source_identity,
+            RequestItem.state.in_(list(hidden)),
+        )
+        .exists()
+    )
+    return [
+        or_(
+            SearchDocument.source_table != REQUEST_ITEM_TABLE,
+            ~hidden_now,
+        )
+    ]
 
 
 def _state_matches(table: str, states: Sequence[int]) -> Any:
@@ -241,4 +277,4 @@ class SearchFilters:
 NO_FILTERS = SearchFilters()
 
 
-__all__ = ["NO_FILTERS", "SearchFilters"]
+__all__ = ["NO_FILTERS", "SearchFilters", "visibility_predicates"]

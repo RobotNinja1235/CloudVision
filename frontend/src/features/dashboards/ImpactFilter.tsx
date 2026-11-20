@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
-import { SLA_FIRST_RESPONSE } from "./constants";
+import { SLA_FIRST_RESPONSE, impactColourStyle } from "./constants";
 
 /**
  * The Impact filter: a multi-select that shows what it holds.
@@ -64,7 +64,12 @@ function SlaInfo({ levels }: { levels: readonly string[] }) {
             {rows.map((row) => (
               <tr key={row.value}>
                 <th scope="row">
-                  <span className="ops-impact__dot" data-level={row.value} aria-hidden="true" />
+                  <span
+                    className="ops-impact__dot"
+                    data-level={row.value}
+                    style={impactColourStyle(row.value)}
+                    aria-hidden="true"
+                  />
                   {row.label}
                 </th>
                 <td>{row.yellow}</td>
@@ -159,7 +164,12 @@ export function ImpactFilter({
       <div className="ops-impact__control" data-open={open}>
         <ul className="ops-impact__chips" aria-label="רמות Impact שנבחרו">
           {chosen.map((option) => (
-            <li key={option.value} className="ops-impact__chip" data-level={option.value}>
+            <li
+              key={option.value}
+              className="ops-impact__chip"
+              data-level={option.value}
+              style={impactColourStyle(option.value)}
+            >
               <span>{option.label}</span>
               <button
                 type="button"
@@ -219,7 +229,12 @@ export function ImpactFilter({
                 <span className="ops-impact__check" aria-hidden="true">
                   {isSelected ? "✓" : ""}
                 </span>
-                <span className="ops-impact__dot" data-level={option.value} aria-hidden="true" />
+                <span
+                  className="ops-impact__dot"
+                  data-level={option.value}
+                  style={impactColourStyle(option.value)}
+                  aria-hidden="true"
+                />
                 {option.label}
               </li>
             );

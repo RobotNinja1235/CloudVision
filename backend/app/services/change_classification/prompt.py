@@ -22,7 +22,11 @@ from __future__ import annotations
 
 import hashlib
 
-from app.services.change_classification.taxonomy import TAXONOMY_DEFINITIONS, ChangeType
+from app.services.change_classification.taxonomy import (
+    DECISION_RULES,
+    TAXONOMY_DEFINITIONS,
+    ChangeType,
+)
 from app.services.change_classification.types import NormalizedInput
 
 #: Semantic version of the prompt's meaning. Bumped deliberately when the
@@ -48,7 +52,10 @@ from app.services.change_classification.types import NormalizedInput
 #: answer, and prompts are sensitive enough that "this rule was inert" is a
 #: prediction rather than a fact. A bump makes existing classifications
 #: eligible for reconsideration, which is the correct outcome if it was not.
-PROMPT_VERSION = "change-type-prompt-v3"
+#:
+#: ``v4`` (2026-11-20): the definitions are the owner's own, in Hebrew, with examples and the line
+#: to the nearest type, and the prompt carries the decision rules for the choices where two fit.
+PROMPT_VERSION = "change-type-prompt-v4"
 
 #: Semantic version of the classification pipeline as a whole: normalisation,
 #: prompt, parsing and acceptance policy together.
@@ -61,7 +68,7 @@ CLASSIFIER_VERSION = "change-type-v2"
 #: the two can move independently - a reworded definition is not a new category
 #: list - and both belong in the fingerprint, because either can change an
 #: answer.
-TAXONOMY_VERSION = "change-type-taxonomy-he-v1"
+TAXONOMY_VERSION = "change-type-taxonomy-he-v2"
 
 #: Semantic version of the structured-output contract the parser enforces.
 OUTPUT_SCHEMA_VERSION = "change-type-output-v1"
@@ -134,6 +141,10 @@ def render_taxonomy() -> str:
     )
 
 
+def render_rules() -> str:
+    return "\n".join(f"- {rule}" for rule in DECISION_RULES)
+
+
 #: Written in place of a fence token found inside the record itself.
 NEUTRALISED_FENCE = "[fence-marker-removed]"
 
@@ -175,6 +186,7 @@ def build_prompt(normalized: NormalizedInput) -> str:
     return (
         f"{SYSTEM_INSTRUCTIONS}\n\n"
         f"TAXONOMY:\n{render_taxonomy()}\n\n"
+        f"WHEN TWO CATEGORIES FIT:\n{render_rules()}\n\n"
         f"{CONTENT_OPEN}\n{render_record(normalized)}\n{CONTENT_CLOSE}\n\n"
         "JSON:"
     )

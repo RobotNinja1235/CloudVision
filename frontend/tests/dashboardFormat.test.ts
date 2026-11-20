@@ -72,7 +72,7 @@ describe("a duration in a table", () => {
     [58 * MIN, "58 דק׳"],
     [1 * HOUR, "1 ש׳"],
     [4 * HOUR + 32 * MIN, "4 ש׳ 32 דק׳"],
-    [1 * DAY, "1 ימים"],
+    [1 * DAY, "1 יום"],
     [2 * DAY + 3 * HOUR, "2 ימים 3 ש׳"],
     [5 * DAY + 5 * HOUR + 40 * MIN, "5 ימים 5 ש׳"],
   ])("%d seconds reads %s", (seconds, text) => {
@@ -162,5 +162,35 @@ describe("a chart's axis", () => {
 
   it("has an axis even when there is nothing to draw", () => {
     expect(niceAxis(0)).toEqual({ max: 1, ticks: [0, 1] });
+  });
+});
+
+describe("an instant is written in Israel's zone across both clock changes", () => {
+  // The expected texts are what Python's zoneinfo (the zone database the backend and the report use)
+  // makes of the same instants: the screen of this application and the instance's own screen read
+  // one hour. The hour that repeats when summer time ends is written the same for both of its
+  // instants, and the hour that does not exist when it starts is never written.
+  it.each([
+    ["2026-10-24T22:30:00Z", "25/10/2026 01:30"],
+    ["2026-10-24T22:59:59Z", "25/10/2026 01:59"],
+    ["2026-10-24T23:00:00Z", "25/10/2026 01:00"],
+    ["2026-10-24T23:30:00Z", "25/10/2026 01:30"],
+    ["2027-03-25T23:59:59Z", "26/03/2027 01:59"],
+    ["2027-03-26T00:00:00Z", "26/03/2027 03:00"],
+    ["2026-09-19T16:48:39Z", "19/09/2026 19:48"],
+    ["2026-11-02T11:34:27Z", "02/11/2026 13:34"],
+  ])("%s is written %s", (instant, written) => {
+    expect(formatStamp(instant, "Asia/Jerusalem")).toBe(written);
+  });
+
+  it("writes the short form of an instant on the day the clocks go forward without 02:xx", () => {
+    expect(formatShortStamp("2027-03-25T23:59:59Z", "Asia/Jerusalem")).toBe("26/03 01:59");
+    expect(formatShortStamp("2027-03-26T00:00:00Z", "Asia/Jerusalem")).toBe("26/03 03:00");
+  });
+
+  it("does not depend on the zone of the machine that runs it", () => {
+    // The same instant in two zones differs by their offset, and nothing else decides it.
+    expect(formatStamp("2026-11-02T11:34:27Z", "UTC")).toBe("02/11/2026 11:34");
+    expect(formatStamp("2026-11-02T11:34:27Z", "Asia/Jerusalem")).toBe("02/11/2026 13:34");
   });
 });

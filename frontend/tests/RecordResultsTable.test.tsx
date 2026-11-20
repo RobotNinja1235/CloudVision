@@ -185,7 +185,7 @@ describe("assistant record presentation", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
-  it("marks the number column as tight and the service and team columns as larger, in every table", () => {
+  it("marks the number column as tight, and the name as the one column that reads from its start, in every table", () => {
     for (const table of ["change_request", "incident", "problem", "sc_req_item"]) {
       const { unmount } = render(
         <RecordResultsTable
@@ -194,21 +194,22 @@ describe("assistant record presentation", () => {
           serviceNowBaseUrl={null}
         />,
       );
-      for (const heading of ["מספר"]) {
-        expect(screen.getByRole("columnheader", { name: heading })).toHaveClass(
-          "assistant-record-results__number",
-        );
-      }
-      for (const heading of ["שירות", "צוות"]) {
-        expect(screen.getByRole("columnheader", { name: heading })).toHaveClass(
-          "assistant-record-results__label",
-        );
-      }
+      expect(screen.getByRole("columnheader", { name: "מספר" })).toHaveClass(
+        "assistant-record-results__number",
+      );
+      expect(screen.getByRole("columnheader", { name: "שם" })).toHaveClass(
+        "assistant-record-results__name",
+      );
       const first = screen.getAllByRole("row")[1] as HTMLElement;
       const cells = within(first).getAllByRole("cell");
       expect(cells[0]).toHaveClass("assistant-record-results__number");
-      expect(cells[3]).toHaveClass("assistant-record-results__label");
-      expect(cells[4]).toHaveClass("assistant-record-results__label");
+      expect(cells[1]).toHaveClass("assistant-record-results__name");
+      // Every other column - the heading and the cells - is centred: only the name says "start".
+      const starts = [...document.querySelectorAll('[data-align="start"]')];
+      expect(starts.length).toBeGreaterThan(0);
+      expect(new Set(starts.map((cell) => cell.getAttribute("data-column")))).toEqual(
+        new Set(["name"]),
+      );
       unmount();
     }
   });
@@ -304,8 +305,8 @@ describe("assistant record presentation", () => {
 
   it.each([
     ["change_request", "פעילויות", "התחלה מתוכננת"],
-    ["problem", "תקלות", "מועד פתיחה"],
-    ["sc_req_item", "בקשות", "מועד פתיחה"],
+    ["problem", "תקלות", "נפתח בתאריך"],
+    ["sc_req_item", "בקשות", "נפתח בתאריך"],
   ])("renders %s as a record table with its own date meaning", (table, title, dateHeading) => {
     render(
       <RecordResultsTable
@@ -320,7 +321,6 @@ describe("assistant record presentation", () => {
   });
 
   it("keeps evidence IDs in metadata while removing them and duplicate rows from visible prose", async () => {
-    const user = userEvent.setup();
     renderWithProviders(
       <ChatMessage
         turn={{
@@ -338,11 +338,8 @@ describe("assistant record presentation", () => {
     expect(screen.getByText(/אפשר לצמצם את הטווח/)).toBeInTheDocument();
     expect(screen.queryByText(/\[Q1\]/)).not.toBeInTheDocument();
     expect(screen.getByRole("table")).toBeInTheDocument();
-    expect(screen.getByText("פירוט מקורות לבדיקה: 1 חישוב מהמסד")).toBeInTheDocument();
+    expect(screen.queryByText(/פירוט מקורות לבדיקה/)).not.toBeInTheDocument();
     expect(screen.queryByText("מקורות (1)")).not.toBeInTheDocument();
-    await user.click(screen.getByText("פירוט מקורות לבדיקה: 1 חישוב מהמסד"));
-    // Once, in the card the sources open to. The answer's own signature no longer carries it.
-    expect(screen.getAllByText("חישוב מהמסד")).toHaveLength(1);
   });
 
   it("does not suppress a non-list answer or make a semantic hit into a record table", () => {

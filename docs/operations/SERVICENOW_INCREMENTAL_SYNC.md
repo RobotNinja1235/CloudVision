@@ -1,7 +1,8 @@
 # Runbook: ServiceNow incremental synchronisation
 
 Keeps the PostgreSQL mirror current by re-reading only what changed in
-ServiceNow, every 10 minutes.
+ServiceNow, once an hour: **one request per source table per round**
+(`docs/operations/HOURLY_SYNC.md`).
 
 ```bash
 cd backend
@@ -109,6 +110,13 @@ upsert keyed on `sys_id`.
 
 It has never been there to rescue records updated after the boundary — those
 are newer than the stored cursor and the next cycle picks them up naturally.
+
+**Since 2026-10-23 a window read to its end is closed.** The cursor of a table whose walk reached
+the end of its window (no cut-off answer) moves to the newest closed second of it
+(`closed_through(sync_to, clock skew)`), so the next read starts at `closed - overlap` and a table
+that did not change answers with nothing. Before, a quiet table's window started at its newest row for
+ever and every cycle handed that row back (counted `unchanged`). The cost is bounded by the overlap:
+rows edited in the last `overlap` seconds before a cycle come back once.
 
 ### A table with no watermark fails loudly
 
@@ -234,13 +242,16 @@ nothing.
 
 | Step | Reads from ServiceNow | Writes locally |
 |---|---|---|
-| `first_response` | the customer-visible journal (`sys_journal_field`) of tickets opened in the lookback, one batched query per page | `incident_first_responses` |
-| `request_variables` | `sc_item_option_mtom`, `sc_item_option`, `item_option_new` for a page of request items at once | `request_item_variables` |
-| `sla_matches` | `contract_sla` (the definitions' names, a few times a day) and `task_sla` (a batch of tickets at once) | `sla_definitions`, `incident_slas`, `incident_sla_checks` |
+| `first_response` | nothing: the **first-response plan** of the source round reads the journal of the Urgent tickets with no answer yet, once per round, and stores only the result (`HOURLY_SYNC.md` §4) - the demonstration's. The company's first answer is the first-answer SLA read of the same round (`task_sla`, one row per ticket: `HOURLY_SYNC.md`, "First response of every ticket") | `incident_first_responses` (demonstration), `incident_sla_responses` (company) |
+| `request_variables` | nothing: the **variables plan** reads `sc_item_option_mtom` once per round with the answer and the question dot-walked in, into `request_variables`; this step turns that table into facts | `request_item_variables` |
+| `sla_matches` | nothing: the SLA pull (`task_sla`, `contract_sla`) is switched off by the owner; when enabled, the generic window plan reads each table once per round | `sla_definitions`, `incident_slas`, `incident_sla_checks` |
 | `problem_nature` | nothing - it reads the mirrored problem and asks the classifier model | `record_classifications` |
 
-Every request is a GET inside the access policy's `scheduled` context under its own purpose
-(`first_response`, `request_variables`), so ServiceNow's log can attribute it; nothing is written to
+None of these steps asks ServiceNow. What is read, when, and under which slot budget is in
+[`HOURLY_SYNC.md`](HOURLY_SYNC.md).
+
+Every request of the source round is a GET inside the access policy's `scheduled` context under its own
+purpose (`first_response`, `request_variables`), so ServiceNow's log can attribute it; nothing is written to
 ServiceNow, not a ticket, not `u_new_status`, not `state`, and no business rule is installed. The
 model's choice of a problem's nature never leaves CloudVision.
 
@@ -252,7 +263,7 @@ RECORD_FACTS_CLASSIFIER_CONCURRENCY=4
 PROBLEM_NATURE_MIN_CONFIDENCE=0.70
 SUPPORT_PARENT_GROUP_NAME=Compute-Switch-CTS
 # INCIDENT_IMPACT_URGENT_VALUE=
-FALSE_URGENT_SLA_NAME=Priority Critical
+FALSE_URGENT_SLA_NAME=Priority Critical - Iron Swords
 # FALSE_URGENT_SLA_SYS_ID=
 ```
 
@@ -264,7 +275,7 @@ element `impact`) and never guess it. The False Urgent card counts the tickets t
 when that SLA is not in ServiceNow, when the read failed (instance unreachable) or was
 refused (the integration user cannot read `contract_sla` / `task_sla`), or when two definitions share
 the name. `FALSE_URGENT_SLA_SYS_ID` names the definition by its exact id, per environment (NP, PREP
-and PROD each have their own); it wins over the name. A new `task_sla` row does not change its
+and PROD each have their own); it wins over the name, and with it set the `contract_sla` table is not read at all (`HOURLY_SYNC.md`). A new `task_sla` row does not change its
 ticket, so each run also looks for `task_sla` rows created in the last three days. The urgent checkbox is also re-read when its *answer* changed (the answer has its
 own `sys_updated_on`), by a poll of the last three days of answers: two small GET reads, none when
 nothing changed.
@@ -338,6 +349,7 @@ Two independent guards, because they cover different failures:
 |---|---|
 | APScheduler `max_instances=1` | a cycle in **this process** overrunning its interval |
 | PostgreSQL `pg_try_advisory_lock` | a **second process** — a manual `--once`, a second host, a stale container |
+| Fencing token (`servicenow_fences`) | a worker that **lost** its lock (its connection dropped) and goes on: its next dispatch and its next position write find a newer token and stop (`docs/operations/HOURLY_SYNC.md`, 6.3) |
 
 The advisory lock is non-blocking: a cycle that cannot take it reports
 `already_running` and exits 0. Queueing behind the active run would just stack
@@ -372,7 +384,7 @@ cycle covers the whole gap.
 `SERVICENOW_SYNC_RUN_ON_START` (default `true`) runs one cycle immediately at
 start-up rather than waiting a full interval.
 
-The interval is **10 minutes** (`SERVICENOW_SYNC_INTERVAL_MINUTES`), on an
+The interval is **60 minutes** (`SERVICENOW_SYNC_INTERVAL_MINUTES`; it was 10), on an
 APScheduler `IntervalTrigger`. Fire times follow the schedule rather than the
 previous cycle's completion: an overrunning cycle does not push the next one
 back, it causes the next fire to be **skipped** by `max_instances=1`. The
@@ -404,6 +416,15 @@ paste back exactly what they saw.
 There is no `--confirm`: syncing is the routine operation. The
 destructive-sounding step — the year-wide read — belongs to the historical
 import.
+
+**A manual cycle is on the hourly budget.** `--once` claims a table's request in
+the current slot like the scheduler does, so running it twice, or right after the
+scheduler, asks ServiceNow nothing the second time (`slot_claimed`); the transport
+refuses any request that holds no claim (`docs/operations/HOURLY_SYNC.md`, 6.1).
+There is no "force". Two ways out exist, both explicit and both recorded as
+unbudgeted in `servicenow_dispatches` (and logged as `servicenow_manual_unbudgeted`):
+`--dry-run` (it asks for a first page the schedule may already have asked for) and
+`--unbudgeted` (page after page, no claims — one catch-up after a long outage).
 
 Exit codes:
 
@@ -534,8 +555,12 @@ ORDER BY observed_at DESC
 LIMIT 20;
 ```
 
-Child runs also carry `pages`, `records_stale` and `transitions_recorded` in
-`metadata`.
+Child runs also carry `pages`, `records_stale`, `transitions_recorded`,
+`http_requests` (every attempt the transport counted for the table in that run,
+a failed one included) and `blockage` (`blocked_capacity` when the answer may have
+been cut off, otherwise null) in `metadata`. Runs recorded before `http_requests`
+was stored have none; `python -m app.jobs.servicenow_metrics` reports those as
+"not recorded", not as zero.
 
 ## 11. Troubleshooting
 

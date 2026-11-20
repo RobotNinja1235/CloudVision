@@ -85,6 +85,7 @@ class _Sink:
 NETWORK_CALLS: dict[str, Any] = {
     "get_records": lambda c: c.get_records("change_request", query="active=true", limit=1),
     "get_records_page": lambda c: c.get_records_page("change_request", limit=1),
+    "get_records_envelope": lambda c: c.get_records_envelope("change_request", limit=1),
     "get_record": lambda c: c.get_record("change_request", RECORD),
     "get_attachment_file": lambda c: c.get_attachment_file(ATTACHMENT),
     "get_attachment_file_limited": lambda c: c.get_attachment_file(ATTACHMENT, max_bytes=100),
@@ -579,8 +580,12 @@ class TestWhoMayBuildAClient:
         "jobs/changeforge_cutover.py",
         "jobs/cloudvision_scheduler.py",
         "jobs/initial_servicenow_import.py",
+        "jobs/servicenow_bootstrap.py",
         "jobs/servicenow_discover.py",
+        "jobs/servicenow_feed.py",
+        "jobs/servicenow_general_sync.py",
         "jobs/servicenow_sync.py",
+        "jobs/servicenow_time_canary.py",
         "services/activity_coordination/detail.py",
     }
 
@@ -591,17 +596,27 @@ class TestWhoMayBuildAClient:
     }
 
     #: Every module that enters a context, i.e. may make ServiceNow reads happen: the
-    #: scheduler (startup / interval / nightly) and the six command-line tools (manual). The sixth
-    #: is `refresh_record_facts`, which runs the scheduler's own record-facts job once, by hand;
-    #: it builds no client of its own - the scheduler's builder does, and is already listed above.
+    #: scheduler (startup / interval / nightly) and the one door the command-line tools use
+    #: (manual: ``jobs/manual_context.py``), which gives the context its dispatch gate.
     ALLOWED_CONTEXT_ENTRIES = {
+        "jobs/cloudvision_scheduler.py",
+        "jobs/manual_context.py",
+    }
+
+    #: The command-line tools that read ServiceNow. `refresh_record_facts` runs the scheduler's own
+    #: record-facts job once, by hand: it builds no client of its own - the scheduler's builder
+    #: does, and is listed above - but it enters a context, so it is listed here.
+    MANUAL_TOOLS = {
         "jobs/activity_children_sync.py",
         "jobs/changeforge_cutover.py",
-        "jobs/cloudvision_scheduler.py",
         "jobs/initial_servicenow_import.py",
         "jobs/refresh_record_facts.py",
+        "jobs/servicenow_bootstrap.py",
         "jobs/servicenow_discover.py",
+        "jobs/servicenow_feed.py",
+        "jobs/servicenow_general_sync.py",
         "jobs/servicenow_sync.py",
+        "jobs/servicenow_time_canary.py",
     }
 
     def _calls(self, name: str) -> dict[str, list[int]]:
@@ -627,13 +642,26 @@ class TestWhoMayBuildAClient:
     def test_a_client_is_constructed_only_where_the_audit_found_it(self) -> None:
         assert set(self._calls("ServiceNowClient")) == self.ALLOWED_CONSTRUCTORS
 
-    def test_a_context_is_entered_only_by_the_scheduler_and_the_manual_tools(self) -> None:
+    def test_a_context_is_entered_only_by_the_scheduler_and_the_manual_door(self) -> None:
         entered = {
             path
             for path in self._calls("synchronization")
             if path != "services/servicenow/access.py"
         }
         assert entered == self.ALLOWED_CONTEXT_ENTRIES
+
+    def test_every_manual_tool_reads_through_the_door_that_gives_it_a_gate(self) -> None:
+        """A tool with a context of its own would read past the hourly budget, unrecorded."""
+        assert {path for path in self.ALLOWED_CONSTRUCTORS if path.startswith("jobs/")} - {
+            "jobs/cloudvision_scheduler.py"
+        } <= self.MANUAL_TOOLS
+        for relative in sorted(self.MANUAL_TOOLS):
+            source = (APP / relative).read_text(encoding="utf-8")
+            assert "manual_context(" in source, relative
+
+    def test_the_scheduler_gives_every_servicenow_context_a_gate(self) -> None:
+        source = (APP / "jobs/cloudvision_scheduler.py").read_text(encoding="utf-8")
+        assert "gate=gate" in source and "gate_for(" in source
 
     def test_the_service_level_factory_is_called_only_by_the_manual_comparison(self) -> None:
         assert set(self._calls("open_client")) <= self.ALLOWED_FACTORY_CALLERS

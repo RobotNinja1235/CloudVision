@@ -62,6 +62,43 @@ export interface SourceFilters {
 }
 
 /**
+ * What a cell of a table of records is. The kind decides how it is drawn and how it sits: a
+ * `name` reads from its start, every other kind is centred.
+ */
+export type RecordCellKind = "number" | "name" | "status" | "text" | "moment";
+
+/**
+ * One column of the table a listing is drawn as, as the server sent it with the listing
+ * (`record_tables.RECORD_TABLE_COLUMNS`): what it is called, what kind of cell it is, the key of
+ * the row it reads and, for a cell only some rows have, when it is drawn. The page keeps no list of
+ * its own beyond a fallback for a listing that arrives without one.
+ */
+export interface RecordColumn {
+  key: string;
+  label: string;
+  kind: RecordCellKind;
+  field: string;
+  /**
+   * A cell only some rows have: it is drawn for a row whose `field` is one of `in`, and is a dash
+   * for every other (the start in fact of an activity: only one in execution or finished has one).
+   */
+  visible_when?: { field: string; in: (number | string)[] };
+}
+
+/**
+ * One status of a breakdown by status - the chip under a table: its word, the stage the dashboards
+ * colour it by (`null` for an activity, which is coloured by its state number `states[0]`, and for a
+ * state no page draws), the stored states it stands for - what a click on the chip asks the
+ * records of - and how many records have it. States that share a word are one group.
+ */
+export interface StatusGroup {
+  label: string;
+  key: string | null;
+  states: number[];
+  count: number;
+}
+
+/**
  * One source card.
  *
  * Every field past `evidence_id` is optional because the two card kinds carry
@@ -101,6 +138,10 @@ export interface AssistantSource {
   representative_records?: Record<string, unknown>[];
   /** Where a listing's page starts; non-zero only on a continuation ("תראה לי עוד"). */
   offset?: number | null;
+  /** A listing only: the columns of its table, in reading order. */
+  columns?: RecordColumn[] | null;
+  /** A breakdown by status only: one group per status word, for the chips under the table. */
+  groups?: StatusGroup[] | null;
 }
 
 export interface ModelProvenance {
@@ -132,6 +173,12 @@ export interface ChatResponse {
   insufficient_evidence: boolean;
   model: ModelProvenance;
   timings_ms: TimingsMs;
+  /**
+   * How far the records behind the answer are to be believed as the company's: `demo_only` is the
+   * development instance whatever its data looks like, `company_unverified` the owner's instance
+   * until it is verified. Absent from an older backend; read as `demo_only`, the cautious value.
+   */
+  data_trust?: "company" | "company_unverified" | "demo_only";
 }
 
 export interface ConversationMessage {

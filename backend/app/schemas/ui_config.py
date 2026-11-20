@@ -52,6 +52,14 @@ class UiConfigResponse(BaseModel):
             "tab; the application itself never requests it."
         ),
     )
+    sights_url: str | None = Field(
+        default=None,
+        description=(
+            "Where the header's Sights link goes: an absolute http(s) address the person opens "
+            "in a new tab, with no credential in it, and null when none is configured (the link "
+            "is then not drawn). The application itself never requests it."
+        ),
+    )
 
 
 __all__ = ["UiConfigResponse"]

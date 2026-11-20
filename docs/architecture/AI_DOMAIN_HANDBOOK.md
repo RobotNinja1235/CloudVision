@@ -91,7 +91,7 @@ Four are queryable - a structured question may be asked about them:
 | `change_request` | שינוי, פעילות | actual start, else planned start | `u_state`, six values |
 | `incident` | תקלה, טיקט, פנייה | opened | built-in `state`, 1-8 |
 | `problem` | בעיה | opened | built-in `state`, 101-107 |
-| `sc_req_item` | בקשה | opened | **unverified - a named state is refused** |
+| `sc_req_item` | בקשה | opened | built-in `state`, six values (the registry's `request_state`) |
 
 The rest are described but not counted: the service catalogue, assignment
 groups, the WhatsApp projection, and the company- and general-knowledge corpora.
@@ -118,11 +118,19 @@ Two entries in that table are the ones a reader should look at twice:
 - **`incident` versus `problem`.** Different datasets, disjoint vocabulary,
   disjoint state codes, and each names the other in `distinct_from`. `תקלה` and
   `טיקט` are incidents by the product owner's ruling; `בעיה` is a problem.
-- **`sc_req_item`'s missing ladder.** Discovery captured its state choices from
-  sample records rather than from the instance's choice dictionary, and the
-  captured set holds no terminal state. So CloudVision refuses a named state
-  there instead of guessing a code - while open and closed still work, because
-  `active` is a documented source fact.
+- **`sc_req_item`'s ladder.** Until 2026-10-20 it had none: discovery captured its
+  state choices from sample records rather than from the instance's choice
+  dictionary, so CloudVision refused a named state there. The owner then
+  confirmed the six states (Open, Work in Progress, Closed Complete, Closed
+  Incomplete, On Hold, Awaiting Caller) and the registry carries them, so a
+  request has its words like the other tables. A state the registry does not
+  list (the demonstration instance holds `-5` and `7`) still has no word: it
+  stays its number and is never guessed. Open and closed work through `active`.
+  What a *table* of records calls a status is a separate question from what a
+  question may select: on the AI page the word is the Cloud Statistics page's own
+  stage (`record_tables.status_of`, `docs/operations/AI_ASSISTANT.md` 11.3א), so a
+  ticket Resolved and a ticket Closed are one chip, `נסגר`, and a state no page
+  lists is the chip `מצב N`.
 
 ---
 
@@ -137,8 +145,9 @@ in the catalogue under BSN0001058. A model cannot reach for a capability nobody
 mentioned, and it will not invent the idea that a service lookup exists.
 
 The scoping is what keeps it honest: `filter_service` does not list
-`sc_req_item`, because that table has no service column and the executor would
-refuse.
+`sc_req_item`: a request's service is *shown* (a column of its table) but not
+yet *asked about* - the column is new, and holds NULL for every request not read
+again since - so the executor refuses to filter by it.
 
 **An advertised capability has to be a real one.** `lookup_service` is backed by
 `StructuredOperation.SERVICE_LOOKUP`, which reads the catalogue row and returns

@@ -1,5 +1,5 @@
 /**
- * The Change dashboard's time presets, as URL path segments.
+ * The time presets, spelled as the `range` of a dashboard's address.
  *
  * A slug per preset, so a filter selection is a place rather than a hidden
  * piece of component state. The point is that the URL is reconstructable: a
@@ -9,14 +9,14 @@
  *
  * The slugs are transliterations of the existing preset identifiers, not new
  * semantics. `last_week` means whatever `resolvePreset` already decided it
- * means; this module only decides how to spell it in a path. Inventing a
+ * means; this module only decides how to spell it in an address. Inventing a
  * clearer-sounding name here would create a second definition of the same
  * window, which is exactly what the shared preset module exists to prevent.
  */
 
 import { TIME_PRESETS, type TimePreset } from "@/types/timeRange";
 
-/** Preset identifier to URL segment. */
+/** Preset identifier to the value of `range` in the address. */
 export const RANGE_SLUGS: Record<TimePreset, string> = {
   // The hour presets exist for the DCI page only. They have slugs because the
   // record is total, and no route is built from them: `BY_SLUG` below is made
@@ -56,12 +56,12 @@ export const ALL_RANGE_SLUGS: readonly string[] = TIME_PRESETS.map(slugForPreset
 export const CHANGE_BASE_PATH = "/statistics/changes";
 
 /**
- * Build the canonical path for a filter selection.
+ * Build the canonical address for a filter selection: `/statistics/changes?range=last-week`.
  *
  * Custom carries its two calendar dates; every other preset needs nothing but
  * its slug, because the preset *is* the description of the window.
  *
- * A team is a query parameter rather than a path segment, and "all teams" is
+ * A team is a query parameter, and "all teams" is
  * its absence rather than `team=all`. A sentinel value would be a second way
  * to spell the default, and the two spellings would eventually disagree about
  * which one a bare URL means.
@@ -72,7 +72,8 @@ export function changeDashboardPath(options: {
   team?: string | null;
 }): string {
   const { preset, custom, team } = options;
-  const search = new URLSearchParams();
+  // The range first, then what belongs to it, then the team: the order every dashboard writes.
+  const search = new URLSearchParams({ range: slugForPreset(preset) });
 
   if (preset === "custom" && custom) {
     // Calendar dates, written exactly as the user picked them. Never routed
@@ -83,6 +84,5 @@ export function changeDashboardPath(options: {
   }
   if (team) search.set("team", team);
 
-  const query = search.toString();
-  return `${CHANGE_BASE_PATH}/${slugForPreset(preset)}${query ? `?${query}` : ""}`;
+  return `${CHANGE_BASE_PATH}?${search.toString()}`;
 }

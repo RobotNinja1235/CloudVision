@@ -11,7 +11,6 @@ BUNDLE = ROOT / "knowledge-packs" / "assistant-handoff"
 EXAMPLES = BUNDLE / "qa" / "examples.jsonl"
 MANIFEST = ROOT / "knowledge-packs" / "cloud-technologies" / "manifest.json"
 SCOPES = {
-    "general_reference",
     "company_record",
     "structured_mirror",
     "correlated_whatsapp",
@@ -32,11 +31,11 @@ def test_handoff_examples_have_a_source_boundary_and_no_demo_claims() -> None:
         assert case["answer_pattern"].strip()
         assert case["must_not"].strip()
         assert case["demo_only"] is False
+        # There is no general-reference scope any more (the library was retired on 2026-10-16):
+        # an example cannot point at an article, and one that names a key must name a current one.
+        assert case["scope"] != "general_reference"
         if "source_key" in case:
-            assert case["scope"] == "general_reference"
             assert case["source_key"] in keys
-        else:
-            assert case["scope"] != "general_reference"
         # IDs and record values from DEVELOPMENT are not permanent company knowledge.
         assert not re.search(r"\b(?:CHG|INC|PRB|RITM|BSN)\d{7,}\b", case["answer_pattern"])
         assert not re.search(r"\[[SQ]\d+\]", case["answer_pattern"])

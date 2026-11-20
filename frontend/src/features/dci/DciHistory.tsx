@@ -300,8 +300,8 @@ function HistorySummary({ summary, size }: { summary: DciHistorySummary; size: D
         note={
           summary.stillDown > 0
             ? summary.stillDown === 1
-              ? "קו אחד עדיין למטה בסוף הטווח"
-              : `${summary.stillDown} קווים עדיין למטה בסוף הטווח`
+              ? "קו אחד עדיין למטה"
+              : `${summary.stillDown} קווים עדיין למטה`
             : summary.starts > 0
               ? "כל הנפילות שנצפו חזרו לפעולה או שנעלמה עדותן"
               : "לא נצפתה נפילה בטווח"

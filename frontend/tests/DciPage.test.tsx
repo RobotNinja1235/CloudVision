@@ -1058,7 +1058,7 @@ describe("history", () => {
     expect(recovered).not.toHaveTextContent("↔");
 
     expect(open).toHaveTextContent("נצפה לראשונה");
-    expect(open).toHaveTextContent("עדיין למטה בסוף הטווח");
+    expect(open).toHaveTextContent("עדיין למטה");
     expect(open).toHaveTextContent("לא ידוע");
     expect(open).toHaveTextContent("פער אחד בתצפית");
   });

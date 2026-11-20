@@ -84,6 +84,22 @@ describe("the figures of a computed answer", () => {
     expect(figuresIn("14 שעות ו-30 דקות")).toEqual(["14", "30"]);
   });
 
+  it("keeps the minus of a negative figure with it, and writes the figure left to right", () => {
+    // A state the profile has no word for is shown as its number: "מצב -5". In a right-to-left
+    // sentence a bare minus is a neutral and lands after the digits ("5-").
+    expect(figuresIn("ומצב -5 (4).")).toEqual(["-5", "4"]);
+    const { container } = render(<p>{withFigures("ומצב -5 (4).")}</p>);
+    const [first, second] = [...container.querySelectorAll(".answer-text__figure")];
+    expect(first).toHaveAttribute("dir", "ltr");
+    expect(second).not.toHaveAttribute("dir");
+  });
+
+  it("does not take a hyphen for a minus", () => {
+    expect(figuresIn("ב-5 בדצמבר")).toEqual(["5"]);
+    expect(figuresIn("10-12 ימים")).toEqual([]);
+    expect(figuresIn("תקלות - 5")).toEqual(["5"]);
+  });
+
   it("leaves a record number alone, whatever digits it holds", () => {
     expect(figuresIn("הפעילות CHG0030129 הושלמה")).toEqual([]);
     expect(figuresIn("RITM0010080 ו-INC0010135")).toEqual([]);

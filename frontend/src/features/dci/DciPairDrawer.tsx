@@ -84,7 +84,6 @@ export function FellAt({
     >
       <strong>{`ירד ב-${formatDayTime(fell.since, timeZone)}`}</strong>
       {` · ${formatAgo(fell.since, asOf)}`}
-      {fell.since_confirmed ? "" : " · נצפה לראשונה למטה"}
     </p>
   );
 }

@@ -3,8 +3,8 @@
 Two jobs over one service (:mod:`app.services.activity_children.service`):
 
 ``ActivityChildrenDomainJob``
-    The cycle that keeps the activity record's related data current: every ten
-    minutes, with the ServiceNow cycle's cadence.
+    The cycle that keeps the activity record's related data current: once per hourly slot,
+    a head start behind the ServiceNow mirror's turn.
 
 ``ActivityChildrenReconcileJob``
     The nightly comparison at 03:00 on the clock in Israel. It is **not** an
@@ -88,9 +88,13 @@ class ActivityChildrenDomainJob:
                     "pages": s.pages,
                     "rows_seen": s.rows_seen,
                     "activities_marked": s.activities_marked,
+                    "rows_applied": s.rows_applied,
+                    "activities_touched": s.activities_touched,
+                    "decision": s.decision,
                 }
                 for s in (result.detect.streams if result.detect else [])
             ],
+            "files_decision": result.files_decision,
         }
         return JobOutcome(
             domain=self.domain,

@@ -124,8 +124,8 @@ def test_source_system_credentials_are_optional_in_phase_01() -> None:
 class TestSynchronisationSettings:
     """Sync cadence and freshness configuration."""
 
-    def test_the_default_cadence_is_ten_minutes(self) -> None:
-        """30 -> 20 under ChangeForge, 20 -> 10 now. Globally.
+    def test_the_default_cadence_is_one_hour(self) -> None:
+        """30 -> 20 under ChangeForge, 20 -> 10, now one hour. Globally.
 
         Globally by construction, not by choice: there is one scheduler, one
         `run_cycle()` and one interval setting, so all four datasets move
@@ -136,7 +136,7 @@ class TestSynchronisationSettings:
         the development case. A default and an example file that disagree is
         how a cadence change gets applied in one place and not the other.
         """
-        assert Settings().servicenow_sync_interval_minutes == 10
+        assert Settings().servicenow_sync_interval_minutes == 60
 
     def test_the_shipped_example_agrees_with_the_default(self) -> None:
         """`.env.example` documented 30 while the code ran 20.
@@ -154,7 +154,7 @@ class TestSynchronisationSettings:
             if row.startswith("SERVICENOW_SYNC_INTERVAL_MINUTES=")
         )
 
-        assert line.split("=", 1)[1].strip() == "10"
+        assert line.split("=", 1)[1].strip() == "60"
 
     def test_the_overlap_is_five_minutes(self) -> None:
         assert Settings().servicenow_sync_overlap_seconds == 300

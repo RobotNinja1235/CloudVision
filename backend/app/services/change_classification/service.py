@@ -28,6 +28,11 @@ from decimal import Decimal
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import get_logger
+from app.models.servicenow import (
+    CHANGE_U_TYPE_EMERGENT,
+    CHANGE_U_TYPE_INCIDENT_PROCEDURE,
+    CHANGE_U_TYPE_LABELS,
+)
 from app.services.change_classification import repository
 from app.services.change_classification.exceptions import (
     ClassificationModelError,
@@ -44,6 +49,7 @@ from app.services.change_classification.prompt import (
     classifier_fingerprint,
     version_key,
 )
+from app.services.change_classification.taxonomy import ChangeType
 from app.services.change_classification.types import (
     STATUS_ACCEPTED,
     STATUS_EMPTY_INPUT,
@@ -55,6 +61,11 @@ from app.services.change_classification.types import (
     ClassificationInput,
     ClassificationOutcome,
     NormalizedInput,
+)
+from app.services.classification_memory import (
+    TASK_CHANGE_TYPE,
+    ClassificationMemory,
+    content_key,
 )
 
 logger = get_logger(__name__)
@@ -68,6 +79,24 @@ DEFAULT_MIN_CONFIDENCE = Decimal("0.70")
 #: unreachable model should cost one extra request, not an unbounded loop
 #: inside a synchronisation cycle.
 MAX_TRANSPORT_RETRIES = 1
+
+
+#: The "model" a rule-made answer carries, so a reader of the row sees it was not a model.
+FAULT_RULE_MODEL_ID = "rule:u_type"
+
+#: The source's activity types (``u_type``) that exist because there is a fault: "פעילות מתפרצת" and
+#: "נוהל תקלה". The owner's rule (2026-11-20): such an activity is a fault remediation, whatever its
+#: text says - so it is answered by the rule, with no model and nothing remembered.
+FAULT_U_TYPES: frozenset[int] = frozenset(
+    {CHANGE_U_TYPE_EMERGENT, CHANGE_U_TYPE_INCIDENT_PROCEDURE}
+)
+
+
+def fault_reason(u_type: int | None) -> str | None:
+    """Why the fault rule answers for this activity (its source type, in words), or None."""
+    if u_type in FAULT_U_TYPES:
+        return f"סוג הפעילות במקור: {CHANGE_U_TYPE_LABELS[u_type]}"  # type: ignore[index]
+    return None
 
 
 @dataclass(frozen=True)
@@ -84,6 +113,8 @@ class _ClaimedJob:
     eligibility_id: int | None
     #: What the mirror column held, so an unchanged answer can be counted.
     previous_label: str | None
+    #: Why the one rule that needs no model applies, or None (see :func:`fault_reason`).
+    fault_reason: str | None = None
 
 
 class ChangeClassificationService:
@@ -96,7 +127,11 @@ class ChangeClassificationService:
         min_confidence: Decimal = DEFAULT_MIN_CONFIDENCE,
         max_transport_retries: int = MAX_TRANSPORT_RETRIES,
         sleep: object = None,
+        memory: ClassificationMemory | None = None,
     ) -> None:
+        #: The decisions already made (see :mod:`app.services.classification_memory`): the same
+        #: text gets the same type whichever model runs, and the model is asked about new text only.
+        self._memory = memory
         if not (Decimal(0) <= min_confidence <= Decimal(1)):
             raise ValueError("minimum classification confidence must be within [0, 1]")
         self._model = model
@@ -253,11 +288,40 @@ class ChangeClassificationService:
             return outcome
 
         jobs, outcome = self._claim(session_factory, change_sys_ids, force=force)
+        decided = self._decided(jobs)
 
         for job in jobs:
-            if not job.normalized.is_empty:
-                outcome.model_called += 1
-            attempt = self._infer(job.normalized)
+            key = self.memory_key(job.normalized)
+            decision = decided.get(key)
+            if job.fault_reason is not None:
+                # The owner's rule (2026-11-20): an activity whose source type is "נוהל תקלה" or
+                # "פעילות מתפרצת" exists because there is a fault. No model, nothing remembered.
+                attempt = self._attempt(
+                    job.normalized,
+                    STATUS_ACCEPTED,
+                    change_type=ChangeType.INCIDENT_REMEDIATION,
+                    confidence=Decimal("1.000"),
+                    reason=job.fault_reason,
+                    model_id=FAULT_RULE_MODEL_ID,
+                )
+                outcome.from_rule += 1
+            elif decision is not None:
+                attempt = self._attempt(
+                    job.normalized,
+                    STATUS_ACCEPTED,
+                    change_type=ChangeType.from_key(decision.label),
+                    confidence=decision.confidence or self._min_confidence,
+                    reason=decision.reason,
+                    model_id=f"memory:{decision.origin}"
+                    + (f":{decision.model_name}" if decision.model_name else ""),
+                )
+                outcome.from_memory += 1
+            else:
+                if not job.normalized.is_empty:
+                    outcome.model_called += 1
+                attempt = self._infer(job.normalized)
+                if attempt.accepted and not dry_run and self._memory is not None:
+                    self._remember(job.normalized, attempt, key)
             outcome.record(attempt)
             if attempt.status != STATUS_ACCEPTED:
                 logger.info(
@@ -276,6 +340,33 @@ class ChangeClassificationService:
             self._accept(session_factory, job, attempt, outcome)
 
         return outcome
+
+    @staticmethod
+    def memory_key(normalized: NormalizedInput) -> str:
+        """The version-free identity of what the classifier reads for this Change."""
+        return content_key(TASK_CHANGE_TYPE, normalized.fields)
+
+    def _decided(self, jobs: list[_ClaimedJob]) -> dict[str, object]:
+        """The decisions already made for these jobs' text (none when there is no memory)."""
+        if self._memory is None:
+            return {}
+        keys = [self.memory_key(job.normalized) for job in jobs if not job.normalized.is_empty]
+        return self._memory.lookup_many(TASK_CHANGE_TYPE, keys, [item.key for item in ChangeType])
+
+    def _remember(
+        self, normalized: NormalizedInput, attempt: ClassificationAttempt, key: str
+    ) -> None:
+        assert self._memory is not None and attempt.change_type is not None
+        self._memory.remember(
+            TASK_CHANGE_TYPE,
+            key,
+            attempt.change_type.key,
+            confidence=attempt.confidence,
+            reason=attempt.reason,
+            model_name=attempt.model_id,
+            classifier_version=attempt.classifier_version,
+            title=(normalized.fields[0][1][:200] if normalized.fields else None),
+        )
 
     # -- phase A -----------------------------------------------------------
 
@@ -312,6 +403,7 @@ class ChangeClassificationService:
                     continue
 
                 stored = current.get(source.change_sys_id)
+                fault = fault_reason(source.u_type)
 
                 # Bootstrap-only Changes never reach the model. Eligibility is
                 # "a current classification row exists", and a retained
@@ -324,7 +416,17 @@ class ChangeClassificationService:
                     continue
 
                 normalized = normalize_input(source)
-                if not force and stored.is_current_for(normalized.fingerprint, versions):
+                # An activity raised for a fault is owed the rule's answer whenever its label is
+                # not that one, though its text did not move (its type may have been changed).
+                owed_by_rule = (
+                    fault is not None
+                    and stored.db_change_type != ChangeType.INCIDENT_REMEDIATION.key
+                )
+                if (
+                    not force
+                    and not owed_by_rule
+                    and stored.is_current_for(normalized.fingerprint, versions)
+                ):
                     # Same text, same prompt, same classifier. The model could
                     # only repeat itself.
                     outcome.skipped_current += 1
@@ -336,6 +438,7 @@ class ChangeClassificationService:
                         normalized=normalized,
                         eligibility_id=stored.classification_id,
                         previous_label=stored.db_change_type,
+                        fault_reason=fault,
                     )
                 )
             session.rollback()
@@ -409,6 +512,9 @@ class ChangeClassificationService:
 
 __all__ = [
     "DEFAULT_MIN_CONFIDENCE",
+    "FAULT_RULE_MODEL_ID",
+    "FAULT_U_TYPES",
     "MAX_TRANSPORT_RETRIES",
     "ChangeClassificationService",
+    "fault_reason",
 ]

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 
+import { useUiConfig } from "@/api/uiConfig";
 import type { NavRoute } from "@/navigation/routes";
 import { NAV_ROUTES } from "@/navigation/routes";
 
@@ -38,11 +39,12 @@ import { navIconFor } from "./navIcons";
  * and sat over its content until they went back and closed it by hand.
  */
 
-function isGroupActive(group: NavRoute, pathname: string): boolean {
-  // `startsWith`, because the Change dashboard now carries its filter state in
-  // the path - `/statistics/changes/today` is the same destination as
-  // `/statistics/changes`, and the group must stay highlighted on both.
-  return (group.children ?? []).some(
+/** The child of `group` the address is on, or on something below. */
+function activeChildOf(group: NavRoute, pathname: string): NavRoute | undefined {
+  // `startsWith`, so a route below a destination is still that destination: the Change
+  // dashboard's old range addresses (`/statistics/changes/last-week`, which now redirect to
+  // `/statistics/changes?range=last-week`) keep the group highlighted on the way.
+  return (group.children ?? []).find(
     (child) => pathname === child.path || pathname.startsWith(`${child.path}/`),
   );
 }
@@ -71,8 +73,8 @@ function NavItem({
     <NavLink
       to={route.path}
       className={({ isActive }) => itemClass(isActive, route.implemented)}
-      // Not `end`: the Change dashboard's range lives in the path, so
-      // `/statistics/changes/today` must keep its nav item highlighted. The
+      // Not `end`: a route below a destination (the Change dashboard's old
+      // `/statistics/changes/today`) must keep its nav item highlighted. The
       // paths here are siblings rather than nested, so prefix matching cannot
       // highlight two of them at once.
       onClick={onNavigate}
@@ -92,7 +94,8 @@ function NavItem({
 
 function NavGroup({ group }: { group: NavRoute }) {
   const { pathname } = useLocation();
-  const activeChild = isGroupActive(group, pathname);
+  const activeChildRoute = activeChildOf(group, pathname);
+  const activeChild = activeChildRoute !== undefined;
   // Seeded from the route, then owned by the user. `open || activeChild` held
   // it open forever on a child page: the click flipped the state and the
   // disjunction immediately overrode it.
@@ -146,6 +149,12 @@ function NavGroup({ group }: { group: NavRoute }) {
     <li className="app-nav__item app-nav__item--group" ref={boundary}>
       <button
         ref={toggle}
+        // Drawn afresh when the page *within* the group changes. The group's link is already the
+        // active one while the reader moves from one of its pages to another, so nothing about it
+        // would change - and its arrival, which is how a click on this category is answered, would
+        // play for the first page and never again. A new key is a new element, and a new element
+        // plays it.
+        key={activeChildRoute?.path ?? "outside"}
         type="button"
         className={`app-nav__link app-nav__group-toggle${
           activeChild ? " app-nav__link--active" : ""
@@ -186,10 +195,70 @@ function NavGroup({ group }: { group: NavRoute }) {
   );
 }
 
+/**
+ * The "Sights" link, last in the header, after DCI: a word and a small chain beside it, opening an
+ * address in a new tab. It is not a page of the application - no route, no active state - so it is
+ * not in `NAV_ROUTES`; where it goes is the backend's setting (`SIGHTS_URL`, served by `/api/ui-config`),
+ * so the owner can point it somewhere else later without a rebuild, and it is not drawn while
+ * there is nowhere to point it.
+ */
+function SightsLink() {
+  const href = useUiConfig().data?.sights_url ?? null;
+  if (!href) return null;
+  return (
+    <li className="app-nav__item">
+      <a
+        className="app-nav__link app-nav__link--external"
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="נפתח בלשונית חדשה"
+      >
+        Sights
+        <svg
+          className="app-nav__external"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>
+        <span className="visually-hidden">(נפתח בלשונית חדשה)</span>
+      </a>
+    </li>
+  );
+}
+
 export function AppNav() {
+  const list = useRef<HTMLUListElement | null>(null);
+  const { pathname } = useLocation();
+
+  // On a phone the links are one row that scrolls sideways (`mobile.css`); the page the reader is on is
+  // brought to the middle of it, so the row never opens on a stretch that does not show where they are.
+  // Where the links all fit - a desktop - there is nothing to scroll and nothing happens.
+  useEffect(() => {
+    const row = list.current;
+    // The one that is drawn: on a phone the group's own button is hidden and its child is the link.
+    const active = [...(row?.querySelectorAll<HTMLElement>(".app-nav__link--active") ?? [])].find(
+      (link) => link.getClientRects().length > 0,
+    );
+    if (!row || !active || row.scrollWidth <= row.clientWidth) {
+      return;
+    }
+    const rowBox = row.getBoundingClientRect();
+    const box = active.getBoundingClientRect();
+    row.scrollBy({ left: box.left + box.width / 2 - (rowBox.left + rowBox.width / 2) });
+  }, [pathname]);
+
   return (
     <nav className="app-nav" aria-label="ניווט ראשי">
-      <ul className="app-nav__list">
+      <ul className="app-nav__list" ref={list}>
         {NAV_ROUTES.map((route) =>
           route.children?.length ? (
             <NavGroup key={route.path} group={route} />
@@ -199,6 +268,7 @@ export function AppNav() {
             </li>
           ),
         )}
+        <SightsLink />
       </ul>
     </nav>
   );

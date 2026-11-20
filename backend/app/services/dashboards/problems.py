@@ -2,15 +2,16 @@
 
 The population is the problems **opened** in the selected range, narrowed by team. A problem is
 either being investigated or resolved - the two stages on the rail, read from
-``problem.u_new_status`` - and each duration panel is about one of them. There is no Impact
+``problem.state`` - and each duration panel is about one of them. There is no Impact
 filter: nothing on a problem says one.
 
-**Time to resolution** is ``resolved_at - opened_at`` over the problems whose status is
-*resolved*: completed work, measured between two recorded moments. A resolved problem the
-instance recorded no resolution time for is in the population and out of the average.
+**Time to resolution** is the end minus the opening (``work_end - work_start``, else
+``resolved_at - opened_at``) over the problems whose status is *resolved*: completed work,
+measured between two recorded moments. A resolved problem the instance recorded no resolution
+time for is in the population and out of the average.
 
 **Age in investigation** is how long the problems still being investigated have been open: the
-time since ``opened_at``, read from the database clock in the same statement as everything else.
+time since ``work_start``, read from the database clock in the same statement as everything else.
 It is a running age, not a completed duration, and the panel's words say so. The instance records
 no moment an investigation began, so the age is of the *problem*, from when it was opened.
 
@@ -32,17 +33,44 @@ from app.models.servicenow import PROBLEM_TABLE, Problem
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import team_filter, team_resolution
 from app.services.dashboards import common
+from app.services.dashboards import search_filters as filters
 from app.services.dashboards.vocabulary import (
+    LADDER_PROBLEM,
     PROBLEM_INVESTIGATING,
     PROBLEM_RESOLVED,
     PROBLEM_STAGES,
+    stage_clause,
+    stage_key,
+    stage_of,
 )
+from app.services.servicenow import vocabulary
+from app.services.servicenow.visibility import visible_records
+
+#: A problem is opened when its fault began and closed when its work ended: ``work_start`` and
+#: ``work_end`` (the owner, 2026-10-20). A problem the instance holds no such date for is dated by
+#: the record's own ``opened_at`` / ``resolved_at`` instead - the development instance's standard
+#: problems have none, and a page that dropped them would show a fraction of its problems and of
+#: its teams. Where the instance has the date, it is always the one used.
+OPENED = func.coalesce(Problem.work_start, Problem.opened_at)
+ENDED = func.coalesce(Problem.work_end, Problem.resolved_at)
+
+
+def _stage_of(state: object) -> Any:
+    return stage_of(PROBLEM_STAGES, stage_key(LADDER_PROBLEM, state))
+
+
+def _state_words(state: object) -> str | None:
+    """A state with no stage on this page, in the instance's words (or its number)."""
+    if state is None:
+        return None
+    return vocabulary.state_label("problem", state) or str(state)
 
 
 def _scope(range_: TimeRange, team: str | None) -> list[Any]:
     return [
-        *range_.applies_to(Problem.opened_at),
+        *range_.applies_to(OPENED),
         *team_filter(Problem.assignment_group, team),
+        *visible_records(vocabulary.PROBLEM, Problem.state),
     ]
 
 
@@ -60,19 +88,23 @@ def records(
     def to_record(row: Any, resolution: dict[str, Any]) -> dict[str, Any]:
         return {
             **common.team_fields(row.assignment_group, resolution),
+            **common.state_fields(
+                stages=PROBLEM_STAGES, ladder=LADDER_PROBLEM, table="problem", state=row.state
+            ),
             "sys_id": row.sys_id,
             "number": row.number,
             "short_description": row.short_description,
             "impact": None,
             "impact_label": None,
-            "date": row.opened_at.isoformat() if row.opened_at is not None else None,
+            "date": row.work_start.isoformat() if row.work_start is not None else None,
         }
 
     return common.status_page(
         session,
         source=Problem.__table__,
         where=_scope(range_, team),
-        status_column=Problem.u_new_status,
+        status_column=Problem.state,
+        ladder=LADDER_PROBLEM,
         stages=PROBLEM_STAGES,
         status_key=status,
         columns=[
@@ -80,9 +112,132 @@ def records(
             Problem.number,
             Problem.short_description,
             Problem.assignment_group,
-            Problem.opened_at,
+            Problem.state,
+            OPENED.label("work_start"),
         ],
-        order_by=[Problem.opened_at.desc().nullslast(), Problem.sys_id.asc()],
+        order_by=[OPENED.desc().nullslast(), Problem.sys_id.asc()],
+        to_record=to_record,
+        offset=offset,
+        limit=limit,
+    )
+
+
+def _nature_column() -> Any:
+    """The nature a model chose for each problem - only an answer it was sure of - or NULL."""
+    return (
+        select(RecordClassification.label)
+        .where(
+            RecordClassification.source_table == PROBLEM_TABLE,
+            RecordClassification.source_sys_id == Problem.sys_id,
+            RecordClassification.task == TASK_PROBLEM_NATURE,
+            RecordClassification.status == "accepted",
+        )
+        .scalar_subquery()
+    )
+
+
+def search_fields() -> tuple[filters.Field, ...]:
+    """What the problems list can be filtered and ordered by, in the words of the Problems page."""
+    description = getattr(Problem, vocabulary.problem_description_column())
+    return (
+        filters.Field("number", "מספר", filters.TEXT, Problem.number),
+        filters.Field("name", "שם", filters.TEXT, Problem.short_description),
+        filters.Field(
+            "status",
+            "סטטוס",
+            filters.CHOICE,
+            Problem.state,
+            options=lambda session: filters.stage_options(PROBLEM_STAGES),
+            chosen=filters.stage_chosen(Problem.state, LADDER_PROBLEM),
+            sort=filters.stage_order(Problem.state, LADDER_PROBLEM, PROBLEM_STAGES),
+            text_valued=False,
+        ),
+        filters.Field(
+            "team",
+            "צוות",
+            filters.CHOICE,
+            Problem.assignment_group,
+            options=lambda session: filters.group_options(session, Problem.assignment_group),
+            sort=filters.group_name(Problem.assignment_group),
+        ),
+        filters.Field(
+            "service",
+            "שירות",
+            filters.CHOICE,
+            Problem.business_service,
+            options=lambda session: filters.service_options(session, Problem.business_service),
+            sort=filters.service_name(Problem.business_service),
+        ),
+        filters.Field(
+            "nature",
+            "מהות התקלה",
+            filters.CHOICE,
+            _nature_column(),
+            options=lambda session: [
+                filters.Option(label.key, label.label) for label in PROBLEM_NATURES
+            ],
+            text_valued=False,
+        ),
+        filters.Field("opened", "נפתח בתאריך", filters.DATE, OPENED),
+        filters.Field("ended", "הסתיים בתאריך", filters.DATE, ENDED),
+        filters.Field("description", "תיאור", filters.TEXT, description),
+    )
+
+
+def search(
+    session: Session,
+    query: str | None,
+    *,
+    offset: int = 0,
+    limit: int = 10,
+    conditions: tuple[filters.Condition, ...] = (),
+    match: str = "all",
+    sort: filters.Sort | None = None,
+) -> dict[str, Any]:
+    """Every problem the page can show, newest first, narrowed by the words typed, by the
+    conditions of ``search_fields`` and ordered by a column when the reader pressed one."""
+    fields = search_fields()
+
+    def to_record(row: Any, resolution: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **common.team_fields(row.assignment_group, resolution),
+            **common.state_fields(
+                stages=PROBLEM_STAGES, ladder=LADDER_PROBLEM, table="problem", state=row.state
+            ),
+            "sys_id": row.sys_id,
+            "number": row.number,
+            "short_description": row.short_description,
+            "impact": None,
+            "impact_label": None,
+            "date": row.work_start.isoformat() if row.work_start is not None else None,
+        }
+
+    return common.records_page(
+        session,
+        source=Problem.__table__,
+        where=[
+            *visible_records(vocabulary.PROBLEM, Problem.state),
+            *common.search_clauses(
+                common.search_words(query),
+                text_columns=[Problem.number, Problem.short_description],
+                service_column=None,
+                group_column=Problem.assignment_group,
+                state_column=Problem.state,
+                ladder=LADDER_PROBLEM,
+                stages=PROBLEM_STAGES,
+            ),
+            *filters.build(fields, conditions, match=match),
+        ],
+        columns=[
+            Problem.sys_id,
+            Problem.number,
+            Problem.short_description,
+            Problem.assignment_group,
+            Problem.state,
+            OPENED.label("work_start"),
+        ],
+        order_by=filters.order_clauses(fields, sort, [Problem.sys_id.asc()])
+        or [OPENED.desc().nullslast(), Problem.sys_id.asc()],
         to_record=to_record,
         offset=offset,
         limit=limit,
@@ -93,7 +248,8 @@ def board(session: Session, range_: TimeRange, *, team: str | None) -> dict[str,
     return common.stage_counts(
         session,
         source=Problem.__table__,
-        status=Problem.u_new_status,
+        status=Problem.state,
+        ladder=LADDER_PROBLEM,
         where=_scope(range_, team),
         stages=PROBLEM_STAGES,
     )
@@ -108,7 +264,7 @@ def _records(
             Problem.number,
             Problem.short_description,
             Problem.assignment_group,
-            Problem.opened_at,
+            OPENED.label("work_start"),
             ended.label("ended_at"),
             measured.label("duration"),
         )
@@ -126,7 +282,7 @@ def _records(
             "short_description": row.short_description,
             "impact": None,
             "impact_label": None,
-            "opened_at": row.opened_at.isoformat(),
+            "opened_at": row.work_start.isoformat(),
             "ended_at": row.ended_at.isoformat() if row.ended_at is not None else None,
             "duration_seconds": float(row.duration),
         }
@@ -160,9 +316,12 @@ def resolution_duration(
     """Opening to resolution, by team, over the problems that are resolved."""
     return _duration_panel(
         session,
-        where=[*_scope(range_, team), Problem.u_new_status == PROBLEM_RESOLVED],
-        measured=common.non_negative_seconds(Problem.resolved_at, Problem.opened_at),
-        ended=Problem.resolved_at,
+        where=[
+            *_scope(range_, team),
+            stage_clause(Problem.state, LADDER_PROBLEM, PROBLEM_RESOLVED),
+        ],
+        measured=common.non_negative_seconds(ENDED, OPENED),
+        ended=ENDED,
         limit=limit,
     )
 
@@ -177,8 +336,11 @@ def investigation_age(
     """How long the problems still under investigation have been open, by team."""
     return _duration_panel(
         session,
-        where=[*_scope(range_, team), Problem.u_new_status == PROBLEM_INVESTIGATING],
-        measured=common.non_negative_seconds(func.statement_timestamp(), Problem.opened_at),
+        where=[
+            *_scope(range_, team),
+            stage_clause(Problem.state, LADDER_PROBLEM, PROBLEM_INVESTIGATING),
+        ],
+        measured=common.non_negative_seconds(func.statement_timestamp(), OPENED),
         ended=null(),
         limit=limit,
     )
@@ -227,12 +389,12 @@ def bar_records(
     source: Any = Problem.__table__
     chosen = None
     if panel == PANEL_RESOLUTION:
-        where.append(Problem.u_new_status == PROBLEM_RESOLVED)
-        measured = common.non_negative_seconds(Problem.resolved_at, Problem.opened_at)
+        where.append(stage_clause(Problem.state, LADDER_PROBLEM, PROBLEM_RESOLVED))
+        measured = common.non_negative_seconds(ENDED, OPENED)
         where.append(measured.isnot(None))
     elif panel == PANEL_INVESTIGATION:
-        where.append(Problem.u_new_status == PROBLEM_INVESTIGATING)
-        measured = common.non_negative_seconds(func.statement_timestamp(), Problem.opened_at)
+        where.append(stage_clause(Problem.state, LADDER_PROBLEM, PROBLEM_INVESTIGATING))
+        measured = common.non_negative_seconds(func.statement_timestamp(), OPENED)
         where.append(measured.isnot(None))
     elif panel == PANEL_NATURE:
         measured = null()
@@ -253,7 +415,9 @@ def bar_records(
             "sys_id": row.sys_id,
             "number": row.number,
             "short_description": row.short_description,
-            "date": row.opened_at.isoformat() if row.opened_at is not None else None,
+            "date": row.work_start.isoformat() if row.work_start is not None else None,
+            "state_key": stage.key if (stage := _stage_of(row.state)) else None,
+            "state_label": stage.label if stage else _state_words(row.state),
             "duration_seconds": float(row.duration) if row.duration is not None else None,
             "nature_label": labels.get(row.nature) if row.nature is not None else None,
         }
@@ -267,12 +431,13 @@ def bar_records(
             Problem.number,
             Problem.short_description,
             Problem.assignment_group,
-            Problem.opened_at,
+            Problem.state,
+            OPENED.label("work_start"),
             measured.label("duration"),
             (chosen.c.label if chosen is not None else null()).label("nature"),
         ],
         order_by=[
-            (measured.desc() if panel != PANEL_NATURE else Problem.opened_at.desc().nullslast()),
+            (measured.desc() if panel != PANEL_NATURE else OPENED.desc().nullslast()),
             Problem.sys_id.asc(),
         ],
         to_record=to_record,

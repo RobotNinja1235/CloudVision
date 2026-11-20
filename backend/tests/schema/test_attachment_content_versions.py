@@ -702,3 +702,37 @@ class TestTheSourceMovesDuringADownload:
         service(fake, session_factory, now=NOW + 20 * MINUTE).run_cycle()
         _, stored = stored_of(session_factory, file_id)
         assert stored is not None and bytes(stored.content) == b"version three"
+
+
+class TestTheBytesCanBeSwitchedOff:
+    """Keeping the files' bytes or not is the owner's choice, so it is a setting."""
+
+    def test_no_download_request_is_made_and_the_metadata_is_still_kept(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        file_id = put_file(fake, 1, A, "perfect.bin", b"hello")
+
+        result = service(
+            fake, session_factory, activity_attachments_download_enabled=False
+        ).run_cycle()
+
+        assert result.status == "succeeded"
+        assert downloads_of(fake, file_id) == 0
+        file, stored = stored_of(session_factory, file_id)
+        assert file is not None and stored is None
+        assert result.attachments is not None
+        assert result.attachments.download_requests == 0
+        assert result.attachments.stopped_by == "download_disabled"
+
+    def test_switching_it_on_again_fetches_what_was_owed(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        fake = world(session_factory)
+        file_id = put_file(fake, 1, A, "perfect.bin", b"hello")
+        service(fake, session_factory, activity_attachments_download_enabled=False).run_cycle()
+
+        service(fake, session_factory).run_cycle()
+
+        _file, stored = stored_of(session_factory, file_id)
+        assert stored is not None and bytes(stored.content) == b"hello"

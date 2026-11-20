@@ -81,6 +81,15 @@ class TestArgumentParsing:
         with pytest.raises(SystemExit, match="Unknown --table"):
             resolve_datasets(["not_a_table"], SOURCE_TABLES, SYNC_ORDER)
 
+    def test_the_command_shares_the_hourly_budget_unless_it_is_released(self) -> None:
+        parse = cli.build_parser().parse_args
+
+        assert cli.is_unbudgeted(parse([])) is False
+        assert cli.is_unbudgeted(parse(["--once"])) is False
+        assert cli.is_unbudgeted(parse(["--unbudgeted"])) is True
+        # A dry run asks for a first page the schedule may already have asked for.
+        assert cli.is_unbudgeted(parse(["--dry-run"])) is True
+
     def test_no_confirmation_flag_is_required(self) -> None:
         """Unlike the historical import, syncing is the routine operation."""
         assert "--confirm" not in cli.build_parser().format_help()

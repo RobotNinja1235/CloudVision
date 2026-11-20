@@ -22,12 +22,21 @@ import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, BinaryIO
 
 import httpx
 
 from app.core.logging import get_logger
-from app.services.servicenow import access
+from app.services.servicenow import (
+    access,
+    answers,
+    request_rules,
+    request_url,
+    timebase,
+    zone_guard,
+)
 from app.services.servicenow.config import (
     TABLE_API_PREFIX,
     ServiceNowConfig,
@@ -54,7 +63,19 @@ logger = get_logger(__name__)
 ALLOWED_METHOD = "GET"
 
 
-_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[ +]\d\d:\d\d:\d\d")
+def _table_of(path: str) -> str | None:
+    """The table a Table API list path reads, or None for any other endpoint."""
+    prefix = TABLE_API_PREFIX + "/"
+    if not path.startswith(prefix):
+        return None
+    rest = path[len(prefix) :]
+    return rest.split("/", 1)[0] or None
+
+
+_TIMESTAMP = re.compile(
+    r"javascript:gs\.dateGenerate\('\d{4}-\d\d-\d\d','\d\d:\d\d:\d\d'\)"
+    r"|\d{4}-\d\d-\d\d[ +]\d\d:\d\d:\d\d"
+)
 _IDENTITY = re.compile(r"[0-9a-f]{32}")
 
 
@@ -86,6 +107,7 @@ def _attribution(params: dict[str, Any] | None) -> dict[str, Any]:
         "sn_purpose": context.purpose if context else None,
         "sn_has_query": bool(shape.get("sysparm_query")),
         "sn_query_shape": query_shape(shape.get("sysparm_query")),
+        "sn_time_trace": timebase.trace_of(shape.get("sysparm_query")),
         "sn_limit": shape.get("sysparm_limit"),
         "sn_offset": shape.get("sysparm_offset", 0),
         "pid": os.getpid(),
@@ -97,6 +119,24 @@ def _attribution(params: dict[str, Any] | None) -> dict[str, Any]:
 RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 
 MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def server_date(response: httpx.Response) -> datetime | None:
+    """The instance's own clock, from the ``Date`` header of an answer (UTC, whole seconds).
+
+    The header is always in GMT (RFC 9110), whatever zone the instance or the account shows people.
+    It is read, never trusted for a decision: nothing is stored or compared on it. It is there so
+    that the clock of the two systems can be put side by side from the answers that were received
+    anyway (the request log and :mod:`app.jobs.servicenow_time_canary`).
+    """
+    raw = response.headers.get("Date")
+    if not raw:
+        return None
+    try:
+        parsed = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 class ReadOnlyTransport(httpx.BaseTransport):
@@ -123,11 +163,38 @@ class ReadOnlyTransport(httpx.BaseTransport):
             )
         what = describe_request(request.method.upper(), request.url.path)
         context = access.require_authorization(what)
+        # A request for another host consumes nothing: it is refused before it is counted.
+        host = (request.url.host or "").lower()
+        if self._host is not None and host != self._host:
+            access.refuse_foreign_host(what)
+        # A request whose parameters, fields or query are malformed is the same kind of thing as a
+        # request for the wrong host: it never leaves and spends nothing. Checked on the final URL,
+        # not on what the caller meant to build (see :mod:`request_rules`).
+        request_rules.require_valid(str(request.url))
+        # Count the attempt before it leaves - a failed or repeated one is counted like any other
+        # - and, where the run allows one request per table, refuse the second.
+        table = _table_of(request.url.path)
+        if table is not None:
+            access.count_attempt(table)
+        # The durable budget: nothing leaves unless the slot admits it (a request the gate refuses
+        # never left, so it is not an attempt either).
+        try:
+            admission = access.admit_dispatch(
+                request.url.path, self._host or host, url=request_url.exact_url(request.url)
+            )
+        except BaseException:
+            if table is not None:
+                access.cancel_attempt(table)
+            raise
         # Say who is asking in the source's own transaction log (its user-agent column).
         request.headers["User-Agent"] = access.user_agent(context)
-        if self._host is not None and (request.url.host or "").lower() != self._host:
-            access.refuse_foreign_host(what)
-        return self._inner.handle_request(request)
+        try:
+            response = self._inner.handle_request(request)
+        except BaseException as error:
+            access.finish_dispatch(admission, error=type(error).__name__)
+            raise
+        access.finish_dispatch(admission, status_code=response.status_code)
+        return response
 
     def close(self) -> None:
         self._inner.close()
@@ -154,6 +221,33 @@ def build_http_client(
         headers={"Accept": "application/json"},
         follow_redirects=False,
     )
+
+
+#: ``RecordsPage.total_state``: the instance sent a usable ``X-Total-Count``.
+TOTAL_PRESENT = "present"
+#: ... sent none (the header is absent).
+TOTAL_ABSENT = "absent"
+#: ... sent one that is not a non-negative integer.
+TOTAL_MALFORMED = "malformed"
+
+
+@dataclass(frozen=True)
+class RecordsPage:
+    """One list answer, with everything it said about itself.
+
+    The rows are only part of an answer. ``X-Total-Count`` says how many rows match the query, and
+    a ``Link`` header with ``rel="next"`` says there are more. A reader that keeps the rows and
+    drops the rest cannot tell a window that fitted from one that was cut off, so both travel with
+    the rows (see :mod:`app.services.servicenow.completeness`, which judges them).
+    """
+
+    rows: list[dict[str, Any]]
+    #: The instance's count of matching rows; None when it sent none or sent one that is not a
+    #: non-negative integer (``total_state`` says which).
+    total: int | None
+    total_state: str = TOTAL_PRESENT
+    #: The answer carried a ``Link`` header naming a next page.
+    has_next: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,6 +278,8 @@ class ServiceNowClient:
         self._config = config
         self._http = build_http_client(config, transport=transport)
         self._sleep = sleep
+        #: The instance's clock as of the last answer it sent (None before one, or with no header).
+        self.server_date: datetime | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -222,7 +318,9 @@ class ServiceNowClient:
         that is not a :class:`ServiceNowError`.
         """
         access.require_authorization(describe_request(ALLOWED_METHOD, path))
-        attempts = self._config.max_retries + 1
+        # Where the run allows one request per table, a failed request is not repeated: the
+        # table is tried again by the next round, from the position it still holds.
+        attempts = self._config.max_retries + 1 if access.retries_allowed() else 1
         last_error: Exception | None = None
 
         for attempt in range(1, attempts + 1):
@@ -242,6 +340,9 @@ class ServiceNowClient:
                 self._log_failure(path, attempt, "connection_error", exc)
             else:
                 elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+                instance_clock = server_date(response)
+                if instance_clock is not None:
+                    self.server_date = instance_clock
                 logger.info(
                     "servicenow_request",
                     extra={
@@ -251,6 +352,7 @@ class ServiceNowClient:
                         "status_code": response.status_code,
                         "elapsed_ms": elapsed_ms,
                         "attempt": attempt,
+                        "sn_server_date": instance_clock.isoformat() if instance_clock else None,
                         **_attribution(params),
                     },
                 )
@@ -318,7 +420,9 @@ class ServiceNowClient:
     # -- payload parsing ---------------------------------------------------
 
     @staticmethod
-    def _parse_result(response: httpx.Response, path: str, *, expect_list: bool) -> Any:
+    def _parse_result(
+        response: httpx.Response, path: str, *, expect_list: bool, keep_bytes: int = 0
+    ) -> Any:
         try:
             payload = response.json()
         except ValueError as exc:
@@ -343,6 +447,12 @@ class ServiceNowClient:
             raise ServiceNowResponseError(
                 f"Expected an object result from {describe_request(ALLOWED_METHOD, path)}, "
                 f"got {type(result).__name__}"
+            )
+        if expect_list:
+            # How many rows came back is the first thing to look at when a window looks quiet:
+            # ``{"result": []}`` is an answer, and the table's last request keeps that it was one.
+            access.note_rows(
+                len(result), lambda: answers.keep_answer(response.text, result, keep_bytes)
             )
         return result
 
@@ -373,6 +483,15 @@ class ServiceNowClient:
             params["sysparm_display_value"] = display_value
         else:
             params["sysparm_display_value"] = "true" if display_value else "false"
+        if display_value == "all":
+            # Every reference of a two-sided answer carries the address of the record it points at
+            # (``link``): a URL nobody reads - the identity is ``value``, the name is
+            # ``display_value`` - and about a third of the bytes of an answer (measured on the
+            # demonstration instance: 20 715 bytes become 14 397 for twenty incidents). The shape is
+            # otherwise the same, so it is dropped from every such read. A one-sided read
+            # (``false``) is left alone: without the link a reference arrives as a bare string, a
+            # shape that not all of its readers take.
+            params["sysparm_exclude_reference_link"] = "true"
         return params
 
     # -- read operations ---------------------------------------------------
@@ -383,40 +502,15 @@ class ServiceNowClient:
         *,
         query: str | None = None,
         fields: Sequence[str] | None = None,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
         display_value: bool | str = False,
     ) -> list[dict[str, Any]]:
-        """Read a page of records from a table."""
-        path = f"{TABLE_API_PREFIX}/{validate_table_name(table)}"
-        response = self._get(
-            path,
-            self._build_params(
-                query=query,
-                fields=fields,
-                limit=limit,
-                offset=offset,
-                display_value=display_value,
-            ),
-        )
-        return self._parse_result(response, path, expect_list=True)
+        """Read a page of records from a table.
 
-    def get_records_page(
-        self,
-        table: str,
-        *,
-        query: str | None = None,
-        fields: Sequence[str] | None = None,
-        limit: int = 100,
-        offset: int = 0,
-        display_value: bool | str = False,
-    ) -> tuple[list[dict[str, Any]], int | None]:
-        """Read a page of records together with the source's total for the query.
-
-        The total comes from the Table API's ``X-Total-Count`` header, which
-        counts every row matching the query rather than the page. ``None`` when
-        the instance did not send one: a page's length is not a total, and
-        reporting it as one would make "the first hundred" look like "all".
+        ``limit=None`` sends no ``sysparm_limit`` at all: the instance answers with its own default
+        page (10,000 rows), and the hourly pull is judged against that
+        (:data:`app.services.servicenow.completeness.SERVER_DEFAULT_LIMIT`).
         """
         path = f"{TABLE_API_PREFIX}/{validate_table_name(table)}"
         response = self._get(
@@ -429,13 +523,89 @@ class ServiceNowClient:
                 display_value=display_value,
             ),
         )
-        records = self._parse_result(response, path, expect_list=True)
+        rows = self._parse_result(
+            response, path, expect_list=True, keep_bytes=self._config.last_answer_bytes
+        )
+        zone_guard.check(query, display_value, rows)
+        return rows
+
+    def get_records_envelope(
+        self,
+        table: str,
+        *,
+        query: str | None = None,
+        fields: Sequence[str] | None = None,
+        limit: int | None = 100,
+        offset: int = 0,
+        display_value: bool | str = False,
+    ) -> RecordsPage:
+        """Read a page of records together with everything the answer said about itself.
+
+        The total comes from the Table API's ``X-Total-Count`` header, which counts every row
+        matching the query rather than the page. It is ``None`` when the instance did not send one
+        or sent one that is not a non-negative integer, and ``total_state`` says which: a page's
+        length is not a total, and reporting it as one would make "the first hundred" look like
+        "all". A ``Link`` header naming a next page is kept as ``has_next`` - the reader decides
+        what to do with it; this method never follows it.
+        """
+        path = f"{TABLE_API_PREFIX}/{validate_table_name(table)}"
+        response = self._get(
+            path,
+            self._build_params(
+                query=query,
+                fields=fields,
+                limit=limit,
+                offset=offset,
+                display_value=display_value,
+            ),
+        )
+        records = self._parse_result(
+            response, path, expect_list=True, keep_bytes=self._config.last_answer_bytes
+        )
+        zone_guard.check(query, display_value, records)
         raw_total = response.headers.get("X-Total-Count")
-        try:
-            total = int(raw_total) if raw_total is not None else None
-        except ValueError:
-            total = None
-        return records, total
+        total: int | None = None
+        state = TOTAL_ABSENT
+        if raw_total is not None:
+            state = TOTAL_MALFORMED
+            try:
+                parsed = int(raw_total)
+            except ValueError:
+                parsed = -1
+            if parsed >= 0:
+                total, state = parsed, TOTAL_PRESENT
+        return RecordsPage(
+            rows=records,
+            total=total,
+            total_state=state,
+            has_next="next" in response.links,
+        )
+
+    def get_records_page(
+        self,
+        table: str,
+        *,
+        query: str | None = None,
+        fields: Sequence[str] | None = None,
+        limit: int | None = 100,
+        offset: int = 0,
+        display_value: bool | str = False,
+    ) -> tuple[list[dict[str, Any]], int | None]:
+        """Read a page of records together with the source's total for the query.
+
+        Only the rows and the count: a caller that must know whether the answer is the whole
+        window reads :meth:`get_records_envelope`, which also keeps a ``Link`` to a next page and
+        says why a count is missing.
+        """
+        page = self.get_records_envelope(
+            table,
+            query=query,
+            fields=fields,
+            limit=limit,
+            offset=offset,
+            display_value=display_value,
+        )
+        return page.rows, page.total
 
     def get_record(
         self,
@@ -759,7 +929,11 @@ class ServiceNowClient:
 __all__ = [
     "ALLOWED_METHOD",
     "RETRYABLE_STATUS_CODES",
+    "TOTAL_ABSENT",
+    "TOTAL_MALFORMED",
+    "TOTAL_PRESENT",
     "ReadOnlyTransport",
+    "RecordsPage",
     "ServiceNowClient",
     "build_http_client",
 ]

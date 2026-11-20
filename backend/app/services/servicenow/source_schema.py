@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.paths import REPO_ROOT
+from app.services.servicenow import registry
 from app.services.servicenow.datasets import dataset_spec
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.models import (
@@ -292,6 +293,11 @@ def resolve_schema(
                 if discovered.internal_name and discovered.internal_type:
                     field_types[discovered.internal_name] = discovered.internal_type
         field_types.update({str(k): str(v) for k, v in (override.get("field_types") or {}).items()})
+        # The registry declares the type of the typed columns it added (a company field the
+        # discovery run never looked at). Discovery and the approved overrides win; this only fills
+        # what neither said, so no column is left without a type.
+        for column, declared_type in registry.column_types_of(str(internal_name)).items():
+            field_types.setdefault(column, declared_type)
 
         import_date_field = str(override.get("import_date_field") or DEFAULT_IMPORT_DATE_FIELD)
         baseline_date_field = str(

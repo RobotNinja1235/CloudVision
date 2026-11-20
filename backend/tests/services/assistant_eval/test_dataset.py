@@ -7,6 +7,7 @@ would let a number claim more than it measured. None of that needs a database to
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import replace
@@ -156,3 +157,70 @@ class TestAMalformedCaseIsRefusedAtLoad:
     def test_a_case_with_no_turns(self) -> None:
         with pytest.raises(DatasetError, match="at least one turn"):
             dataset.parse_case({"id": "X", "split": "dev", "category": "numeric", "turns": []})
+
+
+class TestCasesAboutTheRetiredLibrary:
+    """131 of the original cases asked what a general technology article said (or expected one to be
+    cited). The library was retired on 2026-10-16; those cases stay as history and are not run by
+    default, because scoring them would report the retirement as the assistant failing."""
+
+    def test_the_library_categories_are_retired_by_definition(
+        self, cases: list[dataset.Case]
+    ) -> None:
+        library = [case for case in cases if case.category in dataset.LIBRARY_CATEGORIES]
+
+        assert library
+        assert all(case.retired for case in library)
+
+    def test_a_case_that_expects_a_withdrawn_article_to_be_cited_is_retired(
+        self, cases: list[dataset.Case]
+    ) -> None:
+        gone = dataset.retired_keys()
+        assert len(gone) == 55
+
+        for case in cases:
+            names_one = any(
+                key in json.dumps(turn.expect, ensure_ascii=False)
+                for turn in case.turns
+                for key in gone
+            )
+            if names_one:
+                assert case.retired, case.id
+
+    def test_a_case_about_the_company_is_not_retired(self, cases: list[dataset.Case]) -> None:
+        company = [case for case in cases if case.category in {"numeric", "incidents", "requests"}]
+
+        assert company
+        assert not any(case.retired for case in company)
+
+    def test_an_unknown_product_is_still_answerable_and_so_is_not_retired_by_category(
+        self, cases: list[dataset.Case]
+    ) -> None:
+        unknown = [case for case in cases if case.category == "unknown_product"]
+
+        assert unknown
+        assert any(not case.retired for case in unknown)
+
+    def test_selection_keeps_them_unless_asked_not_to(self, cases: list[dataset.Case]) -> None:
+        everything = dataset.select(cases)
+        current = dataset.select(cases, include_retired=False)
+
+        assert len(everything) == len(cases)
+        assert 0 < len(current) < len(cases)
+        assert not any(case.retired for case in current)
+        assert {case.id for case in everything} - {case.id for case in current} == {
+            case.id for case in cases if case.retired
+        }
+
+    def test_a_missing_manifest_retires_nothing_by_key(self, tmp_path: Path) -> None:
+        assert dataset.retired_keys(tmp_path / "nowhere.json") == frozenset()
+
+    def test_the_command_says_how_many_it_skipped(self, capsys: pytest.CaptureFixture[str]) -> None:
+        from app.jobs import ai_evaluate
+
+        code = ai_evaluate.main(["--list"])
+
+        captured = capsys.readouterr()
+        assert code == ai_evaluate.EXIT_OK
+        assert "skipped" in captured.err and "retired on 2026-10-16" in captured.err
+        assert "GD-01" not in captured.out

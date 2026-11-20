@@ -60,10 +60,13 @@ from app.models.servicenow import (
     CHANGE_U_STATE_VALUES,
     CHANGE_U_TYPE_VALUES,
 )
+from app.services.servicenow import registry
 from app.services.servicenow.datasets import (
+    ATTRIBUTES_COLUMN,
     DISPLAY_COMPANIONS,
     REQUESTED_AS,
     display_value_fields,
+    requested_as,
 )
 
 #: ServiceNow serialises glide_date_time as a naive string in UTC.
@@ -138,7 +141,11 @@ def format_servicenow_timestamp(moment: datetime) -> str:
     """
     if moment.tzinfo is None:
         raise ValueError("timestamp must be timezone-aware")
-    return moment.astimezone(UTC).strftime(SERVICENOW_DATETIME_FORMAT)
+    # The one place that decides what zone a query literal is written in (UTC unless a deployment
+    # has proved otherwise): see :mod:`app.services.servicenow.timebase`.
+    from app.services.servicenow import timebase
+
+    return timebase.render_literal(moment)
 
 
 def parse_servicenow_date(value: Any) -> date | None:
@@ -384,7 +391,9 @@ def convert_record(
     """
     companions = _companion_values(table, record)
     variables = _variable_values(table, record)
+    attributes = _registry_attributes(table, record)
     record = flatten_display_all(record, display_value_fields(table))
+    sources = requested_as(table)
     row: dict[str, Any] = {}
     for column, servicenow_type in column_types.items():
         if column in companions:
@@ -393,11 +402,30 @@ def convert_record(
         if column in variables:
             row[column] = variables[column]
             continue
-        if column not in record:
+        source = sources.get(column, column)
+        if source not in record:
             continue
-        converted = convert_value(table, column, servicenow_type, record[column])
+        converted = convert_value(table, column, servicenow_type, record[source])
         row[column] = check_enumerated_value(table, column, converted)
+    if attributes is not None:
+        row[ATTRIBUTES_COLUMN] = attributes
     return row
+
+
+def _registry_attributes(table: str, record: dict[str, Any]) -> dict[str, Any] | None:
+    """The registry's open-ended fields of this response, or None for a table it does not govern.
+
+    Taken from the record *as the response sent it* - before the display side is dropped - because
+    a reference or a choice keeps its label next to its value. Only keys the response carried are
+    present, so a field the instance did not return leaves the stored value alone.
+    """
+    source = registry.mirror_source(table)
+    if source is None:
+        return None
+    try:
+        return registry.extract_attributes(source, record)
+    except (ValueError, TypeError, InvalidOperation) as exc:
+        raise ServiceNowRecordConversionError(table, "attributes", str(exc)) from exc
 
 
 def _companion_values(table: str, record: dict[str, Any]) -> dict[str, str | None]:
@@ -408,12 +436,18 @@ def _companion_values(table: str, record: dict[str, Any]) -> dict[str, str | Non
     and a reference with neither yields ``None`` as well; the identity column tells the two apart.
     Present only for a field the response returned: a field that did not come back says nothing
     about what was stored before.
+
+    The field is looked for under the name the read ASKED for it by: a request's project is the
+    catalogue variable ``variables.u_project`` (the registry's source of the ``u_project``
+    column), so its companion is read from that key, not from a key of the column's own name.
     """
     found: dict[str, str | None] = {}
+    asked_as = requested_as(table)
     for field, companion in DISPLAY_COMPANIONS.get(table, {}).items():
-        if field not in record:
+        asked = asked_as.get(field, field)
+        if asked not in record:
             continue
-        payload = record[field]
+        payload = record[asked]
         if is_display_all_payload(payload):
             display = payload.get("display_value")
             found[companion] = None if is_unset(display) else str(display)

@@ -14,26 +14,39 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.dashboard_support import (
+    SearchLimit,
+    SearchOffset,
+    SearchSpecDep,
+    SearchText,
     applied_range,
+    cluster_dependency,
     impacts_dependency,
     requester_dependency,
+    search_error,
 )
 from app.api.deps import SessionDep, TeamQuery
 from app.schemas.dashboards import (
     BoardResponse,
+    ClusterOption,
+    ClustersResponse,
     RecordDetail,
     ResourceKey,
     ResourceResponse,
+    SearchField,
+    SearchFieldsResponse,
+    SearchRecordsResponse,
     StatusRecordsResponse,
 )
 from app.schemas.time_range import TimeRangeDep
 from app.services.dashboards import common, details, request_items
+from app.services.dashboards.search_filters import FilterError, describe
 from app.services.dashboards.vocabulary import REQUEST_IMPACTS
 
 router = APIRouter(prefix="/analytics/requests")
 
 ImpactsDep = Annotated[tuple[str, ...], impacts_dependency(REQUEST_IMPACTS)]
 RequesterDep = Annotated[str, requester_dependency()]
+ClusterDep = Annotated[str | None, cluster_dependency()]
 
 
 @router.get(
@@ -47,13 +60,17 @@ def read_board(
     window: TimeRangeDep,
     impacts: ImpactsDep,
     requester: RequesterDep,
+    cluster: ClusterDep,
     team: TeamQuery = None,
 ) -> BoardResponse:
     return BoardResponse(
         applied_range=applied_range(window),
         impacts=list(impacts),
         requester=requester,
-        **request_items.board(session, window, team=team, impacts=impacts, requester=requester),
+        cluster=cluster,
+        **request_items.board(
+            session, window, team=team, impacts=impacts, requester=requester, cluster=cluster
+        ),
     )
 
 
@@ -68,6 +85,7 @@ def read_status_records(
     window: TimeRangeDep,
     impacts: ImpactsDep,
     requester: RequesterDep,
+    cluster: ClusterDep,
     status_key: Annotated[str, Query(alias="status", description="The stage's stored value")],
     team: TeamQuery = None,
     offset: Annotated[int, Query(ge=0, description="Rows to skip")] = 0,
@@ -81,13 +99,18 @@ def read_status_records(
             team=team,
             impacts=impacts,
             requester=requester,
+            cluster=cluster,
             offset=offset,
             limit=limit,
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StatusRecordsResponse(
-        applied_range=applied_range(window), impacts=list(impacts), requester=requester, **page
+        applied_range=applied_range(window),
+        impacts=list(impacts),
+        requester=requester,
+        cluster=cluster,
+        **page,
     )
 
 
@@ -102,6 +125,7 @@ def read_bar_records(
     window: TimeRangeDep,
     impacts: ImpactsDep,
     requester: RequesterDep,
+    cluster: ClusterDep,
     resource: ResourceKey,
     team: TeamQuery = None,
     project: Annotated[
@@ -119,11 +143,28 @@ def read_bar_records(
         team=team,
         impacts=impacts,
         requester=requester,
+        cluster=cluster,
         offset=offset,
         limit=limit,
     )
     return StatusRecordsResponse(
-        applied_range=applied_range(window), impacts=list(impacts), requester=requester, **page
+        applied_range=applied_range(window),
+        impacts=list(impacts),
+        requester=requester,
+        cluster=cluster,
+        **page,
+    )
+
+
+@router.get(
+    "/clusters",
+    response_model=ClustersResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The clusters the requests carry, by name, for the page's cluster filter",
+)
+def read_clusters(session: SessionDep) -> ClustersResponse:
+    return ClustersResponse(
+        clusters=[ClusterOption(**item) for item in request_items.cluster_options(session)]
     )
 
 
@@ -141,6 +182,49 @@ def read_record(session: SessionDep, sys_id: str) -> RecordDetail:
 
 
 @router.get(
+    "/search-records",
+    response_model=SearchRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of every request, narrowed by the words typed in the page's search",
+)
+def read_search_records(
+    session: SessionDep,
+    spec: SearchSpecDep,
+    q: SearchText = "",
+    offset: SearchOffset = 0,
+    limit: SearchLimit = 10,
+) -> SearchRecordsResponse:
+    try:
+        page = request_items.search(
+            session,
+            q,
+            offset=offset,
+            limit=limit,
+            conditions=spec.conditions,
+            match=spec.match,
+            sort=spec.sort,
+        )
+    except FilterError as exc:
+        raise search_error(exc) from exc
+    return SearchRecordsResponse(query=q, **page)
+
+
+@router.get(
+    "/search-fields",
+    response_model=SearchFieldsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The fields the requests list can be filtered and ordered by, with their choices",
+)
+def read_search_fields(session: SessionDep) -> SearchFieldsResponse:
+    return SearchFieldsResponse(
+        fields=[
+            SearchField.model_validate(item)
+            for item in describe(request_items.search_fields(), session)
+        ]
+    )
+
+
+@router.get(
     "/resources/{resource}",
     response_model=ResourceResponse,
     status_code=status.HTTP_200_OK,
@@ -152,6 +236,7 @@ def read_resource(
     window: TimeRangeDep,
     impacts: ImpactsDep,
     requester: RequesterDep,
+    cluster: ClusterDep,
     team: TeamQuery = None,
     limit: Annotated[
         int,
@@ -166,6 +251,7 @@ def read_resource(
         applied_range=applied_range(window),
         impacts=list(impacts),
         requester=requester,
+        cluster=cluster,
         resource=resource,
         **request_items.resource(
             session,
@@ -174,6 +260,7 @@ def read_resource(
             team=team,
             impacts=impacts,
             requester=requester,
+            cluster=cluster,
             limit=limit,
         ),
     )

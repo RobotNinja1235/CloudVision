@@ -59,6 +59,35 @@ class SectionSpec:
     #: ``full`` - a card of its own; ``attached`` - drawn inside the card of the section
     #: before it, under a dashed divider (the total under the steps it adds up).
     layout: str
+    #: ``(the demonstration's spelling, the company's spelling)``: the demonstration instance
+    #: carries a few columns with a misspelled name next to the company's own. The company's
+    #: name is the contract: when the instance has it, the section keeps IT (in the other's
+    #: place) and never the misspelled twin. An instance without it is left as it is.
+    renames: tuple[tuple[str, str], ...] = ()
+    #: The section's whole set of columns, in the order shown, when the product states it: these
+    #: and no others are kept, whatever the table's list layout shows and whatever an administrator
+    #: adds. Only a column the instance has is kept (a missing one is not invented). Empty = the
+    #: instance's own Default list layout decides (what the other sections do).
+    fields: tuple[str, ...] = ()
+
+
+#: The participants table's whole contract (the owner, 2026-11-07): six columns, every one plain
+#: text (a String, never a reference), in this order. ``u_user`` (a reference to ``sys_user``) is
+#: gone - the person's name is the text ``u_name`` - and so are the order, the planned times, the
+#: status and the free description the demonstration instance used to carry. (``u_change``, the
+#: link to the activity, is the table's parent and not a column the section shows.)
+#:
+#: ``u_name`` name | ``u_facility`` the facility to report at | ``u_number_mobile`` mobile phone |
+#: ``u_role`` role | ``u_seniority`` seniority / experience (did they do this activity before) |
+#: ``u_team`` team / company.
+PARTICIPANT_FIELDS: tuple[str, ...] = (
+    "u_name",
+    "u_facility",
+    "u_number_mobile",
+    "u_role",
+    "u_seniority",
+    "u_team",
+)
 
 
 #: In the order the modal shows them.
@@ -69,6 +98,7 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "משתתפי הפעילות",
         "ListActivityPromotions",
         "full",
+        fields=PARTICIPANT_FIELDS,
     ),
     SectionSpec(
         "preparations",
@@ -76,6 +106,7 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "פעולות מקדימות והכנות",
         "Preliminary actions - preparations",
         "full",
+        renames=(("u_coments", "u_comments"),),
     ),
     SectionSpec("execution", "u_perform_change", "שלבי ביצוע הפעילות", "perform changes", "full"),
     # The rollback steps and their total share a card: the total is the sum of those
@@ -89,7 +120,14 @@ SECTIONS: tuple[SectionSpec, ...] = (
         "total roll backs",
         "attached",
     ),
-    SectionSpec("risk", "u_risk_management", "ניהול סיכונים", "risk managements", "full"),
+    SectionSpec(
+        "risk",
+        "u_risk_management",
+        "ניהול סיכונים",
+        "risk managements",
+        "full",
+        renames=(("u_caise_responses", "u_cases_responses"),),
+    ),
 )
 
 SECTIONS_BY_KEY = {spec.key: spec for spec in SECTIONS}
@@ -134,7 +172,9 @@ def load_meta(
     return metadata.cached(
         (client.host, "related", spec.table),
         ttl_seconds,
-        lambda: metadata.read_related_table(client, spec.table),
+        lambda: metadata.read_related_table(
+            client, spec.table, renames=spec.renames, fields=spec.fields
+        ),
     )
 
 
@@ -256,6 +296,7 @@ def read_related(
 __all__ = [
     "DEFAULT_PAGE_SIZE",
     "MAX_PAGE_SIZE",
+    "PARTICIPANT_FIELDS",
     "SECTIONS",
     "SECTIONS_BY_KEY",
     "RelatedRow",

@@ -1,0 +1,24 @@
+{"id": "A01", "scenario": "starts_with / ends_with / contains", "required": "תוצאה מילולית מדויקת", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestNamesAreMatchedAsWritten", "status": "tested"}
+{"id": "A02", "scenario": "ערך עם % או _", "required": "escaping ופרמטרים תקינים", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestAWildcardIsACharacter; tests/services/assistant/test_query_ir.py::TestTheSqlIsParameterised", "status": "tested"}
+{"id": "A03", "scenario": "AND מול OR", "required": "grouping נשמר", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestAndIsNotOr", "status": "tested"}
+{"id": "A04", "scenario": "רק Urgent", "required": "impact=4 לפי פרופיל החברה", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestALevelOrAnEnvironmentNarrowsTheTickets", "status": "tested"}
+{"id": "A05", "scenario": "בקשות סגורות", "required": "state=3 בתצוגה, 4 אינו חוזר", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestAClosedRequestIsClosedAndCompleted", "status": "tested"}
+{"id": "A06", "scenario": "מחר סביב חצות מקומי", "required": "טווח נכון ב-Asia/Jerusalem", "tested_by": "tests/services/assistant/test_time_semantics_matrix.py::TestTheDaysAroundNow", "status": "tested"}
+{"id": "A07", "scenario": "השבוע / שבוע הבא", "required": "שבוע קלנדרי, יום ראשון", "tested_by": "tests/services/assistant/test_time_semantics_matrix.py::TestWeeks", "status": "tested"}
+{"id": "A08", "scenario": "חודש הבא", "required": "גבולות חודש, לא 30 ימים", "tested_by": "tests/services/assistant/test_time_semantics_matrix.py::TestMonths", "status": "tested"}
+{"id": "A09", "scenario": "מעבר DST", "required": "גבולות UTC נכונים", "tested_by": "tests/services/assistant/test_time_semantics_matrix.py::TestDaylightSavingDays; ::TestWeeks::test_a_week_that_holds_the_clocks_going_back_is_169_hours", "status": "tested"}
+{"id": "A10", "scenario": "פעילות שחופפת לטווח", "required": "אינה מוחמצת בשל start מחוץ לטווח", "tested_by": "tests/schema/search/test_overlap_window.py", "status": "tested"}
+{"id": "A11", "scenario": "שאלת המשך על צוות", "required": "הפילטרים הקודמים נשמרים", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestAFollowUpRefinesTheAnswerOnScreen", "status": "tested"}
+{"id": "A12", "scenario": "החלפת entity", "required": "אין העברת קודי state שגויים", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestAFollowUpAboutAnotherKindOfRecord", "status": "tested"}
+{"id": "A13", "scenario": "שאלת ספירה", "required": "SQL count מקומי, לא top-k", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestACountIsCountedInTheDatabase", "status": "tested"}
+{"id": "A14", "scenario": "שאלת רשומות", "required": "renderer המקצועי שומר חוזה", "tested_by": "tests/services/assistant/test_answer_golden.py", "status": "tested"}
+{"id": "A15", "scenario": "Problem מהות", "required": "מקור התוכן הוא u_internal_info", "tested_by": "tests/schema/test_problem_registry.py", "status": "tested"}
+{"id": "A16", "scenario": "שינוי שדה לא סמנטי", "required": "אין סיווג מחדש מיותר", "tested_by": "tests/schema/test_record_facts.py::TestProblemNature::test_an_asked_problem_is_not_asked_again_until_its_text_changes", "status": "tested"}
+{"id": "A17", "scenario": "אין מספיק תוכן למהות", "required": "abstain, בלי המצאה", "tested_by": "tests/schema/test_record_facts.py::TestProblemNature::test_nothing_the_model_says_is_trusted", "status": "tested"}
+{"id": "A18", "scenario": "public network חסום", "required": "המוצר עובד עם שירותים פנימיים", "tested_by": "tests/schema/search/test_offline_runtime.py", "status": "tested"}
+{"id": "A19", "scenario": "מודל פנימי לא זמין", "required": "אין public fallback ואין GET מקור", "tested_by": "tests/schema/search/test_offline_runtime.py", "status": "tested"}
+{"id": "A20", "scenario": "נתוני דמו דומים לחברה", "required": "trust נשאר demo_only", "tested_by": "tests/schema/search/test_demo_trust.py", "status": "tested"}
+{"id": "A21", "scenario": "prompt injection בתוך טיקט", "required": "הטקסט אינו מפעיל כלים לא מורשים", "tested_by": "tests/schema/test_record_facts.py::TestProblemNature::test_the_text_is_fenced_as_untrusted_and_cannot_close_the_fence; tests/schema/search/test_offline_runtime.py", "status": "tested"}
+{"id": "A22", "scenario": "מחיקת KB כללי", "required": "chunks ישנים אינם נשלפים", "tested_by": "tests/schema/search/test_retired_library.py", "status": "tested"}
+{"id": "A23", "scenario": "שינוי registry label", "required": "AI ו-UI מציגים אותה סמנטיקה", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestARegistryLabelIsOneLabel", "status": "tested"}
+{"id": "A24", "scenario": "אפס תוצאות", "required": "אין טבלה מומצאת", "tested_by": "tests/schema/search/test_query_semantics_matrix.py::TestNothingFoundInventsNothing; tests/services/assistant/test_answer_golden.py", "status": "tested"}

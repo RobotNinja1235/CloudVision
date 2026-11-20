@@ -1,5 +1,6 @@
 import { Fragment, useId, useState } from "react";
 
+import { bidiDir } from "@/components/bidi";
 import { useRelatedMore } from "@/api/coordination";
 import type { RecordSection } from "@/types/coordination";
 
@@ -132,7 +133,7 @@ function SectionBody({
                 <th
                   key={column.name}
                   scope="col"
-                  dir="auto"
+                  dir={bidiDir(column.label)}
                   className={`coord-related__col--${shapes[index]}`}
                 >
                   <span>

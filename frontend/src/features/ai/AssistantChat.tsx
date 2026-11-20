@@ -53,11 +53,6 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
    * detail on the way through.
    */
   const [displayedSessionId, setDisplayedSessionId] = useState<number | null>(null);
-  /**
-   * How the conversation on screen arrived, for the stylesheet: a transcript opened from history
-   * slides in from the list (`history`); anything else is being written (`live`).
-   */
-  const [arrival, setArrival] = useState<"history" | "live">("live");
   /** The greeting is still on its way out: it is drawn over the transcript until it has faded. */
   const [heroLeaving, setHeroLeaving] = useState(false);
   /** A question that has been sent and whose bubble has not yet been drawn travelling. */
@@ -94,7 +89,6 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
     }
     const messages = restored.data.messages ?? [];
     setFailedQuestion(null);
-    setArrival("history");
     setTurns(
       messages.map((message) => ({
         key: `stored-${message.message_id}`,
@@ -115,7 +109,6 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
   const send = useCallback(
     (message: string, origin?: TurnOrigin) => {
       setFailedQuestion(null);
-      setArrival("live");
       const key = nextKey("user");
       if (origin) {
         // The first question starts from the card pressed or the bar typed in; later ones from the
@@ -220,7 +213,16 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
       const answer = articles[articles.length - 1];
       const before = answer?.previousElementSibling;
       const start = before?.classList.contains("chat-message--user") ? before : answer;
-      start?.scrollIntoView?.({ block: "start", behavior });
+      if (start) {
+        // Scrolled inside the transcript only: scrollIntoView would also move every ancestor, and
+        // the page frame (which does not scroll) slid up under the header.
+        const top =
+          start.getBoundingClientRect().top -
+          element.getBoundingClientRect().top +
+          element.scrollTop -
+          16;
+        element.scrollTo?.({ top: Math.max(0, top), behavior });
+      }
     } else {
       element.scrollTo?.({ top: element.scrollHeight, behavior });
     }
@@ -265,17 +267,9 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
     flyBubble(bubble, pending);
   }, [turns]);
 
-  // A history transcript that has finished arriving is a plain one again, so a turn written next is
-  // not given the slide of the ones before it.
-  useEffect(() => {
-    if (arrival !== "history") return;
-    const timer = window.setTimeout(() => setArrival("live"), 1500);
-    return () => window.clearTimeout(timer);
-  }, [arrival, displayedSessionId]);
-
   return (
     <section className={`chat chat--${empty ? "empty" : "active"}`} aria-label="שיחה עם העוזר">
-      <div className="chat__transcript" aria-live="polite" ref={transcript} data-arrival={arrival}>
+      <div className="chat__transcript" aria-live="polite" ref={transcript}>
         {/* The hero is the empty state. Once there are turns it would be
             pushing the answer somebody is reading off the top of the page. */}
         {empty ? <AiHero /> : heroLeaving ? <AiHero leaving /> : null}
@@ -286,8 +280,8 @@ export function AssistantChat({ sessionId, onConversationStarted }: Props) {
           </p>
         ) : null}
 
-        {turns.map((turn, index) => (
-          <ChatMessage key={turn.key} turn={turn} index={index} />
+        {turns.map((turn) => (
+          <ChatMessage key={turn.key} turn={turn} />
         ))}
 
         {chat.isPending ? (

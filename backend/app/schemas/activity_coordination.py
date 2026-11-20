@@ -184,6 +184,9 @@ class SummaryModel(BaseModel):
     actual_start: str | None
     actual_end: str | None
     change_type: str | None
+    actual_duration_seconds: int | None = None
+    delay_seconds: int | None = None
+    percents_exceeded: float | None = None
     state_since: str | None = Field(
         default=None,
         description=(

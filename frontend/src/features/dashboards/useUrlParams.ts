@@ -30,16 +30,24 @@ export interface UrlLocation {
   /**
    * Edit the address and navigate to the result. `edit` receives a copy of the address as it will
    * be once every earlier write has landed. `replace` swaps the current entry instead of adding
-   * one: for a continuation or a correction, not for a choice.
+   * one: for a continuation or a correction, not for a choice. `state` is kept with the history
+   * entry (it survives a reload and comes back with Back and Forward): what the address cannot say
+   * - which record's title to show while it loads, where the reader came from.
    */
-  write: (edit: (target: UrlTarget) => void, options?: { replace?: boolean }) => void;
+  write: (
+    edit: (target: UrlTarget) => void,
+    options?: { replace?: boolean; state?: unknown },
+  ) => void;
 }
 
 export interface UrlParams {
   /** The parameters of the address as rendered. */
   params: URLSearchParams;
   /** As `UrlLocation.write`, for the parameters alone. */
-  write: (edit: (params: URLSearchParams) => void, options?: { replace?: boolean }) => void;
+  write: (
+    edit: (params: URLSearchParams) => void,
+    options?: { replace?: boolean; state?: unknown },
+  ) => void;
 }
 
 /**
@@ -85,7 +93,13 @@ export function useUrlLocation(): UrlLocation {
         return;
       }
       pending = { from: key, to: next };
-      navigate({ ...next, hash: location.hash }, { replace: options?.replace ?? false });
+      navigate(
+        { ...next, hash: location.hash },
+        {
+          replace: options?.replace ?? false,
+          ...(options?.state !== undefined ? { state: options.state } : {}),
+        },
+      );
     },
     [navigate, key, location.pathname, location.search, location.hash],
   );

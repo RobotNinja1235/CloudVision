@@ -15,7 +15,7 @@ import { useUrlParams } from "./useUrlParams";
  * what the page shows, so a link copied from it is the same page.
  *
  * It is a `replace`: a correction is not a place to go back to. It touches only the parameters the
- * page owns - the range, the team, and the Impact and requester where the page has them - and
+ * page owns - the range, the team, and the Impact, requester and cluster where the page has them - and
  * leaves every other parameter, and the path, as they are. Once it has written, the address is its
  * own canonical form and nothing more is written.
  */

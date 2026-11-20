@@ -113,10 +113,33 @@ class TestQueryParameters:
         params = client.transport.requests[0].url.params  # type: ignore[attr-defined]
         assert params["sysparm_display_value"] == "all"
 
+    def test_a_two_sided_read_drops_the_links_of_its_references(
+        self, make_client: ClientFactory
+    ) -> None:
+        client = make_client(lambda _r: result_response([]))
+
+        client.get_records("incident", display_value="all")
+
+        params = client.transport.requests[0].url.params  # type: ignore[attr-defined]
+        assert params["sysparm_exclude_reference_link"] == "true"
+
+    def test_a_one_sided_read_keeps_its_shape(self, make_client: ClientFactory) -> None:
+        """Without the link a reference is a bare string: only the two-sided read is changed."""
+        client = make_client(lambda _r: result_response([]))
+
+        client.get_records("incident")
+        client.get_records("incident", display_value=True)
+
+        for request in client.transport.requests:  # type: ignore[attr-defined]
+            assert "sysparm_exclude_reference_link" not in request.url.params
+
     def test_query_string_is_url_encoded(self, make_client: ClientFactory) -> None:
         client = make_client(lambda _r: result_response([]))
 
-        client.get_records("incident", query="sys_updated_on>2026-01-01 00:00:00^state=3")
+        client.get_records(
+            "incident",
+            query="sys_updated_on>2026-01-01 00:00:00^sys_updated_on<=2026-01-02 00:00:00^state=3",
+        )
 
         raw_url = str(client.transport.requests[0].url)  # type: ignore[attr-defined]
         assert " " not in raw_url

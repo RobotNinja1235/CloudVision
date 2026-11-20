@@ -86,8 +86,15 @@ class TestCustomerCapabilityIsPerDataset:
         assert len(clauses) == 1
 
     def test_a_request_customer_filter_still_builds_a_clause(self) -> None:
+        """The customer clause, beside the visibility rule every request query carries (a request
+        in Closed Incomplete or On Hold is shown nowhere)."""
         clauses = constraints(REQUEST_ITEM_TABLE, filters=CUSTOMER_FILTER, time_range=None)
-        assert len(clauses) == 1
+        rendered = [
+            str(clause.compile(compile_kwargs={"literal_binds": True})) for clause in clauses
+        ]
+        assert len(clauses) == 3  # the customer, the visibility rule and the hidden states -5 and 7
+        assert any("company IN" in sql for sql in rendered)
+        assert any("state NOT IN (4, 5)" in sql for sql in rendered)
 
     def test_no_generated_change_sql_can_reference_company(self) -> None:
         """The column is gone, so the only safe outcome is a refusal."""

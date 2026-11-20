@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.models.servicenow import CHANGE_TABLE, SERVICE_TABLE
+from app.services.servicenow import registry
 from app.services.servicenow.models import LogicalDataset
 
 
@@ -147,6 +148,9 @@ SERVICE_DISPLAY_VALUE_FIELDS: frozenset[str] = frozenset({"assignment_group"})
 DISPLAY_VALUE_FIELDS_BY_TABLE: dict[str, frozenset[str]] = {
     CHANGE_TABLE: CHANGE_DISPLAY_VALUE_FIELDS,
     SERVICE_TABLE: SERVICE_DISPLAY_VALUE_FIELDS,
+    # The request's cluster is a catalogue variable: a choice is read by its label, the way a person
+    # says it (a text variable has the same words on both sides).
+    "sc_req_item": frozenset({"variables.cluster"}),
 }
 
 
@@ -166,10 +170,15 @@ REQUESTED_AS: dict[str, dict[str, str]] = {
     "sc_req_item": {"urgent_production_issue_raw": "variables.is_an_urgent_production_issue"},
 }
 
-#: The type of those columns, which no discovery of a *field* can supply: both hold text.
+#: The type of those columns, which no discovery of a *field* can supply: they hold text, except a
+#: request's project - the catalogue variable ``variables.u_project``, no longer a column of
+#: ``sc_req_item`` (2026-11-07), so an instance that has moved it has no field for discovery to
+#: type. Where discovery does know the type (an incident's ``u_project`` column) it is the one used.
 VIRTUAL_COLUMN_TYPES: dict[str, str] = {
     "u_project_name": "string",
     "urgent_production_issue_raw": "string",
+    "cluster": "string",
+    "u_project": "reference",
 }
 
 
@@ -185,14 +194,15 @@ KEEP_WHEN_NOT_RETURNED: dict[str, frozenset[str]] = {
         {
             "u_project",
             "u_project_name",
-            "u_cpu",
-            "u_memory",
-            "u_object",
-            "u_block",
             "urgent_production_issue_raw",
+            "cluster",
         }
     ),
 }
+
+
+#: The registry's JSONB column on the three mirrors it covers.
+ATTRIBUTES_COLUMN = "attributes"
 
 
 def writable_columns(
@@ -204,7 +214,9 @@ def writable_columns(
     one is left out of the update (and filled with ``None`` for a *new* row, so the insert has one
     shape), which is how "not returned" is told from "returned empty".
     """
-    kept = KEEP_WHEN_NOT_RETURNED.get(table_name, frozenset())
+    kept = KEEP_WHEN_NOT_RETURNED.get(table_name, frozenset()) | registry.optional_columns(
+        table_name
+    )
     update: list[str] = []
     for column in columns:
         if column in kept and not all(column in row for row in rows):
@@ -212,12 +224,60 @@ def writable_columns(
                 row.setdefault(column, None)
             continue
         update.append(column)
+    if any(ATTRIBUTES_COLUMN in row for row in rows):
+        # The registry's open-ended column: merged key by key (see `upsert_rows`), so a row that
+        # carries nothing for it is `{}` - which changes nothing - and never `NULL`.
+        for row in rows:
+            row.setdefault(ATTRIBUTES_COLUMN, {})
+        update.append(ATTRIBUTES_COLUMN)
     return update
+
+
+def upsert_batches(
+    table_name: str, columns: list[str], rows: list[dict[str, object]]
+) -> list[tuple[list[str], list[dict[str, object]]]]:
+    """A page as the batches that can each be upserted in one statement: ``(update columns, rows)``.
+
+    An added field that a row did not carry is left out of the update (see
+    :func:`writable_columns`), and one statement has one update list. Applied to a whole page, a
+    single row that omitted the field - an access rule on that record, say - would leave the field
+    out of the update for every row of the page, and the rows that did carry a new value would keep
+    the old one. So the page is split by *which* optional fields each row omitted: rows that omitted
+    the same ones go together, and each batch updates exactly what its rows said. A page where all
+    rows agree (the usual one) is one batch.
+    """
+    kept = KEEP_WHEN_NOT_RETURNED.get(table_name, frozenset()) | registry.optional_columns(
+        table_name
+    )
+    optional = [column for column in columns if column in kept]
+    groups: dict[tuple[str, ...], list[dict[str, object]]] = {}
+    for row in rows:
+        omitted = tuple(column for column in optional if column not in row)
+        groups.setdefault(omitted, []).append(row)
+    return [(writable_columns(table_name, columns, group), group) for group in groups.values()]
 
 
 def companion_columns(table_name: str) -> frozenset[str]:
     """The columns of a table that are filled from another field's display text."""
     return frozenset(DISPLAY_COMPANIONS.get(table_name, {}).values())
+
+
+#: Mirror columns whose source field the *profile* names through a registry binding: ``{table:
+#: {column: binding}}``. The column is asked for only when the profile binds it to a field of that
+#: very name; where the profile binds another field (the company's ``u_requested_for``), the
+#: registry's own fields carry the person - one field, never both.
+PROFILE_BOUND_COLUMNS: dict[str, dict[str, str]] = {
+    "sc_req_item": {"requested_for": "request_requester"},
+}
+
+
+def _unbound_columns(table_name: str) -> frozenset[str]:
+    """Columns the active profile has bound to a different source field: not asked for."""
+    bound = PROFILE_BOUND_COLUMNS.get(table_name)
+    if not bound:
+        return frozenset()
+    live = registry.get_registry()
+    return frozenset(column for column, binding in bound.items() if live.binding(binding) != column)
 
 
 def requested_fields(table_name: str, columns: list[str]) -> list[str]:
@@ -226,9 +286,37 @@ def requested_fields(table_name: str, columns: list[str]) -> list[str]:
     A companion is not a field (it is the display side of one already asked for), and a column
     that stands for a dotted variable is asked for by that name. Everything else is its own name.
     """
-    skipped = companion_columns(table_name)
-    renamed = REQUESTED_AS.get(table_name, {})
-    return [renamed.get(column, column) for column in columns if column not in skipped]
+    skipped = companion_columns(table_name) | _unbound_columns(table_name)
+    renamed = requested_as(table_name)
+    asked = list(
+        dict.fromkeys(renamed.get(column, column) for column in columns if column not in skipped)
+    )
+    # What the registry adds to this table's one read: its open-ended fields (and the dot-walked
+    # paths among them). Appended to the list the table already gets - never a request of their own.
+    for name in registry.extra_request_fields(table_name):
+        if name not in asked:
+            asked.append(name)
+    return asked
+
+
+def requested_as(table_name: str) -> dict[str, str]:
+    """Mirror columns mapped to their declared ServiceNow source fields.
+
+    A request's compatible ``short_description`` column holds ``cat_item.name``; the source
+    registry owns that mapping, so neither a stale discovery artifact nor a raw payload field
+    can restore the retired ServiceNow ``short_description`` field.
+    """
+    source = registry.mirror_source(table_name)
+    declared = (
+        {
+            item.store_name: item.source
+            for item in source.column_fields()
+            if item.requested and item.source is not None
+        }
+        if source
+        else {}
+    )
+    return REQUESTED_AS.get(table_name, {}) | declared
 
 
 def display_value_fields(table_name: str) -> frozenset[str]:
@@ -244,7 +332,11 @@ def display_value_mode(table_name: str) -> bool | str:
     raw one remains the authority for everything not declared above. ``False``
     for tables that need none, so nothing changes for them.
     """
-    wants_display = display_value_fields(table_name) or DISPLAY_COMPANIONS.get(table_name)
+    wants_display = (
+        display_value_fields(table_name)
+        or DISPLAY_COMPANIONS.get(table_name)
+        or registry.needs_display_values(table_name)
+    )
     return "all" if wants_display else False
 
 
@@ -400,17 +492,6 @@ def _assert_change_candidates_match_the_contract() -> None:
 _assert_change_candidates_match_the_contract()
 
 
-#: The instance's own *new status* choice, on Incident, Problem and Request Item. A custom
-#: field (`u_` prefix) the product owner added so the dashboards' status rails read one deliberate
-#: field instead of inferring a status from the native `state` ladder, whose values mean something
-#: different on each table. The three tables share the column name and not the choices. Optional:
-#: a record the instance has not given one yet simply has none.
-NEW_STATUS_FIELD = FieldSpec(
-    "new_status",
-    ("u_new_status",),
-    description="Dashboard status: the instance's custom new-status choice, raw value",
-)
-
 INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("priority", ("priority",), required=True, description="Original priority"),
     FieldSpec("urgency", ("urgency",), description="Original urgency"),
@@ -441,7 +522,6 @@ INCIDENT_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         description="Customer-visible dialogue; availability only, not ingested in Phase 02",
     ),
     FieldSpec("work_notes", ("work_notes",), description="Internal dialogue; availability only"),
-    NEW_STATUS_FIELD,
 )
 
 
@@ -455,11 +535,12 @@ PROBLEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
         ("business_service", "service_offering", "cmdb_ci"),
         description="Affected service",
     ),
-    NEW_STATUS_FIELD,
 )
 
 
-REQUEST_ITEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
+REQUEST_ITEM_FIELDS: tuple[FieldSpec, ...] = tuple(
+    item for item in COMMON_FIELDS if item.logical_name != "short_description"
+) + (
     FieldSpec("priority", ("priority",), required=True, description="Original priority"),
     FieldSpec("urgency", ("urgency",), description="Original urgency"),
     FieldSpec("opened_at", ("opened_at",), description="Request open time"),
@@ -468,16 +549,15 @@ REQUEST_ITEM_FIELDS: tuple[FieldSpec, ...] = COMMON_FIELDS + (
     FieldSpec("company", ("company",), description="Customer organisation"),
     FieldSpec("catalog_item", ("cat_item", "u_cat_item"), description="Requested catalogue item"),
     FieldSpec("parent_request", ("request",), description="Parent request, when modelled"),
+    # Since 2026-11-07 a request's project is a catalogue variable, `variables.u_project` (the
+    # registry's source of the typed `u_project` column), not a column of `sc_req_item`:
+    # discovery of the column finds nothing on an instance that moved it, which does not stop
+    # the read - the registry, not this candidate list, says what the request read asks for.
     FieldSpec(
         "project",
         ("u_project",),
         description="Project, a reference; identity and display text from one response",
     ),
-    FieldSpec("cpu", ("u_cpu",), description="CPU requested (GB), its own column"),
-    FieldSpec("memory", ("u_memory",), description="Memory requested (GB), its own column"),
-    FieldSpec("object_storage", ("u_object",), description="Object storage requested (TB)"),
-    FieldSpec("block_storage", ("u_block",), description="Block storage requested (TB)"),
-    NEW_STATUS_FIELD,
 )
 
 
@@ -671,6 +751,8 @@ __all__ = [
     "VIRTUAL_COLUMN_TYPES",
     "companion_columns",
     "requested_fields",
+    "requested_as",
+    "upsert_batches",
     "writable_columns",
     "display_value_fields",
     "display_value_mode",
@@ -680,7 +762,6 @@ __all__ = [
     "COMMON_FIELDS",
     "DATASET_SPECS",
     "INCIDENT_FIELDS",
-    "NEW_STATUS_FIELD",
     "PROBLEM_FIELDS",
     "REQUEST_ITEM_FIELDS",
     "USER_GROUP_FIELDS",

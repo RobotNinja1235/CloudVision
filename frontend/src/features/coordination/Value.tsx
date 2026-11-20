@@ -5,11 +5,23 @@ export const EMPTY = "לא הוזן";
  * One source value as text. Never inserted as HTML: the server has already reduced
  * any markup to plain text, and nothing here would give it back.
  */
-export function Value({ text, ltr = false }: { text: string | null; ltr?: boolean }) {
+export function Value({
+  text,
+  ltr = false,
+  tone,
+}: {
+  text: string | null;
+  ltr?: boolean;
+  /** `ok`: the value says all is well, and is drawn in the product's green. */
+  tone?: "ok";
+}) {
   if (text === null || text === "")
     return <span className="coord-value coord-value--empty">{EMPTY}</span>;
   return (
-    <span className="coord-value" dir={ltr ? "ltr" : "auto"}>
+    <span
+      className={tone ? `coord-value coord-value--${tone}` : "coord-value"}
+      dir={ltr ? "ltr" : "auto"}
+    >
       {text}
     </span>
   );

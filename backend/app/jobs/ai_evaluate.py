@@ -71,6 +71,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--case", action="append", default=[], help="Only this case id (repeatable)"
     )
+    parser.add_argument(
+        "--include-retired",
+        action="store_true",
+        help=(
+            "Also run the cases about the retired general technology library (they now fail by "
+            "design: there is no library to be right about)"
+        ),
+    )
     parser.add_argument("--label", default="run", help="A name for this run, printed in the report")
     parser.add_argument("--out", type=Path, help="Write the full JSON report here")
     parser.add_argument("--markdown", type=Path, help="Write the readable report here")
@@ -151,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(settings)
 
     try:
-        cases = select(
+        everything = select(
             load_dataset(args.dataset),
             split=args.split,
             categories=args.category,
@@ -160,6 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     except DatasetError as exc:
         print(f"Dataset rejected: {exc}", file=sys.stderr)
         return EXIT_FAILED
+    cases = [case for case in everything if args.include_retired or not case.retired]
+    if len(cases) < len(everything):
+        print(
+            f"{len(everything) - len(cases)} case(s) skipped: they are about the general "
+            "technology library, retired on 2026-10-16 (--include-retired runs them anyway).",
+            file=sys.stderr,
+        )
     if not cases:
         print("No case matches the selection.", file=sys.stderr)
         return EXIT_FAILED

@@ -1,5 +1,3 @@
-import { SparkIcon } from "./icons";
-
 /**
  * The opening of the AI page: what the assistant is.
  *
@@ -75,9 +73,6 @@ export function AiHero({ leaving = false }: { leaving?: boolean }) {
       aria-hidden={leaving ? true : undefined}
     >
       <section className="ai-hero__banner" aria-labelledby="ai-hero-title">
-        <span className="ai-hero__badge" aria-hidden="true">
-          <SparkIcon />
-        </span>
         <h1 id="ai-hero-title" className="ai-hero__title">
           AI
         </h1>

@@ -74,7 +74,7 @@ function stub(sessions: SessionSummary[], onRequest?: (url: string, init?: Reque
  * on the title finds both.
  */
 function openButton(title: string) {
-  return screen.findByRole("button", { name: new RegExp(`^${title}`) });
+  return screen.findByRole("link", { name: new RegExp(`^${title}`) });
 }
 
 function renderSidebar(overrides: Partial<Parameters<typeof SessionSidebar>[0]> = {}) {

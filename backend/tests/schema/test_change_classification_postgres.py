@@ -171,7 +171,14 @@ class SyncHarness:
             transport=httpx.MockTransport(self.instance),
             sleep=lambda _s: None,
         )
-        now = datetime(2026, 9, 1, tzinfo=UTC) + timedelta(hours=self._cycle)
+        # A cycle runs a little after the record it reads was written, as a real one does: a read
+        # that reaches the end of its window closes it (the next window starts a few minutes before
+        # the close), so a cycle months after the record's stamp would never read it again.
+        stamp = record["sys_updated_on"]
+        stamp = stamp["value"] if isinstance(stamp, dict) else stamp
+        now = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC) + timedelta(
+            minutes=4
+        )
         service = ServiceNowSyncService(
             client,
             self._session_factory,
@@ -506,18 +513,49 @@ class TestReclassificationTriggers:
 
         assert model.calls == 1
 
-    def test_the_source_type_does_not_decide_the_label(
+    @pytest.mark.parametrize("fault_type", [1, 2])
+    def test_an_activity_raised_for_a_fault_is_a_fault_remediation_without_the_model(
+        self,
+        session_factory: sessionmaker[Session],
+        classification_schema: Any,
+        db: Session,
+        fault_type: int,
+    ) -> None:
+        # The owner's rule (2026-11-20): `u_type` 1 (פעילות מתפרצת) and 2 (נוהל תקלה) mean the
+        # activity exists because there is a fault. The model is never asked.
+        model = FixedLabelModel("תחזוקה")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_u_type=fault_type))
+
+        assert label_of(db) == ChangeType.INCIDENT_REMEDIATION.key
+        assert model.calls == 0
+
+    def test_any_other_source_type_leaves_the_decision_to_the_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
     ) -> None:
-        # ServiceNow has its own `type` column. It is not classifier input at
-        # all under ChangeForge, so it cannot influence the answer - and the
-        # model, constrained by the taxonomy, decides.
-        sync = SyncHarness(
-            session_factory, classification_schema, make_service(FixedLabelModel("תחזוקה"))
-        )
-        sync.push(change_record(updated="2026-06-05 09:00:00", native_u_type=1))
+        model = FixedLabelModel("תחזוקה")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_u_type=0))
 
         assert label_of(db) == "תחזוקה"
+        assert model.calls == 1
+
+    def test_a_type_changed_to_a_fault_relabels_an_activity_whose_text_did_not_move(
+        self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session
+    ) -> None:
+        model = FixedLabelModel("תחזוקה")
+        sync = SyncHarness(session_factory, classification_schema, make_service(model))
+        sync.push(change_record(updated="2026-06-05 09:00:00", native_u_type=0))
+        assert label_of(db) == "תחזוקה"
+
+        # The sync classifies a Change only when its text moved, so the sweep (the nature step of
+        # the record-facts job runs the same one) is what owes the activity the rule's answer.
+        sync.push(change_record(updated="2026-06-05 10:00:00", native_u_type=2))
+        outcome = classify_all(session_factory, make_service(model), dry_run=False)
+
+        assert label_of(db) == ChangeType.INCIDENT_REMEDIATION.key
+        assert outcome.from_rule == 1
+        assert model.calls == 1  # only the first time
 
     def test_an_empty_record_is_never_sent_to_the_model(
         self, session_factory: sessionmaker[Session], classification_schema: Any, db: Session

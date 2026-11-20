@@ -566,10 +566,11 @@ describe("the record", () => {
     expect(within(dialog).getByText("Move the workloads")).toBeInTheDocument();
   });
 
-  it("shows the ten fields it reads, plus the two CloudVision makes, each under its label", async () => {
+  it("shows the ten fields it reads and the two lists the owner added, each under its label", async () => {
     const { dialog } = await openCloudMigration();
 
-    // The hero first, then the schedule drawn as one interval, then the facts.
+    // The hero first, then the schedule drawn as one interval, then the facts: where the nature and
+    // "were there similar activities?" used to stand are the unique impact and the affected sites.
     expect(
       [
         ...dialog.querySelectorAll(
@@ -587,28 +588,105 @@ describe("the record", () => {
       "business_service",
       "u_state",
       "u_type",
-      "nature",
-      "similar",
+      "u_operational_impact_selectbox",
+      "u_affected_sites",
     ]);
     for (const label of [
-      "Number",
-      "Assignment group",
-      "Service",
-      "Short description",
-      "Description",
+      "מספר",
+      "צוות",
+      "שירות",
+      "שם פעילות",
+      "תיאור",
       "סטטוס פעילות",
       "סוג פעילות",
-      "Planned start date",
+      "תאריך התחלה מתוכנן",
       "משך מתוכנן",
-      "Planned end date",
-      "מהות הפעילות",
-      "האם היו פעילויות דומות לאחרונה?",
+      "תאריך סיום מתוכנן",
+      "השפעה ייחודית",
+      "אתרים מושפעים",
     ]) {
       expect(within(dialog).getByText(label)).toBeInTheDocument();
     }
+    // The area is the header's chip and the nature is the essence section's: neither is a fact.
+    expect(dialog.querySelector('.coord-facts [data-field="u_merhav"]')).toBeNull();
+    expect(dialog.querySelector('.coord-facts [data-field="nature"]')).toBeNull();
+    expect(dialog.querySelector('.coord-facts [data-field="similar"]')).toBeNull();
     // The configuration item is not part of the record.
     expect(within(dialog).queryByText("Configuration item")).not.toBeInTheDocument();
     expect(dialog.querySelector('[data-field="cmdb_ci"]')).toBeNull();
+  });
+
+  describe("the two lists the owner added", () => {
+    // Showing the technical names is remembered by the browser: leave it as it was found.
+    beforeEach(() => window.localStorage.clear());
+    afterEach(() => window.localStorage.clear());
+
+    const fact = (dialog: HTMLElement, name: string) =>
+      dialog.querySelector(`.coord-facts [data-field="${name}"]`) as HTMLElement;
+
+    it("writes each list's members after a comma and a space, and a site without Region", async () => {
+      const { dialog } = await openCloudMigration();
+
+      expect(fact(dialog, "u_operational_impact_selectbox").querySelector("dd")).toHaveTextContent(
+        "השבתה מלאה, סיכון להשפעה",
+      );
+      expect(fact(dialog, "u_affected_sites").querySelector("dd")).toHaveTextContent("Eyal, Dafna");
+      expect(within(dialog).queryByText(/Region/)).not.toBeInTheDocument();
+    });
+
+    it("says a list the activity holds nothing in is empty rather than leaving it blank", async () => {
+      respond = defaultResponder(undefined, () => ({
+        form: {
+          state: "loaded",
+          fields: formFields({
+            u_affected_sites: {
+              name: "u_affected_sites",
+              label: "אתרים מושפעים",
+              kind: "text",
+              value: null,
+              display: null,
+            },
+          }),
+          schedule_changed: false,
+          fetched_at: null,
+        },
+      }));
+      const { dialog } = await openCloudMigration();
+
+      expect(fact(dialog, "u_affected_sites").querySelector("dd")).toHaveTextContent("לא הוזן");
+    });
+
+    it("draws no card for a field the instance does not have", async () => {
+      respond = defaultResponder(undefined, () => ({
+        form: {
+          state: "loaded",
+          fields: formFields().filter((entry) => entry.name !== "u_affected_sites"),
+          schedule_changed: false,
+          fetched_at: null,
+        },
+      }));
+      const { dialog } = await openCloudMigration();
+
+      expect(fact(dialog, "u_affected_sites")).toBeNull();
+      expect(within(dialog).queryByText("אתרים מושפעים")).not.toBeInTheDocument();
+      expect(fact(dialog, "u_operational_impact_selectbox")).not.toBeNull();
+    });
+
+    it("keeps the instance's own label beside the technical name when the names are shown", async () => {
+      const { user, dialog } = await openCloudMigration();
+
+      await user.click(within(dialog).getByRole("checkbox", { name: /הצג field_name/ }));
+
+      const impact = fact(dialog, "u_operational_impact_selectbox");
+      expect(impact.querySelector(".coord-tech")).toHaveTextContent(
+        "u_operational_impact_selectbox",
+      );
+      // A ServiceNow field, not one CloudVision makes: the blue name, not the violet one.
+      expect(impact.querySelector(".coord-tech--own")).toBeNull();
+      expect(fact(dialog, "u_affected_sites").querySelector(".coord-tech")).toHaveTextContent(
+        "u_affected_sites",
+      );
+    });
   });
 
   it("shows each value as a person reads it - dates in the application zone, a duration", async () => {
@@ -869,7 +947,7 @@ describe("the record", () => {
       expect(valueOf(fields, "u_state")).toBe("ממתין לביצוע");
       // The mirror's own planned start: the board's card for it, in the application zone.
       expect(valueOf(fields, "start_date")).toBe("08.09.2026 08:00");
-      expect(within(fields).getByText("Planned start date")).toBeInTheDocument();
+      expect(within(fields).getByText("תאריך התחלה מתוכנן")).toBeInTheDocument();
       // The nature and the check for similar activities are CloudVision's own: they stay.
       expect(valueOf(fields, "nature")).toContain("שדרוג");
     });
@@ -916,20 +994,228 @@ describe("the record", () => {
   });
 
   describe("the top of the record", () => {
-    it("holds the approval's controls and the field-names choice in one slim row", async () => {
+    it("holds the approval's controls in one slim row, and the field-names choice in the footer", async () => {
       const { dialog } = await openCloudMigration();
       const bar = dialog.querySelector(".coord-record-bar") as HTMLElement;
 
       expect(bar).not.toBeNull();
-      // The files note is a chip in the same row, and only when there is nothing to list.
+      // Only the approval is in the row: the files note moved to the hero's left corner.
       expect([...bar.children].map((child) => child.className)).toEqual([
         expect.stringContaining("coord-approval"),
-        expect.stringContaining("coord-files-note"),
-        expect.stringContaining("coord-names-toggle"),
       ]);
+      expect(bar.querySelector(".coord-files-note")).toBeNull();
+      // The names checkbox is at the footer's left corner, on the line of the ServiceNow link.
+      const footer = dialog.querySelector(".coord-dialog__footer") as HTMLElement;
+      expect(footer.querySelector(".coord-names-toggle")).not.toBeNull();
+      expect(bar.querySelector(".coord-names-toggle")).toBeNull();
       // The approval is a button, not a panel with a stamp and a paragraph.
       expect(bar.querySelector(".coord-approval__stamp")).toBeNull();
       expect(within(bar).getAllByRole("button")).toHaveLength(1);
+    });
+
+    it("puts the note that there are no files in the left corner of the first section", async () => {
+      const { dialog } = await openCloudMigration();
+      const hero = dialog.querySelector(".coord-hero") as HTMLElement;
+      const note = hero.querySelector(":scope > .coord-files-note") as HTMLElement;
+
+      expect(note).toHaveTextContent("אין קבצים מצורפים");
+      // The first section is the hero, and the note is its own child: the stylesheet pins it to the
+      // corner, and nothing else in the dialog says it.
+      expect(dialog.querySelector(".coord-hero, .coord-sched, .coord-facts")).toBe(hero);
+      expect(dialog.querySelectorAll(".coord-files-note")).toHaveLength(1);
+    });
+
+    it("says nothing in the corner when the record has files", async () => {
+      respond = defaultResponder(undefined, () => ({
+        attachments: {
+          state: "loaded",
+          groups: [{ field: null, label: "קבצים מצורפים", files: [file(SYS(90), "a.txt")] }],
+        },
+      }));
+      const { dialog } = await openCloudMigration();
+
+      expect(dialog.querySelector(".coord-files-note")).toBeNull();
+    });
+  });
+
+  describe("the area beside the position", () => {
+    const meta = (dialog: HTMLElement) =>
+      dialog.querySelector(".coord-dialog__meta") as HTMLElement;
+    const withArea = (display: string | null) => {
+      respond = defaultResponder(undefined, () => ({
+        form: {
+          state: "loaded",
+          fields: formFields({
+            u_merhav: {
+              name: "u_merhav",
+              label: "מרחב",
+              kind: "text",
+              value: display === null ? null : "1",
+              display,
+            },
+          }),
+          schedule_changed: false,
+          fetched_at: null,
+        },
+      }));
+    };
+
+    it("is a grey chip in a grey frame for נוק האוט הממשלתי", async () => {
+      const { dialog } = await openCloudMigration();
+
+      const chip = meta(dialog).querySelector(".coord-area") as HTMLElement;
+      expect(chip).toHaveTextContent("נוק האוט הממשלתי");
+      expect(chip).toHaveClass("coord-area--government");
+      expect(chip).not.toHaveClass("coord-area--other");
+      expect(chip).toHaveAttribute("data-area", "government");
+    });
+
+    it("is written in red, in a red frame, for any other value", async () => {
+      withArea("נוק האוט עסקי");
+      const { dialog } = await openCloudMigration();
+
+      const chip = meta(dialog).querySelector(".coord-area") as HTMLElement;
+      expect(chip).toHaveTextContent("נוק האוט עסקי");
+      expect(chip).toHaveClass("coord-area--other");
+      expect(chip).not.toHaveClass("coord-area--government");
+      expect(chip).toHaveAttribute("data-area", "other");
+    });
+
+    it("tells the expected value from a near miss: only the exact words are grey", async () => {
+      withArea("נוק האוט ממשלתי");
+      const { dialog } = await openCloudMigration();
+
+      expect(meta(dialog).querySelector(".coord-area")).toHaveClass("coord-area--other");
+    });
+
+    it("ignores the spacing around the words, as a person does", async () => {
+      withArea("  נוק האוט   הממשלתי ");
+      const { dialog } = await openCloudMigration();
+
+      expect(meta(dialog).querySelector(".coord-area")).toHaveClass("coord-area--government");
+    });
+
+    it("stands right of the position - the counter is the leftmost thing - and left of nothing", async () => {
+      const { dialog } = await openCloudMigration();
+
+      const [chip, position] = [
+        meta(dialog).querySelector(".coord-area") as HTMLElement,
+        meta(dialog).querySelector(".coord-dialog__position") as HTMLElement | null,
+      ];
+      // The board opens it from a list, so it has a place in it ("n / total"). The page is read from
+      // the right: what comes first in the markup is the rightmost, so the chip precedes the counter.
+      expect(position).not.toBeNull();
+      expect(
+        chip.compareDocumentPosition(position as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("is the grey default area for an activity with no area in ServiceNow", async () => {
+      withArea(null);
+      const { dialog } = await openCloudMigration();
+
+      const chip = dialog.querySelector(".coord-area") as HTMLElement;
+      expect(chip.dataset.area).toBe("government");
+      expect(chip.textContent).toContain("נוק האוט הממשלתי");
+    });
+  });
+
+  describe("the section מהות הפעילות", () => {
+    const essence = (dialog: HTMLElement) =>
+      within(dialog).getByRole("region", { name: "מהות הפעילות" });
+
+    it("stands above the rule of נוהל מתח, after the facts", async () => {
+      const { dialog } = await openCloudMigration();
+      const section = essence(dialog);
+      const procedure = dialog.querySelector(".coord-procedure") as HTMLElement;
+      const facts = dialog.querySelector(".coord-facts") as HTMLElement;
+
+      const follows = (a: Element, b: Element) =>
+        Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(follows(facts, section)).toBe(true);
+      expect(follows(section, procedure)).toBe(true);
+      // Nothing else stands between the section and the rule.
+      expect(section.nextElementSibling).toBe(procedure);
+    });
+
+    it("holds the nature and the precedents' question side by side, in the problem dialog's format", async () => {
+      const { dialog } = await openCloudMigration();
+      const section = essence(dialog);
+
+      expect(
+        within(section).getByRole("heading", { name: "מהות הפעילות", level: 3 }),
+      ).toBeVisible();
+      const fields = [...section.querySelectorAll(".coord-essence__fields > [data-field]")];
+      expect(fields.map((field) => field.getAttribute("data-field"))).toEqual([
+        "nature",
+        "similar",
+      ]);
+      expect(within(fields[0] as HTMLElement).getByText("מהות הפעילות")).toBeInTheDocument();
+      expect(within(fields[0] as HTMLElement).getByText("שדרוג")).toBeInTheDocument();
+      expect(
+        within(fields[1] as HTMLElement).getByText("האם היו פעילויות דומות בחודשיים האחרונים?"),
+      ).toBeInTheDocument();
+      expect(fields[1]).toHaveTextContent("לא");
+    });
+
+    it("carries the two names CloudVision makes itself, in violet, when the names are shown", async () => {
+      window.localStorage.clear();
+      const { user, dialog } = await openCloudMigration();
+
+      await user.click(within(dialog).getByRole("checkbox", { name: /הצג field_name/ }));
+
+      try {
+        const own = [...essence(dialog).querySelectorAll(".coord-tech--own")].map(
+          (name) => name.textContent,
+        );
+        expect(own).toEqual(["change_type", "similar_activities"]);
+      } finally {
+        window.localStorage.clear();
+      }
+    });
+
+    it("lists the similar activities under the two answers, inside the same section", async () => {
+      respond = defaultResponder(undefined, () => ({
+        similar: {
+          state: "found",
+          reason: null,
+          window_start: "2026-07-03T06:00:00+00:00",
+          window_end: "2026-09-03T06:00:00+00:00",
+          total: 1,
+          items: [
+            {
+              sys_id: SYS(4),
+              number: "CHG0030012",
+              title: "Earlier cloud move",
+              team: "Cloud Platform",
+              planned_start: "2026-08-20T19:00:00+00:00",
+              planned_end: "2026-08-20T22:00:00+00:00",
+              u_state: 3,
+              state_label: "הסתיים",
+            },
+          ],
+        },
+      }));
+      const { dialog } = await openCloudMigration();
+      const section = essence(dialog);
+
+      const table = within(section).getByRole("region", {
+        name: /פעילויות דומות בחודשיים האחרונים/,
+      });
+      expect(within(table).getByText("CHG0030012")).toBeInTheDocument();
+      // Under the answers, not beside them.
+      const fields = section.querySelector(".coord-essence__fields") as HTMLElement;
+      expect(
+        Boolean(fields.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(dialog.querySelectorAll(".coord-similar")).toHaveLength(1);
+    });
+
+    it("draws the two answers and no table when there were no precedents", async () => {
+      const { dialog } = await openCloudMigration();
+
+      expect(essence(dialog).querySelector(".coord-similar")).toBeNull();
+      expect(essence(dialog).querySelectorAll(".coord-essence__field")).toHaveLength(2);
     });
   });
 });
@@ -975,6 +1261,9 @@ describe("show field names", () => {
         "start_date",
         "u_duration",
         "end_date",
+        // The two lists the owner added (2026-11-04): ServiceNow fields, in blue.
+        "u_operational_impact_selectbox",
+        "u_affected_sites",
         // The two CloudVision makes itself, named as its own.
         "change_type",
         "similar_activities",
@@ -984,7 +1273,7 @@ describe("show field names", () => {
       ]),
     );
     // The label is still there: the name is beside it, not instead of it.
-    expect(within(dialog).getByText("Assignment group")).toBeInTheDocument();
+    expect(within(dialog).getByText("צוות")).toBeInTheDocument();
     expect(dialog.querySelector(".coord-tech--own")).not.toBeNull();
   });
 
@@ -1481,7 +1770,9 @@ describe("similar activities", () => {
 
     expect(answer(dialog)).toContain("כן");
     expect(answer(dialog)).toContain("3");
-    const section = within(dialog).getByRole("region", { name: /פעילויות דומות לאחרונה/ });
+    const section = within(dialog).getByRole("region", {
+      name: /פעילויות דומות בחודשיים האחרונים/,
+    });
     expect(within(section).getAllByRole("listitem")).toHaveLength(2);
     expect(within(section).getByText("CHG0030012")).toBeInTheDocument();
     expect(within(section).getByText("הסתיים")).toBeInTheDocument();
@@ -1492,7 +1783,9 @@ describe("similar activities", () => {
   it("links a precedent's number to ServiceNow and its name to its own record", async () => {
     respond = defaultResponder(undefined, () => ({ similar: SIMILAR }));
     const { user, dialog } = await open();
-    const section = within(dialog).getByRole("region", { name: /פעילויות דומות לאחרונה/ });
+    const section = within(dialog).getByRole("region", {
+      name: /פעילויות דומות בחודשיים האחרונים/,
+    });
 
     expect(within(section).getByRole("link", { name: "CHG0030012" })).toHaveAttribute(
       "href",
@@ -1509,6 +1802,39 @@ describe("similar activities", () => {
     expect(screen.queryByRole("button", { name: "חזור" })).not.toBeInTheDocument();
   });
 
+  it("opens the precedent from anywhere on its row, which lights up to say so", async () => {
+    respond = defaultResponder(undefined, () => ({ similar: SIMILAR }));
+    const { user, dialog } = await open();
+    const section = within(dialog).getByRole("region", {
+      name: /פעילויות דומות בחודשיים האחרונים/,
+    });
+    const row = within(section).getAllByRole("listitem")[1] as HTMLElement;
+
+    expect(row).toHaveClass("coord-similar__row--open");
+    // The date is part of the row, not a control of its own: pressing it opens the record.
+    await user.click(row.querySelector(".coord-similar__when") as HTMLElement);
+
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent(
+      "הפעילות אינה זמינה עוד",
+    );
+  });
+
+  it("does not open the precedent when its number is followed into ServiceNow", async () => {
+    respond = defaultResponder(undefined, () => ({ similar: SIMILAR }));
+    const { user, dialog } = await open();
+    const section = within(dialog).getByRole("region", {
+      name: /פעילויות דומות בחודשיים האחרונים/,
+    });
+    const link = within(section).getByRole("link", { name: "CHG0030012" });
+    link.addEventListener("click", (event) => event.preventDefault());
+
+    await user.click(link);
+
+    // The record is still the one it was: the precedent was not opened.
+    expect(screen.queryByText("הפעילות אינה זמינה עוד")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Move the workloads")).toBeInTheDocument();
+  });
+
   it("offers no way back for a record opened from the board", async () => {
     const { dialog } = await open();
 
@@ -1520,7 +1846,7 @@ describe("similar activities", () => {
 
     expect(answer(dialog)).toContain("לא");
     expect(
-      within(dialog).queryByRole("region", { name: /פעילויות דומות לאחרונה/ }),
+      within(dialog).queryByRole("region", { name: /פעילויות דומות בחודשיים האחרונים/ }),
     ).not.toBeInTheDocument();
   });
 

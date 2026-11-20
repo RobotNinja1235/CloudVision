@@ -77,6 +77,170 @@ export interface KnowledgeSources {
 }
 
 /**
+ * One table of the ServiceNow pull and the request last sent for it.
+ *
+ * `url` is the address the way the instance's own transaction log writes it (decoded), so it can be
+ * copied into a browser unchanged. `null` while no request has been stored for the table.
+ */
+export interface ServiceNowQuery {
+  table: string;
+  url: string | null;
+  requested_at: string | null;
+  /** The HTTP status once the request ended with one. */
+  status_code: number | null;
+  /** How many rows the answer held; 0 is `{"result": []}`, null is no answer read. */
+  result_rows: number | null;
+  /** Why the request is made (`delta_scan`, `feed_sync`, ...). */
+  purpose: string | null;
+  /** The execution that sent it (`startup`, `scheduled`, `manual`). */
+  context: string | null;
+  /** The class of the error that ended the request without an HTTP status. */
+  error: string | null;
+  /** The answer was kept: the output can be asked for (`/servicenow/queries/{table}/output`). */
+  has_output: boolean;
+  /** How long the request took, in milliseconds; null: it has not ended. */
+  duration_ms: number | null;
+  /** The table this table's read hangs on (`change_request` for a related table); null: none. */
+  depends_on: string | null;
+  /** Why it hangs on it: `files`, `related_rows`, `journal`, `sla`, `sla_definitions`, `variables`. */
+  link: string | null;
+  /** The root of the chain: the tables of one family are drawn in one colour. */
+  family: string;
+  /** `parent`, `dependent`, `reference` (a name dictionary) or `independent`. */
+  role: "parent" | "dependent" | "reference" | "independent";
+  /** 0 for a parent or an independent table, 1 for what hangs on it, 2 for what hangs on that. */
+  depth: number;
+  /** What the last cycle decided about this read: `sent` or `skipped`; null: nothing decides. */
+  decision: "sent" | "skipped" | null;
+  /** The word that says why (`quiet`, `parent_moved`, `overdue`, `active`, `hot` ...). */
+  decision_reason: string | null;
+  /**
+   * How the table is read: `hourly` (a request in every round), `periodic` (one every `every_hours`,
+   * the service catalogue weekly) or `derived` (no request at all: its content is built from the
+   * records of `derived_from`, the group names). A table of the general sync's category is
+   * `general`: the request is the one the first sync sent for it.
+   */
+  cadence: "hourly" | "periodic" | "derived" | "general";
+  /** For a periodic table, how often it is read, in hours. */
+  every_hours: number | null;
+  /** For a derived table, the tables whose records give it its content. */
+  derived_from: string[];
+  /** For a derived table, when the step that fills it last finished; null: it has not run yet. */
+  derived_at: string | null;
+}
+
+/**
+ * The rule the window's explanation is written from: a table that hangs on another is not asked for
+ * while its parent table gave no output (the owner's rule, 2026-11-07). Waiting only waits - the next
+ * read asks the whole gap - and it is off when `quiet_enabled` is false.
+ */
+export interface ServiceNowQueryRules {
+  quiet_enabled: boolean;
+}
+
+/**
+ * What the instance answered to a table's last request, as much of it as was kept.
+ *
+ * `output` is the body the instance sent - or, when it did not fit, its first records as valid JSON
+ * (`omitted` says how many are left out) - and `null` when it was not kept at all.
+ */
+export interface ServiceNowOutput {
+  table: string;
+  requested_at: string;
+  /** How many rows the whole answer held; 0 is `{"result": []}`. */
+  result_rows: number | null;
+  output: string | null;
+  output_bytes: number | null;
+  omitted: number;
+}
+
+/** How far a table of the general sync has come. */
+export type GeneralTableStatus =
+  "pending" | "running" | "loaded" | "handed_over" | "failed" | "skipped";
+
+/** One table of the general sync: its last request (like any table's), and where the table stands. */
+export interface GeneralSyncTable extends ServiceNowQuery {
+  status: GeneralTableStatus;
+  /** The instance's own count of the table's window at the first page. */
+  expected_rows: number | null;
+  requests: number;
+  rows_received: number;
+  rows_written: number;
+  rows_failed: number;
+  started_at: string | null;
+  finished_at: string | null;
+  /** When the hourly sync was given the table's position; null: not yet. */
+  handed_over_at: string | null;
+  /** Why a skipped table was not read. */
+  reason: string | null;
+  /** Why a table failed. */
+  failure: string | null;
+}
+
+export type GeneralSyncState = "not_run" | "running" | "succeeded" | "partial" | "failed";
+
+/**
+ * The system's first sync (the owner, 2026-11-10): every record created in the last `months` months
+ * of every table the system reads, once, in pages - then the hourly sync carries on from `handover_at`,
+ * the moment the pass read up to (not the moment it ended: what changed while it read is the hourly
+ * sync's).
+ */
+export interface GeneralSync {
+  state: GeneralSyncState;
+  run_id: number | null;
+  months: number | null;
+  /** The oldest creation time the pass read. */
+  window_from: string | null;
+  /** The moment the pass read up to: the upper bound of every request. */
+  anchor_at: string | null;
+  /** Where the hourly sync was given its position (the anchor, less the clock skew). */
+  handover_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  note: string | null;
+  /** Why the hourly rounds wait for the first sync (`general_sync_running`, `general_sync_not_begun`). */
+  waiting: string | null;
+  tables: GeneralSyncTable[];
+}
+
+/** A table of CloudVision's own database and how many rows it holds: names and counts only. */
+export interface DatabaseTableCount {
+  name: string;
+  /** null: the table could not be counted. */
+  rows: number | null;
+  /** The count is the planner's estimate: the exact one took too long. */
+  approximate: boolean;
+}
+
+export interface DatabaseTables {
+  generated_at: string;
+  database: string;
+  total_tables: number;
+  total_rows: number;
+  tables: DatabaseTableCount[];
+}
+
+export interface ServiceNowQueries {
+  generated_at: string;
+  /** How often the hourly round runs, in minutes. */
+  interval_minutes: number;
+  /** The answer of a request is kept at all (`SERVICENOW_LAST_ANSWER_BYTES` is above 0). */
+  keeps_answers: boolean;
+  /** When the next round starts: the next point of the schedule's grid. Null before one has run. */
+  next_round_at: string | null;
+  /**
+   * The zone the time written in an address is in: `UTC` (plain text) or the account's zone (a
+   * `gs.dateGenerate` expression), so a window can be read back from the address as an instant.
+   */
+  query_literal_zone: string;
+  /** The waiting rule's numbers; null when the backend did not say. */
+  rules: ServiceNowQueryRules | null;
+  tables: ServiceNowQuery[];
+  /** The general sync, as its own category of the window; absent from an older backend. */
+  general?: GeneralSync | null;
+}
+
+/**
  * What one export upload did.
  *
  * Counters only - no message text, no sender, no path. The two message numbers

@@ -290,6 +290,13 @@ function summary(value: Record<string, unknown>): ActivitySummary {
     actual_start: nullableStr(value.actual_start, "summary.actual_start"),
     actual_end: nullableStr(value.actual_end, "summary.actual_end"),
     change_type: nullableStr(value.change_type, "summary.change_type"),
+    // Absent from an older server: the activity then has no exceptions to show.
+    actual_duration_seconds: nullableNum(
+      value.actual_duration_seconds ?? null,
+      "summary.actual_duration",
+    ),
+    delay_seconds: nullableNum(value.delay_seconds ?? null, "summary.delay"),
+    percents_exceeded: nullableNum(value.percents_exceeded ?? null, "summary.percents_exceeded"),
     // Absent from an older server: the moment is then simply not known.
     state_since:
       value.state_since === undefined

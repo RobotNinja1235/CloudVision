@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
+import { bidiDir } from "@/components/bidi";
 import { useDeleteSession, useRenameSession, useSessions } from "@/api/sessions";
 import type { SessionSummary } from "@/types/sessions";
 
 import { activityOf, groupSessions, sessionTimeLabel } from "./grouping";
 import { MoreIcon, PlusIcon, SearchIcon } from "./icons";
+import { sessionPath } from "./sessionPath";
 
 /**
  * The chat history.
@@ -25,7 +28,12 @@ export const SEARCH_DEBOUNCE_MS = 300;
 
 interface Props {
   activeSessionId: number | null;
-  onOpenSession: (id: number) => void;
+  /**
+   * Called when a conversation is chosen, in addition to the navigation. A row is a link to the
+   * conversation's own address (`/ai/12`), so opening it - by click, keyboard, a new tab - is the
+   * link's job; the page follows the address.
+   */
+  onOpenSession?: (id: number) => void;
   onNewChat: () => void;
   /** Called when the conversation on screen is the one being deleted. */
   onActiveSessionDeleted: () => void;
@@ -198,22 +206,22 @@ export function SessionSidebar({
                       }}
                     />
                   ) : (
-                    <button
-                      type="button"
+                    <Link
+                      to={sessionPath(session.id)}
                       className="ai-sidebar__open"
-                      onClick={() => onOpenSession(session.id)}
+                      onClick={() => onOpenSession?.(session.id)}
                       aria-current={session.id === activeSessionId ? "true" : undefined}
                       title={session.title}
                     >
                       <span className="ai-sidebar__row-text">
-                        <span className="ai-sidebar__row-title" dir="auto">
+                        <span className="ai-sidebar__row-title" dir={bidiDir(session.title)}>
                           <span className="ai-sidebar__row-title-content">{session.title}</span>
                         </span>
                         <span className="ai-sidebar__row-time">
                           {sessionTimeLabel(activityOf(session), new Date())}
                         </span>
                       </span>
-                    </button>
+                    </Link>
                   )}
 
                   {/*

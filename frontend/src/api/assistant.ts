@@ -57,17 +57,23 @@ export interface RecordPage {
  * The request names the answer and the evidence that listed the records, and never what to look
  * for: the server runs the query it stored with that evidence. So there is nothing here to
  * build a filter from, and nothing a page can show that the question had not already asked for.
+ *
+ * The one thing it may add is `states`: the stored states of a status chip, which narrow the
+ * answer's own records to those in them (the list a click on "נסגר" opens). The server keeps what
+ * the question said about state and only ever takes records away.
  */
 export async function fetchRecordPage(
   conversationId: number,
   messageId: number,
   evidenceId: string,
   offset: number,
+  states: readonly number[] = [],
 ): Promise<RecordPage> {
+  const narrowed = states.length > 0 ? `&states=${states.join(",")}` : "";
   const page = await apiFetch<RecordPage | undefined>(
     `/ai/sessions/${conversationId}/messages/${messageId}/sources/${encodeURIComponent(
       evidenceId,
-    )}/rows?offset=${offset}`,
+    )}/rows?offset=${offset}${narrowed}`,
   );
   if (
     page === undefined ||
@@ -91,10 +97,11 @@ export function useRecordPage(
   messageId: number,
   evidenceId: string,
   offset: number | null,
+  states: readonly number[] = [],
 ) {
   return useQuery({
-    queryKey: [RECORD_PAGE_QUERY_KEY, conversationId, messageId, evidenceId, offset],
-    queryFn: () => fetchRecordPage(conversationId, messageId, evidenceId, offset as number),
+    queryKey: [RECORD_PAGE_QUERY_KEY, conversationId, messageId, evidenceId, offset, ...states],
+    queryFn: () => fetchRecordPage(conversationId, messageId, evidenceId, offset as number, states),
     enabled: offset !== null,
     staleTime: 30_000,
     placeholderData: (previous) => previous,

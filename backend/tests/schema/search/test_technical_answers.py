@@ -473,7 +473,9 @@ def test_combined_question_without_general_article_keeps_supported_company_part(
     result = _service(session_factory, backend, Gateway()).ask("מה זה Redis ואיך אנחנו משתמשים בו?")
     assert result.status == "partial"
     assert "לא נמצא מסמך ידע טכני" in result.answer
-    assert "לגבי הארגון: בקטלוג המקומי מופיע השירות Redis (BSN0001057)" in result.answer
+    # The company part opens with who answers for the service (no team is known here).
+    assert "לגבי הארגון: לא נמצא צוות אחראי מאומת לשירות הRedis" in result.answer
+    assert "מספר השירות בקטלוג: BSN0001057" in result.answer
     assert [source["source_kind"] for source in result.sources] == ["servicenow"]
 
 

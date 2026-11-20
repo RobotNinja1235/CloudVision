@@ -222,17 +222,13 @@ describe("where an activity stands, said from its status", () => {
     it("says only that its status is in execution", () => {
       expect(standing(input(IMPLEMENT, at(10, 8), at(10, 9)))).toEqual({
         kind: "running",
-        text: "הסטטוס של הפעילות הוא בביצוע",
+        text: "הפעילות בביצוע כעת",
       });
     });
 
     it("says the same whatever the dates are: its end passing does not end it", () => {
-      expect(standing(input(IMPLEMENT, at(1, 8), at(20, 9)))?.text).toBe(
-        "הסטטוס של הפעילות הוא בביצוע",
-      );
-      expect(standing(input(IMPLEMENT, at(25, 8), at(20, 9)))?.text).toBe(
-        "הסטטוס של הפעילות הוא בביצוע",
-      );
+      expect(standing(input(IMPLEMENT, at(1, 8), at(20, 9)))?.text).toBe("הפעילות בביצוע כעת");
+      expect(standing(input(IMPLEMENT, at(25, 8), at(20, 9)))?.text).toBe("הפעילות בביצוע כעת");
     });
   });
 
@@ -296,7 +292,7 @@ describe("a length of time, in words", () => {
     [90 * 60, "שעה וחצי"],
     [150 * 60, "שעתיים וחצי"],
     [210 * 60, "3 וחצי שעות"],
-    [25.5 * 3600, "יום אחד ו-שעה וחצי"],
+    [25.5 * 3600, "יום אחד ו-שעה אחת"],
     [26 * 3600, "יום אחד ו-שעתיים"],
     [5 * 86_400, "5 ימים"],
   ])("%i seconds is %s", (seconds, words) => {

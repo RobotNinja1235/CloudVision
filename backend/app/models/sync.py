@@ -38,6 +38,11 @@ RUN_TYPES = (
     "grafana_sync",
     "activity_children_sync",
     "activity_children_reconcile",
+    "feed_sync",
+    "variables_sync",
+    "first_response_sync",
+    "user_contacts_sync",
+    "general_sync",
 )
 
 RUN_STATUSES = ("running", "succeeded", "failed", "partial")

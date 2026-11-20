@@ -185,6 +185,18 @@ def is_company_followup(question: str) -> bool:
     return bool(_COMPANY_FOLLOWUP.search(question))
 
 
+#: What the patterns above cut out of a pronoun: "מי אחראי עליה?" has no subject, but the pattern
+#: read "על" and took the rest ("יה") for one. A pronoun refers to what the conversation was about
+#: (a record, a service); it names nothing of its own.
+_PRONOUNS = frozenset(
+    {
+        "יה", "יו", "יהם", "יהן", "ו", "ה", "הם", "הן", "עליה", "עליו", "עליהם", "עליהן",
+        "שלה", "שלו", "שלהם", "שלהן", "בה", "בו", "בהם", "בהן", "אותה", "אותו", "אותם", "אותן",
+        "היא", "הוא", "זה", "זו", "זאת",
+    }
+)  # fmt: skip
+
+
 def direct_company_subject(question: str) -> str:
     """Recognise explicit identity/deployment questions, never an event count."""
     cleaned = normalize_question(question)
@@ -194,7 +206,8 @@ def direct_company_subject(question: str) -> str:
             # "מי הצוות האחראי על שירות Redis ומה הבעיות בו?" asks two things; the first
             # one's subject is "Redis", not everything up to the question mark.
             subject, _ = _cut(match.group(1), _COMBINED)
-            return subject.strip(" \t\"'׳״-,")
+            subject = subject.strip(" \t\"'׳״-,")
+            return "" if subject in _PRONOUNS else subject
     return ""
 
 
@@ -815,29 +828,29 @@ def company_evidence(
         excerpts=[_catalog_text(row)],
     )
     name = row.name or subject
-    number = f" ({row.number})" if row.number else ""
-    status = OPERATIONAL_STATUS_LABELS.get(row.operational_status)
+    cite = f"[{catalog.evidence_id}]"
+    # First sentence of every answer about a service (the owner, 2026-11-09): who answers for it.
+    team = (row.assignment_group or "").strip()
+    opener = (
+        f"הצוות {team} אחראי על שירות ה{name} {cite}."
+        if team
+        else f"לא נמצא צוות אחראי מאומת לשירות ה{name} {cite}."
+    )
+    # The second is one short sentence about what the service is.
+    blurb = _clip(row.short_description, 160) if row.short_description else ""
+    parts = [opener]
+    if blurb:
+        parts.append(f"{blurb} {cite}.")
+    explains = bool(
+        re.search(r"(?:מה\s+זה|מהו|מהי|הסבר|תסביר|להסביר|explain|what\s+is)", question, re.I)
+    )
+    # A question about how the service is used or configured wants more than the two sentences.
+    more = explains or bool(
+        re.search(r"(?:משתמש|שימוש|מוגדר|תצורה|configur|usage|use)", question, re.I)
+    )
     asks_team = bool(re.search(r"(?:צוות|אחראי|team|owner)", question, re.I))
-    if asks_team:
-        parts = [f"בקטלוג המקומי מופיע השירות {name}{number} [{catalog.evidence_id}]."]
-        if row.assignment_group:
-            parts.append(
-                f"הצוות המשויך ברשומת השירות הוא {row.assignment_group} [{catalog.evidence_id}]."
-            )
-        else:
-            parts.append("לא נמצא ברשומת השירות צוות משויך מאומת.")
+    if (asks_team or re.search(r"(?:האם\s+יש|קטלוג|catalog)", question, re.I)) and not explains:
         return CompanyEvidence(" ".join(parts), (catalog,))
-
-    summary = [f"בקטלוג המקומי מופיע השירות {name}{number}"]
-    if row.assignment_group:
-        summary.append(f"בבעלות צוות {row.assignment_group}")
-    if status:
-        summary.append(f"סטטוס תפעולי בקטלוג: {status}")
-    parts = [", ".join(summary) + f" [{catalog.evidence_id}]."]
-    if re.search(r"(?:האם\s+יש|קטלוג|catalog)", question, re.I):
-        return CompanyEvidence(" ".join(parts), (catalog,))
-    if row.short_description:
-        parts.append(f"תיאור הקטלוג: {_clip(row.short_description, 400)} [{catalog.evidence_id}].")
     if re.search(r"(?:אילו\s+מערכות|which\s+systems)", question, re.I):
         links = session.execute(
             select(CustomerSystem.name, Customer.customer_key, CustomerSystemService.id)
@@ -867,6 +880,10 @@ def company_evidence(
         if len(links) > 10:
             parts.append("קיימים קשרים נוספים; הרשימה קוצרה לעשר מערכות.")
         return CompanyEvidence(" ".join(parts), tuple(sources))
+    if not (more or detailed or window is not None):
+        return CompanyEvidence(" ".join(parts), (catalog,))
+    if row.number:
+        parts.append(f"מספר השירות בקטלוג: {row.number} {cite}.")
     profile = session.execute(
         select(CloudServiceKnowledge).where(CloudServiceKnowledge.service_id == row.sys_id)
     ).scalar_one_or_none()

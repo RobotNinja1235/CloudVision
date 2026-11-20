@@ -135,8 +135,9 @@ class TestPlainSentences:
             unit=str(GroupDimension.STATE),
             contributing=3,
         )
+        # A ticket Resolved is "נסגר": the word the Tickets page says for the stage it sits in.
         assert render_fact(fact) == (
-            "נציג את הטיקטים שנפתחו בשבוע האחרון לפי סטטוס:\n- חדש: 2\n- נפתר: 1"
+            "נציג את הטיקטים שנפתחו בשבוע האחרון לפי סטטוס:\n- חדש: 2\n- נסגר: 1"
         )
 
     def test_one_status_is_a_sentence_and_not_a_breakdown(self) -> None:
@@ -162,7 +163,7 @@ class TestPlainSentences:
             unit=str(GroupDimension.STATE),
             contributing=1,
         )
-        assert render_fact(feminine) == "ישנן 3 תקלות על סטטוס 'חדש' בשבוע האחרון."
+        assert render_fact(feminine) == "ישנן 3 תקלות על סטטוס 'בתחקור' בשבוע האחרון."
         assert render_fact(single) == "יש טיקט אחד על סטטוס 'חדש' בשבוע האחרון."
 
     def test_no_window_means_no_window_words(self) -> None:
@@ -173,7 +174,7 @@ class TestPlainSentences:
             unit=str(GroupDimension.STATE),
             contributing=3,
         )
-        assert render_fact(fact) == "נציג את הטיקטים לפי סטטוס:\n- חדש: 2\n- נפתר: 1"
+        assert render_fact(fact) == "נציג את הטיקטים לפי סטטוס:\n- חדש: 2\n- נסגר: 1"
 
     @pytest.mark.parametrize(
         ("label", "said"),
@@ -190,7 +191,9 @@ class TestPlainSentences:
             ("לאחרונה (30 ימים אחרונים)", "ב-30 הימים האחרונים"),
             ("2026-10-05", "ב-05/10/2026"),
             ("2026-10-01..2026-10-10", "בין 01/10/2026 ל-10/10/2026"),
-            ("מאז 2026-10-01", "מאז 01/10/2026"),
+            # "From the first": the day and every day after it, up to now - said with both ends.
+            ("מאז 2026-10-01", "מ-01/10/2026 ועד היום"),
+            ("עד 2026-10-10", "עד 10/10/2026"),
         ],
     )
     def test_a_window_is_said_the_way_a_person_says_it(self, label: str, said: str) -> None:
@@ -213,7 +216,7 @@ class TestPlainSentences:
     def test_a_breakdown_of_open_records_keeps_the_article_on_the_adjective(self) -> None:
         fact = _in_window(
             StructuredOperation.GROUP_COUNT,
-            {"101": 3, "102": 1},
+            {"101": 3, "106": 1},
             table="problem",
             unit=str(GroupDimension.STATE),
             contributing=4,
@@ -284,17 +287,21 @@ class TestAPageOfRecords:
     def test_a_listing_is_a_line_the_rows_and_a_summary(self) -> None:
         listing, breakdown = _page(groups={"1": 1, "6": 1})
         rendered = render_facts([listing, breakdown])
+        # What follows the table is the line that introduces the statuses and a line for each: the
+        # page draws them as chips (in the dashboards' colours, each opening its records).
         assert rendered.split("\n") == [
             "נמצאו 2 טיקטים בשבוע האחרון:",
             "- INC0010001: d1 · סטטוס: חדש",
             "- INC0010002: d2 · סטטוס: חדש",
             "",
-            "לפי סטטוס: חדש (1) ונפתר (1).",
+            "לפי סטטוס:",
+            "- חדש: 1",
+            "- נסגר: 1",
         ]
 
-    def test_the_summary_says_when_every_record_has_one_status(self) -> None:
+    def test_the_statuses_are_listed_also_when_every_record_has_one(self) -> None:
         listing, breakdown = _page(rows=2, groups={"101": 21}, table="problem")
-        assert render_facts([listing, breakdown]).endswith("\n\nכל התקלות בסטטוס 'חדש'.")
+        assert render_facts([listing, breakdown]).endswith("\n\nלפי סטטוס:\n- בתחקור: 21")
 
     def test_a_question_about_status_is_answered_in_its_own_words(self) -> None:
         listing, breakdown = _page(groups={"1": 1, "6": 1})
@@ -306,20 +313,30 @@ class TestAPageOfRecords:
             "",
             "נציג את הטיקטים שנפתחו בשבוע האחרון לפי סטטוס:",
             "- חדש: 1",
-            "- נפתר: 1",
+            "- נסגר: 1",
         ]
 
     def test_a_status_question_without_the_usual_shape_falls_back_to_the_count_line(self) -> None:
         listing, breakdown = _page(groups={"1": 2})
         rendered = render_facts([breakdown, listing], question="תמונת מצב של הטיקטים")
         assert rendered.startswith("נמצאו 2 טיקטים בשבוע האחרון:\n")
-        assert rendered.endswith("\n\nישנם 2 טיקטים על סטטוס 'חדש' בשבוע האחרון.")
+        # One status under a table is still a chip: the page draws one for each, and a click on it
+        # lists the records.
+        assert rendered.endswith("\n\nנציג את הטיקטים שנפתחו בשבוע האחרון לפי סטטוס:\n- חדש: 2")
 
-    def test_a_request_has_no_status_names_and_is_shown_by_its_number(self) -> None:
+    def test_a_request_is_shown_with_the_word_its_dashboard_says(self) -> None:
+        """State 1 is "Open" in ServiceNow and "נפתחה" on the Requests page - the table, the
+        sentence and the chip say the page's word, not the registry's "פתוחה"."""
         listing, breakdown = _page(rows=2, groups={"1": 21}, table="sc_req_item")
         rendered = render_facts([listing, breakdown])
-        assert "סטטוס:" not in rendered.split("\n\n")[0]
-        assert rendered.endswith("\n\nכל הבקשות במצב 1.")
+        assert "סטטוס: נפתחה" in rendered.split("\n\n")[0]
+        assert rendered.endswith("\n\nלפי סטטוס:\n- נפתחה: 21")
+
+    def test_an_unlisted_request_state_is_still_shown_as_its_number(self) -> None:
+        listing, breakdown = _page(rows=2, groups={"9": 21}, table="sc_req_item")
+        rendered = render_facts([listing, breakdown])
+        assert "סטטוס: נפתחה" not in rendered
+        assert rendered.endswith("\n\nלפי סטטוס:\n- מצב 9: 21")
 
     def test_a_longer_listing_does_not_say_it_is_truncated(self) -> None:
         """The table has arrows, so the sentences neither count the page nor offer to narrow it."""

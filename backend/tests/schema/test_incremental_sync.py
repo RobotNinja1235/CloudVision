@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -45,6 +44,20 @@ INCIDENT_TABLE = "incident"
 WATERMARK = datetime(2026, 8, 19, 12, 0, 0, tzinfo=UTC)
 SYNC_TO = datetime(2026, 8, 19, 12, 30, 0, tzinfo=UTC)
 OVERLAP_SECONDS = 300
+
+#: The newest closed second of a window that ends at SYNC_TO: the second SYNC_TO falls in and the
+#: one-second clock-skew allowance stay open (`closed_through`). A table whose window was read to
+#: its end is left here, whatever its rows were - a position describes what the source has said,
+#: and it said nothing more was written into the seconds before this one.
+CLOSED = datetime(2026, 8, 19, 12, 29, 58, tzinfo=UTC)
+
+
+def minutes_after(stamp: str, minutes: int = 5) -> datetime:
+    """The moment of a cycle that runs a little after the row stamped ``stamp``."""
+    return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC) + timedelta(
+        minutes=minutes
+    )
+
 
 #: The second a fixture record sits in. Seeding the watermark here gives a
 #: cursor that names that second without a tie-breaker, which is what makes
@@ -272,6 +285,7 @@ def make_service(
     engine: Engine | None = None,
     page_size: int = 2,
     now: datetime = SYNC_TO,
+    overlap_seconds: int = OVERLAP_SECONDS,
 ) -> ServiceNowSyncService:
     config = ServiceNowConfig(
         base_url="https://cloudvision-demo.invalid",
@@ -289,7 +303,7 @@ def make_service(
         sync_schema,
         engine=engine,
         page_size=page_size,
-        overlap_seconds=OVERLAP_SECONDS,
+        overlap_seconds=overlap_seconds,
         clock=lambda: now,
     )
 
@@ -423,10 +437,15 @@ class TestWindowResolution:
 
 
 class TestWatermarkHandoff:
-    def test_a_successful_table_advances_to_the_last_committed_row(
+    def test_a_successful_table_advances_to_the_newest_closed_second_of_its_window(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """The watermark is a source position, not the time the run started."""
+        """A window read to its end is closed: the position is the second the source stopped at.
+
+        Not the row it ended on - that would make a quiet table answer every round with the rows
+        it already holds - and not the time the run started: ``SYNC_TO`` itself may still gain
+        rows, so the position stops at the newest second before it.
+        """
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance(
             {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:10:00", number="CHG1")]]}
@@ -435,23 +454,21 @@ class TestWatermarkHandoff:
 
         result = service.sync_all(datasets=[LogicalDataset.CHANGES])
 
-        landed = datetime(2026, 8, 19, 12, 10, tzinfo=UTC)
-        assert result.tables[0].watermark_advanced_to == landed
-        assert get_watermark(db, source_table=CHANGE_TABLE) == landed
-        assert cursor_sys_id(db, CHANGE_TABLE) == sys_id("1")
+        assert result.tables[0].watermark_advanced_to == CLOSED
+        assert get_watermark(db, source_table=CHANGE_TABLE) == CLOSED
+        # A closed second names no row: the next read reaches back by the overlap from it.
+        assert cursor_sys_id(db, CHANGE_TABLE) is None
 
-    def test_the_watermark_is_a_position_not_a_clock_reading(
+    def test_the_watermark_is_never_the_cycles_upper_bound(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Phase 15.7 reversed this.
+        """Phase 15.7 stopped it advancing to the cycle's upper bound, and that still holds.
 
-        It used to advance to the cycle's upper bound, so a run that reached
-        12:01 recorded 12:30 - a claim that everything up to half past had been
-        processed, made on the strength of the clock rather than the data. When
-        offset paging skipped a row, that claim is what made the skip permanent.
-
-        The watermark now records the last row actually committed, so anything
-        the run did not reach is still after the boundary.
+        A run that reached 12:01 and recorded 12:30 claimed that everything up to half past had
+        been processed, on the strength of the clock rather than the data. The position is now
+        written down page by page, as far as the rows really read; only a walk that reached the
+        end of its window closes it, and only to the newest *closed* second - the second the upper
+        bound falls in, and the clock-skew allowance, stay open.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance(
@@ -462,20 +479,18 @@ class TestWatermarkHandoff:
             datasets=[LogicalDataset.CHANGES]
         )
 
-        assert get_watermark(db, source_table=CHANGE_TABLE) == datetime(
-            2026, 8, 19, 12, 1, tzinfo=UTC
-        )
+        assert get_watermark(db, source_table=CHANGE_TABLE) == CLOSED
         assert get_watermark(db, source_table=CHANGE_TABLE) != SYNC_TO
 
-    def test_an_empty_window_leaves_the_watermark_where_it_was(
+    def test_an_empty_window_closes_it_so_the_next_one_is_empty_too(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """Nothing changed, so the position did not move.
+        """Nothing changed: the position moves to the closed second, and the next window is bare.
 
-        This is the behaviour the old contract traded away, and it is the right
-        one: a position describes the source, and the source did not move. How
-        recently CloudVision *looked* is a different fact, carried by the run
-        record - which is what the status endpoint reads for freshness.
+        Left where it was, a quiet table's window would start at its old newest row for ever and
+        every round would hand that row back (counted unchanged, but a non-empty answer to the
+        same question asked of an idle source). The source said nothing was written into the
+        window, so the window is closed.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
         instance = PagedInstance({CHANGE_TABLE: [[]]})
@@ -484,7 +499,31 @@ class TestWatermarkHandoff:
             datasets=[LogicalDataset.CHANGES]
         )
 
-        assert get_watermark(db, source_table=CHANGE_TABLE) == WATERMARK
+        assert get_watermark(db, source_table=CHANGE_TABLE) == CLOSED
+
+    def test_a_quiet_table_asks_for_nothing_it_already_holds(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        """The owner's check: fetch a round's URL after a round and nothing has changed - empty.
+
+        The row was edited long before the first round, which read it. The second round's window
+        starts a few minutes before the first one's close, not at the row, so the instance has
+        nothing to answer.
+        """
+        seed_watermark(session_factory, CHANGE_TABLE)
+        pages = {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:10:00", number="CHG1")]]}
+        first = make_service(PagedInstance(pages), session_factory, sync_schema).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+        assert first.tables[0].counts.seen == 1
+
+        later = PagedInstance(pages)
+        second = make_service(
+            later, session_factory, sync_schema, now=SYNC_TO + timedelta(hours=1)
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        assert second.tables[0].counts.seen == 0
+        assert "sys_updated_on>=2026-08-19 12:24:58" in later.queries_for(CHANGE_TABLE)[0]
 
     def test_a_failed_page_keeps_the_pages_that_committed(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -550,12 +589,10 @@ class TestWatermarkHandoff:
 
         assert recovered.status == STATUS_SUCCEEDED
         assert count(db, CHANGE_TABLE) == 3  # re-read rows did not duplicate
-        # The retry resumed from where the first run committed rather than
-        # replaying it, and finished on the last row of the source.
-        assert get_watermark(db, source_table=CHANGE_TABLE) == datetime(
-            2026, 8, 19, 12, 3, tzinfo=UTC
-        )
-        assert cursor_sys_id(db, CHANGE_TABLE) == sys_id("3")
+        # The retry resumed from where the first run committed rather than replaying it, and
+        # having read the window to its end it closed it.
+        assert get_watermark(db, source_table=CHANGE_TABLE) == CLOSED
+        assert cursor_sys_id(db, CHANGE_TABLE) is None
 
     def test_the_watermark_never_moves_backwards(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -624,28 +661,83 @@ class TestRecordClassification:
         counts = second.tables[0].counts
         assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (1, 0, 0, 1)
 
-    def test_an_exact_cursor_does_not_re_serve_what_it_already_read(
-        self, session_factory: sessionmaker[Session], sync_schema: Any
+    def test_an_exact_cursor_still_reads_the_overlap_and_absorbs_it_as_unchanged(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        """The optimisation, stated as a count.
+        """An exact position says which rows were read, not that nothing can appear behind it.
 
-        The first run leaves an exact position. The second asks for what comes
-        after it and is told there is nothing - no rows fetched, no writes, no
-        revision touches. Before Phase 15.7 this run re-read the whole overlap
-        window on every cycle for ever.
+        Phase 15.7 stopped re-reading the overlap once a position was exact, on the argument that
+        there is no edge left to protect. A row that becomes visible late, at or before the
+        position, is that edge (see the next test). So the second run reads the overlap again; the
+        row it already holds is unchanged - not a write, not a duplicate.
         """
         seed_watermark(session_factory, CHANGE_TABLE)
-        pages = {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:01:00", number="CHG1")]]}
+        # Stamped inside the last five minutes of the first window - the part the overlap re-reads.
+        pages = {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:27:00", number="CHG1")]]}
         make_service(PagedInstance(pages), session_factory, sync_schema).sync_all(
             datasets=[LogicalDataset.CHANGES]
         )
 
-        second = make_service(PagedInstance(pages), session_factory, sync_schema).sync_all(
-            datasets=[LogicalDataset.CHANGES]
-        )
+        second = make_service(
+            PagedInstance(pages), session_factory, sync_schema, now=SYNC_TO + timedelta(minutes=1)
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        counts = second.tables[0].counts
+        assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (1, 0, 0, 1)
+        assert count(db, "change_request") == 1
+
+    def test_with_no_overlap_an_exact_cursor_asks_only_for_what_follows_the_row(
+        self, session_factory: sessionmaker[Session], sync_schema: Any
+    ) -> None:
+        seed_watermark(session_factory, CHANGE_TABLE)
+        pages = {CHANGE_TABLE: [[change_record("1", updated="2026-08-19 12:01:00", number="CHG1")]]}
+        make_service(
+            PagedInstance(pages), session_factory, sync_schema, overlap_seconds=0
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        second = make_service(
+            PagedInstance(pages), session_factory, sync_schema, overlap_seconds=0
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         counts = second.tables[0].counts
         assert (counts.seen, counts.inserted, counts.updated, counts.unchanged) == (0, 0, 0, 0)
+
+    def test_a_row_that_becomes_visible_late_behind_the_cursor_is_recovered(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """The counterexample: a transaction commits after the sync read its second.
+
+        The first run stores the exact position ``(12:01:00, id of row 2)``. Another row stamped
+        in the same second, with a lower id, becomes visible afterwards. A query for what follows
+        the position strictly never asks for it - it is behind the cursor the moment it appears -
+        and before the overlap was applied to exact positions it was lost for good.
+        """
+        seed_watermark(session_factory, CHANGE_TABLE)
+        first_pages = {
+            CHANGE_TABLE: [[change_record("2", updated="2026-08-19 12:27:00", number="CHG2")]]
+        }
+        make_service(PagedInstance(first_pages), session_factory, sync_schema).sync_all(
+            datasets=[LogicalDataset.CHANGES]
+        )
+
+        late_pages = {
+            CHANGE_TABLE: [
+                [
+                    change_record("2", updated="2026-08-19 12:27:00", number="CHG2"),
+                    change_record("1", updated="2026-08-19 12:27:00", number="CHG1"),
+                ]
+            ]
+        }
+        second = make_service(
+            PagedInstance(late_pages),
+            session_factory,
+            sync_schema,
+            now=SYNC_TO + timedelta(minutes=1),
+        ).sync_all(datasets=[LogicalDataset.CHANGES])
+
+        counts = second.tables[0].counts
+        assert (counts.inserted, counts.unchanged) == (1, 1)
+        assert count(db, "change_request") == 2
 
     def test_an_advanced_source_version_is_counted_as_updated(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -665,7 +757,7 @@ class TestRecordClassification:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2"
+                                "1", updated="2026-08-19 12:40:00", number="CHG1", u_state="-2"
                             )
                         ]
                     ]
@@ -673,6 +765,7 @@ class TestRecordClassification:
             ),
             session_factory,
             sync_schema,
+            now=SYNC_TO + timedelta(minutes=15),
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         assert second.tables[0].counts.updated == 1
@@ -797,7 +890,7 @@ class TestStateTransitions:
                     CHANGE_TABLE: [
                         [
                             change_record(
-                                "1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2"
+                                "1", updated="2026-08-19 12:40:00", number="CHG1", u_state="-2"
                             )
                         ]
                     ]
@@ -805,6 +898,7 @@ class TestStateTransitions:
             ),
             session_factory,
             sync_schema,
+            now=SYNC_TO + timedelta(minutes=15),
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         assert second.tables[0].transitions_recorded == 1
@@ -815,7 +909,7 @@ class TestStateTransitions:
             )
         ).one()
         assert (row.previous_state, row.new_state) == (-1, -2)
-        assert row.source_sys_updated_on == datetime(2026, 8, 19, 12, 20, tzinfo=UTC)
+        assert row.source_sys_updated_on == datetime(2026, 8, 19, 12, 40, tzinfo=UTC)
         assert row.sync_run_id is not None
 
     def test_a_first_observation_invents_no_transition(
@@ -845,11 +939,16 @@ class TestStateTransitions:
         }
         second = {
             CHANGE_TABLE: [
-                [change_record("1", updated="2026-08-19 12:20:00", number="CHG1", u_state="-2")]
+                [change_record("1", updated="2026-08-19 12:40:00", number="CHG1", u_state="-2")]
             ]
         }
-        for pages in (first, second, second, second):
-            make_service(PagedInstance(pages), session_factory, sync_schema).sync_all(
+        for pages, now in (
+            (first, SYNC_TO),
+            (second, SYNC_TO + timedelta(minutes=15)),
+            (second, SYNC_TO + timedelta(minutes=15)),
+            (second, SYNC_TO + timedelta(minutes=16)),
+        ):
+            make_service(PagedInstance(pages), session_factory, sync_schema, now=now).sync_all(
                 datasets=[LogicalDataset.CHANGES]
             )
 
@@ -874,6 +973,7 @@ class TestStateTransitions:
                 ),
                 session_factory,
                 sync_schema,
+                now=minutes_after(updated),
             ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         rows = db.execute(
@@ -895,6 +995,7 @@ class TestStateTransitions:
                 ),
                 session_factory,
                 sync_schema,
+                now=minutes_after(updated),
             ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         assert count(db, "change_state_history") == 0
@@ -922,6 +1023,7 @@ class TestStateTransitions:
                 ),
                 session_factory,
                 sync_schema,
+                now=minutes_after(updated),
             ).sync_all(datasets=[LogicalDataset.CHANGES])
 
         assert (
@@ -956,12 +1058,9 @@ class TestFailureIsolation:
         assert by_table[CHANGE_TABLE].status == STATUS_FAILED
         assert by_table[INCIDENT_TABLE].status == STATUS_SUCCEEDED
         assert get_watermark(db, source_table=CHANGE_TABLE) == WATERMARK
-        # The incident table advanced to the row it actually committed, and the
-        # failing change table did not move at all. Two datasets, two
-        # positions, neither derived from the cycle's clock.
-        assert get_watermark(db, source_table=INCIDENT_TABLE) == datetime(
-            2026, 8, 19, 12, 2, tzinfo=UTC
-        )
+        # The incident table read its window to the end and closed it; the failing change table
+        # did not move at all. Two datasets, two positions - a failure closes nothing.
+        assert get_watermark(db, source_table=INCIDENT_TABLE) == CLOSED
 
     def test_a_rejected_credential_stops_the_whole_cycle(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -1010,9 +1109,10 @@ class TestFailureIsolation:
         result = service.sync_all(datasets=[LogicalDataset.CHANGES, LogicalDataset.INCIDENTS])
 
         assert result.status == STATUS_PARTIAL
-        # The incident window held nothing, so its position did not move - and
-        # crucially it was not dragged forward by the cycle's clock either.
-        assert get_watermark(db, source_table=INCIDENT_TABLE) == WATERMARK
+        # The incident window held nothing and was read to its end, so it is closed; the
+        # forbidden table's position did not move.
+        assert get_watermark(db, source_table=INCIDENT_TABLE) == CLOSED
+        assert get_watermark(db, source_table=CHANGE_TABLE) == WATERMARK
         assert by_status(result)[INCIDENT_TABLE] == STATUS_SUCCEEDED
 
     def test_schema_drift_fails_the_table_loudly(
@@ -1348,6 +1448,8 @@ class TestAcceptedStateTransition:
             ),
             session_factory,
             sync_schema,
+            # A cycle that runs a little after the row it reads, as a real one does.
+            now=minutes_after(updated),
         ).sync_all(datasets=[LogicalDataset.CHANGES])
 
     def test_the_transition_is_recorded_exactly_once(
@@ -1487,7 +1589,6 @@ def owner_record(seed: str, number: str, updated: str, **fields: Any) -> dict[st
         "description": pair_value("", ""),
         "assignment_group": pair_value(sys_id("b"), "Network"),
         "opened_at": pair_value("2026-01-05 09:00:00", "2026-01-05 12:00:00"),
-        "u_new_status": pair_value("in_progress", "In progress"),
         "active": pair_value("true", "true"),
     }
     record.update(fields)
@@ -1514,11 +1615,8 @@ def owner_problem(**fields: Any) -> dict[str, Any]:
 
 def owner_request_item(**fields: Any) -> dict[str, Any]:
     defaults: dict[str, Any] = {
-        "u_project": pair_value(OWNER_PROJECT, "Atlas"),
-        "u_cpu": pair_value("2", "2"),
-        "u_memory": pair_value("", ""),
-        "u_object": pair_value("0", "0"),
-        "u_block": pair_value("150", "150"),
+        # The request's project is its catalogue variable (the owner, 2026-11-07).
+        "variables.u_project": pair_value(OWNER_PROJECT, "Atlas"),
         "variables.is_an_urgent_production_issue": pair_value("false", "false"),
     }
     return owner_record("3", "RITM1", "2026-08-19 12:03:00", **{**defaults, **fields})
@@ -1575,11 +1673,15 @@ class TestOneCycleMakesOneReadPerTable:
         incident_fields, incident_display = asked["incident"]
         problem_fields, _ = asked["problem"]
         request_fields, request_display = asked["sc_req_item"]
-        assert {"u_project", "u_first_response_at", "u_new_status", "business_service"} <= (
+        assert {"u_project", "u_first_response_at", "state", "business_service"} <= (
             incident_fields
         )
         assert "closed_at" in problem_fields
-        assert {"u_project", "u_cpu", "u_memory", "u_object", "u_block"} <= request_fields
+        assert "variables.u_project" in request_fields
+        # A request's project is its variable: it is no longer asked for as a column.
+        assert "u_project" not in request_fields
+        # The retired budget columns are not asked for: the answers come from the variables plan.
+        assert not {"u_cpu", "u_memory", "u_object", "u_block"} & request_fields
         assert "variables.is_an_urgent_production_issue" in request_fields
         # Never the column the owner did not create, and never a companion that is not a field.
         assert not any("u_cloudvision_project" in field for field in incident_fields)
@@ -1607,12 +1709,11 @@ class TestWhatTheOwnersFieldsStore:
             "sc_req_item",
             "u_project, u_cpu, u_memory, u_object, u_block, urgent_production_issue_raw",
         )
-        # CPU and Block are both present on the one request; Memory was left empty (not asked for)
-        # and Object is an explicit zero. None of them is another's value.
-        assert item.u_cpu == Decimal("2.000")
-        assert item.u_memory is None
-        assert item.u_object == Decimal("0.000")
-        assert item.u_block == Decimal("150.000")
+        # The retired columns are never filled from this read.
+        assert (item.u_cpu, item.u_memory, item.u_object, item.u_block) == (None,) * 4
+        # The project comes from the variable: identity and display text from one answer.
+        project = owner_row(db, "sc_req_item", "u_project, u_project_name")
+        assert (project.u_project, project.u_project_name) == (OWNER_PROJECT, "Atlas")
         # An explicit false is the text "false" - not an absent answer.
         assert item.urgent_production_issue_raw == "false"
 
@@ -1629,7 +1730,7 @@ class TestWhatTheOwnersFieldsStore:
     def test_the_same_cycle_twice_changes_nothing(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
     ) -> None:
-        columns = "u_cpu, u_block, u_project, urgent_production_issue_raw"
+        columns = "u_project, urgent_production_issue_raw"
         owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
         first = owner_row(db, "sc_req_item", columns)
 
@@ -1645,17 +1746,52 @@ class TestWhatTheOwnersFieldsStore:
         owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
         later = owner_request_item(
             sys_updated_on=pair_value("2026-08-19 12:04:00", "2026-08-19 12:04:00"),
-            u_cpu=None,
-            u_block=None,
-            **{"variables.is_an_urgent_production_issue": None},
+            **{"variables.u_project": None, "variables.is_an_urgent_production_issue": None},
         )
 
         owner_cycle(PagedInstance(owner_world(request_item=later)), session_factory, sync_schema)
 
-        stored = owner_row(db, "sc_req_item", "u_cpu, u_block, urgent_production_issue_raw")
-        assert stored.u_cpu == Decimal("2.000")
-        assert stored.u_block == Decimal("150.000")
+        stored = owner_row(db, "sc_req_item", "u_project, urgent_production_issue_raw")
+        assert stored.u_project == OWNER_PROJECT
         assert stored.urgent_production_issue_raw == "false"
+
+    def test_a_page_where_one_row_omits_a_field_still_updates_it_for_the_others(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        """An access rule on one record must not freeze the field for the rest of its page."""
+        other = owner_record(
+            "9",
+            "INC2",
+            "2026-08-19 12:01:30",
+            impact=pair_value("3", "3 - Low"),
+            business_service=pair_value(sys_id("s"), "DNS"),
+            u_project=pair_value(OWNER_PROJECT, "Atlas"),
+            u_first_response_at=pair_value("", ""),
+        )
+        first_cycle = PagedInstance({**owner_world(), "incident": [[owner_incident(), other]]})
+        owner_cycle(first_cycle, session_factory, sync_schema)
+        moved = owner_incident(
+            sys_updated_on=pair_value("2026-08-19 12:04:00", "2026-08-19 12:04:00"),
+            u_project=pair_value(sys_id("q"), "Borealis"),
+        )
+        omitted = owner_record(
+            "9",
+            "INC2",
+            "2026-08-19 12:04:30",
+            impact=pair_value("3", "3 - Low"),
+            business_service=pair_value(sys_id("s"), "DNS"),
+            u_project=None,  # this record's response did not carry the field at all
+            u_first_response_at=pair_value("", ""),
+        )
+
+        second = PagedInstance({**owner_world(), "incident": [[moved, omitted]]})
+        owner_cycle(second, session_factory, sync_schema)
+
+        db.expire_all()
+        projects = dict(
+            db.execute(text("SELECT number, u_project FROM incident ORDER BY number")).all()
+        )
+        assert projects == {"INC1": sys_id("q"), "INC2": OWNER_PROJECT}
 
     def test_a_field_returned_empty_clears_what_is_stored(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -1663,14 +1799,14 @@ class TestWhatTheOwnersFieldsStore:
         owner_cycle(PagedInstance(owner_world()), session_factory, sync_schema)
         cleared = owner_request_item(
             sys_updated_on=pair_value("2026-08-19 12:04:00", "2026-08-19 12:04:00"),
-            u_cpu=pair_value("", ""),
+            **{"variables.u_project": pair_value("", "")},
         )
 
         owner_cycle(PagedInstance(owner_world(request_item=cleared)), session_factory, sync_schema)
 
-        stored = owner_row(db, "sc_req_item", "u_cpu, u_block")
-        assert stored.u_cpu is None
-        assert stored.u_block == Decimal("150.000")
+        stored = owner_row(db, "sc_req_item", "u_project, urgent_production_issue_raw")
+        assert stored.u_project is None
+        assert stored.urgent_production_issue_raw == "false"
 
     def test_two_projects_with_one_name_stay_two_projects(
         self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
@@ -1695,3 +1831,59 @@ class TestWhatTheOwnersFieldsStore:
         assert len(rows) == 2
         assert {identity for identity, _ in rows} == {OWNER_PROJECT, sys_id("q")}
         assert {name for _, name in rows} == {"Atlas"}
+
+
+class TestAFirstLoadPageIsProjectedLikeADeltaPage:
+    """The first load writes the rows and derives what the hourly round derives."""
+
+    def test_a_loaded_change_has_its_planned_duration_and_no_position_moved(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        seed_watermark(session_factory, CHANGE_TABLE, moment=WATERMARK)
+        before = get_watermark(db, source_table=CHANGE_TABLE)
+        service = make_service(PagedInstance({}), session_factory, sync_schema)
+        resolved = sync_schema.table(LogicalDataset.CHANGES)
+
+        counts = service.load_page(
+            resolved,
+            [
+                change_record(
+                    "1",
+                    updated="2026-08-19 12:01:00",
+                    number="CHG1",
+                    u_duration="1970-01-01 04:00:00",
+                )
+            ],
+        )
+
+        assert counts.inserted == 1
+        planned = db.execute(
+            text("SELECT db_duration FROM change_request WHERE sys_id = :s"), {"s": sys_id("1")}
+        ).scalar_one()
+        assert planned == timedelta(hours=4)
+        db.expire_all()
+        assert get_watermark(db, source_table=CHANGE_TABLE) == before
+
+    def test_rows_loaded_without_the_projection_are_derived_once(
+        self, session_factory: sessionmaker[Session], sync_schema: Any, db: Session
+    ) -> None:
+        with session_factory() as writer:
+            writer.execute(
+                text(
+                    "INSERT INTO change_request (sys_id, sys_updated_on, number, u_state, "
+                    "u_duration, start_date, end_date) VALUES (:s, :u, 'CHG9', '-1', '4 hours', "
+                    "'2026-01-05 09:00+00', '2026-01-05 17:00+00')"
+                ),
+                {"s": sys_id("9"), "u": RECORD_MOMENT},
+            )
+            writer.commit()
+        service = make_service(PagedInstance({}), session_factory, sync_schema)
+
+        first = service.reproject_changes()
+        second = service.reproject_changes()
+
+        assert first == 1
+        assert second == 0
+        assert db.execute(
+            text("SELECT db_duration FROM change_request WHERE sys_id = :s"), {"s": sys_id("9")}
+        ).scalar_one() == timedelta(hours=4)

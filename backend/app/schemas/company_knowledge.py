@@ -272,51 +272,6 @@ class DependencyWrite(BaseModel):
     description: LongText | None = None
 
 
-# -- the reference library, read-only --------------------------------------
-
-
-class KnowledgeDocumentSummary(BaseModel):
-    """One reference document, without its body.
-
-    ``state`` collapses three columns into the word an operator needs. The
-    licence and source fields are present because reference material carried in
-    from elsewhere is only usable if its provenance travels with it.
-    """
-
-    id: int
-    canonical_key: str
-    version: int
-    title: str
-    topic: str | None = None
-    technology: str | None = None
-    source_title: str | None = None
-    source_reference: str | None = None
-    author: str | None = None
-    organization: str | None = None
-    license: str | None = None
-    license_note: str | None = None
-    state: Literal["current", "superseded", "retired"]
-    prepared_at: datetime | None = None
-    imported_at: datetime | None = None
-    superseded_at: datetime | None = None
-    retired_at: datetime | None = None
-    #: Constant, and the point of the whole section: this describes a
-    #: technology, not this deployment, and it is never editable here.
-    knowledge_type: Literal["general_knowledge"] = "general_knowledge"
-    editable: Literal[False] = False
-
-
-class KnowledgeDocumentDetail(KnowledgeDocumentSummary):
-    """The summary plus the prose. The only read that carries a body."""
-
-    body: str
-
-
-class KnowledgeDocumentListResponse(BaseModel):
-    documents: list[KnowledgeDocumentSummary]
-    total: int
-
-
 __all__ = [
     "ConsumingSystemResponse",
     "CustomerListResponse",
@@ -325,9 +280,6 @@ __all__ = [
     "CustomerWrite",
     "DependencyResponse",
     "DependencyWrite",
-    "KnowledgeDocumentDetail",
-    "KnowledgeDocumentListResponse",
-    "KnowledgeDocumentSummary",
     "ServiceDetailResponse",
     "ServiceKnowledgeResponse",
     "ServiceKnowledgeWrite",

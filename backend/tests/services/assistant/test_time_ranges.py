@@ -206,6 +206,63 @@ class TestDirectionalOperators:
         assert (window.end - window.start).days == 1
 
 
+class TestFromADateWrittenTheShortWay:
+    """ "מה מצב הטיקטים של הלקוחות מ17.10?" is *from* the seventeenth *until now*.
+
+    The prefix מ- attached to the date is how a person writes "from", far more often than "מאז".
+    Read as a bare date it answered about the seventeenth alone: a one-day list for a question
+    about a span, and the answer said "ב-17/10/2026" - which looked like an answer.
+    """
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "מה מצב הטיקטים של הלקוחות מ17.7?",
+            "מה מצב הטיקטים מ-17.7",
+            "אילו תקלות נפתחו מ 17/7",
+            "אילו תקלות נפתחו מה-17.7",
+            "אילו תקלות נפתחו מה-17.7.2026",
+            "אילו תקלות נפתחו מ-17/7/2026",
+            "אילו תקלות נפתחו מ-2026-07-17",
+            "אילו תקלות נפתחו מיום 17.7",
+            "אילו תקלות נפתחו מתאריך 17.7",
+            "אילו תקלות נפתחו החל מ-17.7",
+            "אילו תקלות נפתחו החל מ-17 ביולי",
+            "אילו תקלות נפתחו מ-17 ביולי 2026",
+            "אילו תקלות נפתחו מ-17.7 ועד היום",
+            "אילו תקלות נפתחו מיום 17.7 ועד היום",
+        ],
+    )
+    def test_from_a_date_is_that_day_through_now(self, question: str) -> None:
+        window = _resolve(question)
+
+        assert window is not None, question
+        assert window.start.date().isoformat() == "2026-07-17", question
+        assert window.end == NOW.astimezone(window.end.tzinfo), question
+        assert window.label == "מאז 2026-07-17", question
+
+    def test_a_date_with_a_preposition_that_is_not_from_is_still_that_one_day(self) -> None:
+        for question in ("אילו תקלות נפתחו ב-17.7", "אילו תקלות נפתחו ביום 17.7"):
+            window = _resolve(question)
+            assert window is not None
+            assert (window.end - window.start).days == 1, question
+            assert window.label == "2026-07-17", question
+
+    def test_from_one_date_to_another_is_the_span_between_them(self) -> None:
+        for question in ("אילו תקלות נפתחו מ-17.7 עד 20.7", "אילו תקלות נפתחו בין 17.7 ל-20.7"):
+            window = _resolve(question)
+            assert window is not None
+            assert window.label == "2026-07-17..2026-07-20", question
+            assert window.end.date().isoformat() == "2026-07-21", "the named last day is included"
+
+    @pytest.mark.parametrize(
+        "question",
+        ["אילו תקלות יש מ-3 צוותים", "מה מצב הטיקטים", "מה 17 הטיקטים הפתוחים"],
+    )
+    def test_the_prefix_does_not_turn_another_sentence_into_a_window(self, question: str) -> None:
+        assert _resolve(question) is None
+
+
 class TestAnExplicitYearIsKept:
     def test_a_named_month_with_a_year_resolves_to_that_year(self) -> None:
         """ "בספטמבר 2025" resolved to September *2026* - a full year out, and

@@ -74,6 +74,8 @@ DASHBOARD_ROUTES = (
     "false-urgent",
     "false-urgent/records",
     "bar-records",
+    "search-records",
+    "search-fields",
     "record/{sys_id}",
 )
 
@@ -765,10 +767,11 @@ class TestStateLabels:
 
         assert all(isinstance(key, int) for key in INCIDENT_STATE_LABELS)
 
-    def test_the_verified_choices_are_the_documented_six(self) -> None:
+    def test_the_verified_choices_are_the_documented_seven(self) -> None:
         from app.models.servicenow import INCIDENT_STATE_LABELS
 
-        assert set(INCIDENT_STATE_LABELS) == {1, 2, 3, 6, 7, 8}
+        # The six of the standard instance, and 4 - Awaiting Caller - which the owner's does have.
+        assert set(INCIDENT_STATE_LABELS) == {1, 2, 3, 4, 6, 7, 8}
 
     def test_an_unknown_state_renders_as_its_number(self) -> None:
         label, display = incident_activity.state_label(42)

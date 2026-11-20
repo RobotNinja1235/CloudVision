@@ -141,10 +141,12 @@ class TestOnlyChangeAsksForDisplayValues:
     def test_change_is_fetched_in_display_all_mode(self) -> None:
         assert display_value_mode("change_request") == "all"
 
-    def test_problem_is_unchanged(self) -> None:
-        """Its contract is not what this realignment is about, and leaving
-        its fetch mode alone is what keeps that true."""
-        assert display_value_mode("problem") is False
+    def test_problem_asks_for_both_sides_but_keeps_the_raw_one(self) -> None:
+        """It was fetched raw until the registry gave a problem's dialog its reference, choice and
+        list fields (the service, the reasons, the impacts): those keep the instance's own label
+        beside the value, which only the two-sided form carries. Like the other registry-governed
+        tables it still *keeps* the raw side of every typed column."""
+        assert display_value_mode("problem") == "all"
         assert display_value_fields("problem") == frozenset()
 
     @pytest.mark.parametrize("table", ["incident", "sc_req_item"])
@@ -153,9 +155,12 @@ class TestOnlyChangeAsksForDisplayValues:
     ) -> None:
         """Their Project reference arrives with its display text in the same response, so the
         read asks for both sides - and still *keeps* the raw side of every field: the display text
-        goes to a companion column of its own, never in place of an identity."""
+        goes to a companion column of its own, never in place of an identity. A request's cluster
+        (the catalogue variable ``variables.cluster``) is the one field kept as its display text."""
         assert display_value_mode(table) == "all"
-        assert display_value_fields(table) == frozenset()
+        assert display_value_fields(table) == (
+            frozenset({"variables.cluster"}) if table == "sc_req_item" else frozenset()
+        )
 
 
 class TestTheDurationAnchor:

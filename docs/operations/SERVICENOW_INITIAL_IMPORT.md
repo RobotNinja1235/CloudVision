@@ -203,6 +203,12 @@ Requests dashboard's customers-and-supporters filter needed `sys_user_group.pare
 python -m app.jobs.initial_servicenow_import --confirm --refresh-existing --table sys_user_group
 ```
 
+The activity record's three added form fields (`u_operational_impact_selectbox`, `u_affected_sites`, `u_merhav`; migration `0057`) are registry `attributes` of `change_request`, kept key by key in its `attributes` column. An activity already mirrored holds `{}` for them until ServiceNow sends it again, so after the migration run the same flag for the Change table once (the datacenter names arrive in the same read - nothing else is requested):
+
+```bash
+python -m app.jobs.initial_servicenow_import --confirm --refresh-existing --table change_request
+```
+
 ## 11. Partial failure recovery
 
 If one table fails, the others keep their committed rows and watermarks. The

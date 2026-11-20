@@ -82,6 +82,7 @@ export function duration(
     records: unknown[];
     measured_count: number;
     population_count: number;
+    basis: unknown;
   }> = {},
 ) {
   return {
@@ -183,6 +184,9 @@ export function falseUrgent(
     definition_count: number;
     similar_definitions: { sys_id: string; name: string | null }[];
     sla_sys_id: string | null;
+    environment_unknown_count: number;
+    unknown_counted: boolean;
+    production_excluded_count: number;
   }> = {},
 ) {
   return {
@@ -190,7 +194,7 @@ export function falseUrgent(
     impacts: [],
     status: "available",
     reason: null,
-    sla_name: "Priority Critical",
+    sla_name: "Priority Critical - Iron Swords",
     sla_sys_id: null,
     similar_definitions: [],
     definition_count: 1,
@@ -201,6 +205,9 @@ export function falseUrgent(
     total: 7,
     population_count: 20,
     checked_count: 20,
+    environment_unknown_count: 0,
+    unknown_counted: false,
+    production_excluded_count: 0,
     ...overrides,
   };
 }
@@ -213,6 +220,7 @@ export function resource(
     requests: unknown[];
     measured_count: number;
     population_count: number;
+    total_quantity: number | null;
   }> = {},
 ) {
   return {
@@ -220,6 +228,9 @@ export function resource(
     impacts: [],
     resource: kind,
     unit,
+    // The cards are about the closed requests only: every request the server sends is closed.
+    status_key: "closed",
+    total_quantity: 25,
     projects: [
       { project_id: "p1", project: "Data Lake", total: 20, request_count: 2 },
       { project_id: null, project: null, total: 5, request_count: 1 },
@@ -234,9 +245,9 @@ export function resource(
         project: "Data Lake",
         quantity: 10,
         opened_at: "2026-06-12T09:30:00Z",
-        status_key: "in_progress",
-        status_label: "בטיפול",
-        status_value: "in_progress",
+        status_key: "closed",
+        status_label: "נסגרה",
+        status_value: "3",
       },
       {
         ...team("Network"),
@@ -247,9 +258,9 @@ export function resource(
         project: null,
         quantity: 5,
         opened_at: null,
-        status_key: null,
-        status_label: null,
-        status_value: "mystery",
+        status_key: "closed",
+        status_label: "נסגרה",
+        status_value: "3",
       },
     ],
     measured_count: 2,
@@ -261,24 +272,24 @@ export function resource(
 export const NATURE = {
   applied_range: RANGE,
   natures: [
-    { key: "availability", label: "זמינות שירות", count: 3 },
-    { key: "network", label: "רשת ותקשורת", count: 2 },
+    { key: "configuration", label: "שגיאת תצורה", count: 3 },
+    { key: "infrastructure", label: "כשל תשתית", count: 2 },
   ],
   teams: [
     {
       ...team("Network"),
       total: 3,
       natures: [
-        { key: "availability", label: "זמינות שירות", count: 2 },
-        { key: "network", label: "רשת ותקשורת", count: 1 },
+        { key: "configuration", label: "שגיאת תצורה", count: 2 },
+        { key: "infrastructure", label: "כשל תשתית", count: 1 },
       ],
     },
     {
       ...team("Data"),
       total: 2,
       natures: [
-        { key: "availability", label: "זמינות שירות", count: 1 },
-        { key: "network", label: "רשת ותקשורת", count: 1 },
+        { key: "configuration", label: "שגיאת תצורה", count: 1 },
+        { key: "infrastructure", label: "כשל תשתית", count: 1 },
       ],
     },
   ],

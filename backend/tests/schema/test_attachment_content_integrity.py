@@ -405,8 +405,10 @@ class TestTheLimit:
         asked = downloads_of(fake, file_id)
         service(fake, session_factory, now=later(600)).run_cycle()
         assert downloads_of(fake, file_id) == asked
-        # ...but a later, smaller version is a new file's worth of work.
-        change_file(fake, file_id, body=b"b" * 500, version=V2)
+        # ...but a later, smaller version is a new file's worth of work. Written after the cycle
+        # that has just run (at 22:00): a version stamped before it sits behind the closed position.
+        written_after = "2026-10-06 22:30:00"
+        change_file(fake, file_id, body=b"b" * 500, version=written_after)
         fake.blobs[file_id].declared = "actual"
         service(fake, session_factory, now=later(700)).run_cycle()
         _, stored = stored_of(session_factory, file_id)

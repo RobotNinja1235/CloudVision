@@ -16,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
+import { NAV_ROUTES } from "@/navigation/routes";
 
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
@@ -37,7 +38,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("Cloud Statistics menu", () => {
   it("starts open on a child route, so a deep link is not a dead end", async () => {
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     expect(await screen.findByRole("button", { name: /סטטיסטיקות הענן/ })).toHaveAttribute(
       "aria-expanded",
@@ -47,7 +48,7 @@ describe("Cloud Statistics menu", () => {
 
   it("closes when the parent is clicked, while staying on the page", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const button = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
     await user.click(button);
@@ -59,7 +60,7 @@ describe("Cloud Statistics menu", () => {
 
   it("reopens on a second click", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const button = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
     await user.click(button);
@@ -70,7 +71,7 @@ describe("Cloud Statistics menu", () => {
 
   it("keeps the group marked active while its menu is closed", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const button = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
     await user.click(button);
@@ -81,7 +82,7 @@ describe("Cloud Statistics menu", () => {
 
   it("hides the submenu items when closed", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const button = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
     const panel = document.getElementById(button.getAttribute("aria-controls") ?? "");
@@ -92,12 +93,12 @@ describe("Cloud Statistics menu", () => {
     expect(panel).toHaveAttribute("hidden");
   });
 
-  it("recognises a nested range route as the Change section", async () => {
+  it("recognises the Change dashboard's old range address as the Change section", async () => {
     renderWithProviders(<App />, { route: "/statistics/changes/last-month" });
 
     const button = await screen.findByRole("button", { name: /סטטיסטיקות הענן/ });
-    // The range lives in the path now, so prefix matching is what keeps the
-    // group highlighted on `/statistics/changes/<anything>`.
+    // The old address redirects to `?range=`; prefix matching keeps the group highlighted on the
+    // way, and the redirect keeps it there.
     expect(button.className).toContain("app-nav__link--active");
 
     const panel = document.getElementById(button.getAttribute("aria-controls") ?? "");
@@ -108,7 +109,7 @@ describe("Cloud Statistics menu", () => {
 
 describe("Navigation labels", () => {
   it("uses the current product wording", async () => {
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
     // `incident` is a customer's ticket - טיקטים - and `problem` is a fault -
@@ -120,7 +121,7 @@ describe("Navigation labels", () => {
   });
 
   it("no longer shows the superseded wording", async () => {
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const nav = await screen.findByRole("navigation", { name: "ניווט ראשי" });
     for (const old of ["סטטיסטיקות ענן", "פעילויות שינוי", "תקלות וקריאות", "צוותי ענן"]) {
@@ -130,7 +131,7 @@ describe("Navigation labels", () => {
 
   it("redirects an old Cloud Teams bookmark to the AI page", async () => {
     renderWithProviders(<App />, { route: "/teams" });
-    expect(await screen.findByRole("button", { name: "ידע כללי" })).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "שאלה לעוזר" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "צוותי הענן" })).toBeNull();
   });
 });
@@ -157,7 +158,7 @@ describe("dismissing the Cloud Statistics menu", () => {
 
   it("closes when a destination is chosen", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const nav = await openMenu();
     await user.click(within(nav).getByRole("link", { name: "טיקטים" }));
@@ -167,7 +168,7 @@ describe("dismissing the Cloud Statistics menu", () => {
 
   it("closes when the click lands outside it", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     await openMenu();
     await user.click(document.body);
@@ -179,7 +180,7 @@ describe("dismissing the Cloud Statistics menu", () => {
     // The boundary is the trigger *and* the panel. A press that lands on the
     // menu's own padding on its way to a link must not dismiss it first.
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const nav = await openMenu();
     const panel = within(nav).getByRole("link", { name: "טיקטים" }).closest("ul");
@@ -190,7 +191,7 @@ describe("dismissing the Cloud Statistics menu", () => {
 
   it("closes on Escape and gives the trigger back the focus", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     await openMenu();
     await user.keyboard("{Escape}");
@@ -218,7 +219,7 @@ describe("dismissing the Cloud Statistics menu", () => {
   });
 
   it("gives every dashboard entry its own mark", async () => {
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const nav = await openMenu();
 
@@ -233,10 +234,75 @@ describe("dismissing the Cloud Statistics menu", () => {
   it("keeps the mark out of the destination's name", async () => {
     // The marks are decoration beside a label that already says where the row
     // goes, so they must not reach the accessible name.
-    renderWithProviders(<App />, { route: "/statistics/changes/today" });
+    renderWithProviders(<App />, { route: "/statistics/changes?range=today" });
 
     const nav = await openMenu();
 
     expect(within(nav).getByRole("link", { name: "טיקטים" })).toBeVisible();
   });
+});
+
+describe("the Sights link", () => {
+  /** The config the shell reads, with the Sights address the test is about. */
+  function withSights(sights: unknown) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        jsonResponse(
+          String(input).includes("/ui-config")
+            ? { timezone: "Asia/Jerusalem", servicenow_base_url: null, sights_url: sights }
+            : {},
+        ),
+      ),
+    );
+  }
+
+  it("is the last thing in the header, after DCI, and opens its address in a new tab", async () => {
+    withSights("https://sights.example.test/watch");
+    renderWithProviders(<App />, { route: "/ai" });
+
+    const link = await screen.findByRole("link", { name: /Sights/ });
+
+    expect(link).toHaveAttribute("href", "https://sights.example.test/watch");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.getAttribute("rel")).toContain("noopener");
+    const list = document.querySelector(".app-nav__list") as HTMLElement;
+    expect(list.lastElementChild).toContainElement(link);
+    expect(list.children[list.children.length - 2]).toHaveTextContent("DCI");
+  });
+
+  it("wears a small mark of a link beside its word, drawn and not typed", async () => {
+    withSights("https://sights.example.test/watch");
+    renderWithProviders(<App />, { route: "/ai" });
+
+    const link = await screen.findByRole("link", { name: /Sights/ });
+
+    expect(link).toHaveTextContent("Sights");
+    expect(link.querySelector("svg.app-nav__external")).not.toBeNull();
+    // The mark is decoration; what is read out is the word and where it opens.
+    expect(link.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(link).toHaveAccessibleName("Sights (נפתח בלשונית חדשה)");
+  });
+
+  it("is not a page of the application: no route, and so no active state", async () => {
+    withSights("https://sights.example.test/watch");
+    renderWithProviders(<App />, { route: "/ai" });
+
+    const link = await screen.findByRole("link", { name: /Sights/ });
+
+    expect(NAV_ROUTES.some((route) => route.label === "Sights")).toBe(false);
+    expect(link.className).not.toContain("app-nav__link--active");
+  });
+
+  it.each([null, "", "javascript:alert(1)", "/relative/path", "ftp://example.test"])(
+    "is not drawn when its address is %j - there is nowhere to point it",
+    async (address) => {
+      withSights(address);
+      renderWithProviders(<App />, { route: "/ai" });
+
+      await screen.findByRole("link", { name: "DCI" });
+
+      expect(screen.queryByRole("link", { name: /Sights/ })).toBeNull();
+    },
+  );
 });

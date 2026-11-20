@@ -1,9 +1,15 @@
 """Incremental ServiceNow synchronisation.
 
-The cadence is every 10 minutes, but the *query* is never
-``sys_updated_on >= now - 10 minutes``. A missed run, an outage or a restart
+The cadence is once an hour (``SERVICENOW_SYNC_INTERVAL_MINUTES``), but the *query* is never
+``sys_updated_on >= now - 1 hour``. A missed run, an outage or a restart
 would then leave a permanent hole in the mirror. The window starts at the
 persisted cursor instead, so a late run simply covers more ground.
+
+**One request per table.** With ``strict_single_request`` (the scheduler's default) a table is
+asked for once per cycle: no paging, no retry, and an answer that may be cut off - it fills the
+limit, or the instance counts more rows than came - blocks the table instead of being written
+(``blocked_capacity``; nothing written, the position unchanged). The window's moment is the
+cycle's own, written on both branches of the query. Off, the walk below pages instead.
 
 One cycle covers all four datasets. There is one scheduler, one interval
 setting and one `SYNC_ORDER`, so the ChangeForge cadence change is global by
@@ -57,7 +63,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Engine, Table, select
+from sqlalchemy import Engine, Table, and_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -67,6 +73,7 @@ from app.db.upsert import upsert_rows
 from app.models.change_analysis import ChangeStateHistory
 from app.models.common import SOURCE_SERVICENOW
 from app.models.servicenow import CHANGE_TABLE, SERVICE_TABLE
+from app.models.servicenow_plans import CLAIM_COMPLETED, CLAIM_FAILED
 from app.models.sync import SourceRecord, SyncRun
 from app.services.change_classification.prompt import (
     classifier_fingerprint as classifier_fingerprint_of,
@@ -74,6 +81,7 @@ from app.services.change_classification.prompt import (
 from app.services.change_classification.service import ChangeClassificationService
 from app.services.changeforge import cutover as changeforge_cutover
 from app.services.changeforge.sync import (
+    DERIVED_COLUMNS,
     ChangeForgeOutcome,
     apply_derivations,
     load_change_state,
@@ -81,8 +89,8 @@ from app.services.changeforge.sync import (
 )
 from app.services.company_knowledge import publication
 from app.services.search.service import SearchIndexService
-from app.services.servicenow import access
-from app.services.servicenow.client import ServiceNowClient
+from app.services.servicenow import access, completeness, registry
+from app.services.servicenow.client import RecordsPage, ServiceNowClient
 from app.services.servicenow.conversion import (
     ServiceNowRecordConversionError,
     convert_record,
@@ -102,7 +110,7 @@ from app.services.servicenow.importer import (
     display_value_mode,
     get_importable_source_columns,
     requested_fields,
-    writable_columns,
+    upsert_batches,
 )
 from app.services.servicenow.models import LogicalDataset
 from app.services.servicenow.sanitizer import sanitize_message
@@ -118,7 +126,9 @@ from app.services.sync.cursor import (
     cursor_of,
 )
 from app.services.sync.locking import servicenow_sync_lock
+from app.services.sync.plan_support import SLOT_CLAIMED, blockage_for
 from app.services.sync.results import (
+    INCOMPLETE_RESPONSE,
     STATUS_FAILED,
     STATUS_SKIPPED,
     STATUS_SUCCEEDED,
@@ -126,6 +136,7 @@ from app.services.sync.results import (
     SyncResult,
     TableSyncResult,
 )
+from app.services.sync.slots import Claim, SlotBudget
 
 logger = get_logger(__name__)
 
@@ -133,6 +144,14 @@ RUN_TYPE_INCREMENTAL = "incremental_sync"
 
 #: Same deterministic order as the historical import.
 SYNC_ORDER: tuple[LogicalDataset, ...] = IMPORT_ORDER
+
+#: The triggers of a round the schedule fires (the interval, and the catch-up at start-up): the ones
+#: that leave out a table whose turn has not come. A manual run reads every table the registry
+#: reads.
+SCHEDULED_TRIGGERS = frozenset({"interval", "startup"})
+
+#: A table due "every N hours" is due a little before: rounds read the clock when they begin.
+DUE_SLACK = timedelta(minutes=10)
 
 #: Failures that make continuing to the remaining tables pointless or harmful.
 #: A 401 will be rejected identically for every table, and repeating it risks
@@ -159,6 +178,25 @@ class SyncAborted(RuntimeError):
     """A global failure; the rest of the cycle is abandoned rather than retried."""
 
 
+class SyncCapacityBlocked(RuntimeError):
+    """The one answer a table was allowed is not shown to hold its whole window.
+
+    Raised before anything of the window is written, so the table's position is where it was
+    and the next round asks for the same window again. It is what STRICT_SINGLE_REQUEST does
+    instead of paging: no row is skipped, and no partial answer is passed off as the window.
+    ``reason`` says why (see :mod:`app.services.servicenow.completeness`) and ``blockage`` is the
+    label the run carries: a window larger than the answer, or an answer that proves nothing.
+    """
+
+    def __init__(self, message: str, *, reason: str = completeness.REASON_AT_LIMIT) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+    @property
+    def blockage(self) -> str:
+        return blockage_for(self.reason)
+
+
 class ServiceNowSyncService:
     """Keeps the PostgreSQL mirror aligned with ServiceNow.
 
@@ -182,12 +220,31 @@ class ServiceNowSyncService:
         search_service: SearchIndexService | None = None,
         classifier_fingerprint: str | None = None,
         clock_skew_seconds: int = 1,
+        strict_single_request: bool = False,
+        strict_page_limit: int = completeness.SERVER_DEFAULT_LIMIT,
+        slot_budget: SlotBudget | None = None,
+        require_total_count: bool = True,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
         self._schema = schema
         self._engine = engine
         self._page_size = page_size
+        #: STRICT_SINGLE_REQUEST: one request per table per cycle, no paging, no retry. A table
+        #: whose answer fills the limit (or that the instance says holds more) is blocked, not
+        #: written. Off (the default of the class, the scheduler turns it on from the settings),
+        #: the walk is page after page.
+        self._strict = strict_single_request
+        #: The durable hourly budget: a table's request is claimed before it is sent, so a second
+        #: worker, a start-up inside the same slot or a manual run does not ask again. Only in
+        #: strict mode - the paging walk is a catch-up an operator chose, with no single request.
+        self._slot_budget = slot_budget if strict_single_request else None
+        #: What the last strict answer said about itself (count, next page); None otherwise.
+        self._last_page: RecordsPage | None = None
+        #: An answer with no count of matching rows is not shown to be the whole window.
+        self._require_total = require_total_count
+        if strict_single_request:
+            self._page_size = strict_page_limit
         self._overlap_seconds = overlap_seconds
         #: How far this machine's clock may run ahead of the instance's, which
         #: is what decides when a source second is old enough to be called
@@ -283,7 +340,10 @@ class ServiceNowSyncService:
         Every request it makes is a delta read, and says so in the request log and in the
         ``User-Agent`` (``purpose=delta_scan``), with the cycle's run record once it is open.
         """
-        with access.purpose(access.PURPOSE_DELTA_SCAN):
+        with (
+            access.purpose(access.PURPOSE_DELTA_SCAN),
+            access.single_request_per_table(self._strict),
+        ):
             return self._sync_all(datasets=datasets, dry_run=dry_run, trigger=trigger)
 
     def _sync_all(
@@ -300,9 +360,24 @@ class ServiceNowSyncService:
         cycle in a log cannot be told from the immediate run-on-start one, and
         those have different expected costs.
         """
-        selected = tuple(datasets) if datasets else SYNC_ORDER
         self._fetch_elapsed_ms = 0.0
         started_at = self._clock()
+        # Tables an operator named are read as named. A round that names none reads what the
+        # registry says is read - and, on the schedule, only when its turn has come.
+        selected = (
+            tuple(datasets)
+            if datasets
+            else self.scheduled_datasets(started_at, honour_cadence=trigger in SCHEDULED_TRIGGERS)
+        )
+        if not dry_run and self._slot_budget is not None and self._all_claimed(selected):
+            # Every table was already requested in this slot (a start-up right after a round, a
+            # second worker): the claim holder covers the window, and a second request is exactly
+            # what the budget forbids. No run record, no request.
+            logger.info(
+                "servicenow_sync_slot_already_claimed",
+                extra={"component": "servicenow_sync", "trigger": trigger},
+            )
+            return SyncResult.slot_claimed(started_at)
         # Captured once. Every table shares this upper boundary, so a cycle
         # describes one coherent moment of the source rather than a smear
         # across however long the cycle happened to take.
@@ -397,6 +472,57 @@ class ServiceNowSyncService:
             },
         )
         return result
+
+    def scheduled_datasets(
+        self, now: datetime, *, honour_cadence: bool
+    ) -> tuple[LogicalDataset, ...]:
+        """The tables a round with no named table reads, in the cycle's order.
+
+        A table the registry switched off (``enabled = false``) is not read at all: the owner
+        cancelled the read of the group names on 2026-11-07, and they come from the records
+        instead. A table with ``refresh_every_hours`` (the service catalogue, weekly) is read only
+        when that long has passed since its last successful read - and only on the schedule
+        (``honour_cadence``): a person who runs a full cycle by hand gets every table the registry
+        reads. Skipping is waiting, never forgetting: the next read is the same delta from the
+        stored position.
+        """
+        chosen: list[LogicalDataset] = []
+        for dataset in SYNC_ORDER:
+            table = self._schema.tables.get(dataset)
+            if table is None:
+                chosen.append(dataset)  # not mapped here: the cycle reports it, as it always did
+                continue
+            if not registry.table_enabled(table.internal_name):
+                continue
+            every = registry.refresh_every_hours(table.internal_name)
+            if (
+                honour_cadence
+                and every is not None
+                and not self._due(table.internal_name, now, every)
+            ):
+                continue
+            chosen.append(dataset)
+        return tuple(chosen)
+
+    def _due(self, table: str, now: datetime, every_hours: float) -> bool:
+        """Whether ``table`` went ``every_hours`` without a successful read (never read: due)."""
+        with self._session_factory() as session:
+            last = session.execute(
+                select(SyncRun.finished_at)
+                .where(
+                    SyncRun.source_name == SOURCE_SERVICENOW,
+                    SyncRun.run_type == RUN_TYPE_INCREMENTAL,
+                    SyncRun.source_table == table,
+                    SyncRun.status == audit.STATUS_SUCCEEDED,
+                    SyncRun.finished_at.is_not(None),
+                )
+                .order_by(SyncRun.finished_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        if last is None:
+            return True
+        # A few minutes of slack: a round starts on its slot and reads the clock when it begins.
+        return now - last >= timedelta(hours=every_hours) - DUE_SLACK
 
     def _open_parent_run(self, sync_to: datetime, selected: Sequence[LogicalDataset]) -> int:
         with self._session_factory() as session:
@@ -509,6 +635,10 @@ class ServiceNowSyncService:
         outcome = TableSyncResult(
             dataset=dataset, source_table=resolved.internal_name, sync_to=sync_to
         )
+        context = access.current()
+        requests_before = (
+            context.ledger.attempts(resolved.internal_name) if context is not None else 0
+        )
 
         try:
             with self._session_factory() as session:
@@ -527,13 +657,26 @@ class ServiceNowSyncService:
             )
             return outcome
 
+        claim: Claim | None = None
+        if self._slot_budget is not None:
+            # Claimed before anything is sent (and before a run record is opened for a request that
+            # will not be made). A refusal is not a failure: the claim holder covers the window.
+            claim = self._slot_budget.claim(resolved.internal_name)
+            if not claim.granted:
+                outcome.status = STATUS_SKIPPED
+                outcome.blockage = SLOT_CLAIMED
+                outcome.error_summary = (
+                    f"{resolved.internal_name}: already requested in the slot starting "
+                    f"{claim.slot.start.isoformat()}"
+                )
+                return outcome
         read_cursor = watermark.resolve_read_cursor(start_cursor, self._overlap_seconds)
         outcome.query_from = read_cursor.updated_at
         outcome.query = build_first_query(resolved.import_date_field, read_cursor, sync_to)
         outcome.run_id = self._open_table_run(resolved, outcome, sync_to, parent_run_id)
 
         try:
-            for page_number, (page, ends_at) in enumerate(
+            for page_number, (page, ends_at, final) in enumerate(
                 self._iter_pages(resolved, read_cursor, sync_to), 1
             ):
                 # Two positions, deliberately. The walk continues from the
@@ -541,7 +684,12 @@ class ServiceNowSyncService:
                 # starts; what gets *written down* is that position sealed - a
                 # second the source may still be writing into keeps no
                 # tie-breaker, so a restart re-reads it whole.
-                sealed = ends_at.sealed_below(closed_through(sync_to, self._clock_skew))
+                closed = closed_through(sync_to, self._clock_skew)
+                sealed = ends_at.sealed_below(closed)
+                if final and sealed.updated_at < closed:
+                    # The window ends with this page: it is closed in the transaction that writes
+                    # its rows, so the rows and the position still commit together (see below).
+                    sealed = SyncCursor(updated_at=closed, sys_id=None)
                 counts, transitions = self._process_page(resolved, page, outcome.run_id, sealed)
                 outcome.watermark_advanced_to = sealed.updated_at
                 outcome.cursor_advanced_to = sealed
@@ -565,8 +713,33 @@ class ServiceNowSyncService:
                 )
         except GLOBAL_FAILURES as exc:
             message = sanitize_message(exc)
+            self._count_requests(outcome, context, resolved.internal_name, requests_before)
             self._close_table_run(outcome, STATUS_FAILED, message)
+            self._settle_claim(resolved.internal_name, claim, ok=False, run_id=outcome.run_id)
             raise SyncAborted(message) from exc
+        except SyncCapacityBlocked as exc:
+            # Nothing of the window was written and the position did not move. Not the source's
+            # failure and not a partial success: the table is blocked until the limit or the
+            # window changes, and the other tables carry on.
+            message = str(exc)
+            outcome.status = STATUS_FAILED
+            outcome.blockage = exc.blockage
+            outcome.error_summary = message
+            self._count_requests(outcome, context, resolved.internal_name, requests_before)
+            self._close_table_run(outcome, STATUS_FAILED, message)
+            self._settle_claim(resolved.internal_name, claim, ok=False, run_id=outcome.run_id)
+            logger.error(
+                "servicenow_sync_table_blocked",
+                extra={
+                    "component": "servicenow_sync",
+                    "run_id": outcome.run_id,
+                    "sn_table": resolved.internal_name,
+                    "blockage": exc.blockage,
+                    "reason": exc.reason,
+                    "page_limit": self._page_size,
+                },
+            )
+            return outcome
         except (ServiceNowError, ServiceNowRecordConversionError) as exc:
             # Table-specific: a missing table, a malformed payload, schema
             # drift, or a value this table alone cannot convert. The remaining
@@ -580,7 +753,9 @@ class ServiceNowSyncService:
             message = sanitize_message(exc)
             outcome.status = STATUS_FAILED
             outcome.error_summary = message
+            self._count_requests(outcome, context, resolved.internal_name, requests_before)
             self._close_table_run(outcome, STATUS_FAILED, message)
+            self._settle_claim(resolved.internal_name, claim, ok=False, run_id=outcome.run_id)
             logger.error(
                 "servicenow_sync_table_failed",
                 extra={
@@ -592,17 +767,28 @@ class ServiceNowSyncService:
             )
             return outcome
 
-        # The cursor is not set here. Every page committed its own position
-        # inside the transaction that wrote its rows, so by the time the walk
-        # finishes the watermark already describes exactly what is in the
-        # mirror - and a table that failed on page five keeps the four pages it
-        # did commit instead of re-reading them.
+        # Every page committed its own position inside the transaction that wrote its rows, so
+        # a table that failed on page five keeps the four pages it did commit instead of
+        # re-reading them.
         #
-        # It is emphatically not advanced to `sync_to`. That is a clock
-        # reading, and claiming the source was processed up to a moment merely
-        # because the run started then is how a skipped row becomes permanent.
+        # A walk that reached the end of its window - every page, no cut-off answer - closes it:
+        # the position moves to the newest *closed* second of the window, which the source has
+        # said nothing more was written into (`closed_through`: the second `sync_to` falls in
+        # and the clock-skew allowance are left open). It is emphatically not `sync_to`, which
+        # may still gain rows, and the next read still reaches back by the overlap from it. What
+        # it ends is a table that answers every round with the rows it already holds because its
+        # newest row is old: a quiet table's next window is now empty.
+        #
+        # With rows, the last page's own transaction carries the closed position (above), so no
+        # commit ever publishes the rows without the position or the position without the rows.
+        # An answer with no rows has nothing to publish with it: only then is the position moved
+        # on its own.
+        if outcome.pages == 0:
+            self._close_window(resolved.internal_name, sync_to, outcome)
         outcome.status = STATUS_SUCCEEDED
+        self._count_requests(outcome, context, resolved.internal_name, requests_before)
         self._close_table_run(outcome, STATUS_SUCCEEDED, None)
+        self._settle_claim(resolved.internal_name, claim, ok=True, run_id=outcome.run_id)
         total_elapsed_ms = round((time.perf_counter() - table_started) * 1000, 2)
         logger.info(
             "servicenow_sync_table_completed",
@@ -617,6 +803,7 @@ class ServiceNowSyncService:
                 "records_unchanged": outcome.counts.unchanged,
                 "records_stale": outcome.counts.stale,
                 "pages": outcome.pages,
+                "http_requests": outcome.requests,
                 "watermark_before": (
                     outcome.watermark_from.isoformat() if outcome.watermark_from else None
                 ),
@@ -652,6 +839,24 @@ class ServiceNowSyncService:
         )
         return outcome
 
+    def _all_claimed(self, selected: Sequence[LogicalDataset]) -> bool:
+        """Whether every selected table already holds a claim in the current slot."""
+        assert self._slot_budget is not None
+        return all(
+            self._slot_budget.is_claimed(self._schema.table(dataset).internal_name)
+            for dataset in selected
+        )
+
+    def _settle_claim(
+        self, table: str, claim: Claim | None, *, ok: bool, run_id: int | None
+    ) -> None:
+        """Record how a claimed request ended. The budget stays spent either way."""
+        if claim is None or self._slot_budget is None or not claim.granted:
+            return
+        self._slot_budget.finish(
+            table, CLAIM_COMPLETED if ok else CLAIM_FAILED, slot=claim.slot, run_id=run_id
+        )
+
     def _open_table_run(
         self,
         resolved: ResolvedTable,
@@ -678,6 +883,17 @@ class ServiceNowSyncService:
             session.commit()
             return run.id
 
+    @staticmethod
+    def _count_requests(
+        outcome: TableSyncResult,
+        context: Any,
+        table: str,
+        before: int,
+    ) -> None:
+        """What this table cost in this run, by the transport ledger (failed attempts count)."""
+        if context is not None:
+            outcome.requests = context.ledger.attempts(table) - before
+
     def _close_table_run(self, outcome: TableSyncResult, status: str, error: str | None) -> None:
         """Close the table run and, only on success, advance the watermark.
 
@@ -700,6 +916,8 @@ class ServiceNowSyncService:
                 "pages": outcome.pages,
                 "records_stale": counts.stale,
                 "transitions_recorded": outcome.transitions_recorded,
+                "http_requests": outcome.requests,
+                "blockage": outcome.blockage,
             }
             audit.finish_run(run, status, error_summary=error)
             session.commit()
@@ -727,13 +945,30 @@ class ServiceNowSyncService:
         than no field: it reads as information.
         """
         started = time.perf_counter()
-        page = self._client.get_records(
-            resolved.internal_name,
-            query=query,
-            fields=requested_fields(resolved.internal_name, columns),
-            limit=self._page_size,
-            display_value=display_value_mode(resolved.internal_name),
-        )
+        self._last_page = None
+        if self._strict:
+            # The same request, read for what the answer says about itself: the instance's own
+            # count of the rows the query matches (X-Total-Count) and a next page, when it names
+            # one.
+            envelope = self._client.get_records_envelope(
+                resolved.internal_name,
+                query=query,
+                fields=requested_fields(resolved.internal_name, columns),
+                # No ``sysparm_limit``: the instance's own default page applies, and the answer is
+                # judged against it (``self._page_size`` is the strict page limit, 10,000).
+                limit=None,
+                display_value=display_value_mode(resolved.internal_name),
+            )
+            page = envelope.rows
+            self._last_page = envelope
+        else:
+            page = self._client.get_records(
+                resolved.internal_name,
+                query=query,
+                fields=requested_fields(resolved.internal_name, columns),
+                limit=self._page_size,
+                display_value=display_value_mode(resolved.internal_name),
+            )
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         logger.info(
             "servicenow_fetch_completed",
@@ -749,7 +984,7 @@ class ServiceNowSyncService:
 
     def _iter_pages(
         self, resolved: ResolvedTable, cursor: SyncCursor, sync_to: datetime
-    ) -> Iterator[tuple[list[dict[str, Any]], SyncCursor]]:
+    ) -> Iterator[tuple[list[dict[str, Any]], SyncCursor, bool]]:
         """Walk the window by position, yielding each page with where it ends.
 
         Keyset, not offset. Offset paging over a live table silently skips
@@ -778,6 +1013,8 @@ class ServiceNowSyncService:
             query = build_single_query(date_field, cursor, sync_to)
             raw, elapsed_ms = self._fetch_page(resolved, query, columns, "single")
             self._fetch_elapsed_ms += elapsed_ms
+            if self._strict:
+                self._refuse_a_cut_off_answer(resolved.internal_name, raw)
             self._validate_page(resolved.internal_name, raw)
 
             # The same boundary, decided again on what actually arrived. A
@@ -800,13 +1037,50 @@ class ServiceNowSyncService:
                     "review the ordering contract for this table."
                 )
 
+            # The window ends with this answer: a short page says it holds nothing more, and a
+            # strict walk is one request by construction.
+            final = len(raw) < self._page_size or self._strict
             if page:
                 ends_at = self._page_cursor(page, date_field, cursor)
-                yield page, ends_at
+                yield page, ends_at, final
                 cursor = ends_at
 
             if len(raw) < self._page_size:
                 return
+            if self._strict:
+                # Unreachable while `_refuse_a_cut_off_answer` holds; kept so that strict mode
+                # can never turn into a second request.
+                return
+
+    def _refuse_a_cut_off_answer(self, table: str, raw: Sequence[dict[str, Any]]) -> None:
+        """Block the table unless its one answer is shown to be the whole window.
+
+        The proof is :func:`app.services.servicenow.completeness.judge`'s: a count equal to the
+        rows received, fewer rows than the limit, no next page. An answer that merely looks short
+        is not enough - a limit can be applied before access rules remove rows, and an instance
+        that sends no count says nothing about what it left out. Nothing is written for a blocked
+        table.
+        """
+        page = self._last_page
+        if page is None:  # pragma: no cover - strict answers are always read as envelopes
+            page = RecordsPage(rows=list(raw), total=None, total_state="absent")
+        verdict = completeness.judge(page, limit=self._page_size, require_total=self._require_total)
+        if verdict.complete:
+            return
+        assert verdict.reason is not None
+        no_proof = blockage_for(verdict.reason) == INCOMPLETE_RESPONSE
+        remedy = (
+            "look at what the instance sends (X-Total-Count, Link), or decide with "
+            "SERVICENOW_SYNC_REQUIRE_TOTAL_COUNT"
+            if no_proof
+            else "the window holds more than one answer can: set "
+            "SERVICENOW_SYNC_STRICT_SINGLE_REQUEST=false for one catch-up run"
+        )
+        raise SyncCapacityBlocked(
+            f"{table}: the one answer is not shown to be the whole window - {verdict.detail}. "
+            f"Nothing was written and the position did not move; {remedy}.",
+            reason=verdict.reason,
+        )
 
     @staticmethod
     def _page_cursor(
@@ -873,9 +1147,13 @@ class ServiceNowSyncService:
         resolved: ResolvedTable,
         page: Sequence[dict[str, Any]],
         run_id: int | None,
-        ends_at: SyncCursor,
+        ends_at: SyncCursor | None,
     ) -> tuple[RecordCounts, int]:
         """Convert, classify and persist one page in a single transaction.
+
+        ``ends_at`` is the position the page moves the table to; ``None`` is a page of the first
+        load (:meth:`load_page`), which is projected exactly like a delta page but moves no position
+        - the hand-over places the delta's position, not the load.
 
         Mirror rows, cross-source identities and observed transitions commit
         together. A partial commit would leave history describing a record the
@@ -925,7 +1203,8 @@ class ServiceNowSyncService:
                     # table whose out-of-baseline Changes are re-read on every
                     # cycle, for ever, making no progress.
                     #
-                    self._advance_past(session, resolved, ends_at, run_id)
+                    if ends_at is not None:
+                        self._advance_past(session, resolved, ends_at, run_id)
                     return RecordCounts(), 0
                 # The OLD source and derived values, read before the upsert
                 # overwrites them.
@@ -947,21 +1226,23 @@ class ServiceNowSyncService:
             join_source_publication(session)
 
             if writable:
-                upsert_rows(
-                    session,
-                    mirror,
+                for update_columns, batch in upsert_batches(
+                    resolved.internal_name,
+                    list(get_importable_source_columns(resolved.internal_name)),
                     writable,
-                    conflict_columns=["sys_id"],
-                    update_columns=writable_columns(
-                        resolved.internal_name,
-                        list(get_importable_source_columns(resolved.internal_name)),
-                        writable,
-                    ),
-                    # Belt and braces. The classification already dropped
-                    # stale rows; this makes it impossible for one to slip
-                    # through and overwrite newer data.
-                    only_if_newer_column="sys_updated_on",
-                )
+                ):
+                    upsert_rows(
+                        session,
+                        mirror,
+                        batch,
+                        conflict_columns=["sys_id"],
+                        update_columns=update_columns,
+                        # Belt and braces. The classification already dropped
+                        # stale rows; this makes it impossible for one to slip
+                        # through and overwrite newer data.
+                        only_if_newer_column="sys_updated_on",
+                        merge_json_columns=("attributes",),
+                    )
                 self._register_source_records(session, resolved.internal_name, writable)
 
             if resolved.internal_name == SERVICE_TABLE and writable:
@@ -990,12 +1271,13 @@ class ServiceNowSyncService:
             # next run - wasteful but safe - while a cursor committed without
             # its rows is a permanent skip. Writing both or neither is the only
             # arrangement with no bad outcome.
-            watermark.set_cursor(
-                session,
-                source_table=resolved.internal_name,
-                cursor=ends_at,
-                run_id=run_id,
-            )
+            if ends_at is not None:
+                watermark.set_cursor(
+                    session,
+                    source_table=resolved.internal_name,
+                    cursor=ends_at,
+                    run_id=run_id,
+                )
 
             if tracks_state and writable:
                 # ChangeForge derivation, inside the same transaction as the
@@ -1041,6 +1323,62 @@ class ServiceNowSyncService:
                 self._refresh_company_profiles([row["sys_id"] for row in writable])
 
         return counts, recorded
+
+    def reproject_changes(self) -> int:
+        """Derive the ChangeForge values of loaded Changes that never had any. No source read.
+
+        For a first load made before the load was projected like a delta page: those rows hold only
+        source columns. Only a Change whose derived columns are *all* empty is touched, and it is
+        derived as a first sight of its current source state - history that was never observed is
+        not invented. Returns how many Changes were derived. Running it again changes nothing.
+        """
+        table = Base.metadata.tables[CHANGE_TABLE]
+        never_derived = [table.c[name].is_(None) for name in DERIVED_COLUMNS]
+        derived = 0
+        with self._session_factory() as session:
+            rows = [
+                dict(row)
+                for row in session.execute(select(table).where(and_(*never_derived))).mappings()
+            ]
+            for begin in range(0, len(rows), 200):
+                outcome = apply_derivations(
+                    session,
+                    rows[begin : begin + 200],
+                    {},
+                    fingerprint=self._classifier_fingerprint,
+                )
+                derived += outcome.derived
+            session.commit()
+        return derived
+
+    def load_page(self, resolved: ResolvedTable, page: Sequence[dict[str, Any]]) -> RecordCounts:
+        """A page of the first load: written and projected like a delta page, no position moved.
+
+        The mirror rows, their cross-source identities, the ChangeForge derivation and the observed
+        transitions commit together, as they do in the hourly round. A first load that wrote only
+        the
+        source columns would leave every Change without its derived timing until the Change changed.
+        """
+        counts, _ = self._process_page(resolved, page, None, None)
+        return counts
+
+    def _close_window(self, table: str, sync_to: datetime, outcome: TableSyncResult) -> None:
+        """Move the position to the newest closed second of a window that was read to its end."""
+        closed = closed_through(sync_to, self._clock_skew)
+        with self._session_factory() as session:
+            state = watermark.set_cursor(
+                session,
+                source_table=table,
+                cursor=SyncCursor(updated_at=closed, sys_id=None),
+                run_id=outcome.run_id,
+            )
+            session.commit()
+            moved_to = state.last_successful_watermark
+        if moved_to is not None and (
+            outcome.watermark_advanced_to is None or moved_to > outcome.watermark_advanced_to
+        ):
+            outcome.watermark_advanced_to = moved_to
+            outcome.cursor_advanced_to = SyncCursor(updated_at=moved_to, sys_id=None)
 
     def _advance_past(
         self,

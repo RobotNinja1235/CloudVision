@@ -1,15 +1,22 @@
-import type { CSSProperties } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { useInRouterContext } from "react-router-dom";
 
-import type { AssistantSource, ChatTurn } from "@/types/assistant";
+import type { AssistantSource, ChatTurn, StatusGroup } from "@/types/assistant";
 import { useUiConfig, FALLBACK_TIMEZONE } from "@/api/uiConfig";
+import { useOpenRecord } from "@/features/dashboards/useOpenRecord";
 
-import { AnswerText } from "./AnswerText";
+import { AnswerText, type Tally } from "./AnswerText";
 import { messageTimeLabel } from "./grouping";
-import { AlertIcon, ChevronIcon, InfoIcon, LayersIcon, SparkIcon, UserIcon } from "./icons";
+import { AlertIcon, InfoIcon, SparkIcon, UserIcon } from "./icons";
 import { RecordResultsTable } from "./RecordResultsTable";
-import { listedRows, splitAnswer } from "./recordResults";
-import { sourceSummary } from "./sourceSummary";
-import { SourceCard } from "./SourceCard";
+import {
+  listedRows,
+  RECORD_KIND_OF_TABLE,
+  splitAnswer,
+  statusBreakdownOf,
+  text as plainText,
+} from "./recordResults";
+import { StatusRecordsDialog } from "./StatusRecordsDialog";
 
 /**
  * One turn in the conversation.
@@ -73,10 +80,12 @@ const STATUS_NOTICES: Record<string, { tone: "warn" | "info"; text: string }> = 
   },
 };
 
-export function ChatMessage({ turn, index = 0 }: { turn: ChatTurn; index?: number }) {
+export function ChatMessage({ turn }: { turn: ChatTurn }) {
   const isUser = turn.role === "user";
   const sources = turn.sources ?? [];
   const listedSources = isUser ? [] : sources.filter((source) => listedRows(source).length > 0);
+  // The statuses under a table: chips in the dashboards' colours, each opening its records.
+  const { tally, dialog } = useStatusTally(isUser ? [] : sources, listedSources, turn);
   // The line that presents a table stays above it and the summary stays below it.
   const answerText = isUser
     ? { before: turn.content, after: "" }
@@ -97,9 +106,6 @@ export function ChatMessage({ turn, index = 0 }: { turn: ChatTurn; index?: numbe
       }`}
       aria-label={isUser ? "הודעת משתמש" : "תשובת העוזר"}
       data-turn={turn.key}
-      // The turn's place in the transcript, so a conversation opened from history can arrive one
-      // turn after another (`ai-motion.css`).
-      style={{ "--i": Math.min(index, 8) } as CSSProperties}
     >
       <span className="chat-message__avatar" aria-hidden="true">
         {isUser ? <UserIcon /> : <SparkIcon />}
@@ -126,6 +132,7 @@ export function ChatMessage({ turn, index = 0 }: { turn: ChatTurn; index?: numbe
               text={answerText.before}
               lead={listedSources.length > 0}
               figures={computed}
+              tally={tally}
             />
 
             {listedSources.length > 0 ? (
@@ -133,10 +140,11 @@ export function ChatMessage({ turn, index = 0 }: { turn: ChatTurn; index?: numbe
                 sources={listedSources}
                 conversationId={turn.conversationId ?? null}
                 messageId={turn.messageId ?? null}
+                fresh={turn.fresh === true}
               />
             ) : null}
 
-            <AnswerText text={answerText.after} figures={computed} />
+            <AnswerText text={answerText.after} figures={computed} tally={tally} />
 
             {notice ? (
               <div
@@ -149,36 +157,98 @@ export function ChatMessage({ turn, index = 0 }: { turn: ChatTurn; index?: numbe
                 <p>{notice.text}</p>
               </div>
             ) : null}
-
-            {sources.length > 0 ? (
-              <details className="answer-sources">
-                <summary className="answer-sources__summary">
-                  <LayersIcon className="answer-sources__icon" />
-                  <span>פירוט מקורות לבדיקה: {sourceSummary(sources)}</span>
-                  <ChevronIcon className="answer-sources__chevron" />
-                </summary>
-                <ul className="source-list">
-                  {sources.map((source) => (
-                    <SourceCard key={source.evidence_id} source={source} />
-                  ))}
-                </ul>
-              </details>
-            ) : null}
           </>
         )}
       </div>
+      {dialog}
     </article>
   );
 }
 
-function ListedResults({
-  sources,
-  conversationId,
-  messageId,
-}: {
+/**
+ * The chips under a table. Each status of the breakdown is a chip in the colour its page gives it;
+ * where the answer has a listing to ask (it was written by the server and has an address) a press on
+ * one opens the records of the answer that have that status, in the dialog the Cloud Statistics
+ * pages draw their lists with. Without a listing the chips are only read.
+ */
+function useStatusTally(
+  sources: AssistantSource[],
+  listedSources: AssistantSource[],
+  turn: ChatTurn,
+): { tally: Tally | undefined; dialog: ReactNode } {
+  const [picked, setPicked] = useState<StatusGroup | null>(null);
+  const breakdown = useMemo(() => statusBreakdownOf(sources), [sources]);
+  const listing = breakdown
+    ? listedSources.find((source) => source.source_table === breakdown.table)
+    : undefined;
+  const { conversationId, messageId } = turn;
+  const canPick =
+    listing !== undefined && typeof conversationId === "number" && typeof messageId === "number";
+  const tally = useMemo<Tally | undefined>(
+    () =>
+      breakdown
+        ? {
+            table: breakdown.table,
+            groups: new Map(breakdown.groups.map((group) => [group.label, group])),
+            onPick: canPick ? setPicked : undefined,
+          }
+        : undefined,
+    [breakdown, canPick],
+  );
+  const dialog =
+    picked && breakdown && listing && canPick ? (
+      <StatusRecordsDialog
+        key={picked.label}
+        table={breakdown.table}
+        group={picked}
+        conversationId={conversationId}
+        messageId={messageId}
+        evidenceId={listing.evidence_id}
+        onClose={() => setPicked(null)}
+      />
+    ) : null;
+  return { tally, dialog };
+}
+
+interface ResultsProps {
   sources: AssistantSource[];
   conversationId: number | null;
   messageId: number | null;
+  fresh: boolean;
+}
+
+function ListedResults(props: ResultsProps) {
+  // The record a row opens is named in the address, so the table can open one only where there is a
+  // router (the page); drawn without one - a test, a story - its rows are simply not pressable.
+  return useInRouterContext() ? <RoutedResults {...props} /> : <Results {...props} />;
+}
+
+function RoutedResults(props: ResultsProps) {
+  const open = useOpenRecord();
+  return (
+    <Results
+      {...props}
+      onOpen={(table, row) => {
+        const kind = RECORD_KIND_OF_TABLE[table];
+        const sysId = plainText(row.sys_id);
+        if (!kind || !sysId) return;
+        open.open(kind, sysId, {
+          number: plainText(row.number) || null,
+          title: plainText(row.short_description) || null,
+        });
+      }}
+    />
+  );
+}
+
+function Results({
+  sources,
+  conversationId,
+  messageId,
+  fresh,
+  onOpen,
+}: ResultsProps & {
+  onOpen?: (table: string, row: Record<string, unknown>) => void;
 }) {
   const config = useUiConfig();
   return sources.map((source) => (
@@ -189,6 +259,8 @@ function ListedResults({
       serviceNowBaseUrl={config.data?.servicenow_base_url ?? null}
       conversationId={conversationId}
       messageId={messageId}
+      fresh={fresh}
+      onOpen={onOpen ? (row) => onOpen(source.source_table ?? "", row) : undefined}
     />
   ));
 }

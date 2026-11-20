@@ -1,0 +1,268 @@
+/* ---------------------------------------------------------------------------
+   Motion that belongs to the whole product
+   ---------------------------------------------------------------------------
+   The header's own motion (the links, the dropdown, the switch) is in `global.css` and
+   `theme-toggle.css`, and the AI page's is in `ai-motion.css`. What is here is everything else a
+   person touches: a page arriving, a dialog opening, a menu dropping, a card or a row answering the
+   pointer, a button being pressed.
+
+   The rules it follows are the ones the owner has asked for before, kept in one place:
+
+   - It says *this just arrived* or *this was pressed*, and nothing else. Nothing loops, nothing
+     moves while nobody is doing anything, and what moves moves a short way (about half a rem) in a
+     short time (0.15 s to 0.45 s) on the one easing the whole product uses (`--motion-out`, with
+     `--motion-spring` only for a thing that is pressed or pops).
+   - It always runs. There is no switch for it and it asks nothing of the system's settings.
+   - It is only ever written onto what is new on the screen (an entrance, played once when the thing
+     is added) or onto the state of a control (hover, press, open), so a page that is already open
+     is never made to move under the reader's eyes - a table that refreshes does not replay.
+   - Specificity is kept at zero where the rule is a default (`:where`), so a component that has an
+     answer of its own to the pointer keeps it and this only fills the gaps.
+
+   Loaded after the page sheets and before the theme's, so the dark theme can still answer last.
+   --------------------------------------------------------------------------- */
+
+@keyframes app-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A block settling into the page from a little above its place. Downward on purpose: a block
+   that starts below its place pushes the bottom of the document down while it travels, and a short
+   page then grows a scrollbar for half a second and shoves everything sideways. Starting above
+   adds nothing to the page. */
+@keyframes app-settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.6rem);
+  }
+}
+
+/* A menu or a panel dropping from the thing that opened it. */
+@keyframes app-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.45rem) scale(0.97);
+  }
+}
+
+@keyframes app-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(1rem) scale(0.975);
+  }
+}
+
+/* --- a page arriving ----------------------------------------------------------------------------
+   Choosing a destination is answered twice: by the link (it fills in, see the header) and by the
+   page, whose blocks settle in one after another from the top. The pages are made of a few large
+   blocks - a header, a strip, a grid, a table - so a stagger of about 50 ms each reads as the page
+   being laid out, not as a list being counted.
+
+   It is written on what the page *mounts*, so it plays when the route changes and not when the same
+   page loads new data or a different range. The AI page opens with a motion of its own
+   (`ai-motion.css`) and is left to it. The page's own frame is not moved - only what is in it - so a
+   fixed drawer or a sticky header inside the page keeps the viewport as its frame. No fill after
+   the end, so nothing is left transformed. */
+
+.app-shell__content > :not(.page--ai) > * {
+  animation: app-settle-in 340ms var(--motion-out) backwards;
+}
+
+/* The sticky header of a dashboard only fades: it is what the eye lands on first and what the page
+   scrolls under, so it should not travel. */
+.app-shell__content > :not(.page--ai) > .stats-header {
+  animation-name: app-fade-in;
+}
+
+.app-shell__content > :not(.page--ai) > :nth-child(2) {
+  animation-delay: 50ms;
+}
+
+.app-shell__content > :not(.page--ai) > :nth-child(3) {
+  animation-delay: 100ms;
+}
+
+.app-shell__content > :not(.page--ai) > :nth-child(4) {
+  animation-delay: 150ms;
+}
+
+.app-shell__content > :not(.page--ai) > :nth-child(n + 5) {
+  animation-delay: 200ms;
+}
+
+/* The cards of a dashboard are dealt in one after another instead of arriving as one slab: the grid
+   holds still and its cards settle, a beat after the strip above them. */
+.app-shell__content > :not(.page--ai) > :is(.ops-grid, .changes-analytics) {
+  animation: none;
+}
+
+.app-shell__content > :not(.page--ai) > :is(.ops-grid, .changes-analytics) > * {
+  animation: app-settle-in 340ms var(--motion-out) 140ms backwards;
+}
+
+.app-shell__content > :not(.page--ai) > :is(.ops-grid, .changes-analytics) > :nth-child(2) {
+  animation-delay: 195ms;
+}
+
+.app-shell__content > :not(.page--ai) > :is(.ops-grid, .changes-analytics) > :nth-child(3) {
+  animation-delay: 250ms;
+}
+
+.app-shell__content > :not(.page--ai) > :is(.ops-grid, .changes-analytics) > :nth-child(n + 4) {
+  animation-delay: 305ms;
+}
+
+/* The status strip: its stages slide in from where the reading starts, one after another. The
+   direction is the page's own (`translateX` is positive toward the right, where a Hebrew line
+   begins), and the strip only ever plays it when it is mounted. */
+@keyframes app-stage-in {
+  from {
+    opacity: 0;
+    transform: translateX(1rem);
+  }
+}
+
+.lifecycle__stage {
+  animation: app-stage-in 380ms var(--motion-out) 100ms backwards;
+}
+
+.lifecycle__stage:nth-child(2) {
+  animation-delay: 155ms;
+}
+
+.lifecycle__stage:nth-child(3) {
+  animation-delay: 210ms;
+}
+
+.lifecycle__stage:nth-child(4) {
+  animation-delay: 265ms;
+}
+
+.lifecycle__stage:nth-child(n + 5) {
+  animation-delay: 320ms;
+}
+
+/* --- a dialog opening ---------------------------------------------------------------------------
+   The veil comes up first and the dialog rises into it. Only the way in: a dialog leaves the way it
+   always has, because what closes it is the page, not a rule. */
+
+.modal-overlay {
+  animation: app-fade-in 200ms ease-out backwards;
+}
+
+.modal-dialog {
+  animation: app-dialog-in 340ms var(--motion-out) 40ms backwards;
+}
+
+/* Stepping through the records of a list with the arrows is not opening a dialog: the next record
+   takes the place of the one before, and nothing about it moves - no veil, no rise, nothing
+   fading in inside it. The page sets the attribute when the first arrow is pressed and takes it
+   away when the last record is closed (`setRecordPaging`), so the next dialog opened is opened the
+   way every dialog is. */
+html[data-record-paging] .modal-overlay,
+html[data-record-paging] .modal-dialog,
+html[data-record-paging] .modal-dialog * {
+  animation: none !important;
+}
+
+/* A dialog that is returned to - by "back", or by a press beside the record that was on top of it - is
+   put back where it was: nothing about it moves, no veil, no rise, nothing fading in inside it. It is born
+   with the class (`ModalDialog`, `dialogReturn`) and keeps it for as long as it is open, so it never starts
+   moving afterwards; the next dialog opened from it is a dialog like any other. */
+.modal-overlay--silent,
+.modal-overlay--silent .modal-dialog,
+.modal-overlay--silent .modal-dialog * {
+  animation: none !important;
+}
+
+/* --- a menu or a panel opening ----------------------------------------------------------------- */
+
+.ops-impact__menu,
+.ops-filter__panel {
+  transform-origin: top;
+  animation: app-pop-in 220ms var(--motion-out) backwards;
+}
+
+/* --- a chip being added ------------------------------------------------------------------------
+   A filter that is chosen appears where it will stay: it grows from a little small, with the one
+   small overshoot this product allows for things that pop. */
+
+@keyframes app-chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+.ops-impact__chip,
+.ops-filter__chip {
+  animation: app-chip-in 220ms var(--motion-spring) backwards;
+}
+
+/* --- data arriving ------------------------------------------------------------------------------
+   A panel is on the page before its numbers are: the chart, the table or the sentence that says
+   there is nothing to show replaces the placeholder and comes up out of it instead of cutting in.
+   Only opacity, so nothing the chart measures or draws is moved. It plays when the content is
+   mounted - when the answer arrives or the range is changed - and never on a refresh of what is
+   already there. */
+
+.chart,
+.table-scroll,
+.dashboard__table-scroll,
+.top-table,
+.panel__state {
+  animation: app-fade-in 360ms ease-out backwards;
+}
+
+/* --- a control answering the pointer ------------------------------------------------------------
+   The rows of a table lean toward the pointer in colour, not in place: the tint comes and goes over
+   a tenth of a second so a pointer crossing a table reads as a sweep and not as flicker. */
+
+.dashboard__table tbody tr,
+.top-table tbody tr td,
+.coord-related__table tbody tr td {
+  transition: background-color var(--motion-fast) ease;
+}
+
+/* The small buttons of the pages that had none of their own: they ease between states and are
+   pressed in a little while the button is down, and spring back. */
+
+.coord-btn,
+.coord-step,
+.bp-paging__button {
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-base) var(--motion-spring);
+}
+
+.coord-btn:not(:disabled):active,
+.coord-step:not(:disabled):active,
+.bp-paging__button:not(:disabled):active {
+  transform: scale(0.95);
+}
+
+.bp-paging__button:not(:disabled):hover {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-soft);
+}
+
+/* An activity on the board: it brightens and rises a pixel under the pointer, and is pressed in a
+   hair when it is clicked. */
+
+.coord-card {
+  transition:
+    filter var(--motion-fast) ease,
+    transform var(--motion-base) var(--motion-out);
+}
+
+.coord-card:hover {
+  transform: translateY(-1px);
+}
+
+.coord-card:active {
+  transform: scale(0.985);
+}

@@ -26,7 +26,11 @@ files that have no content yet, resumed by the next cycle.
    current ``sys_updated_on`` and size. A file whose version moved while it was being
    downloaded is not published (the bytes cannot be shown to belong to the version the
    metadata names); the newer version is recorded as the work and retried at once, a
-   bounded number of times, then in a later run.
+   bounded number of times, then in a later run. The scheduled cycle in the strict
+   single-request mode skips this read (``revalidate=False``): it would be a second request
+   to ``sys_attachment`` in a slot the files list has already spent. The bytes are then
+   stored for the version the list observed, the received length is still compared with the
+   size that list reported, and a file edited meanwhile is replaced by the next slot's list.
 4. Each validated file is published in a **short transaction** that locks its row,
    refuses to replace newer stored content with older (an older worker cannot overwrite
    a newer version), writes the bytes and the metadata of the version they belong to
@@ -654,11 +658,15 @@ def sync_attachment_content(
     attempts_per_run: int,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     prefer: ColumnElement[bool] | None = None,
+    revalidate: bool = True,
 ) -> ContentOutcome:
     """Fetch the bytes of every file whose current version is not stored yet.
 
     Bounded by time and by bytes; resumable (the next call starts from the same query);
-    idempotent. See the module notes for the replacement protocol.
+    idempotent. See the module notes for the replacement protocol. ``revalidate`` False skips the
+    one read of the files' current versions after a round of downloads (the single-request mode:
+    it would be a second request to ``sys_attachment`` in the slot); the bytes are then stored for
+    the version the file list observed.
     """
     outcome = ContentOutcome()
     started = time.monotonic()
@@ -739,31 +747,39 @@ def sync_attachment_content(
                 continue
 
             # One read for the whole round: is each file still the version it was fetched for?
-            outcome.revalidation_requests += 1
-            fresh_by_id = _revalidate(client, staged)
+            # Not in the single-request mode: that read is a second request to ``sys_attachment``
+            # in a slot whose budget the files list has already spent. The bytes are then stored
+            # for the version the list observed; a file edited between the list and the download
+            # is seen as changed by the next slot's list and its bytes are fetched again.
+            fresh_by_id: dict[str, dict[str, object]] | None = {}
+            if revalidate:
+                outcome.revalidation_requests += 1
+                fresh_by_id = _revalidate(client, staged)
             for item in staged:
                 work_item = item.work
-                if fresh_by_id is None:
-                    record_failure(
-                        session_factory, instance, work_item, FAIL_REVALIDATION,
-                        now=now, cap_minutes=retry_cap_minutes,
-                    )  # fmt: skip
-                    outcome.count_failure(FAIL_REVALIDATION)
-                    continue
-                fresh = fresh_by_id.get(work_item.sys_id)
-                if fresh is None:
-                    # Not returned: gone, or hidden from this account. Either way these bytes
-                    # are not published, and nothing is concluded about deletion here.
-                    record_failure(
-                        session_factory, instance, work_item, FAIL_SOURCE_MISSING,
-                        now=now, cap_minutes=retry_cap_minutes,
-                    )  # fmt: skip
-                    outcome.count_failure(FAIL_SOURCE_MISSING)
-                    continue
-                if not _same_version(work_item, fresh):
-                    observe_newer_version(session_factory, instance, fresh, now=now)
-                    outcome.changed_during_download += 1
-                    continue
+                fresh: dict[str, object] | None = None
+                if revalidate:
+                    if fresh_by_id is None:
+                        record_failure(
+                            session_factory, instance, work_item, FAIL_REVALIDATION,
+                            now=now, cap_minutes=retry_cap_minutes,
+                        )  # fmt: skip
+                        outcome.count_failure(FAIL_REVALIDATION)
+                        continue
+                    fresh = fresh_by_id.get(work_item.sys_id)
+                    if fresh is None:
+                        # Not returned: gone, or hidden from this account. Either way these bytes
+                        # are not published, and nothing is concluded about deletion here.
+                        record_failure(
+                            session_factory, instance, work_item, FAIL_SOURCE_MISSING,
+                            now=now, cap_minutes=retry_cap_minutes,
+                        )  # fmt: skip
+                        outcome.count_failure(FAIL_SOURCE_MISSING)
+                        continue
+                    if not _same_version(work_item, fresh):
+                        observe_newer_version(session_factory, instance, fresh, now=now)
+                        outcome.changed_during_download += 1
+                        continue
                 if work_item.size_bytes is not None and item.byte_count != work_item.size_bytes:
                     record_failure(
                         session_factory, instance, work_item, FAIL_SIZE_MISMATCH,

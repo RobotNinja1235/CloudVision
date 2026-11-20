@@ -1,0 +1,100 @@
+# CloudVision on the company's servers: the image (docker build, or docker load) and its PostgreSQL.
+#
+#   cp docker/company.env.example .env            # then write the company's values in .env
+#   docker compose -f docker-compose.company.yml up -d
+#
+# Four services, one image:
+#   db         PostgreSQL with the vector extension. Reachable only by the others, never published.
+#   migrate    builds or upgrades the schema, then exits. The others wait for it.
+#   api        the HTTP API and the web page, on CLOUDVISION_PORT (default 8000).
+#   scheduler  the only process that asks ServiceNow. Exactly one: do not scale it.
+#
+# Step by step, in Hebrew: docs/operations/COMPANY_DOCKER.he.md
+#
+# A different project name from docker-compose.yml (the development machine's), so that the two can
+# never take each other's containers or volumes.
+name: cloudvision-company
+
+x-cloudvision: &cloudvision
+  image: ${CLOUDVISION_IMAGE:-cloudvision:0.2.0}
+  env_file: .env
+  environment:
+    # The database of THIS file, whatever DATABASE_URL says in .env: the service is called "db".
+    # The password goes into a URL, so it is made of letters and digits only.
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cloudvision}:${POSTGRES_PASSWORD:?write POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cloudvision}
+  init: true
+  restart: unless-stopped
+  volumes:
+    # The WhatsApp exports folder, shared by the API (which receives an export) and the scheduler.
+    - input-export:/opt/cloudvision/input-export
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    # Each Python process keeps up to forty connections (a pool of twenty and twenty more); the
+    # default of one hundred would be reached by three processes.
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cloudvision}
+      POSTGRES_USER: ${POSTGRES_USER:-cloudvision}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?write POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # A clean shutdown checkpoint, so the next start is not a crash recovery.
+    stop_grace_period: 60s
+
+  migrate:
+    <<: *cloudvision
+    # `docker compose build` makes the image from this repository; with the image loaded
+    # (docker load) nothing is built.
+    build:
+      context: .
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *cloudvision
+    command: ["api"]
+    ports:
+      # Published on this machine only, because the application has no login: a platform's proxy or
+      # the company's network decides who reaches it. Write CLOUDVISION_BIND=0.0.0.0 to open it.
+      - "${CLOUDVISION_BIND:-127.0.0.1}:${CLOUDVISION_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+
+  scheduler:
+    <<: *cloudvision
+    command: ["scheduler"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  db-data:
+  input-export:

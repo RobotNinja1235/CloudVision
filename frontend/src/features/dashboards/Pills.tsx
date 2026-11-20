@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import type { StageKey } from "@/types/dashboards";
 
-import { STATUS_COLOURS } from "./constants";
+import { STATUS_COLOURS, impactColourStyle } from "./constants";
 
 /**
  * The small marks inside the ranking tables.
@@ -15,7 +15,11 @@ import { STATUS_COLOURS } from "./constants";
 export function ImpactPill({ impact, label }: { impact: string | null; label: string | null }) {
   if (!impact || !label) return <span className="ops-muted">—</span>;
   return (
-    <span className="ops-pill ops-pill--impact" data-impact={impact}>
+    <span
+      className="ops-pill ops-pill--impact"
+      data-impact={impact}
+      style={impactColourStyle(impact)}
+    >
       {label}
     </span>
   );

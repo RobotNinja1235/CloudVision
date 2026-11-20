@@ -6,7 +6,5 @@ Split by what may be written rather than by table.
 ``catalog``                 the ServiceNow catalogue - read only - plus the
                             dependency edges and knowledge profiles CloudVision
                             attaches to it.
-``library``                 the imported reference library. Read only, and it
-                            has no writer anywhere in this package.
 ``indexing``                making a committed edit searchable, afterwards.
 """

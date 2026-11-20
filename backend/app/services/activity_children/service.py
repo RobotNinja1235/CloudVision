@@ -1,10 +1,10 @@
 """The activity children synchronisation: one cycle, and the nightly comparison.
 
-**A cycle** (every ten minutes, with the ServiceNow cycle's cadence):
+**A cycle** (once per hourly slot, a head start behind the ServiceNow mirror's turn):
 
 1. make sure there is a stored mapping (the first time, discovery proposes one);
 2. *detect* - walk each stream from its cursor and mark the activities whose related
-   data changed as waiting;
+   data changed as waiting. Each stream is one request per slot (see :mod:`.detect`);
 3. *fill* - refresh the waiting activities and the ones the copy has never published,
    the nearest upcoming first, a batch at a time, until none is left or the cycle's
    time budget is spent. The first fill is many batches; the budget is what turns it
@@ -16,6 +16,17 @@ same fill then corrects them.
 
 Both are guarded by one advisory lock, so two of them - or a cycle and a comparison -
 never run at once, and a second process (a stray CLI) is safe.
+
+**What is on the hourly budget.** The detection streams and the files window's one list are claimed
+per table and slot (``servicenow_request_claims``), so a start-up after a restart inside the same
+hour asks ServiceNow for neither again. In the strict single-request mode (the default of a
+deployment) that is all a cycle asks of a table: the detection streams read the approved columns
+and *apply* the rows (:mod:`.delta`), so a changed row is learned from the one request and there is
+no fill. The fill - reading the related tables of the waiting activities in batches - is the
+explicit catch-up's (``activity_children_sync --cycle``, not strict): it is how an activity that
+existed before the streams started gets its first look, and it is a second request to every table
+it touches, which is why it is not scheduled. The files' bytes remain one request per file, a
+separately bounded budget (see :mod:`.content`).
 
 Everything read from ServiceNow is a GET.
 """
@@ -32,12 +43,21 @@ from sqlalchemy import DateTime, Engine, and_, case, func, literal, literal_colu
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.models.activity_children import KEY_FILES, ActivityChildState
 from app.models.servicenow import ChangeRequest
+from app.models.servicenow_plans import CLAIM_COMPLETED, CLAIM_FAILED
 from app.models.sync import SyncRun
-from app.services.activity_children import content, detect, reconcile, refresh, window_files
+from app.services.activity_children import (
+    content,
+    delta,
+    dependents,
+    detect,
+    reconcile,
+    refresh,
+    window_files,
+)
 from app.services.activity_children.mapping import (
     SOURCE_NAME,
     STREAM_ATTACHMENTS,
@@ -49,22 +69,25 @@ from app.services.activity_children.mapping import (
     required_version,
 )
 from app.services.activity_coordination import related
-from app.services.servicenow import access
+from app.services.servicenow import access, completeness
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.sanitizer import sanitize_message
 from app.services.sync import audit
 from app.services.sync.locking import advisory_lock, advisory_lock_key
+from app.services.sync.slots import Claim, SlotBudget
 
 logger = get_logger(__name__)
 
 COMPONENT = "activity_children"
+#: The table the files window's one list reads (claimed once per hourly slot).
+FILES_TABLE = "sys_attachment"
 RUN_TYPE_SYNC = "activity_children_sync"
 RUN_TYPE_RECONCILE = "activity_children_reconcile"
 
 LOCK_KEY = advisory_lock_key("cloudvision:activity_children")
 
 #: The business clock of the nightly comparison, whatever the host's own zone is.
-RECONCILE_ZONE = ZoneInfo("Asia/Jerusalem")
+RECONCILE_ZONE = ZoneInfo(get_settings().app_timezone)
 RECONCILE_HOUR = 3
 #: A retry of a failed comparison is allowed until this local hour, and this many
 #: times a night.
@@ -82,6 +105,12 @@ STATUS_NOT_DUE = "not_due"
 
 def utc_now() -> datetime:
     return datetime.now(tz=UTC)
+
+
+def _requests_by_table() -> dict[str, int]:
+    """The requests this execution has made so far, per source table (empty outside one)."""
+    context = access.current()
+    return context.ledger.by_table() if context is not None else {}
 
 
 @dataclass
@@ -103,6 +132,11 @@ class CycleResult:
     attachments: content.ContentOutcome | None = None
     #: What the files window's one list did: the new, changed and deleted files it found.
     files_window: window_files.WindowOutcome | None = None
+    #: Activities created after the streams started that the delta completed (see :mod:`.delta`).
+    published_new: int = 0
+    #: The word that says why the files list was sent or skipped this hour
+    #: (:mod:`app.services.sync.quiet`); None when no decision was made (the catch-up, files off).
+    files_decision: str | None = None
 
 
 @dataclass
@@ -142,12 +176,23 @@ class ActivityChildrenSyncService:
         *,
         engine: Engine | None = None,
         clock: Callable[[], datetime] = utc_now,
+        slot_budget: SlotBudget | None = None,
+        strict_single_request: bool = False,
+        strict_page_limit: int = completeness.SERVER_DEFAULT_LIMIT,
+        require_total_count: bool = True,
     ) -> None:
         self._client = client
         self._session_factory = session_factory
         self._settings = settings
         self._engine = engine
         self._clock = clock
+        #: One request per detection stream and per files-window list, per hourly slot - only
+        #: while the strict single request is on (an operator's catch-up pages, with no budget).
+        self._strict = strict_single_request
+        self._strict_limit = strict_page_limit
+        #: An answer with no count of matching rows is not shown to be the whole window.
+        self._require_total = require_total_count
+        self._slot_budget = slot_budget if strict_single_request else None
         #: The instance every stored file belongs to - the one this client reads. A file
         #: is ``(instance, sys_id)``, never a name or a bare ``sys_id``.
         self._instance = client.host
@@ -173,6 +218,14 @@ class ActivityChildrenSyncService:
             session.commit()
         report: DiscoveryReport | None = None
         if not mappings:
+            if self._slot_budget is not None:
+                # Discovery reads the instance's metadata tables - dozens of requests, some to the
+                # same table twice. The hourly budget has no room for them, and the gate would
+                # refuse them one by one; the operator does it once, deliberately.
+                raise RuntimeError(
+                    "no mapping of the related tables is stored; discover and verify it once with "
+                    "python -m app.jobs.activity_children_sync --discover --accept"
+                )
             report = self.discover()
             with self._session_factory() as session:
                 mappings = load_mappings(session)
@@ -355,27 +408,110 @@ class ActivityChildrenSyncService:
             total.merge(outcome)
         return total
 
+    # --- what the delta completes ------------------------------------------------
+
+    def _publish_what_the_delta_completes(
+        self, mappings: dict[str, SectionMapping], detected: detect.DetectOutcome | None
+    ) -> int:
+        """Publish the activities created after the streams started, once every stream has read.
+
+        An activity that did not exist when the streams started has every related row in the delta
+        they apply (a child is stamped after its parent exists), so it needs no first look - and a
+        first look is a second request to a table the slot has spent. One created *before* the
+        streams started is not complete by this reasoning; it stays unpublished (the status counts
+        it) until the explicit catch-up. Published only when every related-table stream succeeded
+        in this very cycle: a stream that was blocked, failed or skipped has not read through.
+        """
+        if detected is None:
+            return 0
+        wanted = {mapping.table for mapping in refresh.sections_to_read(mappings).values()}
+        read = {item.stream: item for item in detected.streams if item.stream in wanted}
+        succeeded = all(item.status == audit.STATUS_SUCCEEDED for item in read.values())
+        if len(read) != len(wanted) or not succeeded:
+            return 0
+        moment = self._clock()
+        with self._session_factory() as session:
+            if delta.streams_started_at(session) is None:
+                # Streams that were running before this was recorded: start from now, which is
+                # the conservative answer (nothing older than this is called complete).
+                delta.remember_streams_started(session, moment, only_if_absent=True)
+            started = delta.streams_started_at(session)
+            published = 0
+            if started is not None:
+                published = delta.publish_new_activities(
+                    session,
+                    started_at=started,
+                    now=moment,
+                    mapping_version=required_version(mappings),
+                )
+            session.commit()
+        return published
+
     # --- the files window --------------------------------------------------------
 
-    def _files_window(self) -> window_files.WindowOutcome | None:
+    def _files_window(self, result: CycleResult) -> window_files.WindowOutcome | None:
         """List the window's files in one request and apply the answer (see :mod:`.window_files`).
 
-        Never raises: whatever goes wrong is the outcome's, and the cycle goes on.
+        Never raises: whatever goes wrong is the outcome's, and the cycle goes on. In the strict
+        hourly cycle the list is skipped when nothing gives a reason to send it
+        (:mod:`app.services.sync.quiet`): no claim is spent, no outcome is recorded (the page's
+        status keeps speaking of the last list that was sent), and both positions stay, so the next
+        list asks for everything since.
         """
         settings = self._settings
         if not settings.activity_files_window_enabled:
             return None
+        if self._strict:
+            decision = dependents.decide_files(self._session_factory, settings)
+            result.files_decision = decision.reason
+            if decision.skip:
+                logger.info(
+                    "activity_files_window_quiet",
+                    extra={
+                        "component": COMPONENT,
+                        "sn_table": FILES_TABLE,
+                        "reason": decision.reason,
+                    },
+                )
+                return None
+        claim: Claim | None = None
+        run_id = detect.bound_run_id()
+        if self._slot_budget is not None:
+            # Claimed before the list is sent: a start-up after a restart inside the same hour
+            # finds the claim and asks for the list again no more than for a stream. Not an
+            # error and not an attempt - the cycle simply has no window outcome of its own.
+            claim = self._slot_budget.claim(FILES_TABLE, run_id=run_id)
+            if not claim.granted:
+                logger.info(
+                    "activity_files_window_slot_claimed",
+                    extra={
+                        "component": COMPONENT,
+                        "sn_table": FILES_TABLE,
+                        "slot_start": claim.slot.start.isoformat(),
+                        "claim_state": claim.existing_state,
+                    },
+                )
+                return None
         try:
-            return window_files.refresh_window_files(
+            outcome = window_files.refresh_window_files(
                 self._client,
                 self._session_factory,
                 settings,
                 instance=self._instance,
                 now=self._clock(),
+                single_request=self._strict,
             )
         except Exception as exc:  # noqa: BLE001 - the metadata cycle still stands
             logger.exception("activity_files_window_crashed", extra={"component": COMPONENT})
-            return window_files.failed_outcome(None, sanitize_message(exc))
+            outcome = window_files.failed_outcome(None, sanitize_message(exc))
+        if claim is not None and claim.granted and self._slot_budget is not None:
+            self._slot_budget.finish(
+                FILES_TABLE,
+                CLAIM_COMPLETED if outcome.state == window_files.STATE_OK else CLAIM_FAILED,
+                slot=claim.slot,
+                run_id=run_id,
+            )
+        return outcome
 
     def _window_first(self) -> ColumnElement[bool] | None:
         """SQL for "this file belongs to an activity of the files window", or None when off."""
@@ -392,12 +528,24 @@ class ActivityChildrenSyncService:
 
     # --- the files' bytes ------------------------------------------------------
 
-    def _attachments(self, *, budget_seconds: float, max_bytes: int) -> content.ContentOutcome:
+    def _attachments(
+        self, *, budget_seconds: float, max_bytes: int, revalidate: bool = True
+    ) -> content.ContentOutcome:
         """Fetch the bytes of every file whose current version is not stored yet.
 
-        The files of the window's activities go first.
+        The files of the window's activities go first. ``revalidate`` False is the scheduled
+        cycle's in the strict single-request mode: the read that checks the downloaded versions
+        would be a second request to ``sys_attachment`` in the slot.
         """
         settings = self._settings
+        if not settings.activity_attachments_download_enabled:
+            # Metadata only: the files are listed and kept, no byte is requested. Said once, in the
+            # run's own record, so "nothing was downloaded" is not read as "nothing is owed".
+            logger.info(
+                "activity_attachments_download_disabled",
+                extra={"component": "activity_children"},
+            )
+            return content.ContentOutcome(stopped_by="download_disabled")
         # The download and the revalidation inside say their own, narrower purpose.
         return content.sync_attachment_content(
             self._client,
@@ -411,6 +559,7 @@ class ActivityChildrenSyncService:
             attempts_per_run=settings.activity_attachments_attempts_per_run,
             clock=self._clock,
             prefer=self._window_first(),
+            revalidate=revalidate,
         )
 
     def run_attachments(
@@ -486,6 +635,18 @@ class ActivityChildrenSyncService:
             result.discovery = discovery
             _require_mappings(mappings)
             has_file_columns = bool(mappings.get(KEY_FILES) and mappings[KEY_FILES].columns)
+            # Strict single request: the rows a detection stream reads are applied from that one
+            # read (see :mod:`.delta`). A second look at the same tables - the fill - would be a
+            # second request to tables the slot's budget has already spent, and so would the
+            # Change's file columns. Both are the explicit catch-up's (``--cycle``, not strict).
+            delta_mode = self._strict
+            # Which dependent reads are worth sending this hour (the strict hourly cycle only; the
+            # explicit catch-up asks every table). A skipped read only waits: its position stays.
+            decisions = (
+                dependents.decide_streams(self._session_factory, mappings, self._settings)
+                if delta_mode
+                else {}
+            )
             with access.purpose(access.PURPOSE_DELTA_SCAN):
                 result.detect = detect.detect_changes(
                     self._client,
@@ -494,19 +655,32 @@ class ActivityChildrenSyncService:
                     instance=self._instance,
                     page_size=self._settings.activity_children_page_size,
                     clock_skew_seconds=self._settings.servicenow_sync_clock_skew_seconds,
-                    has_file_columns=has_file_columns,
+                    has_file_columns=has_file_columns and not delta_mode,
                     skip_streams=(
                         frozenset({STREAM_ATTACHMENTS})
                         if self._settings.activity_files_window_enabled
                         else frozenset()
                     ),
                     now=self._clock(),
+                    slot_budget=self._slot_budget,
+                    strict_single_request=self._strict,
+                    strict_page_limit=self._strict_limit,
+                    require_total_count=self._require_total,
+                    delta_mode=delta_mode,
+                    overlap_seconds=self._settings.servicenow_sync_overlap_seconds,
+                    decisions=decisions,
                 )
-            filled = self._fill(
-                mappings,
-                budget_seconds=self._settings.activity_children_cycle_budget_seconds,
-                started=started,
-            )
+            if delta_mode:
+                filled = refresh.RefreshOutcome()
+                result.published_new = self._publish_what_the_delta_completes(
+                    mappings, result.detect
+                )
+            else:
+                filled = self._fill(
+                    mappings,
+                    budget_seconds=self._settings.activity_children_cycle_budget_seconds,
+                    started=started,
+                )
             result.refreshed = len(filled.refreshed)
             result.failed = len(filled.failed)
             result.rows_seen = filled.rows_seen
@@ -517,13 +691,14 @@ class ActivityChildrenSyncService:
             # The window's files: ONE list, after the fill so the activities it just published
             # are in it, and before the bytes so what it finds new is fetched in this very cycle.
             with access.purpose(access.PURPOSE_FILES_WINDOW):
-                result.files_window = self._files_window()
+                result.files_window = self._files_window(result)
             # The bytes come after the metadata is published: the work they are is
             # already recorded on the files, so a crash here loses none of it.
             try:
                 result.attachments = self._attachments(
                     budget_seconds=self._settings.activity_attachments_cycle_budget_seconds,
                     max_bytes=self._settings.activity_attachments_cycle_max_bytes,
+                    revalidate=not self._strict,
                 )
             except Exception as exc:  # noqa: BLE001 - the metadata cycle still stands
                 logger.exception(
@@ -564,10 +739,16 @@ class ActivityChildrenSyncService:
                 "remaining": result.remaining,
                 "removals_pending": result.removals_pending,
                 "removals_applied": result.removals_applied,
+                "published_new": result.published_new,
+                # What the transport saw this execution ask, per table - the evidence a table was
+                # asked once, and not the claims (a claim is what was *reserved*).
+                "requests_by_table": _requests_by_table(),
                 "attachments": result.attachments.as_dict() if result.attachments else None,
                 window_files.EXTRA_KEY: (
                     result.files_window.as_dict() if result.files_window else None
                 ),
+                # Why the files list was sent or skipped this hour (None: no decision was made).
+                "files_decision": result.files_decision,
                 "streams": [
                     {
                         "stream": s.stream,
@@ -575,6 +756,10 @@ class ActivityChildrenSyncService:
                         "pages": s.pages,
                         "rows_seen": s.rows_seen,
                         "activities_marked": s.activities_marked,
+                        "rows_applied": s.rows_applied,
+                        "activities_touched": s.activities_touched,
+                        "blockage": s.blockage,
+                        "decision": s.decision,
                         "cursor_before": s.started_at.isoformat() if s.started_at else None,
                         "cursor_after": s.ended_at.isoformat() if s.ended_at else None,
                     }

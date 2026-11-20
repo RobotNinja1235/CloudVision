@@ -33,10 +33,20 @@ export const TeamIcon = ({ className }: IconProps) => (
   </Svg>
 );
 
-export const ServiceIcon = ({ className }: IconProps) => (
+/** Stacked layers: the essence of the activity. */
+export const LayersIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <path d="M12 3 3 8l9 5 9-5-9-5Z" />
     <path d="m3 12.5 9 5 9-5M3 17l9 5 9-5" />
+  </Svg>
+);
+
+/** A cloud with a gear: the service that runs and serves the customers. */
+export const ServiceIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M7 18.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.8 8.6 4.95 4.95 0 0 1 17 18.5" />
+    <circle cx="12" cy="15.5" r="1.9" />
+    <path d="M12 11.6v1.2M12 18.2v1.2M8.6 13.5l1 .6M14.4 16.9l1 .6M8.6 17.5l1-.6M14.4 14.1l1-.6" />
   </Svg>
 );
 
@@ -59,6 +69,22 @@ export const HistoryIcon = ({ className }: IconProps) => (
     <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1" />
     <path d="M3 4.5v4.2h4.2" />
     <path d="M12 7.5V12l3 2" />
+  </Svg>
+);
+
+/** A bolt: what the activity does to the service. */
+export const ImpactIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M13 2.5 4.5 13.5H11l-1 8 8.5-11H12l1-8Z" />
+  </Svg>
+);
+
+/** A rack of servers: where the activity reaches. */
+export const SitesIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <rect x="3" y="3.5" width="18" height="7" rx="1.6" />
+    <rect x="3" y="13.5" width="18" height="7" rx="1.6" />
+    <path d="M7 7h.01M7 17h.01M11 7h6M11 17h6" />
   </Svg>
 );
 

@@ -182,12 +182,14 @@ describe("the knowledge-source popup", () => {
   });
 });
 
-describe("general knowledge location", () => {
-  it("opens from AI after Cloud Teams was removed", async () => {
+describe("the AI page offers no general-knowledge library", () => {
+  it("has no button for it and no dialog to open", async () => {
     renderWithProviders(<App />, { route: "/ai" });
-    await userEvent.click(screen.getByRole("button", { name: "ידע כללי" }));
+    await screen.findByRole("textbox", { name: "שאלה לעוזר" });
 
-    expect(await screen.findByRole("dialog", { name: "ידע כללי" })).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "שירותי ענן" })).not.toBeInTheDocument();
+    // The future model brings its own general knowledge: the page no longer has a button that
+    // opens a library of it, and the library's endpoint is no longer asked.
+    expect(screen.queryByRole("button", { name: "ידע כללי" })).not.toBeInTheDocument();
+    expect(document.querySelector(".ai-library, .ai-library__trigger")).toBeNull();
   });
 });

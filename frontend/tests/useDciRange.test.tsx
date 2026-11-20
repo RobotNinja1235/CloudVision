@@ -33,7 +33,6 @@ function wrapper({ children }: { children: ReactNode }) {
 function render(options: Parameters<typeof useDciRange>[0] = { now: NOW }) {
   return renderHook(() => useDciRange(options), { wrapper });
 }
-
 beforeEach(() => stubConfig());
 
 afterEach(() => {
@@ -42,14 +41,14 @@ afterEach(() => {
 });
 
 describe("the default", () => {
-  it("opens on the same range every other dashboard opens on: the last three months", () => {
+  it("opens on the same range every other dashboard opens on: the last week", () => {
     const { result } = render();
 
-    expect(result.current.preset).toBe("last_3_months");
-    // From the start of 30 June to the start of 1 October, Jerusalem time: the three
-    // months up to and including today - the same window the shared range resolves.
-    expect(result.current.range?.from).toBe("2026-06-29T21:00:00.000Z");
-    expect(result.current.range?.to).toBe("2026-09-30T21:00:00.000Z");
+    expect(result.current.preset).toBe("last_week");
+    // The seven days that end now (12:00 on 30 September, Jerusalem time) - the same window the
+    // shared range resolves.
+    expect(result.current.range?.from).toBe("2026-09-23T09:00:00.000Z");
+    expect(result.current.range?.to).toBe("2026-09-30T09:00:00.000Z");
     expect(result.current.error).toBe("");
     expect(result.current.timezone).toBe("Asia/Jerusalem");
   });

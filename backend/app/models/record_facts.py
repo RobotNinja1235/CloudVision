@@ -13,6 +13,10 @@ nothing the source cannot give back.
 ``incident_first_responses``
     When the first answer to a ticket was recorded in its customer-visible journal, and by whom.
     Written only by the first-response step.
+``incident_sla_responses``
+    When the first answer to a ticket was given, as the end of its first SLA cycle says (the
+    company's four ``Priority`` definitions). One row per ticket, three moments and nothing else.
+    Written only by the first-response SLA read (:mod:`app.services.sync.sla_response`).
 ``request_item_variables``
     What a request item's catalogue form said, read as variables: whether it is an urgent
     production issue, the project and the resources it asks for. Written only by the
@@ -26,12 +30,12 @@ nothing the source cannot give back.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Numeric, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -54,6 +58,11 @@ CLASSIFICATION_STATUSES: tuple[str, ...] = (
 
 #: Where a request's resource quantities and project were read from.
 REQUEST_FACT_SOURCES: tuple[str, ...] = ("variables", "description", "title")
+
+#: How long after a ticket opened its first SLA cycle may begin and still be taken for the first one
+#: (:class:`IncidentSlaResponse`). The SLA starts when the ticket opens; a stored cycle that began
+#: later than this began after the real first one, which was never read.
+SLA_FIRST_CYCLE_MAX_LAG = timedelta(days=1)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -117,6 +126,46 @@ class IncidentFirstResponse(Base):
     #: The ServiceNow user name of whoever wrote it.
     responder: Mapped[str | None] = mapped_column(Text, nullable=True)
     checked_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+    #: The journal entry the answer is (its ``sys_id``), so the moment can be traced to its source.
+    source_journal_id: Mapped[str | None] = mapped_column(String(SYS_ID_LENGTH), nullable=True)
+    #: What the answer rests on, and under which rule version:
+    #: ``journal_comments_by_other_than_caller`` and ``first-response-urgent-v1`` are the
+    #: Urgent-cohort journal rule. NULL on a row an older version of the job wrote.
+    evidence_level: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rule_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: ``covered`` - the read could speak for the ticket (the whole journal since it opened);
+    #: ``partial`` - an entry exists but earlier ones may not have been seen. Never guessed.
+    coverage: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    #: The population the row belongs to (``urgent_incidents``).
+    cohort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class IncidentSlaResponse(Base):
+    """When a ticket was first answered, as the end of its first SLA cycle says.
+
+    The SLA engine gives a ticket one row per cycle: it starts when the ticket opens (or when the
+    customer answers) and stops when the support team moves it on. The first cycle's stop is the
+    first answer. Nothing but that cycle is kept - the other rows of ``task_sla`` are read, judged
+    in memory and forgotten (:func:`app.services.sync.sla_response.merge`).
+
+    **No foreign key.** The row can arrive before the ticket it is about (the two reads are separate
+    jobs); it waits, and the readers join it by ``incident_sys_id`` when the ticket is there.
+    """
+
+    __tablename__ = "incident_sla_responses"
+    __table_args__ = (
+        CheckConstraint("first_response_at >= cycle_started_at", name="cycle_ends_after_it_starts"),
+    )
+
+    incident_sys_id: Mapped[str] = mapped_column(String(SYS_ID_LENGTH), primary_key=True)
+    #: When the first cycle began - the ticket's opening, or a moment after it. A reader uses the
+    #: answer only if the cycle began soon after the ticket opened: a cycle that began long after
+    #: is a later one, and the first was never seen.
+    cycle_started_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+    #: The first answer: the latest stop among the rows of the first cycle.
+    first_response_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+    #: The newest ``sys_updated_on`` of the SLA rows this answer is made of.
+    sla_updated_on: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
 
 
 class RequestItemVariables(Base):
@@ -153,6 +202,14 @@ class RequestItemVariables(Base):
     #: above, so a value nobody expects can be checked against the form it came from.
     variables: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default="{}", default=dict
+    )
+    #: The variable names (lower-cased, trimmed) the last decision took from ``request_variables``.
+    #: A name that was in it and is no longer in the projection - renamed on the instance, or its
+    #: ownership re-linked to another request - is removed from ``variables`` at the next decision;
+    #: a name that was never projection-owned (the title, the description, anything from before
+    #: the plan's baseline) is kept. ``{}`` for a request decided before this was recorded.
+    projection_names: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default="{}", default=list
     )
     #: ``sys_updated_on`` of the request item as it was when the form was read.
     source_updated_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)

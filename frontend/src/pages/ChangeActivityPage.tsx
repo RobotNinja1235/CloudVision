@@ -5,6 +5,7 @@ import {
 } from "@/features/changes/ChangeCharts";
 import { ChangeTeamFilter } from "@/features/changes/ChangeDashboardFilters";
 import { ChangeLifecycleFlow } from "@/features/changes/ChangeLifecycleFlow";
+import { OpenRecordDialog } from "@/features/dashboards/OpenRecordDialog";
 import { buildServiceNowTableUrl } from "@/features/changes/serviceNowLinks";
 import { useChangeFilters } from "@/features/changes/useChangeFilters";
 import { StatisticsHeader } from "@/features/statistics/StatisticsHeader";
@@ -52,6 +53,7 @@ export function ChangeActivityPage() {
         lead="ניתוח ומעקב אחר פעילויות הענן"
         sourceUrl={allActivities}
         sourceLabel={ALL_ACTIVITIES_LABEL}
+        searchPage="changes"
         rangeState={filters}
         team={<ChangeTeamFilter filters={filters} />}
       />
@@ -77,6 +79,10 @@ export function ChangeActivityPage() {
           <ChangeTypeByTeamChart filters={filters} />
         </>
       )}
+
+      {/* The activity the address names (`?activity=<sys_id>`), whatever the range: the same record
+          dialog the coordination page has, without the meeting's approval, which is decided there. */}
+      <OpenRecordDialog kinds={["activity"]} />
     </section>
   );
 }

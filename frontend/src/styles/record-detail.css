@@ -1,0 +1,616 @@
+﻿/* Tickets, requests and problems share the Activities dialog's visual language.
+   The coord-* classes own its shell, hero and facts; these rules adapt record fields. */
+.modal-dialog.record-detail {
+  min-height: 0;
+}
+
+.record-detail .record-detail__header,
+.record-detail .record-detail__footer {
+  flex-shrink: 0;
+}
+
+.record-detail .record-detail__dialog-title {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.record-detail .record-detail__close svg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.record-detail .record-detail__back svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.record-detail__close svg,
+.record-detail__back svg,
+.record-detail__section-icon svg,
+.record-detail .coord-fact__icon svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.record-detail .record-detail__close:focus-visible,
+.record-detail .record-detail__back:focus-visible,
+.record-detail a:focus-visible {
+  outline: 3px solid #1668dc;
+  outline-offset: 2px;
+}
+
+.record-detail .record-detail__body {
+  min-height: 0;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.record-detail__content,
+.record-detail__layout,
+.record-detail__main,
+.record-detail__aside {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.record-detail__toolbar {
+  min-width: 0;
+}
+
+.record-detail__main:empty {
+  display: none;
+}
+
+.record-detail .record-detail__identity {
+  margin: 0;
+}
+
+.record-detail .ops-detail__field {
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.record-detail .ops-detail__field dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.5rem;
+  max-width: 100%;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.record-detail .ops-detail__field dd {
+  max-width: 100%;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.record-detail .record-detail__number {
+  flex: none;
+}
+
+.record-detail .record-detail__number dd,
+.record-detail .record-detail__number .coord-number {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.record-detail .record-detail__subject {
+  flex: 1;
+  min-width: 0;
+}
+
+.record-detail .record-detail__subject dd {
+  font-size: 1.6rem;
+  line-height: 1.35;
+}
+
+.record-detail .record-detail__description-fields {
+  margin: 0;
+}
+
+.record-detail .record-detail__description .ops-detail__field dd {
+  font-size: 1.3rem;
+  font-weight: 400;
+  line-height: 1.75;
+  color: var(--color-text);
+}
+
+.record-detail .ops-detail__text {
+  max-height: none;
+  overflow: visible;
+  white-space: pre-wrap;
+  font-weight: 400;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.record-detail .ops-detail__fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.record-detail .record-detail__summary {
+  padding: 0;
+}
+
+.record-detail .record-detail__summary .coord-fact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  justify-content: normal;
+  column-gap: 0.8rem;
+  row-gap: 0.2rem;
+}
+
+.record-detail .record-detail__summary .coord-fact dt,
+.record-detail .record-detail__summary .coord-fact dd {
+  grid-column: 2;
+}
+
+.record-detail .ops-detail__section {
+  min-width: 0;
+  padding: 0 0 0.9rem;
+  border: 1px solid #d9e5f3;
+  border-radius: 0.6rem;
+  background: #fff;
+}
+
+.record-detail .ops-detail__heading {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid #d9e5f3;
+  border-radius: 0.55rem 0.55rem 0 0;
+  background: #eaf2fc;
+  color: var(--coord-ink);
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.record-detail__section-icon {
+  display: inline-flex;
+  flex: none;
+  color: #1d5fc1;
+}
+
+.record-detail__section-icon,
+.record-detail__section-icon svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.record-detail .ops-detail__fields--section {
+  padding: 0.9rem 0.9rem 0;
+}
+
+.record-detail .record-detail__timeline .ops-detail__field dd {
+  font-size: 1.08rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.record-detail .record-detail__resource dd {
+  font-variant-numeric: tabular-nums;
+}
+
+.record-detail .record-detail__resource--empty dd {
+  color: var(--coord-muted);
+  font-weight: 500;
+}
+
+.record-detail__urgency {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.65rem;
+  border: 1px solid #d5dbe5;
+  border-radius: 999px;
+  background: #f2f4f7;
+  color: var(--coord-muted);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.record-detail__urgency[data-urgent="true"] {
+  border-color: #f4b0b0;
+  background: #fddcdc;
+  color: #a81f1f;
+}
+
+/* Keep the classification explanation inside its fact card in either direction. */
+.record-detail .record-detail__classification {
+  position: relative;
+}
+
+.record-detail .ops-detail__nature {
+  flex-wrap: wrap;
+}
+
+.record-detail .record-detail__classification .coord-ai {
+  position: static;
+}
+
+.record-detail .record-detail__classification .coord-ai__tip {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  max-width: min(22rem, 100%, calc(100vw - 3rem));
+}
+
+.record-detail .ops-detail__contact + .ops-detail__contact {
+  margin-block-start: 0.9rem;
+}
+
+.record-detail .ops-detail__note {
+  font-size: 0.95rem;
+  font-weight: 400;
+  line-height: 1.65;
+  color: var(--coord-muted);
+  overflow-wrap: anywhere;
+}
+
+.record-detail .ops-detail__contact > .ops-detail__note {
+  margin: 0.9rem 0.9rem 0;
+}
+
+.record-detail .ops-detail__coverage,
+.record-detail .ops-detail__unbound {
+  margin: 0;
+  padding: 0.8rem 1rem;
+  border: 1px solid #d9e5f3;
+  border-radius: 0.6rem;
+  background: #f7faff;
+}
+
+.record-detail .ops-detail__list li {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.record-detail .coord-tech {
+  display: inline-block;
+  max-width: 100%;
+  margin-inline-start: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1180px) {
+  .record-detail .ops-detail__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .modal-dialog.record-detail {
+    max-height: calc((100dvh - 1rem) / 0.84);
+  }
+
+  .record-detail .ops-detail__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .record-detail .record-detail__header,
+  .record-detail .record-detail__body,
+  .record-detail .record-detail__footer {
+    padding-inline: 1rem;
+  }
+}
+
+/* The opening date in the header's corner. */
+.record-detail__opened {
+  justify-self: end;
+}
+
+.record-detail .record-detail__strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.75rem;
+  margin-block-end: 0.35rem;
+}
+
+.record-detail .record-detail__strip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0;
+}
+
+.record-detail .record-detail__strip-group:empty {
+  display: none;
+}
+
+.record-detail .record-detail__strip-divider {
+  align-self: stretch;
+  width: 1px;
+  background: #c9dcf5;
+}
+
+.record-detail .record-detail__strip .ops-detail__field {
+  flex: none;
+  min-width: 6.5rem;
+  padding: 0.55rem 0.95rem;
+  border: 1px solid #dde8f5;
+  border-radius: 0.6rem;
+  background: #ffffff;
+}
+
+.record-detail .record-detail__strip .ops-detail__field dt {
+  font-size: 0.82rem;
+}
+
+.record-detail .record-detail__strip .ops-detail__field dd {
+  font-size: 1.05rem;
+}
+
+.record-detail .record-detail__strip .coord-fact {
+  min-width: 11rem;
+}
+
+/* The four resources of a request are one row: they are four of a kind, and a second row would
+   make the fourth look like something else. */
+.record-detail .record-detail__resources .ops-detail__fields--section {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* The status pill and the close button side by side; a way back, when there is one, beside them. */
+.record-detail .record-detail__header .coord-dialog__actions {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
+.record-detail .record-detail__header .record-detail__back {
+  white-space: nowrap;
+}
+
+/* Every field name of the dialog is at the right: a card's label, a section's heading. */
+.record-detail dt,
+.record-detail .ops-detail__field dt,
+.record-detail .ops-detail__heading,
+.record-detail .coord-hero__caption {
+  justify-content: flex-start;
+  text-align: right;
+}
+
+/* The fields the profile has no name for, under the description and in its type. */
+.record-detail .record-detail__unbound {
+  margin: 0.4rem 0 0;
+  color: var(--coord-muted);
+}
+
+/* A problem's strip - above the name and the number - is made of cards as wide as their values, not
+   as wide as a column, and their text is at the right. */
+.record-detail--problem .record-detail__strip .ops-detail__field,
+.record-detail--problem .record-detail__strip .coord-fact {
+  min-width: 0;
+  width: auto;
+  padding: 0.45rem 0.8rem;
+  text-align: right;
+}
+
+.record-detail--problem .record-detail__strip .coord-fact {
+  grid-template-columns: auto auto;
+  justify-content: start;
+  column-gap: 0.6rem;
+}
+
+.record-detail--problem .record-detail__strip .coord-fact__icon {
+  width: 2.1rem;
+  height: 2.1rem;
+}
+
+.record-detail--problem .record-detail__strip .ops-detail__field dt,
+.record-detail--problem .record-detail__strip .ops-detail__field dd {
+  justify-content: flex-start;
+  text-align: right;
+}
+
+.record-detail--problem .record-detail__strip-group {
+  gap: 0.5rem;
+}
+
+/* The team and the nature cards: the card is as wide as its value, and the name above the value
+   was centred in it. Their content is at the right, name and value alike. */
+.record-detail--problem .record-detail__strip .ops-detail__field,
+.record-detail--problem .record-detail__strip .coord-fact {
+  align-items: flex-start;
+}
+
+.record-detail--problem .record-detail__strip .ops-detail__field dt,
+.record-detail--problem .record-detail__strip .ops-detail__field dd {
+  align-self: stretch;
+  margin-inline: 0;
+}
+
+/* The impact of a problem (a list: "השבתה חלקית", "ירידה בשרידות", ...) is a row of blue pills - the
+   blue the dialog already uses for a figure it wants noticed (the date of a precedent). Scoped to the
+   field, not to every list answer: a ticket's other lists keep the neutral pill. */
+.record-detail [data-field="impact_list"] .ops-detail__list li {
+  border-color: #9ec5fe;
+  background-color: #dbeafe;
+  color: #0a3a8a;
+}
+
+/* --- the nature of a problem ---------------------------------------------------------------------
+   The nature and "were there similar problems lately?" side by side, and under them the precedents
+   in the Activities record's own look (an amber header over rows with a fixed date column). */
+.record-detail .record-detail__nature-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.record-detail__nature-facts .ops-detail__field {
+  min-height: 4.1rem;
+}
+
+@media (max-width: 720px) {
+  .record-detail .record-detail__nature-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.record-detail__similar {
+  margin: 0.9rem 0.9rem 0;
+  border: 1px solid #f0dba5;
+  border-radius: 0.6rem;
+  overflow: hidden;
+  background-color: #ffffff;
+}
+
+/* In the problems' list the date and the status are read together - "since when, and where it ended
+   up" - so the date sits a little closer to the status than in the activities' list, and the status is
+   always in the row's left corner (the end of the line): a narrower status column, both ends justified
+   to the end, so the date and the status are at the same place in every row. */
+.record-detail__similar .coord-similar__row {
+  grid-template-columns: 7rem minmax(0, 1fr) 10.5rem 5.5rem;
+}
+
+.record-detail__similar .coord-similar__when {
+  justify-self: end;
+}
+
+.record-detail__similar .coord-similar__row > .ops-pill {
+  justify-self: end;
+}
+
+/* --- the timeline --------------------------------------------------------------------------------
+   One line with a dot for every moment. The first dot is at the section's right edge and the last
+   at its left edge (the page is read from the right); a dot between is at the exact middle of the
+   line, because the steps are equal columns and the middle one is centred in its own. A stretch of
+   the line that leads to a moment not yet recorded is dashed, and its dot is an empty ring. */
+.record-timeline {
+  position: relative;
+  padding: 1.2rem 1.3rem 1.4rem;
+}
+
+.record-timeline__track {
+  position: absolute;
+  top: calc(1.2rem + 0.55rem - 1px);
+  inset-inline: calc(1.3rem + 0.55rem);
+  height: 2px;
+}
+
+.record-timeline__segment {
+  position: absolute;
+  top: 0;
+  height: 0;
+  border-top: 2px solid #a9c9f3;
+}
+
+.record-timeline__segment[data-done="false"] {
+  border-top: 2px dashed #9db6d9;
+}
+
+.record-timeline__list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.record-timeline__step {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.record-timeline__step[data-position="first"] {
+  align-items: flex-start;
+  text-align: right;
+}
+
+.record-timeline__step[data-position="middle"] {
+  align-items: center;
+  text-align: center;
+}
+
+/* The last step is flush against the section's left edge, all of it, and its text is aligned left. */
+.record-timeline__step[data-position="last"] {
+  align-items: flex-end;
+  text-align: left;
+}
+
+.record-timeline__dot {
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 3px solid #1668dc;
+  border-radius: 50%;
+  background: #1668dc;
+  box-shadow: 0 0 0 4px #eaf3ff;
+}
+
+.record-timeline__step[data-done="false"] .record-timeline__dot {
+  border-color: #b8c8de;
+  background: #ffffff;
+  box-shadow: 0 0 0 4px #f3f6fb;
+}
+
+.record-timeline__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  align-items: inherit;
+  min-width: 0;
+  text-align: inherit;
+}
+
+.record-timeline__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.5rem;
+  color: var(--coord-muted);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.record-timeline__step[data-position="middle"] .record-timeline__label {
+  justify-content: center;
+}
+
+.record-timeline__step[data-position="last"] .record-timeline__label {
+  justify-content: flex-end;
+}
+
+.record-timeline__time {
+  color: var(--coord-ink);
+  font-size: 1.1rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.record-timeline__step[data-done="false"] .record-timeline__time {
+  color: var(--coord-muted);
+  font-size: 0.98rem;
+  font-weight: 500;
+}
+
+/* The time since the step before is drawn as the SLA chip is - under the date, the same size and
+   weight - and stays blue. */
+.record-timeline__gap {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.4rem;
+  background: #eaf3ff;
+  color: #1d5fc1;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.record-timeline .ops-detail__sla {
+  margin-inline-start: 0;
+}

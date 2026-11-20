@@ -40,9 +40,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.config import Settings
-from app.services.activity_coordination import metadata, related
+from app.services.activity_coordination import extra_fields, metadata, related
 from app.services.activity_coordination.detail import MirrorSummary, open_client
-from app.services.activity_coordination.values import FieldValue, convert
+from app.services.activity_coordination.values import KIND_BY_TYPE, FieldValue, convert
 from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.exceptions import (
@@ -69,6 +69,10 @@ RECORD_FIELDS: tuple[str, ...] = (
     "u_duration",
     "end_date",
 )
+
+#: Every field the record reads: the ten above, then the owner's added fields (2026-11-04),
+#: which are the registry's ``attributes`` of the Change mirror (:mod:`.extra_fields`).
+FORM_FIELDS: tuple[str, ...] = (*RECORD_FIELDS, *extra_fields.EXTRA_FIELDS)
 
 #: How many records one request may carry. Twenty keeps every ``IN`` query to a
 #: sensible length and every answer to a few pages.
@@ -244,9 +248,9 @@ def _read_forms(client: ServiceNowClient, ids: list[str], ttl_seconds: float) ->
         meta = metadata.cached(
             (client.host, "record-meta", metadata.CHANGE_TABLE),
             ttl_seconds,
-            lambda: metadata.read_record_meta(client, metadata.CHANGE_TABLE, RECORD_FIELDS),
+            lambda: metadata.read_record_meta(client, metadata.CHANGE_TABLE, FORM_FIELDS),
         )
-        wanted = [name for name in RECORD_FIELDS if name in meta.fields]
+        wanted = [name for name in FORM_FIELDS if name in meta.fields]
         files = [column.name for column in meta.attachment_fields]
         rows = client.get_records(
             metadata.CHANGE_TABLE,
@@ -264,6 +268,20 @@ def _read_forms(client: ServiceNowClient, ids: list[str], ttl_seconds: float) ->
     )
 
 
+def _value_of(raw: object, meta: metadata.FieldMeta) -> FieldValue:
+    """One form field in the form the browser renders: the generic reading, or an added field's own.
+
+    The added fields are read by the same function that reads the copy's stored form of them
+    (:func:`.extra_fields.live_value`), so the copy and the source agree on what a list reads as.
+    """
+    if meta.name not in extra_fields.EXTRA_FIELDS:
+        return convert(raw, meta)
+    kind = KIND_BY_TYPE.get(meta.internal_type, "text")
+    kind = "text" if kind == "html" else kind
+    value, display = extra_fields.live_value(meta.name, raw)
+    return FieldValue(meta.name, meta.label, kind, value, display)
+
+
 def _form_of(summary: MirrorSummary, forms: _Forms, fetched_at: datetime) -> RecordForm:
     if forms.state != PIECE_LOADED or forms.meta is None:
         return RecordForm(state=forms.state)
@@ -272,7 +290,7 @@ def _form_of(summary: MirrorSummary, forms: _Forms, fetched_at: datetime) -> Rec
         return RecordForm(state=PIECE_NOT_FOUND)
 
     known = forms.meta.fields
-    values = [convert(record.get(name), known[name]) for name in RECORD_FIELDS if name in known]
+    values = [_value_of(record.get(name), known[name]) for name in FORM_FIELDS if name in known]
     live = {
         name: _instant(convert(record.get(name), known[name]).value)
         for name in ("start_date", "end_date")
@@ -523,6 +541,7 @@ def read_records(
 
 
 __all__ = [
+    "FORM_FIELDS",
     "GENERAL_FILES_LABEL",
     "MAX_RECORDS_PER_REQUEST",
     "RECORD_FIELDS",

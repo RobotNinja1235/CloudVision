@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Table, literal_column
+from sqlalchemy import Table, func, literal_column
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -55,6 +55,7 @@ def upsert_rows(
     update_columns: Sequence[str],
     only_if_newer_column: str | None = None,
     at_same_version: bool = False,
+    merge_json_columns: Sequence[str] = (),
 ) -> UpsertCounts:
     """Insert or update a batch of rows in one statement.
 
@@ -71,6 +72,12 @@ def upsert_rows(
     every existing row lacks a value the source already has. A row that is **older** than the
     stored one is still never written, so this cannot move a row backwards; and rewriting a row
     with the values it already holds is harmless.
+
+    ``merge_json_columns`` names JSONB columns that are *merged* key by key on conflict
+    (``stored || incoming``) instead of replaced: a key the incoming object does not carry keeps its
+    stored value, and one it carries as ``null`` clears it. That is what lets a response that did
+    not return a field (an instance without it, an account that cannot read it) leave the stored
+    value alone, while a response that returned it empty removes it.
     """
     if not rows:
         return EMPTY_COUNTS
@@ -78,7 +85,16 @@ def upsert_rows(
     statement = insert(table).values(list(rows))
     excluded = statement.excluded
 
-    assignments = {name: excluded[name] for name in update_columns if name not in conflict_columns}
+    merged = set(merge_json_columns)
+    assignments = {
+        name: (
+            func.coalesce(table.c[name], literal_column("'{}'::jsonb")).op("||")(excluded[name])
+            if name in merged
+            else excluded[name]
+        )
+        for name in update_columns
+        if name not in conflict_columns
+    }
     if not assignments:
         raise ValueError("upsert requires at least one column to update on conflict")
 

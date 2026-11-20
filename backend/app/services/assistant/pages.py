@@ -10,11 +10,18 @@ the interface needs no way to say what to look for.
 The records are read from the mirror now, not replayed: a page opened later shows the population
 as it is, with its own total. The order is the listing's - newest first, ``sys_id`` breaking ties
 - so one page never repeats a row of another.
+
+**One narrowing, never a widening.** A page may be asked for the records of the answer that have
+one of a few *stored states* - what a click on a status chip under the table means ("all of the
+answer's tickets that are נסגר"). The states are intersected with whatever the question already
+said about state, and the stored query is otherwise untouched, so the page can only be a smaller
+part of what the question had established: a state the question had excluded stays excluded, and
+a state of another table's ladder finds nothing. It is still not a way to ask for anything else.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy import select
@@ -55,12 +62,15 @@ def read_page(
     message_id: int,
     evidence_id: str,
     offset: int,
+    *,
+    states: tuple[int, ...] = (),
 ) -> RecordPage | None:
     """The records ``offset`` places into the listing a stored answer cited, or ``None``.
 
     ``None`` is every way the question has no answer: the conversation is hidden or is not the
     answer's, the evidence is not a listing, or what was stored no longer parses. They are not
-    told apart, because telling them apart would let a caller probe what exists.
+    told apart, because telling them apart would let a caller probe what exists. ``states``
+    narrows the listing to the records in those stored states (see the module's note).
     """
     if not 0 <= offset <= MAX_OFFSET:
         return None
@@ -93,6 +103,13 @@ def read_page(
         window = TimeRange.from_dict(payload.get("time_range"))
     except (KeyError, TypeError, ValueError):
         return None
+    if states:
+        # Narrowing only: what the question said about state stays, and the states asked for are
+        # those of them it allows. None left is an empty page, not the whole listing.
+        allowed = tuple(state for state in states if not filters.states or state in filters.states)
+        if not allowed:
+            return RecordPage(rows=[], offset=offset, page_size=DEFAULT_RESULT_LIMIT, total=0)
+        filters = replace(filters, states=allowed)
 
     fact = execute(
         session,

@@ -119,7 +119,7 @@ describe("time range selector", () => {
 
   it("starts on the documented default preset", () => {
     renderSelector();
-    expect(screen.getByLabelText("טווח זמן")).toHaveValue("last_3_months");
+    expect(screen.getByLabelText("טווח זמן")).toHaveValue("last_week");
   });
 
   it("hands a consumer the normalized three-field range and nothing else", () => {

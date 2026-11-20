@@ -84,7 +84,10 @@ def _incidents(factory: sessionmaker[Session], total: int) -> None:
 
 
 def _answer(
-    factory: sessionmaker[Session], *, evidence_ids: tuple[str, ...] = ("Q1",)
+    factory: sessionmaker[Session],
+    *,
+    evidence_ids: tuple[str, ...] = ("Q1",),
+    filters: PlanFilters | None = None,
 ) -> tuple[int, int]:
     """A stored answer that cited a listing of every incident, as the live turn stores it."""
     with factory() as session:
@@ -93,7 +96,7 @@ def _answer(
             StructuredRequest(
                 operation=StructuredOperation.LIST_RECORDS, table="incident", limit=10, offset=0
             ),
-            filters=PlanFilters(),
+            filters=filters or PlanFilters(),
             time_range=None,
         )
         counted = execute(
@@ -125,10 +128,18 @@ def _answer(
         return conversation.id, message_id
 
 
-def _page(client: TestClient, ids: tuple[int, int], offset: int, evidence: str = "Q1"):
+def _page(
+    client: TestClient,
+    ids: tuple[int, int],
+    offset: int,
+    evidence: str = "Q1",
+    states: str | None = None,
+):
+    params: dict[str, object] = {"offset": offset}
+    if states is not None:
+        params["states"] = states
     return client.get(
-        PAGE_PATH.format(conversation=ids[0], message=ids[1], evidence=evidence),
-        params={"offset": offset},
+        PAGE_PATH.format(conversation=ids[0], message=ids[1], evidence=evidence), params=params
     )
 
 
@@ -180,7 +191,12 @@ class TestPagingAStoredListing:
 
         rows = _page(client, ids, 0).json()["rows"]
 
-        assert {(row["state"], row["state_label"]) for row in rows} == {(1, "חדש"), (6, "נפתר")}
+        # A ticket Resolved is "נסגר", the word the Tickets page says; the row says the stage that
+        # colours it too.
+        assert {(row["state"], row["state_label"], row["state_key"]) for row in rows} == {
+            (1, "חדש", "new"),
+            (6, "נסגר", "closed"),
+        }
 
     def test_the_total_is_the_population_now(
         self, client: TestClient, factory: sessionmaker[Session]
@@ -247,11 +263,97 @@ class TestPagingAStoredListing:
         assert len(body["rows"]) == 5
 
 
+class TestNarrowingToStatuses:
+    """What a click on a status chip asks: the answer's own records that are in those states.
+
+    A narrowing and never a widening - the states are intersected with what the question said, and
+    a page is still nothing but a smaller part of the population the question had established.
+    """
+
+    def test_the_records_of_one_state_and_their_total(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        _incidents(factory, 25)  # 13 in state 1, 12 in state 6
+        ids = _answer(factory)
+
+        body = _page(client, ids, 0, states="1").json()
+
+        assert body["total"] == 13
+        assert {row["state"] for row in body["rows"]} == {1}
+        assert len(body["rows"]) == 10
+
+    def test_the_states_that_share_a_word_are_asked_together(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        _incidents(factory, 25)
+        ids = _answer(factory)
+
+        body = _page(client, ids, 0, states="6,7").json()
+
+        assert body["total"] == 12
+        assert {row["state"] for row in body["rows"]} == {6}
+
+    def test_a_narrowed_list_pages_like_any_other(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        _incidents(factory, 25)
+        ids = _answer(factory)
+
+        second = _page(client, ids, 10, states="1").json()
+
+        assert second["total"] == 13
+        assert len(second["rows"]) == 3
+        assert {row["state"] for row in second["rows"]} == {1}
+
+    def test_a_state_nobody_is_in_is_an_empty_page_with_a_zero_total(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        _incidents(factory, 25)
+        ids = _answer(factory)
+
+        body = _page(client, ids, 0, states="2").json()
+
+        assert (body["total"], body["rows"]) == (0, [])
+
+    def test_what_the_question_said_about_state_is_kept_not_widened(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        _incidents(factory, 25)
+        ids = _answer(factory, filters=PlanFilters(states=(1,)))
+
+        # The question was about state 1 only: asking for state 6 gets nothing, not state 6.
+        assert _page(client, ids, 0, states="6").json()["total"] == 0
+        # Asking for both gets what the question allowed.
+        both = _page(client, ids, 0, states="1,6").json()
+        assert both["total"] == 13
+        assert {row["state"] for row in both["rows"]} == {1}
+
+    @pytest.mark.parametrize(
+        "states", ["abc", "1,,2", "1;2", "-", ",1", "1," + ",".join(["1"] * 25)]
+    )
+    def test_something_that_is_not_a_list_of_states_is_refused(
+        self, client: TestClient, factory: sessionmaker[Session], states: str
+    ) -> None:
+        _incidents(factory, 12)
+        ids = _answer(factory)
+
+        assert _page(client, ids, 0, states=states).status_code == 422
+
+    def test_no_states_is_the_whole_listing_as_before(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        _incidents(factory, 25)
+        ids = _answer(factory)
+
+        assert _page(client, ids, 0).json()["total"] == 25
+
+
 class TestReopeningAnOlderAnswer:
     def test_rows_stored_before_the_status_column_get_the_dashboards_word(
         self, client: TestClient, factory: sessionmaker[Session]
     ) -> None:
-        """The word is read from the ladder when the answer is read, not stored beside the row."""
+        """The word is read from the ladder when the answer is read, not stored beside the row: a
+        row stored with an older word is told today's: no answer keeps a name the pages dropped."""
         with factory() as session:
             conversation = conversations.ensure(session, None, "אילו טיקטים?")
             package = EvidencePackage()
@@ -292,9 +394,9 @@ class TestReopeningAnOlderAnswer:
         rows = body["messages"][-1]["sources"][0]["value"]
         assert [(row["state"], row["state_label"]) for row in rows] == [
             (1, "חדש"),
-            (6, "נפתר"),
+            (6, "נסגר"),
             (99, None),
-            (7, "כבר כתוב"),
+            (7, "נסגר"),
         ]
 
 

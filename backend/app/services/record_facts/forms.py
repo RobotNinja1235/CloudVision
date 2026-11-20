@@ -129,6 +129,10 @@ class FormMapping:
     project: tuple[str, ...] = ()
     planned_date: tuple[str, ...] = ()
     resources: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The unit a resource variable's bare number is in (``"GiB"``), when the catalogue question
+    #: states it ("Additional Amount of RAM (GiB)") and the answer does not repeat it. A number
+    #: with a unit of its own always keeps that unit. No entry means the canonical unit.
+    units: dict[str, str] = field(default_factory=dict)
 
     def names(self) -> frozenset[str]:
         """Every variable name some fact is read from - and so the only ones worth keeping.
@@ -161,11 +165,17 @@ def load_mapping(path: Path | None = None) -> FormMapping:
         items = [value] if isinstance(value, str) else list(value)
         return tuple(str(item).strip().lower() for item in items if str(item).strip())
 
+    declared = data.get("units", {})
     return FormMapping(
         urgent=lowered("urgent_production_issue", (URGENT_VARIABLE,)),
         project=lowered("project"),
         planned_date=lowered("planned_date"),
         resources={key: lowered(key) for key in RESOURCES},
+        units={
+            key: str(declared[key]).strip()
+            for key in RESOURCES
+            if str(declared.get(key, "")).strip()
+        },
     )
 
 
@@ -189,10 +199,13 @@ def parse_checkbox(raw: object) -> bool | None:
     return None
 
 
-def convert_quantity(resource: str, number: str, unit: str | None) -> Decimal | None:
+def convert_quantity(
+    resource: str, number: str, unit: str | None, default_unit: str | None = None
+) -> Decimal | None:
     """A quantity in the resource's canonical unit, or None when it cannot be converted exactly.
 
-    A missing unit means the canonical one - a form that says only ``8`` for CPU or ``50`` for
+    A missing unit means ``default_unit`` when the variable's question states one (the mapping's
+    ``units``), otherwise the canonical one - a form that says only ``8`` for CPU or ``50`` for
     storage is read in the unit the dashboard shows - while an unrecognised unit is a refusal,
     not a guess.
     """
@@ -204,7 +217,7 @@ def convert_quantity(resource: str, number: str, unit: str | None) -> Decimal | 
         return None
 
     canonical = RESOURCES[resource]
-    cleaned = (unit or "").strip().lower()
+    cleaned = (unit or default_unit or "").strip().lower()
     if resource == "cpu" and (not cleaned or cleaned in _CPU_UNITS):
         return value.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
 
@@ -217,14 +230,16 @@ def convert_quantity(resource: str, number: str, unit: str | None) -> Decimal | 
     return converted.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
 
 
-def parse_quantity_text(resource: str, text: str | None) -> Decimal | None:
+def parse_quantity_text(
+    resource: str, text: str | None, default_unit: str | None = None
+) -> Decimal | None:
     """A variable's value - ``50``, ``50 TB``, ``1,280 GB`` - in the resource's unit."""
     if text is None:
         return None
     match = _QUANTITY.match(text)
     if match is None:
         return None
-    return convert_quantity(resource, match.group(1), match.group(2))
+    return convert_quantity(resource, match.group(1), match.group(2), default_unit)
 
 
 def parse_description_resources(description: str | None) -> dict[str, Decimal]:
@@ -322,7 +337,9 @@ def read_form(
     resources: dict[str, Decimal] = {}
     from_variables = False
     for key in RESOURCES:
-        quantity = parse_quantity_text(key, _first(variables, mapping.resources.get(key, ())))
+        quantity = parse_quantity_text(
+            key, _first(variables, mapping.resources.get(key, ())), mapping.units.get(key)
+        )
         if quantity is not None:
             resources[key] = quantity
             from_variables = True

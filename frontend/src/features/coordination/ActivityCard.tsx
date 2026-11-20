@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 
+import { bidiDir } from "@/components/bidi";
 import type { CoordinationActivity } from "@/types/coordination";
 
 import { ApprovalMark } from "./ApprovalStamp";
@@ -86,7 +87,11 @@ export function ActivityCard({
         } as CSSProperties
       }
     >
-      <span className="coord-card__title" dir="auto" lang={rtlTitle ? "he" : "en"}>
+      <span
+        className="coord-card__title"
+        dir={bidiDir(activity.title ?? activity.number)}
+        lang={rtlTitle ? "he" : "en"}
+      >
         {activity.approval ? <ApprovalMark /> : null}
         {activity.title ?? activity.number ?? "פעילות"}
       </span>

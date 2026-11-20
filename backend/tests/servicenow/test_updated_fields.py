@@ -54,9 +54,7 @@ class TestWhatTheExistingReadsAskFor:
     def test_an_incident_read_asks_for_the_new_fields_and_keeps_every_other(self) -> None:
         asked = requested_fields("incident", self.columns(Incident))
 
-        assert {"u_project", "u_first_response_at", "u_new_status", "business_service"} <= set(
-            asked
-        )
+        assert {"u_project", "u_first_response_at", "state", "business_service"} <= set(asked)
         # Every field an incident read asked for before is still asked for.
         assert {"sys_id", "number", "opened_at", "closed_at", "assignment_group", "impact"} <= set(
             asked
@@ -73,9 +71,11 @@ class TestWhatTheExistingReadsAskFor:
     ) -> None:
         asked = requested_fields("sc_req_item", self.columns(RequestItem))
 
-        assert {"u_cpu", "u_memory", "u_object", "u_block", "u_project", "u_new_status"} <= set(
+        # The project is a catalogue variable of the request (2026-11-07): asked for by name.
+        assert {"u_cpu", "u_memory", "u_object", "u_block", "variables.u_project", "state"} <= set(
             asked
         )
+        assert "u_project" not in asked
         assert "variables.is_an_urgent_production_issue" in asked
         assert "urgent_production_issue_raw" not in asked
         # Not the column the owner did not create.
@@ -99,7 +99,9 @@ class TestWhatTheExistingReadsAskFor:
     ) -> None:
         assert display_value_mode("incident") == "all"
         assert display_value_mode("sc_req_item") == "all"
-        assert display_value_mode("problem") is False
+        # The registry gave a problem's dialog its reference, choice and list fields, which keep
+        # the instance's own label beside the value: that needs the two-sided form too.
+        assert display_value_mode("problem") == "all"
 
     def test_the_text_columns_have_their_type_without_a_discovery_that_cannot_supply_it(
         self,
@@ -107,6 +109,10 @@ class TestWhatTheExistingReadsAskFor:
         assert VIRTUAL_COLUMN_TYPES == {
             "u_project_name": "string",
             "urgent_production_issue_raw": "string",
+            # A request's cluster (the catalogue variable ``variables.cluster``), stored as text.
+            "cluster": "string",
+            # A request's project (``variables.u_project``) is no longer a field discovery can type.
+            "u_project": "reference",
         }
 
 
@@ -150,7 +156,7 @@ class TestAProjectIsAnIdentityBesideItsName:
     def test_the_same_holds_on_a_request(self) -> None:
         row = convert_record(
             "sc_req_item",
-            {"sys_id": "a" * 32, "u_project": pair(PROJECT, "Orion Production")},
+            {"sys_id": "a" * 32, "variables.u_project": pair(PROJECT, "Orion Production")},
             TYPES_REQUEST,
         )
 
@@ -246,14 +252,12 @@ class TestNoReadIsAddedOrRemoved:
     """
 
     EXPECTED = {
+        "jobs/servicenow_time_canary.py": 1,
         "services/activity_children/detect.py": 1,
         "services/activity_children/reconcile.py": 1,
         "services/activity_children/streams.py": 3,
         "services/activity_coordination/metadata.py": 7,
         "services/activity_coordination/record.py": 2,
-        "services/record_facts/first_response.py": 2,
-        "services/record_facts/request_variables.py": 6,
-        "services/record_facts/sla.py": 3,
         "services/servicenow/client.py": 7,
         "services/servicenow/discovery.py": 3,
         "services/servicenow/importer.py": 2,

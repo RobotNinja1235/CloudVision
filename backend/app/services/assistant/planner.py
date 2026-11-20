@@ -39,8 +39,12 @@ from app.models.servicenow import CHANGE_TABLE, SERVICE_TABLE, SERVICENOW_INDEXE
 from app.services import textnorm
 from app.services.assistant import (
     entities,
+    field_filters,
     identifiers,
     name_search,
+    query_compiler,
+    query_ir,
+    record_tables,
     technical_questions,
     time_ranges,
     vocabulary,
@@ -92,6 +96,9 @@ _LISTING = (
     "איזה",
     "איזו",
     "אילו מהם",
+    # "מי הם?" after a count: which records are they.
+    "מי הם",
+    "מי הן",
     "תן לי רשימה",
     "רשימה של",
     "הצג",
@@ -193,12 +200,51 @@ _STRONG_REFERENCES = (
 #: first turn on. They inherit when there is context and are ignored when there
 #: is none - "מה קרה בזה?" as an opening question is a bad question, not an
 #: unanswerable one.
-_WEAK_REFERENCES = ("זה", "זו", "אותו", "אותה", "הוא", "היא", "שלו", "שלה", "שלהם")
+_WEAK_REFERENCES = (
+    "זה", "זו", "אותו", "אותה", "אותם", "אותן", "הוא", "היא", "שלו", "שלה", "שלהם",
+    # "מי הצוות האחראי עליה?", "מי מטפל בו?": a preposition and a pronoun. Bounded by spaces,
+    # because "בו" is also the start of "בוצעה".
+    " עליה ", " עליו ", " עליהם ", " עליהן ", " בו ", " בה ",
+)  # fmt: skip
+
+#: "מה סוג הפעילות?", "מה משך הפעילות?", "באיזה שירות הפעילות?": a field *of the record*, said with
+#: the record's own noun and no number. After a question about one record it is that record.
+_FIELD_OF_THE_RECORD = re.compile(
+    r"(?:סוג|מהות|משך|סטטוס|מצב|שירות|תיאור|חלון|צוות|מועד|תאריך)\s+(?:של\s+)?"
+    r"ה(?:פעילות|טיקט|תקלה|בקשה)(?![א-ת])"
+)
+
+#: "show them", "list them": the English pronouns that point at the answer on screen.
+_WEAK_ENGLISH_REFERENCES = re.compile(r"(?:them|those|these|it)", re.IGNORECASE)
+
+#: A question that opens with one of these and names no dataset of its own asks to *see* what the
+#: last answer counted: "הצג", "תראה לי", "תפרט". Nothing in it points back, yet it can mean
+#: only the population the conversation has just established.
+_SHOW_OPENERS: frozenset[str] = frozenset(
+    {
+        "הצג", "תציג", "והצג", "ותציג", "הראה", "תראה", "והראה", "ותראה", "פרט", "תפרט", "ופרט",
+        "ותפרט", "תן", "תני", "show", "list", "display", "details",
+    }
+)  # fmt: skip
+
+#: At most this many words: a longer question that opens with "הצג" has said what to show.
+_SHOW_BARE_WORDS = 4
+
+#: Up to this many, when the question only narrows what is on screen ("תראה לי רק את הפתוחות").
+_SHOW_NARROWING_WORDS = 8
+_NARROWING_RE = re.compile(r"(?:רק|בלבד|only)|פתוח|סגור|פעיל|open|closed")
+
+#: "והטיקטים?" / "ואילו בקשות?": a conjunction and a dataset, nothing else - the same question
+#: asked of another dataset, in the same team and window.
+_SWITCH_BARE_WORDS = 4
 
 #: Words that are a reference and can never be an entity's name.
 _REFERENCE_WORDS: frozenset[str] = frozenset(
-    {"זה", "זו", "זאת", "אותו", "אותה", "אותם", "הוא", "היא", "הם", "הן", "שלו", "שלה", "שלהם"}
-)
+    {
+        "זה", "זו", "זאת", "אותו", "אותה", "אותם", "הוא", "היא", "הם", "הן", "שלו", "שלה", "שלהם",
+        "עליה", "עליו", "עליהם", "עליהן",
+    }
+)  # fmt: skip
 
 #: A question opening with one of these is continuing the previous one rather
 #: than starting over. Hebrew marks continuation with a prefixed vav, which no
@@ -209,7 +255,21 @@ _REFERENCE_WORDS: frozenset[str] = frozenset(
 #: continuation costs a filter it would have set anyway - while missing one
 #: costs the dataset and the team the conversation had established.
 _CONTINUATIONS: frozenset[str] = frozenset(
-    {"ומה", "וכמה", "ואילו", "ואיזה", "ואיזו", "ומי", "ומתי", "ולמה", "ובאילו", "ועוד"}
+    {
+        "ומה",
+        "וכמה",
+        "ואילו",
+        "ואיזה",
+        "ואיזו",
+        "ומי",
+        "ומתי",
+        "ולמה",
+        "ובאילו",
+        "ועוד",
+        # "ועכשיו רק של צוות X": a condition added to the answer on screen.
+        "ועכשיו",
+        "ורק",
+    }
 )
 
 #: "Show me more" - a request to continue the listing already on screen rather
@@ -292,6 +352,9 @@ _TEAM_MARKER = re.compile(
     r"(?<![א-ת])[לבמוכש]?(?:צוות|team)\s+([\w֐-׿][\w֐-׿\s'\"-]{0,40})", re.IGNORECASE
 )
 _SERVICE_TERM = re.compile(r"(?:שירות|service)\s+([\w֐-׿\-]+)", re.IGNORECASE)
+#: "באיזה שירות הפעילות?", "איזה שירות": a question *about* the service, not a service called by the
+#: next word ("הפעילות").
+_WHICH_SERVICE = re.compile(r"(?<![א-ת])ו?[במל]?(?:איזה|איזו)\s+ה?שירות(?:ים)?", re.IGNORECASE)
 _CUSTOMER_TERM = re.compile(r"(?:לקוח|customer)\s+([\w֐-׿\-]+)", re.IGNORECASE)
 
 # Explicit mention questions request a text population, not formal service
@@ -452,6 +515,10 @@ _SUBJECTLESS_WORDS: frozenset[str] = frozenset(
     {
         "מה", "מי", "מתי", "איפה", "למה", "איך", "כמה", "האם", "סטטוס", "הסטטוס", "מצב", "המצב",
         "מצבו", "מצבה", "שלו", "שלה", "שלהם", "זה", "זו", "זאת", "הוא", "היא", "הם", "הן", "עכשיו",
+        # "מי הצוות האחראי עליה?" carries the form of a question about an owner and nothing of a
+        # subject: the pronoun is all it has to say what it is about.
+        "הצוות", "צוות", "האחראי", "אחראי", "אחראית", "מטפל", "מטפלת", "המטפל", "עליה", "עליו",
+        "עליהם", "עליהן", "בו", "בה",
     }
 )  # fmt: skip
 
@@ -482,7 +549,8 @@ _WHAT_ARE = re.compile(r"^\s*ו?(?:מה\s+(?:הם|הן)|מהם|מהן)\s+(?=\S)"
 
 def _references_earlier(question: str) -> tuple[bool, bool]:
     """``(refers_back, must_have_context)`` for this question."""
-    padded = f" {_WHAT_ARE.sub('', question).lower()} "
+    # Punctuation is a space, so "מי הם?" carries the same " הם " as "מי הם".
+    padded = f" {re.sub(r'[?!.,:;]', ' ', _WHAT_ARE.sub('', question).lower())} "
     strong = any(marker.lower() in padded for marker in _STRONG_REFERENCES)
     weak = any(marker in padded for marker in _WEAK_REFERENCES)
     # A question opening with a conjunction is continuing the last one. "ומה
@@ -492,7 +560,23 @@ def _references_earlier(question: str) -> tuple[bool, bool]:
     # everything instead.
     first = question.strip().split(" ", 1)[0].strip("?!.,:;\"'״").lower()
     continuing = first in _CONTINUATIONS
-    return strong or weak or continuing, strong
+    # "תראה לי אותם" / "show them": the pronoun may be English or the verb may stand alone.
+    weak = weak or _WEAK_ENGLISH_REFERENCES.search(padded) is not None
+    weak = weak or _FIELD_OF_THE_RECORD.search(padded) is not None
+    words = len(question.split())
+    lowered = question.lower()
+    bare_show = (
+        first in _SHOW_OPENERS
+        and not _tables_named(lowered)
+        and (
+            words <= _SHOW_BARE_WORDS
+            or (words <= _SHOW_NARROWING_WORDS and _NARROWING_RE.search(lowered) is not None)
+        )
+    )
+    switching = (
+        first.startswith("ו") and words <= _SWITCH_BARE_WORDS and bool(_tables_named(lowered))
+    )
+    return strong or weak or continuing or bare_show or switching, strong
 
 
 def _resolve_entities(
@@ -558,7 +642,9 @@ def _resolve_entities(
     # "בספטמבר": the distributive phrase is taken out before looking for a name, and a word
     # that reads as a time expression is never a name.
     if not services:
-        match = _SERVICE_TERM.search(_DISTRIBUTIVE_SERVICE.sub(" ", question))
+        match = _SERVICE_TERM.search(
+            _WHICH_SERVICE.sub(" ", _DISTRIBUTIVE_SERVICE.sub(" ", question))
+        )
         if match and not _is_reference(match.group(1)) and not _is_time_word(match.group(1)):
             resolution = entities.resolve_service(session, match.group(1))
             if resolution.needs_clarification:
@@ -978,6 +1064,29 @@ def _structured_request(question: str, table: str) -> tuple[StructuredRequest | 
     return None, "", ""
 
 
+#: A time axis in a person's words, for the sentence that says a dataset has none.
+_AXIS_NAMES: dict[TimeAxis, str] = {
+    TimeAxis.PLANNED_START: "התחלה מתוכננת",
+    TimeAxis.ACTUAL_START: "התחלה בפועל",
+    TimeAxis.ACTIVITY_START: "מועד ביצוע",
+    TimeAxis.CREATED: "מועד פתיחה",
+    TimeAxis.UPDATED: "מועד עדכון",
+}
+
+
+def _missing_axis_message(table: str, axis: TimeAxis) -> str:
+    """Why this question cannot be answered on that clock, and what can be asked instead."""
+    if axis is TimeAxis.OVERLAP:
+        return (
+            "לסוג הרשומות הזה אין זמן התחלה וזמן סיום, ולכן אי אפשר לשאול מה היה פעיל בטווח. "
+            "אפשר לשאול מה נפתח או מה עודכן בטווח."
+        )
+    return (
+        f"לסוג הרשומות הזה אין {_AXIS_NAMES.get(axis, str(axis))}, "
+        "ולכן אי אפשר לענות עליו לפי עמודה אחרת."
+    )
+
+
 def _extra_queries(
     normalized: str,
     tables: tuple[str, ...],
@@ -1019,6 +1128,13 @@ def _extra_queries(
                 filters = replace(
                     filters, services=(), text_terms=mentioned[:1] if mentioned else ()
                 )
+        filters, unanswerable = _settle_conditions(other, filters, asked=filters.where)
+        if unanswerable:
+            return _clarify(
+                normalized,
+                normalized,
+                f"{unanswerable} אפשר לשאול על כל סוג רשומות בנפרד?",
+            )
         states = vocabulary.states(normalized, other)
         life = None if states else vocabulary.lifecycle(normalized)
         filters = replace(
@@ -1065,6 +1181,43 @@ def _name_search(normalized: str, inherited: ConversationContext) -> name_search
     return name_search.Found(matches=(), remaining=normalized)
 
 
+def _field_conditions(normalized: str, inherited: ConversationContext) -> field_filters.Found:
+    """The conditions on impact, environment and category - for the one kind of record asked about.
+
+    Read only when the question is about a single kind of record (named, or the one a follow-up
+    continues). With none or several there is no field to attach "Urgent" to, and the words stay.
+    """
+    named = _tables_named(normalized)
+    refers_back, _ = _references_earlier(normalized)
+    table: str | None = None
+    if len(named) == 1:
+        table = named[0]
+    elif not named and refers_back and len(inherited.source_tables) == 1:
+        table = inherited.source_tables[0]
+    return field_filters.extract(normalized, table)
+
+
+def _settle_conditions(
+    table: str, filters: PlanFilters, *, asked: tuple[query_ir.Node, ...]
+) -> tuple[PlanFilters, str]:
+    """The conditions this dataset can answer, or the reason one of this turn's cannot be.
+
+    A condition the question stated and the dataset cannot express is a clarification ("Urgent" in
+    an instance with no such level). One that only came with an earlier turn is dropped when the
+    subject changed: "ומה עם בקשות?" after tickets does not carry the ticket's impact along.
+    """
+    kept: list[query_ir.Node] = []
+    for node in filters.where:
+        try:
+            query_compiler.validate(table, node)
+        except query_ir.QueryError as error:
+            if node in asked:
+                return filters, error.reason
+            continue
+        kept.append(node)
+    return replace(filters, where=tuple(kept)), ""
+
+
 def plan(session: Session, question: str, context: PlanningContext) -> QuestionPlan:
     """The validated decision about this turn.
 
@@ -1096,10 +1249,27 @@ def plan(session: Session, question: str, context: PlanningContext) -> QuestionP
     # are a name, and must not be read as a service, a team or a period. What the plan keeps as the
     # question is still the whole of it, so a clarification can be answered with the search intact.
     searched = _name_search(completed, inherited)
+
+    # -- 0c. conditions on the other fields -------------------------------------------
+    #
+    # "רק Urgent", "בפרודקשן", "בקטגוריה Bug" narrow the records, and are read out of the question
+    # the same way - so "Production" is not taken for the name of a service, and so a word that
+    # is not a value of the field says so instead of counting everything.
+    conditions = _field_conditions(searched.remaining, inherited)
+    if conditions.problem:
+        return _clarify(question, completed, conditions.problem)
     planned = _plan_text(
-        session, question, searched.remaining, semantic_query, context, searched.matches
+        session,
+        question,
+        conditions.remaining,
+        semantic_query,
+        context,
+        searched.matches,
+        conditions.where,
     )
-    return replace(planned, normalized_question=completed) if searched.matches else planned
+    if searched.matches or conditions.where:
+        return replace(planned, normalized_question=completed)
+    return planned
 
 
 def _plan_text(
@@ -1109,6 +1279,7 @@ def _plan_text(
     semantic_query: str,
     context: PlanningContext,
     names: tuple[NameMatch, ...],
+    where: tuple[query_ir.Node, ...] = (),
 ) -> QuestionPlan:
     """The plan for a question whose clarification reply and name search are already read.
 
@@ -1256,6 +1427,8 @@ def _plan_text(
         return _clarify(question, normalized, clarification)
     if names:
         filters = replace(filters, names=names)
+    if where:
+        filters = replace(filters, where=where)
     if refers_back and not filters.services and inherited.technology_subject:
         # "ומה הפעילויות שלו?" after "מה זה Redis?": the technology the conversation
         # established is the service the pronoun means, when the catalogue has one.
@@ -1439,6 +1612,13 @@ def _plan_text(
         # problem, and one ladder read for all three filters on a code the table
         # cannot hold: a query that runs, returns zero, and reports it.
         states = vocabulary.states(normalized, table)
+        if set(states) & set(vocabulary.hidden_states(table)):
+            return _clarify(
+                question,
+                normalized,
+                "בקשות במצב הזה לא מוצגות ב-CloudVision, ולכן אי אפשר לספור או להציג אותן. "
+                "אפשר לשאול על מצב אחר, או על בקשות פתוחות או סגורות?",
+            )
         change_types = vocabulary.change_types(normalized)
         if change_types and table != CHANGE_TABLE:
             return _clarify(
@@ -1499,24 +1679,37 @@ def _plan_text(
         )
 
     filters = replace(filters, states=states, lifecycle=life, change_types=change_types)
+    said = filters  # what this turn itself stated, before anything is inherited
     if refers_back:
-        filters = filters.inheriting(inherited.filters)
+        filters = filters.inheriting(
+            inherited.filters,
+            same_dataset=not inherited.source_tables or table in inherited.source_tables,
+        )
+    filters, unanswerable = _settle_conditions(table, filters, asked=where)
+    if unanswerable:
+        return _clarify(question, normalized, unanswerable)
 
-    # "ומה לגבי החודש הקודם?" after a count is the same count in another window. Without
-    # this the service the count was about is the only thing left in the question, and the
-    # catalogue card below answers a question nobody asked.
-    if (
-        structured is None
-        and refers_back
-        and not named_tables
-        and inherited.operation == StructuredOperation.COUNT_RECORDS
-        and time_ranges.resolve_window(
+    # A follow-up that refines a count is a count. "ומה לגבי החודש הקודם?" is the same count in
+    # another window; "ועכשיו רק בפרודקשן" the same count with one more condition; "ומה עם בקשות?"
+    # the same count over another kind of record. Without this the only thing left in the question
+    # is a service or a word, and the catalogue card below answers a question nobody asked.
+    #
+    # Only when the turn says something: a follow-up that adds no condition, names no kind of
+    # record and no window ("מי הצוות?") refines nothing and is read as the question it is.
+    names_a_window = (
+        time_ranges.resolve_window(
             normalized,
             timezone=context.timezone,
             now=context.now,
             default_recent_days=context.default_recent_days,
         ).window
         is not None
+    )
+    if (
+        structured is None
+        and refers_back
+        and inherited.operation == StructuredOperation.COUNT_RECORDS
+        and (names_a_window or bool(named_tables) or not said.is_empty)
     ):
         structured = StructuredRequest(operation=StructuredOperation.COUNT_RECORDS, table=table)
 
@@ -1630,15 +1823,19 @@ def _plan_text(
 
     # -- 6. time axis and window --------------------------------------------
     stated_axis = vocabulary.time_axis(normalized)
+    if (
+        stated_axis is None
+        and vocabulary.says_during(normalized)
+        and supports_axis(table, TimeAxis.OVERLAP)
+    ):
+        # "פעילויות במהלך השבוע הבא": for a record that lasts, "during" is the whole interval,
+        # not the moment it began. A ticket has no interval, so for it this stays "this week".
+        stated_axis = TimeAxis.OVERLAP
     # Per table, because "recent" is a different clock for each: an activity is
     # placed by when it ran, a ticket by when it was opened.
     axis = stated_axis or default_axis(table)
     if not supports_axis(table, axis):
-        return _clarify(
-            question,
-            normalized,
-            f"אין לטבלה הזו ציר זמן מסוג '{axis}', ולכן אי אפשר לענות עליה לפי עמודה אחרת.",
-        )
+        return _clarify(question, normalized, _missing_axis_message(table, axis))
     resolution = time_ranges.resolve_window(
         normalized,
         timezone=context.timezone,
@@ -1768,6 +1965,21 @@ def _plan_text(
         structured = StructuredRequest(
             operation=StructuredOperation.COUNT_RECORDS, table=table, limit=DEFAULT_RESULT_LIMIT
         )
+
+    # **A listing carries the columns the person asked for** ("עם עמודה של מהות"), from a closed
+    # catalogue and within a limit (``record_tables``). A turn that asked for none keeps the columns
+    # its listing already had when it continues that listing ("תראה לי עוד").
+    if structured is not None and structured.operation is StructuredOperation.LIST_RECORDS:
+        asked_columns = record_tables.ask_columns(structured.table, question)
+        kept = (
+            inherited.listed_columns
+            if not asked_columns.asked
+            and refers_back
+            and structured.table in inherited.source_tables
+            else ()
+        )
+        if asked_columns.keys or kept:
+            structured = replace(structured, extra_columns=asked_columns.keys or kept)
 
     # A service lookup scopes retrieval to nothing on purpose. The catalogue row
     # is the authoritative half; the descriptive half lives in the company's own

@@ -15,7 +15,6 @@ import pytest
 from fastapi import FastAPI
 
 from app.schemas.company_knowledge import (
-    KnowledgeDocumentSummary,
     ServiceKnowledgeWrite,
     ServiceLinkWrite,
     ServiceSummary,
@@ -72,17 +71,16 @@ class TestTheCatalogueHasNoWriter:
                 assert not (methods & WRITE_METHODS), f"{path} accepts {methods & WRITE_METHODS}"
 
 
-class TestTheLibraryHasNoWriter:
-    def test_documents_are_read_only(self, app: FastAPI) -> None:
-        """An editor here would turn general knowledge into company truth.
+class TestThereIsNoGeneralKnowledgeLibrary:
+    def test_no_path_lists_or_reads_reference_documents(self, app: FastAPI) -> None:
+        """The general-knowledge library is not served any more.
 
-        Somebody corrects a reference page to match how this company runs the
-        technology; the row still says `general_knowledge`; and the assistant's
-        precedence rule is left resting on a distinction that stopped being
-        true. New material arrives by importing a pack.
+        The future model brings its own general knowledge, so the page that browsed an imported
+        library of it, and the two reads behind that page, are gone. A path that came back would
+        be the library coming back.
         """
-        assert routes(app)["/api/knowledge/documents"] == {"GET"}
-        assert routes(app)["/api/knowledge/documents/{document_id}"] == {"GET"}
+        served = routes(app)
+        assert not [path for path in served if "/documents" in path]
 
 
 class TestTheEditableSurface:
@@ -194,19 +192,9 @@ class TestResponsesLabelWhatIsEditable:
         assert summary.source == "servicenow"
         assert summary.editable is False
 
-    def test_a_reference_document_says_it_is_general_knowledge(self) -> None:
-        summary = KnowledgeDocumentSummary(
-            id=1, canonical_key="k", version=1, title="t", state="current"
-        )
-
-        assert summary.knowledge_type == "general_knowledge"
-        assert summary.editable is False
-
 
 class TestNoResponseCanCarryASecret:
-    @pytest.mark.parametrize(
-        "model", [ServiceSummary, KnowledgeDocumentSummary], ids=lambda m: m.__name__
-    )
+    @pytest.mark.parametrize("model", [ServiceSummary], ids=lambda m: m.__name__)
     def test_there_is_no_free_form_passthrough(self, model: type) -> None:
         """A free-form field is how a credential eventually reaches a response.
 
@@ -220,5 +208,4 @@ class TestNoResponseCanCarryASecret:
         "forbidden", ["url", "password", "token", "secret", "authorization", "credential"]
     )
     def test_no_field_is_named_after_a_credential(self, forbidden: str) -> None:
-        for model in (ServiceSummary, KnowledgeDocumentSummary):
-            assert not any(forbidden in name.lower() for name in model.model_fields)
+        assert not any(forbidden in name.lower() for name in ServiceSummary.model_fields)

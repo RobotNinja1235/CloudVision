@@ -2,7 +2,10 @@ import { useMemo } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type {
+  DatabaseTables,
   KnowledgeSources,
+  ServiceNowOutput,
+  ServiceNowQueries,
   SessionDetail,
   SessionListResponse,
   WhatsAppImportResult,
@@ -14,6 +17,7 @@ import { apiFetch } from "./client";
 export const SESSION_LIST_QUERY_KEY = "ai-sessions";
 export const SESSION_DETAIL_QUERY_KEY = "ai-session";
 export const KNOWLEDGE_SOURCES_QUERY_KEY = "knowledge-sources";
+export const SERVICENOW_QUERIES_QUERY_KEY = "servicenow-queries";
 
 /** How many conversations one page of history holds. */
 export const SESSION_PAGE_SIZE = 30;
@@ -139,6 +143,63 @@ export function useKnowledgeSources(enabled: boolean) {
     queryFn: () => apiFetch<KnowledgeSources>("/knowledge/sources"),
     enabled,
     staleTime: 60_000,
+  });
+}
+
+/**
+ * The last request sent to ServiceNow for each table of the pull, address and all.
+ *
+ * Read from the database like the sources above - nothing is sent to ServiceNow to answer it - and
+ * only while the window that shows it is open. A short staleness, because the point of the window is
+ * to look again: a request leaves every hour and the owner is waiting to see what it returned.
+ */
+export function useServiceNowQueries(enabled: boolean) {
+  return useQuery({
+    queryKey: [SERVICENOW_QUERIES_QUERY_KEY],
+    queryFn: () => apiFetch<ServiceNowQueries>("/servicenow/queries"),
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * What the instance answered to one table's last request.
+ *
+ * Asked for when a person opens the output, one table at a time - the list never carries an answer
+ * (a table can hold up to 200 KB of it). The moment of the request is in the key: a newer request is
+ * a different answer, so pressing "refresh" on the list shows the new one rather than a cached old.
+ */
+export function useServiceNowOutput(
+  table: string,
+  requestedAt: string | null,
+  enabled: boolean,
+  phase: "hourly" | "general" = "hourly",
+) {
+  return useQuery({
+    queryKey: [SERVICENOW_QUERIES_QUERY_KEY, "output", phase, table, requestedAt],
+    queryFn: () =>
+      apiFetch<ServiceNowOutput>(
+        `/servicenow/queries/${encodeURIComponent(table)}/output${
+          phase === "general" ? "?phase=general" : ""
+        }`,
+      ),
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * The tables of CloudVision's own database and how many rows each holds - names and counts only.
+ *
+ * Read from the database (nothing reaches ServiceNow), and only while the window's database category
+ * is open: counting every table is not free, and the list is what a person looks at then.
+ */
+export function useDatabaseTables(enabled: boolean) {
+  return useQuery({
+    queryKey: [SERVICENOW_QUERIES_QUERY_KEY, "database-tables"],
+    queryFn: () => apiFetch<DatabaseTables>("/servicenow/database-tables"),
+    enabled,
+    staleTime: 15_000,
   });
 }
 

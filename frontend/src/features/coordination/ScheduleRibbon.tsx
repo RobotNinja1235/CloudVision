@@ -1,3 +1,4 @@
+import { bidiDir } from "@/components/bidi";
 import { dayOfWeek, zonedDateAt, type ZonedDate } from "@/features/time-range/zonedTime";
 import type { FieldValue } from "@/types/coordination";
 
@@ -64,9 +65,7 @@ function Point({
   return (
     <div className={`coord-sched__point coord-sched__point--${edge}`} data-field={field?.name}>
       <span className="coord-sched__caption">
-        <span dir="auto">
-          {field?.label ?? (edge === "start" ? "Planned start date" : "Planned end date")}
-        </span>
+        <span dir="rtl">{edge === "start" ? "תאריך התחלה מתוכנן" : "תאריך סיום מתוכנן"}</span>
         {showNames && field ? <TechName name={field.name} /> : null}
       </span>
       {parsed ? (
@@ -145,7 +144,9 @@ export function ScheduleRibbon({
 
       <div className="coord-sched__track" data-field={duration?.name}>
         <span className="coord-sched__caption">
-          <span dir="auto">{duration?.label ?? "משך מתוכנן"}</span>
+          <span dir={bidiDir(duration?.label ?? "משך מתוכנן")}>
+            {duration?.label ?? "משך מתוכנן"}
+          </span>
           {showNames && duration ? <TechName name={duration.name} /> : null}
         </span>
         <span className="coord-sched__pill">

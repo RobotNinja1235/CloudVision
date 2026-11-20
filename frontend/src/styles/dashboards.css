@@ -61,7 +61,7 @@
 
 .ops-dashboard .stats-filters,
 .changes-page .stats-filters {
-  --ops-field: 14rem;
+  --ops-field: 11.6rem;
   flex: 0 0 auto;
   max-width: none;
   grid-template-columns: none;
@@ -80,12 +80,12 @@
 
 .ops-dashboard .stats-filters > .ops-impact:not(.ops-impact--four),
 .changes-page .stats-filters > .ops-impact:not(.ops-impact--four) {
-  width: 13rem;
+  width: 12.6rem;
 }
 
 .ops-dashboard .stats-filters > .ops-impact--four,
 .changes-page .stats-filters > .ops-impact--four {
-  width: 25rem;
+  width: 21rem;
 }
 
 /* A custom range adds its two date fields in front, as one block exactly as wide as they are. */
@@ -96,7 +96,7 @@
 
 .ops-dashboard .stats-filters .time-range__date,
 .changes-page .stats-filters .time-range__date {
-  width: 9rem;
+  width: 7.4rem;
   padding-inline: 0.45rem;
 }
 
@@ -213,9 +213,10 @@
 }
 
 .ops-impact__chip[data-level="urgent"] {
-  background-color: #fddcdc;
-  border-color: #f4b0b0;
-  color: #a81f1f;
+  /* The red of "חדש" (`--pill`, set from the status colours): see `.ops-pill--status`. */
+  background-color: color-mix(in srgb, var(--pill) 22%, #ffffff);
+  border-color: color-mix(in srgb, var(--pill) 45%, #ffffff);
+  color: color-mix(in srgb, var(--pill) 45%, #1b2438);
 }
 
 .ops-impact__chip .ops-impact__remove {
@@ -243,7 +244,7 @@
 }
 
 .ops-impact__dot[data-level="urgent"] {
-  background-color: #d62f2f;
+  background-color: var(--pill);
 }
 
 .ops-impact__remove {
@@ -578,14 +579,14 @@ button.lifecycle__shape {
   height: 3.4rem;
 }
 
-.ops-pair__link::before {
+/* .ops-pair__link {
   content: "";
   position: absolute;
   inset-inline: -0.6rem;
   top: 50%;
   border-top: 2px dashed #b7c3d8;
   z-index: 0;
-}
+} */
 
 .ops-pair__link svg {
   position: relative;
@@ -750,9 +751,23 @@ button.lifecycle__shape {
   font-weight: 600;
 }
 
-/* A header that does not fit takes a second line; it is never cut short with dots. */
+/* The combined rule above gives every cell weight 600, and with its `:nth-child(n)` it outranks the
+   heading rule below: the headings came out one step lighter than the Activities tables'. A heading
+   is bold. */
+.ops-table.top-table th:nth-child(n),
 .ops-table th {
-  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+/* A column heading is drawn as the Activities tables draw theirs: bold, on the tinted header row,
+   ruled off from the body (`.top-table th`). A header that does not fit takes a second line; it is
+   never cut short with dots. */
+.ops-table th {
+  background-color: #dcebfd;
+  color: var(--color-heading);
+  font-size: 0.95rem;
+  font-weight: 700;
+  border-bottom: 2px solid var(--color-accent-border);
   line-height: 1.2;
   white-space: normal;
   overflow: visible;
@@ -823,9 +838,10 @@ button.lifecycle__shape {
 }
 
 .ops-pill--impact[data-impact="urgent"] {
-  background-color: #fddcdc;
-  border-color: #f4b0b0;
-  color: #a81f1f;
+  /* Urgent is the red of "חדש": the same `--pill`, the same tint, border and word as the status pill. */
+  background-color: color-mix(in srgb, var(--pill) 22%, #ffffff);
+  border-color: color-mix(in srgb, var(--pill) 45%, #ffffff);
+  color: color-mix(in srgb, var(--pill) 45%, #1b2438);
 }
 
 .ops-pill--impact[data-impact="high"] {
@@ -981,7 +997,20 @@ button.lifecycle__shape {
   --ai-line-strong: #d3dcea;
   --ai-tint: #eaf2fe;
   --ai-ink-soft: #66738a;
-  width: min(100%, 62rem);
+  /* Every list is one size, whatever it holds: the width of the record's own dialog (global.css), and a
+     height made of ten rows of this height under a heading of that height, whether the page has ten or one. */
+  --records-row: 3rem;
+  --records-head: 2.9rem;
+  --records-rows: 10;
+  /* The line above the table, and the room the arrows take under it: each is exactly this tall, with
+     its text or without, so that a list says "shown 1-10 of 33" or nothing at all in the same room. */
+  --records-summary: 2.8rem;
+  --records-pager: 3.5rem;
+  /* The 2px are the browser's rounding of ten rows to whole pixels: a full page then never grows past it. */
+  --records-table: calc(
+    var(--records-head) + var(--records-rows) * var(--records-row) + 0.8rem + 2px
+  );
+  width: min(100%, var(--records-dialog-width));
   color: var(--color-text);
   font-family: inherit;
 }
@@ -989,7 +1018,7 @@ button.lifecycle__shape {
 .ops-records__header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 1rem;
   padding: 0.9rem 1.3rem;
   border-bottom: 1px solid var(--color-border);
@@ -1052,6 +1081,546 @@ button.lifecycle__shape {
   stroke-linecap: round;
 }
 
+/* A list that is a search: the box sits between the header and the table, full width. */
+.ops-records__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0.8rem 1.3rem 0.2rem;
+}
+
+.ops-records__search svg {
+  position: absolute;
+  inset-inline-start: 2.1rem;
+  width: 1.1rem;
+  height: 1.1rem;
+  fill: none;
+  stroke: var(--color-text-muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.ops-records__search input {
+  width: 100%;
+  min-height: 2.6rem;
+  padding: 0.5rem 0.9rem;
+  padding-inline-start: 2.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.6rem;
+  background-color: #ffffff;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 1.05rem;
+}
+
+.ops-records__search input:focus {
+  outline: 2px solid #1677f2;
+  outline-offset: 1px;
+  border-color: #1677f2;
+}
+
+/* The search lists - all the activities, tickets, requests or problems - are one size, whichever of the
+   four is showing, so switching between them never moves the edges of the dialog (the width is the
+   one every list has; the height is its own, further down). */
+.ops-records--search .ops-records__body {
+  flex: 1 1 auto;
+}
+
+.ops-records--search .assistant-record-results__pager {
+  margin-top: auto;
+}
+
+/* The four lists as tabs under the header: each by its name, with its mark; the open one is filled and
+   has the accent under it. A row of words says which list is which at a glance. */
+.ops-records__tabbar {
+  display: flex;
+  align-items: stretch;
+  gap: 0.3rem;
+  padding: 0.6rem 1.3rem 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ops-records__tabbar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 1.15rem;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0.55rem 0.55rem 0 0;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 1.08rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.ops-records__tabbar-tab:hover {
+  background-color: var(--ai-tint);
+  color: var(--color-heading);
+}
+
+.ops-records__tabbar-tab[aria-selected="true"] {
+  border-bottom-color: var(--color-accent);
+  background-color: var(--ai-tint);
+  color: var(--color-accent);
+}
+
+.ops-records__tabbar-tab:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.ops-records__tab-icon {
+  width: 1.3rem;
+  height: 1.3rem;
+}
+
+/* --- the deep filter of a search list ----------------------------------------------------------------
+   Under the search box: a button that opens the builder, the conditions that are in force as chips,
+   and the builder itself - rows of field, condition and value - as a panel that scrolls on its own, so
+   a long filter never pushes the list out of the dialog. */
+.ops-filter {
+  padding: 0.35rem 1.3rem 0.55rem;
+}
+
+.ops-filter__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.ops-filter__icon {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: none;
+}
+
+.ops-filter__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.95rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.6rem;
+  background-color: var(--ai-surface);
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 1.02rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.ops-filter__toggle:hover:enabled,
+.ops-filter__toggle[aria-expanded="true"] {
+  border-color: var(--color-accent);
+  background-color: var(--ai-tint);
+}
+
+.ops-filter__toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ops-filter__toggle:focus-visible,
+.ops-filter button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.ops-filter__count {
+  min-width: 1.5rem;
+  padding: 0.02rem 0.45rem;
+  border-radius: 999px;
+  background-color: var(--color-accent);
+  color: var(--ai-surface);
+  font-size: 0.88rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-filter__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-filter__chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 999px;
+  background-color: var(--color-accent-soft);
+  color: var(--color-heading);
+  font-size: 0.98rem;
+}
+
+/* The word that joins two chips - "וגם" between musts, "או" between alternatives - and, before a new
+   group, a rule that takes the whole line, so the groups read as lines of their own. */
+.ops-filter__link {
+  color: var(--color-text-muted);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.ops-filter__link[data-join="or"],
+.ops-filter__link[data-join="new"] {
+  color: var(--color-accent);
+}
+
+.ops-filter__break {
+  flex: 0 0 100%;
+  height: 0;
+  margin: 0.05rem 0;
+  border-top: 1px dashed var(--color-accent-border);
+}
+
+/* The filter read back in words, under the chips and under the rows, when it has an "or" in it. */
+.ops-filter__reads {
+  margin: 0.5rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.98rem;
+  line-height: 1.55;
+}
+
+.ops-filter__reads strong {
+  color: var(--color-heading);
+}
+
+.ops-filter__chip-text {
+  max-width: 26rem;
+  padding: 0.25rem 0.3rem 0.25rem 0.75rem;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ops-filter__chip-text em {
+  font-style: normal;
+  font-weight: 700;
+}
+
+.ops-filter__chip-remove,
+.ops-filter__remove {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ops-filter__chip-remove:hover,
+.ops-filter__remove:hover {
+  background-color: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.ops-filter__clear {
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 0.98rem;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ops-filter__panel {
+  max-height: 20rem;
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.7rem;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 0.65rem;
+  background-color: var(--ai-surface-soft);
+}
+
+.ops-filter__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-filter__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 8.4rem 8.2rem 8.2rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.4rem;
+  border-radius: 0.5rem;
+}
+
+/* How a row joins the one above it. The first row has nothing above it, so its cell is empty; an "or"
+   row is an alternative of the row above it and is marked by a bracket on the leading edge, drawn in the
+   panel's padding so that the columns stay where they are in every row; a new group starts under a
+   dashed rule. */
+.ops-filter__join-spacer {
+  min-height: 2rem;
+}
+
+.ops-filter__row[data-join="or"]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -0.45rem;
+  width: 3px;
+  border-radius: 2px;
+  background-color: var(--color-accent-border);
+}
+
+.ops-filter__row[data-join="new"] {
+  margin-top: 0.2rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed var(--color-accent-border);
+  border-radius: 0;
+}
+
+.ops-filter__row .ops-filter__join {
+  color: var(--color-heading);
+  font-weight: 700;
+}
+
+.ops-filter__row[data-join="or"] .ops-filter__join,
+.ops-filter__row[data-join="new"] .ops-filter__join {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+/* A row that was left half written when the filter was applied: it says which one. */
+.ops-filter__row[data-incomplete="true"] {
+  outline: 2px solid var(--color-error);
+  outline-offset: 3px;
+}
+
+.ops-filter__row select,
+.ops-filter__row input[type="text"],
+.ops-filter__row input[type="date"],
+.ops-filter__find {
+  min-height: 2rem;
+  min-width: 0;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.45rem;
+  background-color: var(--ai-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.ops-filter__row select:focus,
+.ops-filter__row input:focus,
+.ops-filter__find:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+  border-color: var(--color-accent);
+}
+
+.ops-filter__choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 10.5rem;
+  padding: 0.5rem 0.6rem;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background-color: var(--ai-surface);
+}
+
+.ops-filter__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-filter__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.ops-filter__dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.ops-filter__none {
+  align-self: center;
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.ops-filter__error {
+  margin: 0.6rem 0 0;
+  color: var(--color-error);
+  font-weight: 600;
+}
+
+/* The foot of the panel stays in view while its rows scroll: a long filter must never hide the ways to
+   add a row, nor "apply". On a phone only "apply" and "cancel" stay (mobile.css). */
+.ops-filter__foot {
+  position: sticky;
+  bottom: -0.6rem;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  margin: 0.55rem -0.7rem -0.6rem;
+  padding: 0.5rem 0.7rem 0.6rem;
+  border-top: 1px solid var(--color-border);
+  background-color: var(--ai-surface-soft);
+}
+
+/* The ways to add a row: a must, an alternative, a new group. */
+.ops-filter__adders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.ops-filter__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-inline-start: auto;
+}
+
+.ops-filter__spacer {
+  flex: 1 1 auto;
+}
+
+.ops-filter__add,
+.ops-filter__cancel,
+.ops-filter__apply {
+  padding: 0.25rem 0.8rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background-color: var(--ai-surface);
+  color: var(--color-heading);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* The three ways to add a row are small chips; the one that opens a group of its own is outlined in
+   the accent, so it is not mistaken for a plain "and". */
+.ops-filter__add {
+  padding: 0.15rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.ops-filter__add:hover:enabled {
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+.ops-filter__add:last-child {
+  border-style: dashed;
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+.ops-filter__add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Clearing is a little red: it throws the whole filter away. */
+.ops-filter__cancel.ops-filter__cancel--clear {
+  border-color: color-mix(in srgb, var(--color-error) 45%, var(--color-border));
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+}
+
+.ops-filter__cancel.ops-filter__cancel--clear:hover {
+  border-color: var(--color-error);
+}
+
+.ops-filter__apply {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent);
+  color: var(--ai-surface);
+}
+
+/* A heading that orders the list: the word and two small arrows, the one it is ordered by solid. */
+.ops-records__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ops-records__sort:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+  border-radius: 0.25rem;
+}
+
+.ops-records__sort-mark {
+  width: 0.6rem;
+  height: 0.85rem;
+  flex: none;
+}
+
+.ops-records__sort-mark path {
+  fill: currentColor;
+  opacity: 0.28;
+}
+
+.ops-records__sort-mark path[data-on="true"] {
+  opacity: 1;
+}
+
+.ops-records__sort:hover .ops-records__sort-mark path:not([data-on="true"]) {
+  opacity: 0.55;
+}
+
 .ops-records__body {
   display: flex;
   flex-direction: column;
@@ -1059,45 +1628,148 @@ button.lifecycle__shape {
   overflow: auto;
 }
 
+/* The line above the table ("shown 1-10 of 33") is a row of its own even when it has nothing to say (a list
+   of one page), so the table starts at the same place in every list. */
 .ops-records__summary {
+  height: var(--records-summary);
   margin: 0;
   padding: 0.7rem 1.3rem 0.5rem;
   color: var(--color-text-soft);
-  font-size: 0.95rem;
+  font-size: 1.02rem;
 }
 
 .ops-records__scroll {
-  /* Ten rows is the tallest a page gets; keeping that height for a shorter last page keeps the
-     pager where the reader's pointer already is. */
-  min-height: 24rem;
+  /* Ten rows is the tallest a page gets; every list keeps that height - a last page of three rows, a
+     list of one - so the dialog is the same size every time and the pager is where the pointer was. */
+  min-height: var(--records-table);
   padding: 0 1.3rem 0.8rem;
   overflow-x: auto;
+}
+
+/* Where a list of one page has no arrows: the room they would take, so the dialog does not shrink. */
+.ops-records__spacer {
+  min-height: var(--records-pager);
+}
+
+.ops-records .assistant-record-results__pager {
+  min-height: var(--records-pager);
+  margin-top: auto;
 }
 
 .ops-records__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.95rem;
+  font-size: 1.1rem;
 }
 
 .ops-records__table th,
 .ops-records__table td {
-  padding: 0.5rem 0.55rem;
+  padding: 0.5rem 0.6rem;
   border-bottom: 1px solid var(--color-border);
   text-align: center;
   vertical-align: middle;
 }
 
 .ops-records__table th {
-  background-color: var(--color-surface-muted);
+  height: var(--records-head);
+  background-color: #dcebfd;
   color: var(--color-heading);
-  font-size: 0.88rem;
+  font-size: 1.05rem;
   font-weight: 700;
+  border-bottom: 2px solid var(--color-accent-border);
   white-space: nowrap;
 }
 
 .ops-records__table td {
+  height: var(--records-row);
   font-weight: 600;
+}
+
+/* A row that opens its record lights up under the pointer (and while it has the keyboard), as the rows
+   of every table do: the reader sees that it can be pressed for more. */
+.ops-records__table tbody tr.ops-row-button td {
+  transition: background-color 0.15s ease;
+}
+
+.ops-records__table tbody tr.ops-row-button:hover td,
+.ops-records__table tbody tr.ops-row-button:focus-visible td {
+  background-color: var(--color-accent-soft);
+}
+
+/* One line to a row, always. The columns have fixed widths (a <colgroup>), so the first page of a
+   list and the second are one shape; what does not fit is cut short with dots - the full text is
+   the cell's tooltip and one click away in the record. */
+.ops-records__table {
+  table-layout: fixed;
+}
+
+.ops-records__table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-records__table .ops-clip {
+  display: block;
+  overflow: hidden;
+  max-height: none;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-records__table [data-align="start"] .ops-clip {
+  text-align: start;
+}
+
+/* English text is written left to right, from its first character (`bidiDir`); in a column of running
+   text it still sits against the right edge with the Hebrew around it, and when it is too long it is
+   the end that is cut, with the dots. */
+.ops-records__table [data-align="start"] .ops-clip[dir="ltr"],
+.ops-table [data-align="start"] .ops-clip[dir="ltr"] {
+  text-align: right;
+}
+
+/* The columns, in the widths the larger text needs: a number, a pill, a date and a team's name each fit
+   whole; the name takes the rest of the row, and is the one cut short with dots when it is long. */
+.ops-records__table col[data-column="number"] {
+  width: 9.6rem;
+}
+
+.ops-records__table col[data-column="status"] {
+  width: 8.4rem;
+}
+
+.ops-records__table col[data-column="activity_status"] {
+  width: 9.2rem;
+}
+
+.ops-records__table col[data-column="team"],
+.ops-records__table col[data-column="project"],
+.ops-records__table col[data-column="cluster"] {
+  width: 11rem;
+}
+
+.ops-records__table col[data-column="service"] {
+  width: 12rem;
+}
+
+.ops-records__table col[data-column="nature"] {
+  width: 11rem;
+}
+
+.ops-records__table col[data-column="impact"] {
+  width: 6.6rem;
+}
+
+.ops-records__table col[data-column="measure"] {
+  width: 8.4rem;
+}
+
+.ops-records__table col[data-column="date"],
+.ops-records__table col[data-column="planned_start"],
+.ops-records__table col[data-column="planned_end"] {
+  width: 11rem;
 }
 
 .ops-records__table [data-align="start"] {
@@ -1109,6 +1781,9 @@ button.lifecycle__shape {
   flex-direction: column;
   gap: 0.6rem;
   align-items: center;
+  /* Loading, empty or failed: the room of a page of ten, so the dialog is the size it will be. */
+  justify-content: center;
+  min-height: calc(var(--records-summary) + var(--records-table) + var(--records-pager));
   padding: 1.4rem 1.3rem;
   color: var(--color-text-soft);
 }
@@ -1122,8 +1797,180 @@ button.lifecycle__shape {
 
 /* --- one record, in full ----------------------------------------------------- */
 
+/* The dialog of one ticket, request or problem has the Activities record dialog's size and shape:
+   the same width, the same zoom, a centred title with the close button at the reading edge,
+   a hero card and the facts as cards. Scoped to .ops-detail, so the list dialog is untouched.
+   Its width is the list's (`--records-dialog-width`): a length counts at the zoom the dialog is drawn
+   at, so it is divided by it here and the dialog stands exactly as wide as the list it was opened from.
+   Its height is at least a list's and at most the screen's. */
 .ops-detail {
-  width: min(100%, 46rem);
+  --coord-ink: #101b53;
+  --coord-muted: #5f6b82;
+  width: min(100%, calc(var(--records-dialog-width) / var(--record-zoom)));
+  zoom: var(--record-zoom);
+  min-height: min(calc((100vh - 4.6rem) / var(--record-zoom)), calc(46rem / var(--record-zoom)));
+  max-height: calc((100vh - 4.6rem) / var(--record-zoom));
+}
+
+.ops-detail .ops-records__header {
+  display: grid;
+  grid-template-columns: minmax(15rem, 1fr) minmax(0, 3fr) minmax(15rem, 1fr);
+  gap: 1rem;
+  padding: 0.85rem 1.4rem;
+}
+
+.ops-detail .ops-records__title {
+  grid-column: 2;
+  grid-row: 1;
+  justify-content: center;
+  font-size: 1.55rem;
+  text-align: center;
+  color: var(--coord-ink);
+}
+
+.ops-detail .ops-records__close {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  width: auto;
+  height: auto;
+  padding: 0.4rem;
+  color: var(--coord-ink);
+}
+
+.ops-detail .ops-records__close svg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.ops-detail .ops-records__body {
+  gap: 1rem;
+  padding: 1.1rem 1.4rem 1.3rem;
+}
+
+.ops-detail .ops-records__body > * {
+  flex-shrink: 0;
+}
+
+.ops-detail__hero {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  padding: 1.1rem 1.3rem 1.2rem;
+  border: 1px solid #dfe9f6;
+  border-radius: 0.8rem;
+  background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%);
+}
+
+.ops-detail__hero dl {
+  margin: 0;
+}
+
+.ops-detail__hero-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.4rem;
+}
+
+.ops-detail__hero-head .ops-detail__field:last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.ops-detail .ops-detail__hero .ops-detail__field {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  gap: 0.3rem;
+}
+
+.ops-detail__hero .ops-detail__field dt {
+  font-size: 0.9rem;
+}
+
+.ops-detail__hero-head .ops-detail__field:last-child dd {
+  font-size: 1.6rem;
+  line-height: 1.35;
+}
+
+.ops-detail__hero-text {
+  padding-top: 0.9rem;
+  border-top: 1px dashed #d3e0f1;
+}
+
+.ops-detail .ops-detail__hero-text .ops-detail__field dd {
+  font-size: 1.3rem;
+  font-weight: 400;
+  line-height: 1.75;
+  color: var(--color-text);
+}
+
+.ops-detail .ops-detail__hero-text .ops-detail__text {
+  max-height: 16rem;
+  font-weight: 400;
+  line-height: 1.75;
+}
+
+/* The facts and the registry's groups: three cards to a row, like the activity's facts. */
+.ops-detail .ops-detail__fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  padding: 0;
+}
+
+.ops-detail .ops-detail__field {
+  justify-content: center;
+  gap: 0.2rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #dde8f5;
+  border-radius: 0.7rem;
+  background-color: #ffffff;
+}
+
+.ops-detail .ops-detail__field dt {
+  font-size: 0.92rem;
+  color: var(--coord-muted);
+}
+
+.ops-detail .ops-detail__field dd {
+  font-size: 1.22rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+.ops-detail .ops-detail__field--wide {
+  grid-column: 1 / -1;
+}
+
+.ops-detail .ops-detail__section {
+  padding: 0 0 1rem;
+  border: 1px solid #dfe9f6;
+  border-radius: 0.8rem;
+  background-color: #fbfdff;
+}
+
+.ops-detail .ops-detail__heading {
+  padding: 0.9rem 1rem 0;
+  font-size: 1rem;
+  color: var(--coord-ink);
+}
+
+.ops-detail .ops-detail__fields--section {
+  padding: 0.6rem 1rem 0;
+}
+
+.ops-detail .ops-detail__unbound,
+.ops-detail .ops-detail__coverage {
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+}
+
+@media (max-width: 900px) {
+  .ops-detail .ops-detail__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .ops-detail__fields {
@@ -1195,9 +2042,59 @@ button.lifecycle__shape {
   background-color: #eef3fa;
 }
 
+/* The registry's fields and a request's form answers: a section per group, a heading over a list.
+   A section is drawn only when it has a field with content, so there is never a heading over nothing. */
+.ops-detail__section {
+  border-top: 1px solid var(--color-border);
+}
+
+.ops-detail__heading {
+  margin: 0;
+  padding: 0.9rem 1.3rem 0;
+  color: var(--color-text-soft);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.ops-detail__fields--section {
+  padding-top: 0.3rem;
+}
+
+/* A list answer is its members, side by side, and wraps rather than widening the dialog. */
+.ops-detail__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-detail__list li {
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background-color: #f6f8fb;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.ops-detail__unbound {
+  margin: 0;
+  padding: 0.8rem 1.3rem 1.1rem;
+  border-top: 1px solid var(--color-border);
+  font-size: 0.85rem;
+}
+
 @media (max-width: 640px) {
-  .ops-detail__fields {
+  .ops-detail__fields,
+  .ops-detail .ops-detail__fields {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-detail__hero-head {
+    flex-direction: column;
+    gap: 0.8rem;
   }
 }
 
@@ -1336,9 +2233,11 @@ button.lifecycle__shape {
 }
 
 .ops-sla-info__table thead th {
-  background-color: var(--color-surface-muted);
-  font-size: 0.82rem;
+  background-color: #dcebfd;
+  color: var(--color-heading);
+  font-size: 0.95rem;
   font-weight: 700;
+  border-bottom: 2px solid var(--color-accent-border);
 }
 
 .ops-sla-info__table thead th:first-child {
@@ -1435,4 +2334,92 @@ button.lifecycle__shape {
 .ops-axis-button:focus-visible text {
   fill: var(--color-accent);
   text-decoration: underline;
+}
+
+/* The choice to show ServiceNow's field names, at the top of a record: one slim row. */
+.ops-detail__bar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ops-detail__field dt .coord-tech {
+  margin-inline-start: 0.5rem;
+}
+
+/* The sentence under the Requests rail: which requests the charts below are about. */
+.ops-rail-note {
+  margin: 0;
+  padding: 0.1rem 0.5rem 0.2rem;
+  color: var(--color-text-soft);
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* The list of records is as long as its rows: no scrollbar of its own, no cap on the dialog's height.
+   The overlay (global.css) gives it a little less room above than other dialogs, so ten rows and
+   everything around them fit a laptop screen. */
+.ops-records.ops-records--search {
+  height: auto;
+  max-height: none;
+}
+
+.ops-records--search .ops-records__body {
+  overflow: visible;
+}
+
+.ops-records--search .ops-records__scroll {
+  overflow-y: visible;
+}
+
+/* A lower window brings the rows closer - every list's, all of them as tall as one another whatever
+   pill they hold - so a list still fits it whole. (A media query counts a rem as 16px: 56rem is 896px
+   of window height and 46rem is 736px.) */
+@media (max-height: 56rem) {
+  .ops-records {
+    --records-row: 2.7rem;
+    --records-head: 2.6rem;
+    --records-summary: 2.5rem;
+  }
+
+  .ops-records__table th,
+  .ops-records__table td {
+    padding-block: 0.34rem;
+  }
+
+  .ops-records__summary {
+    padding-block: 0.55rem 0.35rem;
+  }
+}
+
+@media (max-height: 46rem) {
+  .ops-records {
+    --records-row: 2.35rem;
+    --records-head: 2.3rem;
+    --records-summary: 2.1rem;
+  }
+
+  .ops-records__table th,
+  .ops-records__table td {
+    padding-block: 0.16rem;
+  }
+
+  .ops-records__summary {
+    padding-block: 0.3rem 0.2rem;
+  }
+}
+
+/* The nature column: the colour the nature has in its chart, as a dot before its name. */
+.ops-records__nature {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+}
+
+.ops-records__nature-dot {
+  flex: none;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
 }

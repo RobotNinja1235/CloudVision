@@ -15,7 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     payload = json.dumps(inventory(), ensure_ascii=False, indent=2) + "\n"
     if args.out:
-        args.out.write_text(payload, encoding="utf-8")
+        args.out.write_bytes(payload.encode("utf-8"))  # LF, whatever the platform
         print(f"Wrote {args.out}")
     else:
         print(payload, end="")

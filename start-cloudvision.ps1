@@ -67,10 +67,23 @@
     Use start-cloudvision.cmd to avoid typing these host options.
 
 .EXAMPLE
+    .\start-cloudvision.ps1 -Restart 5273
+
+    Run the 5273 environment (the fresh database; API 8100, frontend 5273) instead of the
+    development one, replacing whatever runs. The choice is remembered in
+    `.runtime\last-environment.txt`: without an environment, the last one is run again.
+    Only one environment runs at a time - choosing one stops the other's processes (never the
+    containers, which both use).
+
+.EXAMPLE
     .\start-cloudvision.ps1 -SkipFrontend
 #>
 [CmdletBinding()]
 param(
+    # Which environment to run: `5173` (the development stack, the default) or `5273` (the fresh
+    # database on its own ports). Given, it is remembered; left out, the last one run again.
+    [Parameter(Position = 0)]
+    [string]$Environment = '',
     [switch]$SkipFrontend,
     [switch]$SkipScheduler,
     # Stop this repository's running processes before starting them again.
@@ -519,6 +532,58 @@ Write-Host 'CloudVision startup' -ForegroundColor Cyan
 Write-Host "  repository: $RepoRoot" -ForegroundColor DarkGray
 Write-Host ''
 
+# --- environment: which of the two to run -----------------------------------------
+#
+# 5173 is the development stack this script has always started (database and ports from .env).
+# 5273 is the fresh-database environment (`scripts\rehearsal.ps1`: its own database, API 8100,
+# frontend 5273, log directory and scheduler). One runs at a time, because both ask the one
+# ServiceNow instance: choosing one stops the other's processes, and never a container (both use
+# the same PostgreSQL and embedding service). The choice is remembered, so a run that names none
+# runs the one that ran last.
+$EnvironmentFile = Join-Path $RuntimeDir 'last-environment.txt'
+$EnvironmentAliases = @{ '5173' = '5173'; 'dev' = '5173'; '5273' = '5273'; 'new' = '5273'; 'rehearsal' = '5273' }
+if ($Environment -ne '') {
+    $chosen = $EnvironmentAliases[$Environment.ToLowerInvariant()]
+    if (-not $chosen) {
+        Write-Bad "unknown environment '$Environment': use 5173 (development) or 5273 (the fresh database)"
+        exit 2
+    }
+} elseif (Test-Path $EnvironmentFile) {
+    $remembered = (Get-Content -Path $EnvironmentFile -TotalCount 1).Trim()
+    $chosen = if ($EnvironmentAliases[$remembered]) { $EnvironmentAliases[$remembered] } else { '5173' }
+} else {
+    $chosen = '5173'
+}
+New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
+[System.IO.File]::WriteAllText($EnvironmentFile, "$chosen`n", (New-Object System.Text.UTF8Encoding($false)))
+$RehearsalScript = Join-Path $RepoRoot 'scripts\rehearsal.ps1'
+$script:Status['Environment'] = $chosen
+Write-Note ("environment: {0} ({1})" -f $chosen, $(if ($chosen -eq '5273') { 'fresh database' } else { 'development' }))
+
+# Leaving 5273: its processes stop first, so the development stack is the only one asking ServiceNow.
+if ($chosen -eq '5173' -and (Test-Path $RehearsalScript)) {
+    $rehearsalState = Join-Path $RuntimeDir 'rehearsal\state.json'
+    if (Test-Path $rehearsalState) {
+        Write-Step 'stopping the 5273 environment''s processes'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RehearsalScript -Action Stop
+    }
+}
+
+# Entering 5273: the development processes stop (the containers stay, below).
+if ($chosen -eq '5273') {
+    if (-not (Test-Path $RehearsalScript)) {
+        Write-Bad "cannot run 5273: $RehearsalScript is missing"
+        exit 1
+    }
+    Write-Step 'stopping the development stack''s processes (the containers stay)'
+    $stopScript = Join-Path $RepoRoot 'stop-cloudvision.ps1'
+    & $stopScript -KeepContainers
+    if ($LASTEXITCODE -ne 0) {
+        Write-Bad 'something the development stack owns did not stop; 5273 was not started'
+        exit 1
+    }
+}
+
 # --- 0. restart, if asked ---------------------------------------------------
 #
 # The default is *ensure running*: a healthy component is left exactly as it is.
@@ -536,7 +601,7 @@ Write-Host ''
 # `-KeepContainers`, always: PostgreSQL stays warm and E5 is never recreated.
 # Restarting the application is not a reason to bounce a container carrying a
 # 2.1 GB model cache.
-if ($Restart) {
+if ($Restart -and $chosen -eq '5173') {
     Write-Step 'restart requested - stopping this repository''s processes first'
     $stopScript = Join-Path $RepoRoot 'stop-cloudvision.ps1'
     if (-not (Test-Path $stopScript)) {
@@ -663,6 +728,26 @@ $e5Ready = Wait-For -What 'Embedding service' -Test { Test-HttpOk "http://127.0.
 $script:Status['Embedding'] = if ($e5Ready) { 'READY' } else { 'FAILED' }
 if (-not $e5Ready) { Write-Bad 'embedding service never answered'; exit 1 }
 Write-Good 'Embedding service ready'
+
+# --- 2b. the 5273 environment ------------------------------------------------
+# Prerequisites and containers are up (above). 5273 has its own database, migrations, ports and
+# processes, all of them `scripts\rehearsal.ps1`'s: with -Restart everything is replaced, without it
+# only what is not running is started.
+if ($chosen -eq '5273') {
+    $action = if ($Restart) { 'Restart' } else { 'Ensure' }
+    if (-not $Restart) {
+        Write-Step 'applying database migrations to the 5273 database'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RehearsalScript -Action Migrate
+        if ($LASTEXITCODE -ne 0) { Write-Bad 'migrating the 5273 database failed'; exit 1 }
+    }
+    Write-Step "5273: $action"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RehearsalScript -Action $action
+    if ($LASTEXITCODE -ne 0) { Write-Bad "5273 could not be started ($action)"; exit 1 }
+    Start-Sleep -Seconds 8
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RehearsalScript -Action Status
+    Write-Good 'environment 5273 is running: API http://127.0.0.1:8100, frontend http://localhost:5273'
+    exit 0
+}
 
 # --- 3. migrations ---------------------------------------------------------
 Write-Step 'applying database migrations'

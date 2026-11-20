@@ -26,7 +26,12 @@ export function fieldValue(
   return { name, label, kind, value, display };
 }
 
-/** The ten fields the record shows, in form order, as the live read returns them. */
+/**
+ * The fields the record shows, in form order, as the read returns them: the ten the owner first
+ * named, then the three added on 2026-11-04 - the unique impact and the affected sites (lists, each
+ * member after a comma and a space; a site never says "Region") and the area (`u_merhav`), whose
+ * default here is the quiet one.
+ */
 export function formFields(overrides: Record<string, Json> = {}): Json[] {
   const base: Json[] = [
     fieldValue("number", "Number", "text", "CHG0030061"),
@@ -51,6 +56,15 @@ export function formFields(overrides: Record<string, Json> = {}): Json[] {
       "2026-09-10T12:00:00Z",
       "10/09/2026 15:00:00",
     ),
+    fieldValue(
+      "u_operational_impact_selectbox",
+      "השפעה ייחודית",
+      "text",
+      "9,12",
+      "השבתה מלאה, סיכון להשפעה",
+    ),
+    fieldValue("u_affected_sites", "אתרים מושפעים", "text", `${SYS(41)},${SYS(42)}`, "Eyal, Dafna"),
+    fieldValue("u_merhav", "מרחב", "text", "1", "נוק האוט הממשלתי"),
   ];
   return base.map((entry) => overrides[entry.name as string] ?? entry);
 }

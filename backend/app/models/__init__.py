@@ -54,6 +54,7 @@ from app.models.change_analysis import (
     ChangeTypeValue,
 )
 from app.models.changeforge import ChangeForgeCutover
+from app.models.classification_memory import ClassificationDecision
 from app.models.company_revision import CompanySearchRevision
 from app.models.correlation import MessageRecordLink
 from app.models.dci import DciLink, DciObservation, DciSite
@@ -77,6 +78,7 @@ from app.models.record_facts import (
     IncidentFirstResponse,
     IncidentSla,
     IncidentSlaCheck,
+    IncidentSlaResponse,
     RecordClassification,
     RecordFactStep,
     RequestItemVariables,
@@ -96,6 +98,18 @@ from app.models.servicenow import (
     Incident,
     Problem,
     RequestItem,
+)
+from app.models.servicenow_bootstrap import ServiceNowBootstrap
+from app.models.servicenow_feed import ServiceNowFeedBaseline, ServiceNowFeedRow
+from app.models.servicenow_general_sync import ServiceNowGeneralSync, ServiceNowGeneralSyncTable
+from app.models.servicenow_handoff import ServiceNowHandoff
+from app.models.servicenow_plans import (
+    RequestVariable,
+    ServiceNowDispatch,
+    ServiceNowFence,
+    ServiceNowLastRequest,
+    ServiceNowRequestClaim,
+    ServiceNowUser,
 )
 from app.models.sync import SourceImport, SourceRecord, SyncRun, SyncState
 from app.models.whatsapp import (
@@ -167,6 +181,7 @@ __all__ = [
     "Problem",
     "IncidentSla",
     "IncidentSlaCheck",
+    "IncidentSlaResponse",
     "RecordClassification",
     "RecordFactStep",
     "RequestItem",
@@ -178,6 +193,19 @@ __all__ = [
     "SourceImport",
     "SourceRecord",
     "SyncRun",
+    "RequestVariable",
+    "ServiceNowDispatch",
+    "ServiceNowFeedBaseline",
+    "ServiceNowFeedRow",
+    "ServiceNowGeneralSync",
+    "ServiceNowGeneralSyncTable",
+    "ClassificationDecision",
+    "ServiceNowBootstrap",
+    "ServiceNowHandoff",
+    "ServiceNowFence",
+    "ServiceNowLastRequest",
+    "ServiceNowUser",
+    "ServiceNowRequestClaim",
     "SyncState",
     "Team",
     "TeamMembership",

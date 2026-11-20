@@ -38,6 +38,13 @@ const GRID = "#e4ecf7";
 /** The chart blue the three references draw their bars in. */
 export const BAR_BLUE = "#1677f2";
 
+/**
+ * How many bars one chart draws, on every page: the owner's rule is five at most. When there are
+ * more, the five largest are drawn (in the order the page gave them) and the caption says how many
+ * there are; the table behind the chart still lists every one.
+ */
+export const MAX_BARS = 5;
+
 export interface BarDatum {
   label: string;
   value: number;
@@ -139,9 +146,22 @@ export function HorizontalBars({
    */
   onSelect?: (index: number) => void;
 }) {
-  const data = bars.map((bar) => ({ ...bar, text: bar.text ?? String(bar.value) }));
-  const barShape = useBarShape(data, onSelect);
-  const axisTick = useAxisTick(onSelect);
+  const all = bars.map((bar, original) => ({
+    ...bar,
+    text: bar.text ?? String(bar.value),
+    original,
+  }));
+  const data =
+    all.length <= MAX_BARS
+      ? all
+      : [...all]
+          .sort((a, b) => b.value - a.value || a.original - b.original)
+          .slice(0, MAX_BARS)
+          .sort((a, b) => a.original - b.original);
+  // A bar opens what it counts by its place in the list the page gave, not by its place here.
+  const select = onSelect ? (index: number) => onSelect(data[index]?.original ?? index) : undefined;
+  const barShape = useBarShape(data, select);
+  const axisTick = useAxisTick(select);
   const axis = niceAxis(Math.max(...data.map((bar) => bar.value), 0));
   const labelSpace = labelWidth ?? labelWidthFor(data.map((bar) => bar.label));
   return (
@@ -201,7 +221,7 @@ export function HorizontalBars({
       <ChartData
         caption={name}
         columns={["קטגוריה", "ערך"]}
-        rows={data.map((bar) => [bar.label, bar.text])}
+        rows={all.map((bar) => [bar.label, bar.text])}
       />
     </div>
   );

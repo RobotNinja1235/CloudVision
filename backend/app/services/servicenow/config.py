@@ -48,6 +48,9 @@ class ServiceNowConfig:
     page_size: int = 100
     discovery_limit: int = 1
     verify_tls: bool = True
+    #: How many bytes of an answer are kept as its table's last one (0: none). See
+    #: :mod:`app.services.servicenow.answers`.
+    last_answer_bytes: int = 200_000
 
     @property
     def host(self) -> str:
@@ -103,6 +106,7 @@ class ServiceNowConfig:
             page_size=settings.servicenow_page_size,
             discovery_limit=settings.servicenow_discovery_limit,
             verify_tls=settings.servicenow_verify_tls,
+            last_answer_bytes=settings.servicenow_last_answer_bytes,
         )
 
 

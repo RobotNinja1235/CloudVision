@@ -4,8 +4,7 @@ The route table is the source boundary, stated in a form that cannot drift from
 the code. Every write here targets a CloudVision-owned row - a customer, a
 system, a link, a dependency edge, an internal profile. There is no POST, PATCH,
 PUT or DELETE anywhere in this module whose target is a ``cmdb_ci_service``
-column or an imported reference document, and there is no route that creates a
-service at all.
+column, and there is no route that creates a service at all.
 
 That absence is deliberate and load-bearing. A "create service" endpoint would
 be the first step towards a second catalogue beside the authoritative one, at
@@ -28,7 +27,6 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 
 from app.api.deps import SessionDep, SettingsDep
 from app.models.knowledge import CloudServiceKnowledge, Customer, CustomerSystem
-from app.models.offline_knowledge import KnowledgeDocument
 from app.models.servicenow import CmdbCiService
 from app.schemas.company_knowledge import (
     ConsumingSystemResponse,
@@ -38,9 +36,6 @@ from app.schemas.company_knowledge import (
     CustomerWrite,
     DependencyResponse,
     DependencyWrite,
-    KnowledgeDocumentDetail,
-    KnowledgeDocumentListResponse,
-    KnowledgeDocumentSummary,
     ServiceDetailResponse,
     ServiceKnowledgeResponse,
     ServiceKnowledgeWrite,
@@ -54,7 +49,7 @@ from app.schemas.company_knowledge import (
     SystemServiceResponse,
     SystemWrite,
 )
-from app.services.company_knowledge import catalog, customers, library, systems
+from app.services.company_knowledge import catalog, customers, systems
 from app.services.company_knowledge.exceptions import (
     ConflictError,
     InvalidRequestError,
@@ -158,28 +153,6 @@ def knowledge_response(profile: CloudServiceKnowledge) -> ServiceKnowledgeRespon
         source_note=profile.source_note,
         knowledge_scope=profile.knowledge_scope,
         updated_at=profile.updated_at,
-    )
-
-
-def document_summary(document: KnowledgeDocument) -> KnowledgeDocumentSummary:
-    return KnowledgeDocumentSummary(
-        id=document.id,
-        canonical_key=document.canonical_key,
-        version=document.version,
-        title=document.title,
-        topic=document.topic,
-        technology=document.technology,
-        source_title=document.source_title,
-        source_reference=document.source_reference,
-        author=document.author,
-        organization=document.organization,
-        license=document.license,
-        license_note=document.license_note,
-        state=library.document_state(document),  # type: ignore[arg-type]
-        prepared_at=document.prepared_at,
-        imported_at=document.created_at,
-        superseded_at=document.superseded_at,
-        retired_at=document.retired_at,
     )
 
 
@@ -569,41 +542,6 @@ def remove_dependency(
 
     refresh_after_write(settings, service_ids=[service_id, required_service_id])
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-# -- the reference library: read only ---------------------------------------
-
-
-@router.get("/documents", response_model=KnowledgeDocumentListResponse)
-def list_documents(
-    session: SessionDep,
-    q: SearchQuery = None,
-    current_only: bool = Query(default=True),
-    limit: int = Query(default=library.DEFAULT_PAGE_SIZE, ge=1, le=library.MAX_PAGE_SIZE),
-    offset: int = Query(default=0, ge=0),
-) -> KnowledgeDocumentListResponse:
-    """The imported reference library, without the bodies.
-
-    There is no writer for these. Correcting a reference page here would turn
-    general knowledge into company truth while the row went on claiming to be
-    general - which is the one distinction the assistant's precedence rule
-    rests on. New material arrives by importing a pack.
-    """
-    page = library.list_documents(
-        session, query=q, current_only=current_only, limit=limit, offset=offset
-    )
-    return KnowledgeDocumentListResponse(
-        documents=[document_summary(document) for document in page.documents], total=page.total
-    )
-
-
-@router.get("/documents/{document_id}", response_model=KnowledgeDocumentDetail)
-def read_document(document_id: int, session: SessionDep) -> KnowledgeDocumentDetail:
-    try:
-        document = library.get_document(session, document_id)
-    except NotFoundError as exc:
-        raise translate(exc) from exc
-    return KnowledgeDocumentDetail(**document_summary(document).model_dump(), body=document.body)
 
 
 __all__ = ["router"]

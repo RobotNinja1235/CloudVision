@@ -50,6 +50,29 @@ html {
   --color-error: #b32222;
   --color-error-surface: #fdecec;
 
+  /* The ServiceNow queries window draws a family of tables in one colour: a table, and the tables whose
+     reading hangs on it. For each family the colour of its edge, of its text, and a soft ground. They
+     are told apart by more than colour - the parent comes first, a dependent is indented and says what it
+     hangs on - so the colour only helps the eye. */
+  --sn-family-1: #1668dc;
+  --sn-family-1-ground: #e9f2fe;
+  --sn-family-1-text: #0f4fb0;
+  --sn-family-2: #c2570c;
+  --sn-family-2-ground: #fff1e4;
+  --sn-family-2-text: #8f3d05;
+  --sn-family-3: #7c3aed;
+  --sn-family-3-ground: #f2ecfe;
+  --sn-family-3-text: #5b21b6;
+  --sn-family-4: #0f8a7e;
+  --sn-family-4-ground: #e1f6f3;
+  --sn-family-4-text: #0b6158;
+  --sn-family-5: #64748b;
+  --sn-family-5-ground: #eef1f5;
+  --sn-family-5-text: #475569;
+  --sn-family-6: #be185d;
+  --sn-family-6-ground: #fde8f1;
+  --sn-family-6-text: #9d174d;
+
   /* Change lifecycle. Named for the stage rather than the colour, so a stage
      that changes appearance changes in one place and the meaning travels with
      the name. Colour is never the only signal - every stage carries its label
@@ -77,9 +100,32 @@ html {
   /* One control height, so a select, an input and a button in a filter bar
      line up without each page nudging its own. */
   --control-height: 2.5rem;
-  --header-height: 3.75rem;
+  /* The header is one row of controls on one centre line. Its height is the control's height plus the
+     same air above and below (`--header-gap`), so the row never touches an edge, and everything that
+     sticks under it (`top: var(--header-height)`) follows when this changes. */
+  --header-height: 5.4rem;
+  --header-control: 3rem;
+  --header-gap: calc((var(--header-height) - var(--header-control)) / 2);
+  /* The same distance for the tools, which sit on the first row when the header has two. */
+  --header-tools-gap: var(--header-gap);
   --page-max: 84rem;
   --page-pad: 1.75rem;
+
+  /* The dialogs that show records are one width: the list of them and the one of them (a ticket, a
+     request, a fault, an activity), so opening a record from a list moves no edge. 100rem, and on a
+     screen too narrow for that, all of it less the room the record's side arrows stand in. */
+  --records-dialog-width: min(100rem, calc(100vw - 10rem));
+  /* The record is drawn at this zoom - a notch smaller on a low screen, so more of it shows. */
+  --record-zoom: 1;
+
+  /* One vocabulary of motion for the whole product, so a press, a menu and a page arriving feel like
+     the same hand made them: a decisive start that lands softly, a small overshoot only where a thing
+     is pressed or pops, and three durations. Used by `motion.css` and by the header. */
+  --motion-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --motion-fast: 140ms;
+  --motion-base: 260ms;
+  --motion-slow: 440ms;
 
   color-scheme: light;
   font-family:
@@ -715,6 +761,62 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* A status under a table is a chip of its own colour - the pill the dashboards draw for it (a ticket, a
+   request, a problem) or the Activities page's chip - holding the word and how many records have it.
+   The row around it gives up its pill: the chip is the pill. Pressing one lists those records. */
+.answer-text li.answer-text__tally--chip {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.answer-text .status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.24rem 0.3rem;
+  padding-inline-start: 0.95rem;
+  border-width: 1px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.answer-text button.status-chip {
+  cursor: pointer;
+  transition:
+    box-shadow 0.15s ease,
+    translate 0.15s ease;
+}
+
+/* The ring is the chip's own text colour, so it is the chip's colour on any ground and in either theme. */
+.answer-text button.status-chip:hover {
+  box-shadow: 0 0 0 0.2rem color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.answer-text button.status-chip:active {
+  translate: 0 1px;
+}
+
+.answer-text button.status-chip:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.status-chip__count {
+  min-width: 1.8rem;
+  padding: 0.08rem 0.55rem;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- a notice -------------------------------------------------------------- */
 
 /* A callout rather than a line of grey print: an answer that is partial, or that rests on nothing,
@@ -763,25 +865,35 @@ body {
 /* --- the sources ----------------------------------------------------------- */
 
 .answer-sources {
-  margin-top: 1rem;
+  margin-top: 0.7rem;
 }
 
+/* "Sources to check" is a line almost nobody opens (the owner, 2026-11-03): small and faint enough to be
+   barely there, and as plain as it was when pointed at or opened. */
 .answer-sources__summary {
   display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.45rem 0.9rem;
-  border: 1px solid var(--ai-line-strong);
+  gap: 0.4rem;
+  padding: 0.18rem 0.6rem;
+  border: 1px solid var(--ai-line);
   border-radius: 999px;
-  background-color: var(--ai-surface);
+  background-color: transparent;
   color: var(--ai-ink-soft);
-  font-size: 0.98rem;
-  font-weight: 600;
+  font-size: 0.74rem;
+  font-weight: 500;
+  opacity: 0.5;
   cursor: pointer;
   list-style: none;
   transition:
     border-color 0.15s ease,
-    color 0.15s ease;
+    color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.answer-sources__summary:hover,
+.answer-sources__summary:focus-visible,
+.answer-sources[open] .answer-sources__summary {
+  opacity: 1;
 }
 
 .answer-sources__summary::-webkit-details-marker {
@@ -794,12 +906,12 @@ body {
 }
 
 .answer-sources__icon {
-  font-size: 1.2rem;
-  color: var(--color-accent);
+  font-size: 0.95rem;
+  color: var(--ai-ink-soft);
 }
 
 .answer-sources__chevron {
-  font-size: 0.95rem;
+  font-size: 0.75rem;
   transition: rotate 0.18s ease;
 }
 
@@ -988,30 +1100,55 @@ body {
 
 .assistant-record-results__scroll {
   max-width: 100%;
-  overflow-x: auto;
+  /* Never a scrollbar, across or down (the owner, 2026-11-09): the list grows to its rows, and a
+     row that is too long wraps (below). `clip` also keeps the rise of a new row from adding one. */
+  overflow: clip;
 }
 
+/* One line to a row, always. The columns have the widths of the table's <colgroup> and the name
+   takes the rest, so the first page and the tenth are one shape; what does not fit is cut with
+   dots, and the full text is the cell's tooltip. */
 .assistant-record-results__table {
   width: 100%;
-  min-width: 46rem;
+  table-layout: fixed;
   border-collapse: collapse;
-  text-align: start;
-  font-size: 1.02rem;
+  /* A little smaller than the page's text (the owner asked, 2026-10-27): the columns keep their
+     widths, so more of a long name, service or project fits before the dots. */
+  font-size: 0.92rem;
 }
 
+/* Every column is centred - its heading too - except the name, which keeps its place (below). */
 .assistant-record-results__table th,
 .assistant-record-results__table td {
-  padding: 0.75rem 0.85rem;
+  padding: 0.75rem 0.5rem;
   border-bottom: 1px solid var(--ai-line);
   vertical-align: middle;
-  text-align: start;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A row has air around it, and a text that does not fit may take a second line before the dots. */
+.assistant-record-results__table td {
+  padding-block: 0.95rem;
+  line-height: 1.5;
+  /* Every row is the same height, always (the owner, 2026-11-09): room for two lines of text plus the
+     padding - a one-line row is as tall as a two-line one, and no cell can make its row taller. */
+  height: 5rem;
+  max-height: 5rem;
 }
 
 .assistant-record-results__table th {
   color: var(--ai-ink-soft);
-  font-size: 0.9rem;
+  font-size: 0.82rem;
   font-weight: 700;
-  white-space: nowrap;
+}
+
+/* A value is bold - every cell of a record, not only its name. */
+.assistant-record-results__table td {
+  color: var(--ai-ink);
+  font-weight: 700;
 }
 
 .assistant-record-results__table tbody tr:last-child td {
@@ -1026,22 +1163,55 @@ body {
   background: #f4f8fe;
 }
 
-/* The number: at most 11 characters (RITM0010080), flush to the right edge, and the way into
-   ServiceNow. */
-.assistant-record-results__table th.assistant-record-results__number,
-.assistant-record-results__table td.assistant-record-results__number {
-  width: 1%;
-  min-width: 11ch;
+/* A row that opens its record - the same dialog the Cloud Statistics pages open - says so: the whole
+   row is the target, and its keyboard focus is as clear as its hover. */
+.assistant-record-results__row--open {
+  cursor: pointer;
+}
+
+.assistant-record-results__row--open:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* The name is what a record is called: it reads from the start of its cell (the right edge on this
+   page), as it always has, and is the one cell a row has to read - larger, so it can be scanned. */
+.assistant-record-results__table th.assistant-record-results__name,
+.assistant-record-results__table td.assistant-record-results__name {
   padding-inline-start: 1.1rem;
-  padding-inline-end: 0.6rem;
-  white-space: nowrap;
-  font-weight: 700;
   text-align: start;
 }
 
-.assistant-record-results__table td.assistant-record-results__number {
-  direction: ltr;
+.assistant-record-results__name strong {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ai-ink);
+}
+
+/* A name is written the way its script reads (`bidiDir`): English left to right from its first
+   character, so a name too long for its cell loses its end, with the dots, and never its beginning
+   - and a short one still sits against the right edge with the Hebrew around it. */
+.assistant-record-results__name .assistant-record-results__clip[dir="ltr"] {
   text-align: right;
+}
+
+/* The text of a cell, on one line, with the dots at its end. */
+.assistant-record-results__clip {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The number: at most 11 characters (RITM0010080), read left to right, and the way into
+   ServiceNow. */
+.assistant-record-results__table th.assistant-record-results__number,
+.assistant-record-results__table td.assistant-record-results__number {
+  padding-inline: 0.5rem;
 }
 
 .assistant-record-results__number a {
@@ -1053,21 +1223,6 @@ body {
   text-decoration: underline;
 }
 
-/* The name is what a record is called, and the only text a row has to read: bold, and large
-   enough to scan down a column. */
-.assistant-record-results__table td.assistant-record-results__name {
-  min-width: 15rem;
-  max-width: 34rem;
-  overflow-wrap: anywhere;
-  line-height: 1.5;
-}
-
-.assistant-record-results__name strong {
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: var(--ai-ink);
-}
-
 /* What a name search matched. */
 .assistant-record-results__match {
   padding: 0.02rem 0.15rem;
@@ -1076,27 +1231,25 @@ body {
   color: inherit;
 }
 
-.assistant-record-results__table th.assistant-record-results__label,
-.assistant-record-results__table td.assistant-record-results__label {
-  font-size: 1rem;
-  white-space: nowrap;
-}
-
-.assistant-record-results__table th.assistant-record-results__status-column,
-.assistant-record-results__table td.assistant-record-results__status-column {
-  white-space: nowrap;
-}
-
-/* The status as the dashboards say it. A request has no verified names, so its number is shown
-   as the number it is, in the quieter style. */
-.assistant-record-results__status {
+/* A chip is one line and never wider than its cell. */
+.assistant-record-results__chip {
   display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* The status as the dashboards say it. A state with no word is shown as the number it is, in the
+   quieter style. (An activity wears the Activities page's own chip: `coord-state`.) */
+.assistant-record-results__status {
   padding: 0.12rem 0.75rem;
   border: 1px solid var(--ai-tint-line);
   border-radius: 999px;
   background: var(--ai-tint);
   color: var(--color-heading);
-  font-size: 0.92rem;
+  font-size: 0.82rem;
   font-weight: 700;
 }
 
@@ -1107,31 +1260,48 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* A date: the day, then the hour in a quieter tone, on one line and read left to right - so a
-   row stays one line tall and more of them fit on the screen. */
-.assistant-record-results__table td.assistant-record-results__date {
-  white-space: nowrap;
+.assistant-record-results__chip.coord-state {
+  display: inline-block;
+  font-size: 0.82rem;
+  line-height: 1.5;
 }
 
+/* The status of a ticket, a request or a problem is the dashboards' own pill, in the colour of the
+   stage the page draws it at (`ops-pill--status`, tinted from `--pill`): a pill is one line, as every
+   chip of the table is, and no wider than its cell. */
+.assistant-record-results__chip.ops-pill {
+  display: inline-block;
+  min-width: 0;
+  padding: 0.12rem 0.7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+/* A date: the day, then the hour beside it, on one line and read left to right. */
 .assistant-record-results__when {
   display: inline-flex;
   align-items: baseline;
   gap: 0.5rem;
+  white-space: nowrap;
 }
 
 .assistant-record-results__day {
-  font-size: 1rem;
+  font-size: 0.92rem;
   font-variant-numeric: tabular-nums;
 }
 
 .assistant-record-results__hour {
-  font-size: 0.88rem;
+  font-size: 0.8rem;
   color: var(--ai-ink-soft);
   font-variant-numeric: tabular-nums;
 }
 
+/* No value: a dash, quieter than a value. */
 .assistant-record-results__none {
   color: var(--ai-ink-soft);
+  font-weight: 600;
 }
 
 .assistant-record-results[aria-busy="true"] .assistant-record-results__scroll {
@@ -1439,10 +1609,12 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.8rem;
-  /* Its own scroll, inside the page frame. The foot is kept clear for the control that sits there. */
+  /* Its own scroll, inside the page frame. The list runs to the bottom edge of the screen: the foot
+     used to be kept clear for a control that has since moved to the header, and the strip it left
+     was an empty band under the history. */
   height: 100%;
   min-height: 0;
-  padding: 1.2rem 1.1rem 4.8rem;
+  padding: 1.2rem 1.1rem 0;
   background-color: var(--ai-surface-soft);
   border-inline-start: 1px solid var(--ai-line);
 }
@@ -1539,9 +1711,13 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Rows slide in from the side as the page opens: that must never grow a scrollbar of its own. */
+  overflow-x: hidden;
   /* The scrollbar sits at the pane's edge, not on the rows. */
   margin-inline: -0.4rem;
   padding-inline: 0.4rem;
+  /* The last row can be scrolled clear of the screen's edge. */
+  padding-bottom: 0.9rem;
   scrollbar-width: thin;
   scrollbar-color: #c3cde0 transparent;
 }
@@ -1598,6 +1774,8 @@ body {
   background: transparent;
   font: inherit;
   color: var(--ai-ink);
+  /* A link to the conversation's own address, dressed as the row it always was. */
+  text-decoration: none;
   text-align: right;
   cursor: pointer;
 }
@@ -1786,190 +1964,6 @@ body {
   background-color: var(--color-error-surface);
 }
 
-/* General reference library, in the sidebar foot and opened as a full dialog. */
-.ai-library {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: end;
-  z-index: 25;
-  margin: 0 1.1rem 1.2rem;
-}
-
-.ai-library__trigger {
-  width: 100%;
-  min-height: 2.5rem;
-  border: 1px solid var(--ai-line-strong);
-  border-radius: 0.7rem;
-  background: var(--ai-surface);
-  color: var(--color-heading);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.ai-library__trigger:hover {
-  border-color: var(--color-accent);
-  background: var(--ai-tint);
-}
-
-.ai-library__overlay {
-  --ai-line-strong: #ced9e9;
-  --ai-surface-soft: #f7f9fd;
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  padding: 1.25rem;
-  background: rgba(15, 29, 52, 0.58);
-}
-
-.ai-library__dialog {
-  position: relative;
-  width: min(76rem, 100%);
-  max-height: calc(100dvh - 2.5rem);
-  overflow-y: auto;
-  border-radius: 1.1rem;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-lg);
-  padding: 2rem;
-}
-
-.ai-library__close {
-  position: absolute;
-  top: 1rem;
-  inset-inline-end: 1rem;
-  display: grid;
-  place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.65rem;
-  background: var(--color-surface);
-  color: var(--color-heading);
-  font: inherit;
-  font-size: 1.6rem;
-  cursor: pointer;
-}
-
-.ai-library__dialog .knowledge-panel {
-  border: 0;
-  padding: 0;
-}
-
-.ai-library__dialog .knowledge-panel__title {
-  margin: 0 0 0.5rem;
-  padding-inline-end: 3rem;
-  font-size: 1.6rem;
-}
-
-.ai-library__dialog .knowledge-note--general {
-  max-width: 72ch;
-  line-height: 1.75;
-}
-
-.ai-library__dialog .knowledge-list {
-  gap: 0.8rem;
-}
-
-.ai-library__dialog .knowledge-list__item {
-  border-color: var(--ai-line-strong);
-  border-radius: 0.8rem;
-  padding: 1rem 1.2rem;
-  background: var(--ai-surface-soft);
-}
-
-.ai-library__dialog .knowledge-list__main {
-  align-items: center;
-  width: 100%;
-  font-size: 1rem;
-}
-
-.ai-library__dialog .knowledge-list__name {
-  font-size: 1.15rem;
-}
-
-.ai-library__dialog .knowledge-provenance {
-  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
-  gap: 0.35rem 0.65rem;
-  margin-top: 0.85rem;
-  line-height: 1.55;
-}
-
-.ai-library__dialog .knowledge-body {
-  margin-top: 1rem;
-  padding-top: 1rem;
-}
-
-.ai-library__dialog .knowledge-body__text {
-  max-width: 76ch;
-  margin: 0 auto;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  font-family: inherit;
-  font-size: 1.02rem;
-  line-height: 1.9;
-}
-
-.ai-library__dialog .knowledge-body__text :is(h1, h2, h3, h4) {
-  margin: 1.3em 0 0.4em;
-  color: var(--color-heading);
-  line-height: 1.35;
-}
-
-.ai-library__dialog .knowledge-body__text h1 {
-  font-size: 1.45rem;
-}
-
-.ai-library__dialog .knowledge-body__text h2 {
-  font-size: 1.23rem;
-  border-bottom: 1px solid var(--color-border);
-  padding-bottom: 0.3rem;
-}
-
-.ai-library__dialog .knowledge-body__text :is(p, ul, ol) {
-  margin: 0.6em 0 1em;
-}
-
-.ai-library__dialog .knowledge-body__text :is(ul, ol) {
-  padding-inline-start: 1.5rem;
-}
-
-.ai-library__dialog .knowledge-body__text li {
-  margin-block: 0.3rem;
-}
-
-.ai-library__dialog .knowledge-body__text code {
-  direction: ltr;
-  unicode-bidi: isolate;
-  border-radius: 0.25rem;
-  background: #eaf0f8;
-  padding: 0.1rem 0.3rem;
-  font-size: 0.9em;
-}
-
-.ai-library__dialog .knowledge-body__text pre,
-.ai-library__dialog .knowledge-body__text table {
-  overflow-x: auto;
-  max-width: 100%;
-}
-
-.ai-library__dialog .knowledge-body__text table {
-  display: block;
-  border-collapse: collapse;
-  margin-block: 1rem;
-}
-
-.ai-library__dialog .knowledge-body__text :is(th, td) {
-  border: 1px solid var(--color-border);
-  padding: 0.4rem 0.65rem;
-  text-align: start;
-}
-
-.ai-library__dialog .knowledge-body__text th {
-  background: #eaf0f8;
-}
-
 /* --- narrow screens ----------------------------------------------------------- */
 
 @media (max-width: 60rem) {
@@ -2008,21 +2002,6 @@ body {
     padding-bottom: 1.2rem;
     border-inline-start: 0;
     border-top: 1px solid var(--ai-line);
-  }
-
-  .ai-library {
-    grid-column: 1;
-    grid-row: 3;
-    align-self: auto;
-    margin: 0 1.1rem 1.2rem;
-  }
-
-  .ai-library__dialog {
-    padding: 1.2rem;
-  }
-
-  .ai-library__dialog .knowledge-provenance {
-    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .chat-message {
@@ -2072,9 +2051,14 @@ body {
 }
 
 .app-shell__header {
+  /* What the row's sizes follow. The header is as large as the window allows and no larger: the type
+     and the room around each link grow with the width between a laptop (1344px) and a wide screen
+     (1912px), so a laptop keeps the whole row on one line instead of wrapping it. */
+  --nav-font: clamp(1.2rem, 0.86rem + 0.36vw, 1.42rem);
+  --nav-pad: clamp(0.95rem, 0.39rem + 0.68vw, 1.45rem);
   display: flex;
   align-items: center;
-  gap: 1.25rem;
+  gap: clamp(0.9rem, 0.2rem + 1.1vw, 1.75rem);
   flex-wrap: wrap;
   padding: 0 var(--page-pad);
   min-height: var(--header-height);
@@ -2091,14 +2075,44 @@ body {
     var(--shadow-md);
 }
 
+/* The header lifts off the page as the page scrolls under it: its shadow deepens over the first few
+   rem of scroll and stays. The scroll itself is the clock (`animation-timeline`), so nothing is
+   measured and no script runs; a browser that cannot do it keeps the quiet shadow above. */
+@keyframes app-header-lift {
+  from {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.08),
+      0 2px 10px rgba(16, 39, 82, 0.07);
+  }
+
+  to {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.1),
+      0 12px 30px -8px rgba(5, 20, 52, 0.5);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .app-shell__header {
+    animation: app-header-lift linear both;
+    animation-timeline: scroll(root block);
+    animation-range: 0 6rem;
+  }
+}
+
 .app-shell__brand {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.85rem;
   font-weight: 700;
-  font-size: 1.55rem;
-  letter-spacing: 0.01em;
-  margin-inline-end: 0.9rem;
+  font-size: clamp(1.85rem, 1.36rem + 0.56vw, 2.25rem);
+  line-height: 1;
+  letter-spacing: 0.005em;
+  /* The hairline that closes the brand and opens the navigation: it is the one place the row is
+     divided, so the name reads as a mark and the links as a group. */
+  margin-inline-end: 0.35rem;
+  padding-inline-end: clamp(1rem, 0.4rem + 1vw, 1.6rem);
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.18);
   cursor: default;
 }
 
@@ -2137,19 +2151,26 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.9rem;
-  height: 1.9rem;
-  border-radius: var(--radius-md);
+  width: var(--header-control);
+  height: var(--header-control);
+  border-radius: 0.9rem;
   background-color: rgba(255, 255, 255, 0.14);
-  font-size: 1.1rem;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: #ffffff;
   line-height: 1;
   transition:
-    transform 320ms cubic-bezier(0.3, 1.6, 0.5, 1),
+    transform 320ms var(--motion-spring),
     background-color 200ms ease;
 }
 
+.app-shell__logo-mark {
+  width: 2.05rem;
+  height: 2.05rem;
+  filter: drop-shadow(0 1px 2px rgba(5, 20, 52, 0.35));
+}
+
 .app-shell__brand:hover .app-shell__logo {
-  transform: translateY(-2px) rotate(-8deg) scale(1.1);
+  transform: translateY(-2px) rotate(-8deg) scale(1.08);
   background-color: rgba(255, 255, 255, 0.22);
 }
 
@@ -2169,12 +2190,69 @@ body {
   flex: 1;
 }
 
+/* The notice that the system is not synchronised with ServiceNow (2026-11-07): a strip under the header
+   on every page, only while it is true. Amber while a round is late, red when several were missed. Both
+   take the status tokens, which have a dark value, so the notice reads in either look. */
+.sync-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.65rem var(--page-pad);
+  border-bottom: 1px solid var(--color-warn);
+  background-color: var(--color-warn-surface);
+  color: var(--color-text);
+  font-size: 0.95rem;
+}
+
+.sync-banner--out {
+  border-bottom-color: var(--color-error);
+  background-color: var(--color-error-surface);
+}
+
+.sync-banner__headline {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--color-warn);
+}
+
+.sync-banner--out .sync-banner__headline {
+  color: var(--color-error);
+}
+
+.sync-banner__line {
+  margin: 0;
+}
+
+.sync-banner__problems {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sync-banner__problem {
+  padding: 0.05rem 0.6rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
 /* --- navigation --- */
 
 /* Pushed to the far end so the navigation sits beside the brand and the
-   knowledge-source button anchors the opposite corner, as in the reference. */
+   knowledge-source button anchors the opposite corner, as in the reference.
+   It asks for the room its links need and gives it up only to the search (which can shorten its
+   words), so on a desktop the links never fold onto a second line. It does not grow: the room that
+   is left goes to the search first and then to the gap before the tools (`.page-search`). */
 .app-nav {
-  flex: 1;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .app-nav__list,
@@ -2187,7 +2265,7 @@ body {
 .app-nav__list {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 0.4rem;
   flex-wrap: wrap;
 }
 
@@ -2198,18 +2276,22 @@ body {
 .app-nav__link {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.5rem 1.05rem;
-  border-radius: var(--radius-md);
+  gap: 0.55rem;
+  /* The same height as the search, the sources button and the switch, so the row sits on one line. */
+  min-height: var(--header-control);
+  padding: 0 var(--nav-pad);
+  border-radius: 0.9rem;
   border: 0;
   background: transparent;
   color: rgba(255, 255, 255, 0.88);
   text-decoration: none;
   font: inherit;
-  /* Larger than the 0.94rem it was, and a step heavier. Never above 700: the
-     Segoe UI weights above it are the Black face, which has no Hebrew. */
-  font-size: 1.12rem;
+  /* Never above 700: the Segoe UI weights above it are the Black face, which has no Hebrew. One
+     weight for every state, so a link that becomes the active one does not get wider and push its
+     neighbours along while its pill is arriving - the pill and the colour say which one it is. */
+  font-size: var(--nav-font);
   font-weight: 600;
+  line-height: 1.2;
   letter-spacing: 0.005em;
   cursor: pointer;
   white-space: nowrap;
@@ -2218,11 +2300,11 @@ body {
   position: relative;
   overflow: hidden;
   transition:
-    background-color 140ms ease,
+    background-color var(--motion-fast) ease,
     color 160ms ease,
     text-shadow 220ms ease,
     opacity 200ms ease,
-    transform 280ms cubic-bezier(0.3, 1.6, 0.5, 1);
+    transform 280ms var(--motion-spring);
 }
 
 .app-nav__link:hover {
@@ -2254,7 +2336,6 @@ body {
 .app-nav__link--active:hover {
   background-color: var(--color-accent);
   color: #ffffff;
-  font-weight: 700;
   box-shadow: 0 1px 6px rgba(8, 37, 84, 0.45);
 }
 
@@ -2265,8 +2346,26 @@ body {
 }
 
 .app-nav__planned-marker {
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   opacity: 0.9;
+}
+
+/* "Sights": a word and a small chain beside it. The chain is the link's own mark - it opens an address
+   outside the application, in a new tab - so it stays small and a little quieter than the word. On
+   the pointer it leans toward where it goes. */
+.app-nav__external {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  opacity: 0.8;
+  transition:
+    transform 280ms var(--motion-spring),
+    opacity 200ms ease;
+}
+
+.app-nav__link--external:hover .app-nav__external {
+  opacity: 1;
+  transform: translate(-2px, -2px) rotate(-12deg);
 }
 
 /* --- what the header's links do ------------------------------------------- *
@@ -2282,13 +2381,13 @@ body {
 .app-nav__list > .app-nav__item > .app-nav__link::after {
   content: "";
   position: absolute;
-  inset-inline: 1.05rem;
-  bottom: 0.32rem;
+  inset-inline: var(--nav-pad);
+  bottom: 0.45rem;
   height: 2px;
   border-radius: 2px;
   background-color: currentColor;
   transform: scaleX(0);
-  transition: transform 320ms cubic-bezier(0.3, 1.5, 0.5, 1);
+  transition: transform 320ms var(--motion-spring);
   pointer-events: none;
 }
 
@@ -2317,8 +2416,38 @@ body {
   opacity: 0.68;
 }
 
-/* Choosing a page. The link you land on pops, a ring of light spreads from it,
-   and a band of light crosses it once in the direction the text is read.
+/* Pressing a link. The link dips under the finger (above), and a soft light blooms from the middle of
+   it and fades while the button is still down: the press is answered in the first frame, before the
+   page has had time to change. Not on the link you are already on - that one has its own light. */
+@keyframes app-nav-press-glow {
+  from {
+    opacity: 1;
+    transform: scale(0.35);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+.app-nav__link:not(.app-nav__link--active):active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(
+    closest-side,
+    rgba(255, 255, 255, 0.36),
+    rgba(255, 255, 255, 0)
+  );
+  animation: app-nav-press-glow 460ms var(--motion-out) both;
+  pointer-events: none;
+}
+
+/* Choosing a page. The link you land on fills in from nothing while it settles from a little small to
+   a little large and back, a ring of light spreads from it, and a band of light crosses it once in
+   the direction the text is read - the whole of it in about two thirds of a second. The page itself
+   rises in at the same moment (`motion.css`), so the click and its answer are one movement.
 
    It runs when the link becomes the active one - the moment the click took
    effect - so it needs no script, and it plays once on a fresh load as the page
@@ -2327,20 +2456,21 @@ body {
    to apply again. */
 @keyframes app-nav-arrive {
   0% {
-    transform: scale(0.9);
+    transform: scale(0.86);
+    background-color: rgba(22, 104, 220, 0);
     box-shadow:
       0 0 0 0 rgba(150, 200, 255, 0.75),
       0 1px 6px rgba(8, 37, 84, 0.45);
   }
 
-  55% {
+  45% {
     transform: scale(1.06);
   }
 
   100% {
     transform: none;
     box-shadow:
-      0 0 0 12px rgba(150, 200, 255, 0),
+      0 0 0 14px rgba(150, 200, 255, 0),
       0 1px 6px rgba(8, 37, 84, 0.45);
   }
 }
@@ -2356,7 +2486,7 @@ body {
 }
 
 .app-nav__list > .app-nav__item > .app-nav__link--active {
-  animation: app-nav-arrive 560ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  animation: app-nav-arrive 640ms var(--motion-out);
 }
 
 .app-nav__list > .app-nav__item > .app-nav__link--active::before {
@@ -2379,10 +2509,10 @@ body {
 /* --- the dropdown --------------------------------------------------------- */
 
 .app-nav__chevron {
-  width: 0.85rem;
-  height: 0.85rem;
+  width: 1.15rem;
+  height: 1.15rem;
   flex: none;
-  transition: transform 300ms cubic-bezier(0.3, 1.5, 0.5, 1);
+  transition: transform 300ms var(--motion-spring);
 }
 
 /* The turn is the click feedback; `aria-expanded` carries the state itself. */
@@ -2395,15 +2525,33 @@ body {
 .app-nav__submenu {
   position: absolute;
   inset-inline-start: 0;
-  top: calc(100% + 0.5rem);
-  min-width: 13rem;
-  padding: 0.35rem;
-  border-radius: var(--radius-lg);
+  /* Under the header's lower edge, not under the link: the link ends a header-gap above it. */
+  top: calc(100% + var(--header-gap) + 0.4rem);
+  min-width: 16rem;
+  padding: 0.45rem;
+  border-radius: 1rem;
   border: 1px solid var(--color-border);
   background-color: var(--color-surface);
   box-shadow: var(--shadow-lg);
   z-index: 50;
   transform-origin: top;
+}
+
+/* Closing is as quick as it is clear: the menu lets go of the page in a short fade and lift instead
+   of vanishing, which is what makes choosing a destination feel finished. It stays in the layout
+   (and out of reach: hidden to the pointer, the keyboard and a screen reader) until the fade ends -
+   a `hidden` list would be gone in the same frame, with nothing to animate. The entrance below is
+   untouched; only the way out is new. */
+.app-nav__submenu[hidden] {
+  display: block;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease-in,
+    transform 150ms ease-in,
+    visibility 0s linear 150ms;
 }
 
 /* The menu drops in, and its rows follow one after another. Only while it is
@@ -2432,12 +2580,16 @@ body {
   }
 }
 
+/* `backwards`, not `both`: the end of each keyframe set is what the element already is, so nothing
+   needs holding after the run - and a held end state is what stopped the menu from fading out when
+   it closed (a transition does not start from a value an animation is still holding). The entrance
+   itself is exactly as it was. */
 .app-nav__submenu:not([hidden]) {
-  animation: app-nav-drop 240ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation: app-nav-drop 240ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
 }
 
 .app-nav__submenu:not([hidden]) > .app-nav__item {
-  animation: app-nav-row 300ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation: app-nav-row 300ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
 }
 
 .app-nav__submenu:not([hidden]) > .app-nav__item:nth-child(2) {
@@ -2454,19 +2606,21 @@ body {
 
 /* Each destination's mark, on the leading edge of its row. */
 .app-nav__icon {
-  width: 1.2rem;
-  height: 1.2rem;
+  width: 1.4rem;
+  height: 1.4rem;
   flex: none;
-  transition: transform 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
+  transition: transform 260ms var(--motion-spring);
 }
 
 .app-nav__submenu .app-nav__link {
   display: flex;
   width: 100%;
+  min-height: 2.8rem;
+  padding: 0 1rem;
   color: var(--color-text);
-  font-size: 1.02rem;
+  font-size: var(--nav-font);
   text-shadow: none;
-  border-radius: var(--radius-sm);
+  border-radius: 0.7rem;
 }
 
 /* The row leans toward the page it opens and its mark turns to look at you. */
@@ -2479,6 +2633,15 @@ body {
 
 .app-nav__submenu .app-nav__link:hover .app-nav__icon {
   transform: scale(1.2) rotate(-8deg);
+}
+
+/* A row is pressed in toward the page it opens, and the light that blooms is the menu's own blue. */
+.app-nav__submenu .app-nav__link:active {
+  transform: translateX(-4px) scale(0.97);
+}
+
+.app-nav__submenu .app-nav__link:not(.app-nav__link--active):active::before {
+  background-image: radial-gradient(closest-side, rgba(22, 104, 220, 0.2), rgba(22, 104, 220, 0));
 }
 
 .app-nav__submenu .app-nav__link:focus-visible {
@@ -2585,17 +2748,75 @@ body {
   color: var(--color-error);
 }
 
+/* --- the header in a window narrower than the full row ---------------------------------------------
+   Three steps, each of which keeps the row whole instead of letting it fold at an arbitrary place:
+
+   (A media query's `rem` is the browser's 16px, not this page's 12.8px: 77rem is 1232px.)
+
+   1. Under 77rem (1232px) the search keeps only its mark - its words are on its label for a screen
+      reader and in its tooltip - and the links and the brand step down a size, so a laptop with the
+      page zoomed still has the whole row on one line.
+   2. Under 66rem (1056px) the row would no longer fit at any size, so it becomes two: the brand and
+      the tools above, the navigation under them. The header's height token is the height of the two
+      rows, so what sticks under the header (`top: var(--header-height)`) still sticks under it.
+   3. Under 52rem (832px) the navigation scrolls inside its own row instead of letting the page scroll
+      sideways, and the menu stops floating: it opens in the flow.  */
+
+@media (max-width: 77rem) {
+  .app-shell__header {
+    --nav-font: 1.14rem;
+    --nav-pad: 0.85rem;
+    gap: 0.8rem;
+  }
+
+  .app-shell__brand {
+    font-size: 1.75rem;
+    padding-inline-end: 1rem;
+  }
+
+  .app-nav__link {
+    gap: 0.45rem;
+  }
+}
+
+@media (max-width: 66rem) {
+  :root {
+    --header-height: 7.3rem;
+    --header-control: 2.7rem;
+    /* Under the last row the air is the header's own padding; under the first it is the second row
+       and the gap between them as well. */
+    --header-gap: 0.65rem;
+    --header-tools-gap: 3.9rem;
+  }
+
+  .app-shell__header {
+    --nav-font: 1.18rem;
+    --nav-pad: 1rem;
+    padding-block: 0.65rem;
+    row-gap: 0.55rem;
+  }
+
+  .app-nav {
+    order: 3;
+    flex: 1 1 100%;
+  }
+}
+
 @media (max-width: 52rem) {
   .app-shell__header {
     gap: 0.75rem;
   }
 
-  /* The navigation scrolls on its own rather than letting the whole page
-     scroll sideways, which would take the content with it. */
+  /* No bar under the links: they scroll by finger, wheel or keyboard, and a bar would add its own
+     height to a row whose height is a token. */
   .app-nav__list {
     flex-wrap: nowrap;
     overflow-x: auto;
-    padding-bottom: 0.25rem;
+    scrollbar-width: none;
+  }
+
+  .app-nav__list::-webkit-scrollbar {
+    display: none;
   }
 
   .app-nav__submenu {
@@ -2604,9 +2825,29 @@ body {
     min-width: 0;
   }
 
+  /* In the flow the menu cannot wait for a fade: closed, it takes no room. */
+  .app-nav__submenu[hidden] {
+    display: none;
+  }
+
   .time-range__applied,
   .time-range__error {
     margin-inline-start: 0;
+  }
+}
+
+/* A phone: the brand gives up its divider and its size so the tools stay on the same row. */
+@media (max-width: 40rem) {
+  .app-shell__brand {
+    gap: 0.6rem;
+    font-size: 1.5rem;
+    margin-inline-end: 0;
+    padding-inline-end: 0;
+    border-inline-end: 0;
+  }
+
+  .app-shell__header {
+    gap: 0.5rem;
   }
 }
 
@@ -3164,6 +3405,30 @@ body {
   color: var(--color-heading);
 }
 
+/* The title is the way into the search on this page's records: it looks like the title it is, and
+   shows it can be pressed. */
+.stats-header__title-button {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.stats-header__title-button:hover {
+  color: var(--color-accent-strong);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+.stats-header__title-button:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 4px;
+}
+
 .stats-header__lead {
   margin: 0.25rem 0 0;
   color: var(--color-text-soft);
@@ -3203,8 +3468,8 @@ body {
    the reference draws a plain blue glyph, and it sits after the word so it
    lands on the far edge of the line. */
 .stats-header__mark {
-  width: 1.85rem;
-  height: 1.85rem;
+  width: 1.55rem;
+  height: 1.55rem;
   color: var(--color-accent);
   flex: none;
 }
@@ -3224,6 +3489,59 @@ body {
 .stats-header__mark-link:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 3px;
+}
+
+/* The word and the magnifier beside it are one control to the pointer: whichever has it, both light up. */
+.stats-header__search-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.stats-header__search-button {
+  display: inline-flex;
+  padding: 0.2rem;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--color-accent);
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.22s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.stats-header__search-icon {
+  width: 1.55rem;
+  height: 1.55rem;
+}
+
+.stats-header__search-pair:hover .stats-header__search-button,
+.stats-header__search-button:hover {
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  transform: scale(1.12) rotate(-8deg);
+}
+
+.stats-header__search-pair:hover .stats-header__title-button {
+  color: var(--color-accent-strong);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+/* The link to ServiceNow is a thing of its own: it lifts and tilts, and the word and the magnifier stay. */
+.stats-header__mark-link {
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.22s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.stats-header__mark-link:hover {
+  background-color: var(--color-accent-soft);
+  transform: translateY(-2px) rotate(8deg) scale(1.08);
 }
 
 /* --- the filter card ----------------------------------------------------- */
@@ -3318,6 +3636,13 @@ body {
 .stats-filters__select--team {
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3.5 19a5.5 5.5 0 0 1 11 0'/%3E%3Cpath d='M16.5 6.6a3 3 0 0 1 0 5.8M17.5 14.6A5.5 5.5 0 0 1 21 19'/%3E%3C/svg%3E"),
+    var(--field-chevron);
+}
+
+/* The cluster field of the Requests header: the two stacked servers of the resources' cards. */
+.stats-filters__select--cluster {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b82' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='4' width='16' height='6' rx='2'/%3E%3Crect x='4' y='14' width='16' height='6' rx='2'/%3E%3Cpath d='M8 7h.01M8 17h.01'/%3E%3C/svg%3E"),
     var(--field-chevron);
 }
 
@@ -3451,10 +3776,13 @@ body {
 }
 
 /* The first stage has nothing to its right to interlock with, so it keeps a
-   straight, rounded edge there. */
+   straight edge there, with its two corners a little rounded (the owner,
+   2026-11-10). The strip runs right to left and the polygon is drawn in
+   physical coordinates, so these are the top-right and bottom-right corners;
+   the left corners belong to the point of the arrow and were never visible. */
 .lifecycle__stage:first-child .lifecycle__shape--arrow {
   clip-path: polygon(100% 0, 100% 100%, var(--point) 100%, 0 50%, var(--point) 0);
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
   padding-inline: 1rem calc(var(--point) + 0.4rem);
 }
 
@@ -3880,6 +4208,15 @@ body {
 .top-table--delay th:nth-child(6),
 .top-table--delay td:nth-child(6) {
   width: 16.5%;
+}
+
+/* Every column but the activity name - heading and value alike - is centred in
+   these two tables. The name (column 2) keeps the start alignment of `.top-table th`. */
+.top-table--overrun th:not(:nth-child(2)),
+.top-table--overrun td:not(:nth-child(2)),
+.top-table--delay th:not(:nth-child(2)),
+.top-table--delay td:not(:nth-child(2)) {
+  text-align: center;
 }
 
 /* A value too wide for its column is clipped rather than allowed to widen the
@@ -4357,22 +4694,27 @@ body {
 }
 
 .knowledge__mark-icon {
-  width: 1.15rem;
-  height: 1.15rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  transition: transform 280ms var(--motion-spring);
 }
 
 .knowledge__trigger {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  flex: none;
+  width: var(--header-control);
+  height: var(--header-control);
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: 0.9rem;
   background-color: rgba(255, 255, 255, 0.16);
   color: #ffffff;
   font-size: 1.1rem;
   cursor: pointer;
+  transition:
+    background-color var(--motion-fast) ease,
+    transform 280ms var(--motion-spring);
 }
 
 .knowledge__trigger:hover,
@@ -4380,9 +4722,104 @@ body {
   background-color: rgba(255, 255, 255, 0.3);
 }
 
+.knowledge__trigger:hover .knowledge__mark-icon {
+  transform: translateY(-1px) scale(1.1);
+}
+
+.knowledge__trigger:active {
+  transform: scale(0.93);
+}
+
+.knowledge__trigger:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+/* --- the page search bar: in the header, before the sources button ---------------------------------- */
+
+.page-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.1rem;
+  /* The one part of the row that gives way: it takes up to 19rem, and a window too narrow for that
+     shortens its words (an ellipsis) down to 9rem before anything else moves. Its basis is the
+     smallest it will be, because a flex row decides where to fold from the bases - a basis of 19rem
+     would fold the row while the search could still have shrunk. */
+  flex: 1 1 9rem;
+  min-width: 9rem;
+  max-width: 19rem;
+  /* What is left after the search has taken what it wants is the gap that parts the tools from the
+     links: the three tools sit together on the far edge. */
+  margin-inline-start: auto;
+  height: var(--header-control);
+  padding: 0 1.15rem;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.94);
+  font: inherit;
+  font-size: 1.04rem;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    transform 280ms var(--motion-spring);
+}
+
+.page-search:hover,
+.page-search:focus-visible {
+  background-color: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.46);
+}
+
+.page-search:active {
+  transform: scale(0.97);
+}
+
+.page-search:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.page-search__icon {
+  width: 1.35rem;
+  height: 1.35rem;
+  flex: none;
+  transition: transform 280ms var(--motion-spring);
+}
+
+.page-search:hover .page-search__icon {
+  transform: scale(1.12) rotate(-10deg);
+}
+
+.page-search__label {
+  min-width: 0;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 77rem) {
+  .page-search {
+    flex: none;
+    min-width: 0;
+    width: var(--header-control);
+    padding: 0;
+    justify-content: center;
+  }
+
+  .page-search__label {
+    display: none;
+  }
+}
+
 .knowledge__panel {
   position: absolute;
-  top: calc(100% + 0.6rem);
+  /* Under the header's lower edge, not under the button: the button ends a header-tools-gap above it. */
+  top: calc(100% + var(--header-tools-gap) + 0.4rem);
+  transform-origin: top left;
+  animation: app-pop-in 240ms var(--motion-out) backwards;
   /* Anchored by its trailing edge, so it opens *away* from the side of the
      header the trigger sits on. The trigger is the last thing in an RTL header
      and therefore hard against the viewport's left edge; anchoring the leading
@@ -4620,6 +5057,1258 @@ body {
   color: var(--color-text-muted);
 }
 
+/* --- the ServiceNow queries window -----------------------------------------------------------------
+   The last GET sent for each table, written the way the instance's own transaction log writes it, so
+   it can be copied into a browser and compared with what the instance answers. A modal on the shared
+   dialog (`ModalDialog`), drawn from the product's tokens only - no colour is written here, so the dark
+   theme answers for it without a rule of its own.
+   ---------------------------------------------------------------------------------------------------- */
+
+/* The mark beside the link to the instance is a button, not an anchor: the link's look, without the
+   button's own chrome. */
+.knowledge__link--button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.modal-dialog.sn-queries {
+  width: min(100%, 76rem);
+  color: var(--color-text);
+  font-family: inherit;
+}
+
+.sn-queries__header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.9rem 1.3rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.sn-queries__heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.sn-queries__mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-md);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.sn-queries__mark svg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.sn-queries__headline {
+  min-width: 0;
+}
+
+.sn-queries__title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--color-heading);
+  outline: none;
+}
+
+.sn-queries__lede {
+  margin: 0.2rem 0 0;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--color-text-muted);
+}
+
+.sn-queries__close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-heading);
+  cursor: pointer;
+}
+
+.sn-queries__close:hover {
+  background-color: var(--color-accent-soft);
+}
+
+.sn-queries__close svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.sn-queries__refresh {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sn-queries__refresh:hover:not(:disabled) {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.sn-queries__refresh:disabled {
+  cursor: progress;
+  color: var(--color-text-muted);
+}
+
+.sn-queries__refresh-icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.sn-queries__close:focus-visible,
+.sn-queries__refresh:focus-visible,
+.sn-query__button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.sn-queries__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.1rem;
+  margin: 0;
+  padding: 0.55rem 1.3rem;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-surface-muted);
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+/* "Show every address in full": a toggle, at the far end of the summary line. */
+.sn-queries__expand-all {
+  margin-inline-start: auto;
+  padding: 0.2rem 0.65rem;
+}
+
+.sn-queries__expand-all[aria-pressed="true"] {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.sn-queries__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem 1.3rem 1.2rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
+}
+
+.sn-queries__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sn-queries__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+
+.sn-queries__skeleton {
+  display: block;
+  width: 100%;
+  height: 4.6rem;
+  border-radius: var(--radius-md);
+}
+
+/* The two kinds of request: every round, and the weekly ones. Each is a section with its own heading. */
+.sn-cadence {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.sn-cadence + .sn-cadence {
+  margin-block-start: 1.6rem;
+}
+
+.sn-cadence__title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  padding-block-end: 0.4rem;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-heading);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.sn-cadence__count {
+  padding: 0.02rem 0.6rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.sn-cadence__empty {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+}
+
+/* The three lists of the window: what the hourly pull asks, what the first sync asked, what the
+   database holds (2026-11-10). A strip of tabs under the header; the chosen one is underlined in the
+   accent. Only tokens of the page, so the dark theme needs nothing of its own. */
+.sn-tabs {
+  display: flex;
+  gap: 0.2rem;
+  padding: 0 1.3rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.sn-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: -1px;
+  padding: 0.6rem 0.95rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sn-tabs__tab:hover {
+  color: var(--color-heading);
+}
+
+.sn-tabs__tab[aria-selected="true"] {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-heading);
+}
+
+.sn-tabs__tab:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.sn-tabs__count {
+  padding: 0.02rem 0.55rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+/* The general sync: what the pass read, when, and where the hourly sync took over. */
+.sn-general {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-bottom: 1.1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+}
+
+.sn-general__lead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin: 0;
+  color: var(--color-heading);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.sn-general__note {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+}
+
+.sn-general__facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.sn-general__facts li {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.sn-general__label {
+  flex: 0 0 auto;
+  min-width: 5.5rem;
+  color: var(--color-text-muted);
+  font-weight: 700;
+}
+
+/* The tables of the database: a name and a number, a row each. */
+.sn-dbtables {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.sn-dbtables__lead,
+.sn-dbtables__sub {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+}
+
+.sn-dbtables__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+}
+
+.sn-dbtables__total {
+  color: var(--color-heading);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.sn-dbtables__filter {
+  flex: 1 1 12rem;
+  max-width: 20rem;
+}
+
+.sn-dbtables__filter input {
+  width: 100%;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.sn-dbtables__order {
+  display: inline-flex;
+  margin-inline-start: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.sn-dbtables__order button {
+  padding: 0.25rem 0.8rem;
+  border: 0;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sn-dbtables__order button[aria-pressed="true"] {
+  background-color: var(--color-accent);
+  color: var(--color-surface);
+}
+
+.sn-dbtables__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  /* A wide gap between two cells, so a number is read with the name under the same line. */
+  gap: 0.35rem 3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The count sits right beside its table's name (the owner: "ולידם את מספר הרשומות"), not at the far
+   end of the cell: next to the name of the table it belongs to. */
+.sn-dbtables__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 1rem;
+  padding: 0.3rem 0.1rem;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.85rem;
+}
+
+.sn-dbtables__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-heading);
+  font-size: 0.82rem;
+}
+
+.sn-dbtables__rows {
+  flex: 0 0 auto;
+  color: var(--color-heading);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sn-dbtables__rows--empty,
+.sn-dbtables__rows--unknown {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.sn-queries__note {
+  margin: 0.9rem 0 0;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+/* A family of tables: a parent and the tables whose reading hangs on it (2026-11-07, redrawn the
+   same day). One white card with the family's colour on its top edge and a tinted head; the parent is
+   the first row and its children hang under it on a drawn line, so the relation is seen and not read.
+   The colour is only ever a second signal: the head names the family and the rows say what they hang
+   on. */
+.sn-family {
+  --family: var(--sn-family-6);
+  --family-ground: var(--sn-family-6-ground);
+  --family-text: var(--sn-family-6-text);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-top: 3px solid var(--family);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  overflow: hidden;
+}
+
+.sn-family--1 {
+  --family: var(--sn-family-1);
+  --family-ground: var(--sn-family-1-ground);
+  --family-text: var(--sn-family-1-text);
+}
+
+.sn-family--2 {
+  --family: var(--sn-family-2);
+  --family-ground: var(--sn-family-2-ground);
+  --family-text: var(--sn-family-2-text);
+}
+
+.sn-family--3 {
+  --family: var(--sn-family-3);
+  --family-ground: var(--sn-family-3-ground);
+  --family-text: var(--sn-family-3-text);
+}
+
+.sn-family--4 {
+  --family: var(--sn-family-4);
+  --family-ground: var(--sn-family-4-ground);
+  --family-text: var(--sn-family-4-text);
+}
+
+.sn-family--5 {
+  --family: var(--sn-family-5);
+  --family-ground: var(--sn-family-5-ground);
+  --family-text: var(--sn-family-5-text);
+}
+
+.sn-family__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.7rem;
+  padding: 0.55rem 0.95rem;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--family-ground);
+  color: var(--family-text);
+}
+
+.sn-family__title {
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.sn-family__table {
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  font-size: 0.86rem;
+  font-weight: 600;
+  unicode-bidi: isolate;
+}
+
+.sn-family__count {
+  font-size: 0.8rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.sn-family__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 0.85rem 0.95rem 0.95rem;
+  list-style: none;
+}
+
+/* The tree: what hangs on a table sits one step in, on a line that leaves the card above it and ends
+   at the child's own head. A child of a child is one step further. */
+.sn-family .sn-query[data-depth="1"],
+.sn-family .sn-query[data-depth="2"],
+.sn-family .sn-query[data-depth="3"] {
+  position: relative;
+  margin-inline-start: 2.2rem;
+}
+
+.sn-family .sn-query[data-depth="2"] {
+  margin-inline-start: 4.4rem;
+}
+
+.sn-family .sn-query[data-depth="3"] {
+  margin-inline-start: 6.6rem;
+}
+
+.sn-family .sn-query[data-depth="1"]::before,
+.sn-family .sn-query[data-depth="2"]::before,
+.sn-family .sn-query[data-depth="3"]::before {
+  content: "";
+  position: absolute;
+  inset-block: -0.7rem -0.7rem;
+  inset-inline-start: -1.3rem;
+  border-inline-start: 2px solid var(--family);
+  opacity: 0.55;
+}
+
+.sn-family .sn-query[data-depth="1"]::after,
+.sn-family .sn-query[data-depth="2"]::after,
+.sn-family .sn-query[data-depth="3"]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 1.3rem;
+  inset-inline-start: -1.3rem;
+  width: 1.3rem;
+  border-block-start: 2px solid var(--family);
+  opacity: 0.55;
+}
+
+/* The last child's line ends at its stub instead of running on. */
+.sn-family .sn-family__rows > .sn-query[data-depth]:last-child::before {
+  inset-block-end: auto;
+  height: calc(1.3rem + 0.7rem);
+}
+
+/* "Depends on <table>": the mark on a child's row, quiet text - the line already says it. The parent's
+   own mark is the same shape. */
+.sn-query__depends {
+  padding: 0.08rem 0.65rem;
+  border: 1px solid var(--family);
+  border-radius: var(--radius-pill);
+  color: var(--family-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sn-query__depends bdi {
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  unicode-bidi: isolate;
+}
+
+.sn-query__depends--parent {
+  background-color: var(--family-ground);
+}
+
+/* What the last round decided about a read: read (the accent), or skipped (the quiet chip). */
+.sn-query__chip--sent {
+  border-color: var(--family);
+  background-color: var(--family-ground);
+  color: var(--family-text);
+}
+
+/* The foot of a row: what the last round did with the table at the start, and at the end how the request
+   ended - the time it took, then the status and the answer's chip as one joined control. */
+.sn-query__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.8rem;
+}
+
+.sn-query__answer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
+/* The time the request took: a quiet chip with a clock; "not measured yet" is dimmer. */
+.sn-query__duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.sn-query__duration--unknown {
+  border-style: dashed;
+  opacity: 0.85;
+}
+
+.sn-query__duration-icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  flex: none;
+}
+
+/* Status and output: one rounded pill made of two segments. The status keeps its signal colour (soft
+   green on the ground, red for a failure); the output segment is the button that opens the answer. */
+.sn-query__segment {
+  display: inline-flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+}
+
+.sn-query__segment .sn-query__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.sn-query__segment > * + * {
+  border-inline-start: 1px solid var(--color-border-strong);
+}
+
+/* The time the request took is the third segment of the same pill, shaped like the status at the
+   other end: the same height, padding and weight, on the plain ground. */
+.sn-query__segment .sn-query__duration {
+  padding: 0.2rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background-color: var(--color-surface);
+  font-size: 0.82rem;
+  font-weight: 700;
+  opacity: 1;
+}
+
+.sn-query__segment .sn-query__chip--ok {
+  background-color: var(--color-ok-surface);
+  color: var(--color-ok);
+}
+
+.sn-query__segment .sn-query__chip--bad {
+  background-color: var(--color-error);
+  color: var(--color-surface);
+}
+
+.sn-query__segment .sn-query__chip--quiet {
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.sn-query__segment .sn-query__chip--toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+/* What the last round did with the table: a grey sentence; one that pulled takes the family's colour. */
+.sn-query__round {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.sn-query__round bdi {
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  unicode-bidi: isolate;
+}
+
+.sn-query__round--pulled {
+  color: var(--family-text);
+}
+
+/* A table that is not asked for at all: its content is built from the records of others. Dashed, like
+   the empty box under it, because there is no request here to look at. */
+/* "Read once a week ..." under the head of a table that is read now and then. */
+.sn-query__cadence {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--color-text-muted);
+}
+
+/* How the tables are read (2026-11-07): a few short lines that open from the mark in the summary bar
+   - on hover, on focus or on a press (the owner: "if I rest the mouse on it, it shows"). One line each,
+   the label on the start edge and the sentence beside it. Tokens of the product only, so the dark
+   theme answers for it. */
+.sn-queries__help {
+  position: relative;
+  display: inline-flex;
+}
+
+.sn-queries__help-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.2rem;
+  border: 0;
+  border-bottom: 1px dashed var(--color-border-strong);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: help;
+}
+
+.sn-queries__help-button:hover,
+.sn-queries__help-button[aria-expanded="true"] {
+  color: var(--color-accent-strong);
+  border-bottom-color: var(--color-accent-border);
+}
+
+.sn-queries__help-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.sn-queries__help-icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.sn-queries__popover {
+  position: absolute;
+  z-index: 5;
+  inset-block-start: calc(100% + 0.35rem);
+  inset-inline-start: 0;
+  width: min(46rem, 80vw);
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+  color: var(--color-text);
+  font-size: 1rem;
+}
+
+.sn-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sn-guide__item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.sn-guide__label {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 7.4rem;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-muted);
+  color: var(--color-heading);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* No request at all: dashed, the way a thing that is not there is drawn. */
+.sn-guide__item[data-kind="derived"] .sn-guide__label {
+  border-style: dashed;
+}
+
+.sn-guide__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.sn-guide__names {
+  font-weight: 600;
+  color: var(--color-heading);
+}
+
+.sn-guide bdi {
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  unicode-bidi: isolate;
+}
+
+/* One table: its name, why it is read, when it was last asked and how that ended - then the address. */
+.sn-query {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.6rem 0.8rem 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+}
+
+.sn-query__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+}
+
+.sn-query__table {
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--color-heading);
+  unicode-bidi: isolate;
+}
+
+.sn-query__purpose {
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+/* The facts sit at the far end of the line, away from the name - and they are what the row is
+   about: when the request left, how it ended, what the answer held. So they are read first: larger
+   than the rest of the row, bolder, and the status and the count in solid colour. */
+/* The far end of the head: the mark of the table (a parent, or what it depends on), then - on its
+   left - when it was last pulled. */
+.sn-query__tail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.9rem;
+  margin-inline-start: auto;
+}
+
+.sn-query__tail .sn-query__facts {
+  margin-inline-start: 0;
+}
+
+.sn-query__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+  margin-inline-start: auto;
+  font-size: 0.9rem;
+  color: var(--color-text);
+}
+
+.sn-query__when {
+  font-size: 0.84rem;
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
+.sn-query__chip {
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sn-query__facts .sn-query__chip {
+  padding: 0.12rem 0.7rem;
+  border-width: 1.5px;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.sn-query__chip--ok {
+  border-color: var(--color-ok);
+  background-color: var(--color-ok);
+  color: var(--color-surface);
+}
+
+.sn-query__chip--bad {
+  border-color: var(--color-error);
+  background-color: var(--color-error);
+  color: var(--color-surface);
+}
+
+/* An empty answer is the common, quiet state: outlined, not filled. An answer with rows is the one
+   that is waited for: solid accent. */
+.sn-query__chip--quiet {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-muted);
+}
+
+.sn-query__facts .sn-query__chip--quiet {
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.sn-query__chip--rows {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent);
+  color: var(--color-surface);
+}
+
+/* The chip of the answer is the way to see it: it says `output`, it has a small arrow, and pressing it
+   opens the output. It is a button dressed as the chip it always was, so it keeps the chip's colour -
+   quiet for an empty answer, accent for rows - and only shows that it can be pressed. */
+.sn-query__chip--toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.sn-query__chip--toggle.sn-query__chip--quiet:hover,
+.sn-query__chip--toggle.sn-query__chip--quiet[aria-expanded="true"] {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.sn-query__chip--toggle.sn-query__chip--rows:hover,
+.sn-query__chip--toggle.sn-query__chip--rows[aria-expanded="true"] {
+  border-color: var(--color-accent-strong);
+  background-color: var(--color-accent-strong);
+}
+
+.sn-query__chip--toggle:focus-visible,
+.sn-query__output-copy:focus-visible,
+.sn-query__output-body:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.sn-query__chip-arrow {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex: none;
+  transition: transform 160ms ease;
+}
+
+.sn-query__chip--toggle[aria-expanded="true"] .sn-query__chip-arrow {
+  transform: rotate(180deg);
+}
+
+/* The address and its two buttons are one box. The address reads left to right whatever the page does:
+   the text starts at the box's left edge, and the buttons sit inside it, in its bottom-right corner. The
+   right edge of the box is the buttons' own gutter - the text wraps before it - so a button never
+   covers a letter, closed (two lines) or open (every parameter on a line). */
+.sn-query__address {
+  position: relative;
+  min-width: 0;
+  min-height: 3.1rem;
+  padding: 0.5rem 5.4rem 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-muted);
+  direction: ltr;
+}
+
+.sn-query__url {
+  display: block;
+  min-width: 0;
+  color: var(--color-text);
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  font-size: 0.88rem;
+  line-height: 1.65;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* Closed: two lines - enough for the path and the whole window of the query, which is what is looked
+   at - and an ellipsis where the rest is. The whole text is still in the box, so selecting it copies
+   all of it. */
+.sn-query__clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.sn-query__line {
+  display: inline;
+}
+
+/* Open: every parameter on a line of its own, wrapping where a name ends. */
+.sn-query__url--open .sn-query__clamp {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+
+.sn-query__url--open .sn-query__line {
+  display: block;
+}
+
+.sn-query__param {
+  color: var(--color-accent-strong);
+  font-weight: 600;
+}
+
+/* The window of the request in the application's own time, under its address. */
+.sn-query__window {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.55;
+  color: var(--color-text-muted);
+}
+
+.sn-query__window bdi {
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sn-query__window-utc bdi {
+  color: var(--color-text-muted);
+}
+
+.sn-query__actions {
+  position: absolute;
+  right: 0.45rem;
+  bottom: 0.45rem;
+  display: flex;
+  gap: 0.3rem;
+}
+
+.sn-query__button {
+  display: inline-grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.sn-query__button:hover {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.sn-query__button svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.sn-query__button--done,
+.sn-query__button--done:hover {
+  border-color: transparent;
+  background-color: var(--color-ok-surface);
+  color: var(--color-ok);
+}
+
+.sn-query__chevron {
+  transition: transform 160ms ease;
+}
+
+.sn-query__button[aria-expanded="true"] .sn-query__chevron {
+  transform: rotate(180deg);
+}
+
+/* The confirmation is a chip among the facts, at the line the eye is already on, with nothing under
+   it - and it joins at the start of the group, so none of the other facts moves. */
+.sn-query__chip--flash {
+  animation: sn-query-flash 140ms ease-out;
+}
+
+@keyframes sn-query-flash {
+  from {
+    opacity: 0;
+    transform: translateY(0.2rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* What the instance answered: a bar with what it held, then the JSON itself, scrolling inside its own
+   box so a long answer never lengthens the row. */
+.sn-query__output {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-muted);
+  overflow: hidden;
+}
+
+.sn-query__output-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1rem;
+  padding: 0.5rem 0.8rem;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.88rem;
+  color: var(--color-text-muted);
+}
+
+.sn-query__output-stat {
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.sn-query__output-cut {
+  color: var(--color-warn);
+  font-weight: 600;
+}
+
+.sn-query__output-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-inline-start: auto;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sn-query__output-copy:hover {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.sn-query__output-copy svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.sn-query__output-body {
+  max-height: 24rem;
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  overflow: auto;
+  color: var(--color-text);
+  font-family: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  text-align: left;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.sn-json__key {
+  color: var(--color-accent-strong);
+}
+
+.sn-query__output-note {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  font-size: 0.88rem;
+  color: var(--color-text-muted);
+}
+
+.sn-query__pending {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+@media (max-width: 60rem) {
+  .sn-queries__header {
+    flex-wrap: wrap;
+  }
+
+  .sn-query__facts {
+    margin-inline-start: 0;
+  }
+}
+
 /* --- knowledge management (Phase 15.5) ---
    Two visual jobs beyond the ordinary. Source facts must not look like fields
    somebody could be given permission to edit, and general reference must not
@@ -4794,14 +6483,6 @@ body {
 
 .knowledge-note--ok {
   color: var(--color-ok);
-}
-
-.knowledge-note--general {
-  border-inline-start: 3px solid var(--color-warn);
-  background-color: var(--color-warn-surface);
-  color: var(--color-warn);
-  padding: 0.5rem 0.7rem;
-  border-radius: 0.4rem;
 }
 
 .knowledge-list {
@@ -5040,71 +6721,6 @@ body {
   color: var(--color-text-muted);
 }
 
-/* --- the reference library, marked apart from company truth --- */
-
-.knowledge-badge {
-  font-size: 0.75rem;
-  padding: 0.05rem 0.4rem;
-  border-radius: 0.35rem;
-  border: 1px solid var(--color-border);
-  color: var(--color-text-muted);
-  white-space: nowrap;
-}
-
-.knowledge-badge--general {
-  border-color: var(--color-warn);
-  background-color: var(--color-warn-surface);
-  color: var(--color-warn);
-}
-
-.knowledge-state {
-  font-size: 0.8rem;
-  margin-inline-start: auto;
-}
-
-.knowledge-state--current {
-  color: var(--color-ok);
-}
-
-.knowledge-state--superseded,
-.knowledge-state--retired {
-  color: var(--color-text-muted);
-}
-
-.knowledge-provenance {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.15rem 0.75rem;
-  margin: 0.5rem 0 0;
-  font-size: 0.85rem;
-}
-
-.knowledge-provenance dt {
-  color: var(--color-text-muted);
-}
-
-.knowledge-provenance dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.knowledge-body {
-  margin-top: 0.6rem;
-  border-top: 1px dashed var(--color-border);
-  padding-top: 0.6rem;
-}
-
-.knowledge-body__text {
-  white-space: pre-wrap;
-  overflow-x: auto;
-  font-size: 0.85rem;
-  line-height: 1.7;
-  background-color: var(--color-background);
-  border-radius: 0.45rem;
-  padding: 0.6rem 0.75rem;
-  margin: 0;
-}
-
 @media (max-width: 40rem) {
   .knowledge-list__item,
   .knowledge-list__row {
@@ -5121,8 +6737,7 @@ body {
     font-size: 0.9rem;
   }
 
-  .service-source__facts,
-  .knowledge-provenance {
+  .service-source__facts {
     grid-template-columns: 1fr;
   }
 }
@@ -6124,6 +7739,25 @@ body {
 .bp-table thead th[aria-sort="descending"] .bp-table__sort-mark {
   fill: var(--color-accent);
   opacity: 1;
+}
+
+/* A row opens its activity: it says so under the pointer and while it has the keyboard. */
+.bp-table__row {
+  cursor: pointer;
+}
+
+.bp-table__row td {
+  transition: background-color 0.15s ease;
+}
+
+.bp-table__row:hover td,
+.bp-table__row:focus-visible td {
+  background-color: var(--color-accent-soft);
+}
+
+.bp-table__row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 /* The record number is the way into ServiceNow, so it reads as one. */
@@ -7198,6 +8832,24 @@ body {
   justify-content: center;
   padding: 3.6rem 1rem 1rem;
   background-color: rgba(21, 33, 58, 0.58);
+  /* A scroll that reaches the end of the dialog's own list stops there instead of carrying on into the
+     page. */
+  overscroll-behavior: contain;
+}
+
+/* A dialog is open (ModalDialog puts this on <html> for as long as any is): the page behind is held
+   where it was, so the wheel over the dim area - or a finger on it - moves nothing. The gutter stays,
+   so nothing under the overlay shifts sideways when the page's scrollbar goes. */
+html.modal-open {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+/* The dialog of a list of records is as long as its rows (dashboards.css): a little less room above it,
+   and on a screen too low even so, the overlay itself carries the rest. */
+.modal-overlay:has(.ops-records--search) {
+  padding-top: 1.2rem;
+  overflow-y: auto;
 }
 
 .modal-dialog {
@@ -7210,14 +8862,36 @@ body {
   outline: none;
 }
 
+/* The record is drawn at `--record-zoom`: 1 on a very tall window, and a notch smaller on each lower one
+   so that more of it shows - on a full-HD screen a whole ticket fits without a scroll. (A media query
+   counts a rem as 16px: 68.75rem is 1100px of window height, 56.25rem 900px and 46rem 736px.) */
+@media (max-height: 68.75rem) {
+  :root {
+    --record-zoom: 0.92;
+  }
+}
+
+@media (max-height: 56.25rem) {
+  :root {
+    --record-zoom: 0.88;
+  }
+}
+
+@media (max-height: 46rem) {
+  :root {
+    --record-zoom: 0.84;
+  }
+}
+
 .coord-dialog {
-  width: min(100%, clamp(54rem, 74vw, 92rem));
+  /* A length counts at the zoom the dialog is drawn at, so the width (the list's own) and the height
+     limit are divided by it: the dialog stands as wide as a list and fills the screen at any zoom. */
+  width: min(100%, calc(var(--records-dialog-width) / var(--record-zoom)));
   color: var(--color-text);
   font-family: inherit;
-  /* The record is shown a tenth smaller, like a zoomed-out page; the height limit is
-     widened by the same factor so the dialog still fills the screen. */
-  zoom: 0.84;
-  max-height: calc((100vh - 4.6rem) / 0.84);
+  zoom: var(--record-zoom);
+  min-height: min(calc((100vh - 4.6rem) / var(--record-zoom)), calc(46rem / var(--record-zoom)));
+  max-height: calc((100vh - 4.6rem) / var(--record-zoom));
 }
 
 /* The title is centred in the dialog - the status and the close button are at the
@@ -7298,6 +8972,32 @@ body {
   color: var(--coord-muted);
   font-size: 0.9rem;
   white-space: nowrap;
+}
+
+/* The activity's area (`u_merhav`), a chip on the right of the position. The expected value is quiet:
+   a grey chip in a grey frame. Any other value is written in red, in a red frame. */
+.coord-area {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.75rem;
+  border: 1.5px solid;
+  border-radius: 999px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.coord-area--government {
+  border-color: #9aa5b5;
+  background-color: #f1f3f6;
+  color: #3b4453;
+}
+
+.coord-area--other {
+  border-color: #d93636;
+  background-color: #fff1f0;
+  color: #b3201f;
 }
 
 /* The arrows stand at the two sides of the page, outside the dialog, level with its
@@ -7619,6 +9319,11 @@ body {
   font-style: normal;
 }
 
+/* A value that says all is well ("אין השפעה"): the product's green (lifted for the dark ground by the token). */
+.coord-value--ok {
+  color: var(--color-ok);
+}
+
 .coord-team {
   display: inline-flex;
   align-items: center;
@@ -7851,6 +9556,14 @@ body {
   color: var(--coord-ink);
 }
 
+.coord-files__head-icon {
+  flex: none;
+  align-self: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  color: #1d5fc1;
+}
+
 .coord-files__body {
   padding: 0.7rem 0.9rem 0.85rem;
 }
@@ -8003,6 +9716,7 @@ body {
    the meeting reads, so it is the largest running text in the dialog and set with
    room to read: 1.3rem, a generous line height, no clipping. */
 .coord-hero {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.95rem;
@@ -8521,7 +10235,7 @@ body {
   justify-content: center;
   min-width: 1.9rem;
   height: 1.9rem;
-  padding-inline: 0.45rem;
+  padding-inline: 0.8rem;
   border-radius: 999px;
   background-color: #ffe9b8;
   font-size: 1rem;
@@ -8557,7 +10271,7 @@ body {
 
 .coord-similar__row {
   display: grid;
-  grid-template-columns: 7rem minmax(0, 1fr) 9rem 10.5rem 7.5rem;
+  grid-template-columns: 7rem minmax(0, 1fr) 11.5rem 7.5rem;
   align-items: center;
   gap: 0.9rem;
   padding: 0.6rem 0.9rem;
@@ -8573,18 +10287,28 @@ body {
   border-top: 0;
 }
 
+/* A precedent that opens its record: the whole row is the target, so the whole row lights up under the
+   pointer (and while the name has the keyboard) - the reader sees that it can be pressed. */
+.coord-similar__row--open {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.coord-similar__row--open:hover,
+.coord-similar__row--open:focus-within {
+  background-color: #fff3d0;
+}
+
+.coord-similar__row--open:hover .coord-similar__title {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
 .coord-similar__number {
   /* The number never has more to say than this: it hugs the right edge and leaves the
      room to the name and the team. */
   justify-self: start;
   white-space: nowrap;
-}
-
-.coord-similar__team {
-  /* Fixed columns, one grid per row: the team, the date and the state sit at the same place
-     in every row, whatever their text. */
-  justify-self: start;
-  max-width: 100%;
 }
 
 .coord-similar__number a {
@@ -8621,10 +10345,20 @@ body {
   border-radius: 0.3rem;
 }
 
+/* The date is what a reader of the precedents looks for first: a strong blue on a tinted chip, in
+   bold, not the muted grey of a note. (Fixed columns, one grid per row: the date and the state sit
+   at the same place in every row.) */
 .coord-similar__when {
   justify-self: start;
-  font-size: 0.95rem;
-  color: var(--coord-muted);
+  padding: 0.25rem 0.7rem;
+  border: 1px solid #9ec5fe;
+  border-radius: 0.45rem;
+  background-color: #dbeafe;
+  color: #0a3a8a;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .coord-similar__more {
@@ -8633,6 +10367,93 @@ body {
   border-top: 1px solid #f3e7c4;
   font-size: 0.9rem;
   color: var(--coord-muted);
+}
+
+/* --- "מהות הפעילות": the nature and the precedents, one section ------------------------------------
+   The look of the problem dialog's "מהות התקלה": a card with a tinted heading, the two answers side by
+   side as cards, and the precedents under them in the amber list the activity's record already has. It
+   stands above the rule of "נוהל מתח". */
+.coord-essence {
+  min-width: 0;
+  padding: 0 0 0.9rem;
+  border: 1px solid #d9e5f3;
+  border-radius: 0.6rem;
+  background-color: #ffffff;
+}
+
+.coord-essence__heading {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid #d9e5f3;
+  border-radius: 0.55rem 0.55rem 0 0;
+  background-color: #eaf2fc;
+  color: var(--coord-ink);
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.coord-essence__icon {
+  display: inline-flex;
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  color: #1d5fc1;
+}
+
+.coord-essence__icon svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.coord-essence__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.9rem 0.9rem 0;
+}
+
+.coord-essence__field {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 0.2rem;
+  min-width: 0;
+  min-height: 4.1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #dde8f5;
+  border-radius: 0.7rem;
+  background-color: #ffffff;
+}
+
+.coord-essence__field dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.5rem;
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--coord-muted);
+  overflow-wrap: anywhere;
+}
+
+.coord-essence__field dd {
+  margin: 0;
+  font-size: 1.22rem;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--coord-ink);
+  overflow-wrap: anywhere;
+}
+
+.coord-essence__similar {
+  margin: 0.9rem 0.9rem 0;
 }
 
 /* No files: one short word in the top bar, not a row. */
@@ -8656,6 +10477,23 @@ body {
 .coord-files-note--problem {
   background-color: var(--color-error-surface);
   color: var(--color-error);
+}
+
+/* The note is in the first section's left corner (the hero, which is positioned for it), a notch
+   smaller than a chip on its own, and takes no room from the title: it floats above the hero's
+   padding. */
+.coord-hero > .coord-files-note {
+  position: absolute;
+  top: 0.55rem;
+  left: 0.8rem;
+  gap: 0.35rem;
+  padding: 0.1rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.coord-hero > .coord-files-note .coord-files-note__icon {
+  width: 0.95rem;
+  height: 0.95rem;
 }
 
 /* --- today, on the board --------------------------------------------------------------- */
@@ -8765,6 +10603,10 @@ body {
   }
 
   .coord-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .coord-essence__fields {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -10724,7 +12566,6 @@ body {
 .coord-similar-value__count,
 .ai-readiness__chip,
 .knowledge-chip,
-.knowledge-state,
 .knowledge__status,
 .bp-message__tag,
 .dci-chip,
@@ -10746,4 +12587,229 @@ body {
 .dci-type,
 .dci-continuity {
   flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   One look for a column heading, in every table of every page
+   ---------------------------------------------------------------------------
+   The Activities tables (`.top-table th`) set the standard: bold ink on the tinted header row,
+   ruled off from the body. The other tables of the application drew their headings smaller, paler
+   or lighter, so the same kind of cell read differently from page to page; they are brought to it
+   here, after their own rules. (The dashboards' tables do the same in dashboards.css.) */
+.assistant-record-results__table th,
+.dashboard__table th,
+.bp-table thead th,
+.coord-related__table th,
+.dci-outages thead th {
+  background-color: #dcebfd;
+  color: var(--color-heading);
+  font-size: 0.95rem;
+  font-weight: 700;
+  border-bottom: 2px solid var(--color-accent-border);
+}
+
+/* --- the exceptions of a finished activity: the plan against what happened ---------------------------
+   Three cards for what can differ: the start, the end and the length. The section has no title of its
+   own: its ground is a rose wash, which is what says it is the exceptions. Only this section: the rest
+   of the record dialog is untouched. */
+
+.coord-exceptions {
+  --exc-line: #f0bdba;
+  --exc-wash-top: #fff1f0;
+  --exc-wash: #fde3e1;
+  --exc-card: #ffffff;
+  --exc-card-line: #f1d4d1;
+  --exc-rule: #f2e2e0;
+  --exc-ink: #3d4d6e;
+  --exc-icon-bg: #eaf3ff;
+  --exc-icon: #1d5fc1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 1rem 1.2rem 1.15rem;
+  border: 1px solid var(--exc-line);
+  border-radius: 0.8rem;
+  background: linear-gradient(180deg, var(--exc-wash-top) 0%, var(--exc-wash) 100%);
+}
+
+/* The line over the cards: red, centred, and the only thing in the section that is not a card. */
+.coord-exceptions__title {
+  margin: 0;
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+  color: var(--color-error);
+}
+
+.coord-exceptions__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem 0.7rem;
+}
+
+/* A card is three rows - its title, its two figures, its difference - and the cards of a row share those
+   rows (a subgrid), so the rule above every difference is on one line across the three, whatever
+   each difference holds under it. */
+.coord-exceptions__card {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0.5rem;
+  min-width: 0;
+  padding: 0.75rem 0.95rem 0.8rem;
+  border: 1px solid var(--exc-card-line);
+  border-radius: 0.7rem;
+  background-color: var(--exc-card);
+}
+
+.coord-exceptions__card-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+}
+
+.coord-exceptions__card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.5rem;
+  background-color: var(--exc-icon-bg);
+  color: var(--exc-icon);
+}
+
+.coord-exceptions__card-icon svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.coord-exceptions__rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.coord-exceptions__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px dashed var(--exc-rule);
+}
+
+.coord-exceptions__row:last-child {
+  border-bottom: 0;
+}
+
+.coord-exceptions__row dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.45rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-exceptions__row dd {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--coord-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* The plan is a notch quieter than what happened. */
+.coord-exceptions__row[data-side="planned"] dd {
+  font-weight: 600;
+  color: var(--exc-ink);
+}
+
+/* The difference, last in its card and at its foot whatever the card above it holds. The three feet are
+   one band (the height of the tallest thing a foot holds, the red chip) and what each says is centred
+   in it, so "הפרש התחלה  בזמן" stands at the height "איחור  [1 ש' 30 דק']" does in the card beside it. */
+.coord-exceptions__verdict {
+  display: flex;
+  align-items: center;
+  min-height: 2.7rem;
+  padding-block: 0.4rem 0.1rem;
+  border-top: 1px solid var(--exc-rule);
+}
+
+/* The label and the figure share one baseline, whatever size each is and however tall the chip round the
+   figure is: their centres used to be level, so the smaller label sat a hair off the figure's line. */
+.coord-exceptions__diff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.7rem;
+}
+
+.coord-exceptions__diff-label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.45rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--coord-muted);
+}
+
+.coord-exceptions__none {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #3b4453;
+}
+
+/* "בזמן": the start was on time. Green - the product's own - at the weight of the words around it. */
+.coord-exceptions__none.coord-exceptions__on-time {
+  color: var(--color-ok);
+}
+
+.coord-exceptions__diff .top-table__flag-chip {
+  font-size: 1.05rem;
+}
+
+/* "פי 224 מהמתוכנן": the overrun said the way a person would say it. It stands on the figure's own
+   line, to the left of the red chip on this right-to-left page, and drops under it only when the
+   card is too narrow to hold both. */
+.coord-exceptions__note {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #a81f1f;
+}
+
+/* The names checkbox now lives in the dialogs' footer; the bar it left behind may have nothing in it. */
+.coord-record-bar:empty {
+  display: none;
+}
+
+.coord-names-toggle--footer {
+  margin-inline-start: auto;
+  font-size: 0.95rem;
+}
+
+/* --- "נוהל מתח": a rule under the similar activities, and a large centred title ---------------------- */
+.coord-procedure {
+  /* The rule has room above it: the dialog's own gap, and this. */
+  margin-top: 1.4rem;
+  padding-top: 3.1rem;
+  border-top: 3px solid var(--color-border-strong);
+  text-align: center;
+}
+
+.coord-procedure__title {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--color-heading);
 }

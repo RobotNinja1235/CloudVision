@@ -40,6 +40,11 @@ is worth stating because Hebrew leaves it to context:
     first to last.
 bare ``השבוע`` / ``החודש``
     The calendar period in progress, from its start until now.
+
+**Days of the week** ("ביום שלישי", "משלישי שעבר עד היום", "של שבוע שעבר עד יום שלישי") are placed
+by :func:`_weekday_window`: ``שעבר``/``האחרון`` is the nearest one before today, ``הקרוב``/``הבא``
+the nearest after it, and with a calendar week in the sentence the weekdays are that week's. A
+weekday that cannot be placed ("עד יום שלישי" with no direction) is refused, never guessed.
 """
 
 from __future__ import annotations
@@ -188,6 +193,7 @@ _MONTH_NAMES: dict[str, int] = {
     "november": 11,
     "december": 12,
 }
+_MONTH_ALTERNATION = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
 #: A month name, and **the year when one was written**.
 #:
 #: The year used to be discarded outright: "בספטמבר 2025" resolved to September
@@ -207,6 +213,40 @@ _ISO_DATE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 _LOCAL_DATE = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b")
 _SHORT_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?!/|\d)")
 
+#: ``DD.MM`` written with dots is a date only when a word that introduces a date comes right
+#: before it ("בין 1.10 ל-10.10", "מ-1.11 עד 5.11", "ב-3.5"). A bare "3.5" is a quantity -
+#: "3.5 TB" - and reading it as the third of May would be a window nobody asked for.
+_DOT_DATE_INTRODUCED = re.compile(
+    r"(?:^|[\s(,])(?:בין|מאז|עד|ועד|מיום|מתאריך|ביום|בתאריך|מה-?|מ-?|ב-?|ל-?"
+    r"|until|since|from|to|and|on)\s*"
+    r"(\d{1,2})\.(\d{1,2})(?![\d./:])",
+    re.IGNORECASE,
+)
+
+#: A day and a month name: "ב-20 באוקטובר", "20 באוקטובר 2026", "1 בנובמבר". The preposition
+#: ב / ל / מ attaches to the month ("באוקטובר"). The year is the caller's clock's unless written.
+#: Two days of one month: "בין 1 ל-10 באוקטובר".
+_DAY_MONTH = re.compile(
+    rf"(?<![\d/.:])(\d{{1,2}})\s*[בלמ]?-?\s*({_MONTH_ALTERNATION})(?![\w{_HEBREW_LETTERS}])"
+    r"(?:\s+(\d{4}))?",
+    re.IGNORECASE,
+)
+_DAY_SPAN_IN_MONTH = re.compile(
+    rf"(?:בין|מ-?)\s*(\d{{1,2}})\s*(?:ל-?|ועד|עד|-|–)\s*(\d{{1,2}})\s*[בלמ]?-?\s*"
+    rf"({_MONTH_ALTERNATION})(?![\w{_HEBREW_LETTERS}])(?:\s+(\d{{4}}))?",
+    re.IGNORECASE,
+)
+
+#: Hours of a day: "בין 08:00 ל-10:00", "22:00 עד 02:00". The end may be earlier than the start,
+#: which means the window crosses midnight into the next day.
+_CLOCK_RANGE = re.compile(
+    r"(?:בין\s+)?(?:השעות\s+)?(?<![\d:])(\d{1,2}):(\d{2})\s*(?:ל-?|ועד|עד|-|–|until|to|and)\s*"
+    r"(\d{1,2}):(\d{2})(?![\d:])",
+    re.IGNORECASE,
+)
+#: A clock time that is not part of such a range ("בשעה 14:00"): a point, not a window.
+_CLOCK_TOKEN = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?![\d:])")
+
 #: Directional operators. These carry the *shape* of the window, and reading one
 #: as a bare date silently answers about a single day instead of a span:
 #: "מאז 2026-09-01" became 1 September alone rather than the seventeen days
@@ -214,6 +254,19 @@ _SHORT_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?!/|\d)")
 #: it. Both looked like well-formed answers to a different question.
 _SINCE = _phrase("מאז", "החל מ", "from", "since")
 _UNTIL = _phrase("עד", "לפני ה", "until", "before")
+
+#: "From <date>" written the short way, with the prefix attached to the date itself: "מ17.10",
+#: "מ-17/10/2026", "מה-1.10", "מיום 17.10", "החל מ-17 באוקטובר". It is the commonest way to ask for
+#: a span ("מה מצב הטיקטים מ17.10?" means from the seventeenth until now), and read as a bare date
+#: it answered about the one day. Only when what follows the prefix *is* a date - "מ-3 צוותים" and
+#: "מה מצב" are not - so the prefix never turns another sentence into a window.
+_FROM_DATE = re.compile(
+    r"(?:^|[\s(,])(?:החל\s+)?(?:מיום|מתאריך|מה-?|מ-?)\s*"
+    r"(?=\d{1,2}\s*[./]\s*\d{1,2}(?!\d)"
+    r"|\d{4}-\d{1,2}-\d{1,2}"
+    rf"|\d{{1,2}}\s*[בלמ]?-?\s*(?:{_MONTH_ALTERNATION})(?![\w{_HEBREW_LETTERS}]))",
+    re.IGNORECASE,
+)
 
 #: "between X and Y". Matched so a range with one unreadable endpoint can be
 #: refused rather than quietly collapsing to the endpoint that did parse.
@@ -266,7 +319,242 @@ _TIME_SHAPED = re.compile(
 )
 
 
-_MONTH_ALTERNATION = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
+# -- weekdays ----------------------------------------------------------------
+
+#: Weekday names, Sunday first because that is the working week of this product; the number is
+#: the days after Sunday. "ראשון" and "שני" are also the words for "first" and "two", so a weekday
+#: is read only where it is written as one: with "יום" before it, a preposition attached to it, or
+#: a qualifier after it ("שלישי שעבר"). A bare "שלישי" in a sentence about something else stays
+#: what it was.
+_WEEKDAYS: dict[str, int] = {
+    "ראשון": 0, "שני": 1, "שלישי": 2, "רביעי": 3, "חמישי": 4, "שישי": 5, "שבת": 6,
+}  # fmt: skip
+_WEEKDAY_ENGLISH: dict[str, int] = {
+    "sunday": 0, "monday": 1, "tuesday": 2, "wednesday": 3,
+    "thursday": 4, "friday": 5, "saturday": 6,
+}  # fmt: skip
+_WEEKDAY_SPOKEN = tuple(_WEEKDAYS)  # in Sunday-first order, as the dict is written
+_WEEKDAY_NAMES = "|".join(_WEEKDAYS)
+#: Without "יום" in front, only the names that are not also an ordinary number.
+_WEEKDAY_BARE_NAMES = "שלישי|רביעי|חמישי|שישי|שבת"
+#: After a weekday: which one. "שעבר" is the one that passed, "הקרוב" the one that comes.
+_PAST_QUALIFIERS = ("שעברה", "שעבר", "הקודמת", "הקודם", "האחרונה", "האחרון", "שחלפה", "שחלף")
+_FUTURE_QUALIFIERS = ("הבאה", "הבא", "הקרובה", "הקרוב")
+_WEEKDAY_QUALIFIER = "|".join((*_PAST_QUALIFIERS, *_FUTURE_QUALIFIERS))
+_AFTER_NAME = (
+    rf"(?![\w{_HEBREW_LETTERS}])(?:\s+(?P<q>{_WEEKDAY_QUALIFIER})(?![\w{_HEBREW_LETTERS}]))?"
+)
+_WEEKDAY_LEAD = r"(?P<lead>(?:החל\s+מ|מאז|עד|ועד|בין)\s+)?"
+_WEEKDAY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "ביום שלישי", "מיום שלישי שעבר", "עד יום שלישי", "ליום ראשון"
+    re.compile(
+        rf"{_EDGE}{_WEEKDAY_LEAD}(?P<pre>[בלמו]|וב|ול|ומ)?יום\s+(?P<name>{_WEEKDAY_NAMES}){_AFTER_NAME}"
+    ),
+    # "משלישי שעבר", "בחמישי": the preposition attached, the word "יום" left out
+    re.compile(
+        rf"{_EDGE}(?P<lead>)(?P<pre>[בלמ]|וב|ול|ומ)(?P<name>{_WEEKDAY_BARE_NAMES}){_AFTER_NAME}"
+    ),
+    # "עד שישי", "בין שלישי לחמישי": a word that introduces a span, then the name
+    re.compile(
+        rf"{_EDGE}(?P<lead>(?:החל\s+מ|מאז|עד|ועד|בין)\s+)(?P<pre>[בלמ]|וב|ול|ומ)?"
+        rf"(?P<name>{_WEEKDAY_BARE_NAMES}){_AFTER_NAME}"
+    ),
+    # "ראשון האחרון", "שני שעבר": any name, but only with its qualifier
+    re.compile(
+        rf"{_EDGE}{_WEEKDAY_LEAD}(?P<pre>)(?P<name>{_WEEKDAY_NAMES})\s+"
+        rf"(?P<q>{_WEEKDAY_QUALIFIER})(?![\w{_HEBREW_LETTERS}])"
+    ),
+    # "since tuesday", "until next friday", "last monday"
+    re.compile(
+        r"(?:^|[^\w])(?P<lead>(?:since|from|until|till|to|between)\s+)?"
+        r"(?:(?P<q>last|previous|next|coming)\s+)?(?P<name>" + "|".join(_WEEKDAY_ENGLISH) + r")\b",
+        re.IGNORECASE,
+    ),
+)
+_ENGLISH_PAST = frozenset({"last", "previous"})
+
+
+@dataclass(frozen=True)
+class _Mention:
+    """One weekday the question named, and what it is for."""
+
+    text: str
+    weekday: int
+    #: ``start`` ("מיום שלישי"), ``end`` ("עד יום שלישי") or ``day`` ("ביום שלישי").
+    role: str
+    #: ``past`` (the one that passed), ``future`` (the one that comes), or empty: not said.
+    direction: str
+
+
+def _weekday_mentions(question: str) -> list[_Mention]:
+    """Every weekday the question names, left to right, each with its role and direction."""
+    kept: list[tuple[int, int, re.Match[str]]] = []
+    for pattern in _WEEKDAY_PATTERNS:
+        for found in pattern.finditer(question):
+            span = (found.start("name"), found.end("name"))
+            if any(
+                span[0] < other_end and other_start < span[1] for other_start, other_end, _ in kept
+            ):
+                continue  # the same word, already read by a more specific pattern
+            kept.append((*span, found))
+    mentions: list[_Mention] = []
+    for _start, _end, found in sorted(kept, key=lambda item: item[0]):
+        name = found.group("name").lower()
+        weekday = _WEEKDAYS[name] if name in _WEEKDAYS else _WEEKDAY_ENGLISH[name]
+        lead = (found.group("lead") or "").split()
+        lead_word = " ".join(lead)
+        pre = found.groupdict().get("pre") or ""
+        qualifier = found.group("q") or ""
+        if qualifier.lower() in _ENGLISH_PAST or qualifier in _PAST_QUALIFIERS:
+            direction = "past"
+        elif qualifier:
+            direction = "future"
+        else:
+            direction = ""
+        opened = any(item.role == "start" for item in mentions)
+        if lead_word in ("עד", "ועד", "until", "till", "to"):
+            role = "end"
+        elif lead_word in ("החל מ", "מאז", "בין", "since", "from", "between") or pre.endswith("מ"):
+            role = "start"
+        elif pre.endswith("ל") and opened:
+            role = "end"
+        else:
+            role = "day"
+        mentions.append(_Mention(found.group(0).strip(), weekday, role, direction))
+    return mentions
+
+
+def _weekday_index(moment: datetime) -> int:
+    """Days after Sunday: Sunday 0 .. Saturday 6."""
+    return (moment.weekday() + 1) % 7
+
+
+def _weekday_token(day: datetime) -> str:
+    """A day as the planner's label writes it: ``יום שלישי 2026-10-27`` (``שבת 2026-10-31``)."""
+    weekday = _weekday_index(day)
+    word = _WEEKDAY_SPOKEN[weekday]
+    return f"{'' if weekday == 6 else 'יום '}{word} {day.date().isoformat()}"
+
+
+def _anchored_weekday(moment: datetime, weekday: int, direction: str, axis: TimeAxis) -> datetime:
+    """The day a weekday means when nothing else in the question anchors it.
+
+    "שעבר" is the one that passed: the nearest one *before* today (a week ago when today is that
+    day). "הקרוב" is the one that comes, *after* today. With neither, a question about what was
+    created or updated means the nearest one on or before today, and a question about what is
+    planned means the nearest on or after it. The day found is in the label, so it is never silent.
+    """
+    today = _day_start(moment)
+    here = _weekday_index(today)
+    if direction == "future":
+        return today + timedelta(days=(weekday - here) % 7 or 7)
+    if direction == "past":
+        return today - timedelta(days=(here - weekday) % 7 or 7)
+    if axis in (TimeAxis.PLANNED_START, TimeAxis.OVERLAP):
+        return today + timedelta(days=(weekday - here) % 7)
+    return today - timedelta(days=(here - weekday) % 7)
+
+
+def _week_context(question: str, moment: datetime) -> datetime | None:
+    """The Sunday that starts the calendar week the question is about, when it names one.
+
+    "שבוע שעבר", "השבוע", "שבוע הבא". The rolling phrases ("השבוע האחרון", "השבוע הקרוב") are
+    counted from now, not calendar weeks, and name no Sunday.
+    """
+    if (
+        _ROLLING_WEEK.search(question)
+        or _COMING_WEEK.search(question)
+        or _WEEK_TO_DATE.search(question)
+    ):
+        return None
+    this_week = _week_start(moment)
+    if _PREVIOUS_WEEK.search(question):
+        return this_week - timedelta(days=7)
+    if _NEXT_WEEK.search(question):
+        return this_week + timedelta(days=7)
+    if _THIS_WEEK.search(question):
+        return this_week
+    return None
+
+
+def _weekday_window(
+    question: str, zone: ZoneInfo, axis: TimeAxis, moment: datetime
+) -> TimeResolution | None:
+    """A window named by weekdays: ``משלישי שעבר עד היום``, ``של שבוע שעבר עד יום שלישי``.
+
+    ``None`` when the question names no weekday, so nothing else is affected. Otherwise a
+    resolution: a weekday that cannot be placed ("עד יום שלישי" with nothing to say which) is
+    refused, because a window quietly built on a guess is a count nobody can check. Before this
+    existed "ביום שלישי" was read as "יום" - today - and "משלישי שעבר עד היום" answered about
+    today alone.
+
+    **With a calendar week in the question** the weekdays are that week's: "שבוע שעבר עד יום שלישי"
+    is that Sunday through the end of that Tuesday. **Without one** each weekday is placed by
+    :func:`_anchored_weekday`, and a span between two of them is the span that ends on the later.
+    """
+    mentions = _weekday_mentions(question)
+    if not mentions:
+        return None
+    starts = [item for item in mentions if item.role == "start"]
+    ends = [item for item in mentions if item.role == "end"]
+    days = [item for item in mentions if item.role == "day"]
+    if len(starts) > 1 or len(ends) > 1 or len(days) > 1 or (days and (starts or ends)):
+        return TimeResolution(unresolved=mentions[0].text)
+    week = _week_context(question, moment)
+    day = timedelta(days=1)
+
+    def window(start: datetime, end: datetime, label: str) -> TimeResolution:
+        return TimeResolution(window=TimeRange(start, end, axis, label=label))
+
+    if week is not None:
+        if days:
+            only = week + timedelta(days=days[0].weekday)
+            return window(only, only + day, _weekday_token(only))
+        first = week + timedelta(days=starts[0].weekday) if starts else week
+        last = week + timedelta(days=ends[0].weekday) if ends else week + timedelta(days=6)
+        if last < first:
+            return TimeResolution(unresolved=mentions[0].text)
+        return window(first, last + day, f"{_weekday_token(first)}..{_weekday_token(last)}")
+
+    if days:
+        only = _anchored_weekday(moment, days[0].weekday, days[0].direction, axis)
+        return window(only, only + day, _weekday_token(only))
+
+    if starts and ends:
+        begin, finish = starts[0], ends[0]
+        if finish.direction:
+            last = _anchored_weekday(moment, finish.weekday, finish.direction, axis)
+            first = (
+                _anchored_weekday(moment, begin.weekday, begin.direction, axis)
+                if begin.direction
+                else last - timedelta(days=(_weekday_index(last) - begin.weekday) % 7)
+            )
+        else:
+            first = _anchored_weekday(moment, begin.weekday, begin.direction, axis)
+            if begin.direction:
+                last = first + timedelta(days=(finish.weekday - _weekday_index(first)) % 7)
+            else:
+                last = _anchored_weekday(moment, finish.weekday, "", axis)
+                first = last - timedelta(days=(_weekday_index(last) - begin.weekday) % 7)
+        if last < first:
+            return TimeResolution(unresolved=mentions[0].text)
+        return window(first, last + day, f"{_weekday_token(first)}..{_weekday_token(last)}")
+
+    if starts:
+        first = _anchored_weekday(moment, starts[0].weekday, starts[0].direction, axis)
+        if first > _day_start(moment):
+            # "From a day that has not come" has no end to read: refused, not stretched.
+            return TimeResolution(unresolved=starts[0].text)
+        return window(first, moment, f"מאז {_weekday_token(first)}")
+
+    # Only an end. Which way "עד יום שלישי" looks is not said unless a qualifier says it.
+    if not ends[0].direction:
+        return TimeResolution(unresolved=ends[0].text)
+    last = _anchored_weekday(moment, ends[0].weekday, ends[0].direction, axis)
+    begin_at = moment if last >= _day_start(moment) else _UNBOUNDED_PAST.astimezone(zone)
+    return window(begin_at, last + day, f"עד {_weekday_token(last)}")
+
+
 #: "בין אוגוסט לנובמבר 2026" - a span of whole months. Before this existed the first
 #: month alone was read and the question was answered about one month of four: a
 #: narrower population, labelled with a month name, and nothing to show it was wrong.
@@ -386,6 +674,22 @@ def _collect_dates(question: str, zone: ZoneInfo, moment: datetime) -> _Dates:
     parsed: list[datetime] = []
     malformed: list[str] = []
 
+    # Two days of one month ("בין 1 ל-10 באוקטובר") are read first, and taken out of the text the
+    # single-day pattern below looks at, so the "10 באוקטובר" in it is not read twice.
+    spans = _DAY_SPAN_IN_MONTH.search(question)
+    if spans is not None:
+        first, second, month_name, stated = spans.groups()
+        year = int(stated) if stated else moment.year
+        month = _MONTH_NAMES[month_name.lower()]
+        for day in (first, second):
+            value = _make_date(year, month, int(day), zone)
+            (parsed.append(value) if value else malformed.append(f"{day} {month_name}"))
+        question = f"{question[: spans.start()]} {question[spans.end() :]}"
+    for day_text, month_name, stated in _DAY_MONTH.findall(question):
+        year = int(stated) if stated else moment.year
+        value = _make_date(year, _MONTH_NAMES[month_name.lower()], int(day_text), zone)
+        (parsed.append(value) if value else malformed.append(f"{day_text} {month_name}"))
+
     for year, month, day in _ISO_DATE.findall(question):
         value = _make_date(int(year), int(month), int(day), zone)
         (parsed.append(value) if value else malformed.append(f"{year}-{month}-{day}"))
@@ -394,13 +698,18 @@ def _collect_dates(question: str, zone: ZoneInfo, moment: datetime) -> _Dates:
         (parsed.append(value) if value else malformed.append(f"{day}/{month}/{year}"))
 
     # Only when no fully-qualified date was given, so "1/9/2026" is never also
-    # read as the bare "1/9" of some other year.
+    # read as the bare "1/9" of some other year. (A day and a month name is complete as written.)
     if not parsed and not malformed:
         # **The caller's clock**, never the wall clock. A test that freezes time
         # and a question that says "1/9" have to agree about which year that is.
         for day, month in _SHORT_DATE.findall(question):
             value = _make_date(moment.year, int(month), int(day), zone)
             (parsed.append(value) if value else malformed.append(f"{day}/{month}"))
+        for day, month in _DOT_DATE_INTRODUCED.findall(question):
+            if not (1 <= int(month) <= 12 and 1 <= int(day) <= 31):
+                continue  # "ל-3.15" is a version or a quantity, not a date that failed to parse
+            value = _make_date(moment.year, int(month), int(day), zone)
+            (parsed.append(value) if value else malformed.append(f"{day}.{month}"))
 
     return _Dates(parsed=tuple(sorted(parsed)), malformed=tuple(malformed))
 
@@ -420,7 +729,7 @@ def _explicit_range(
     if not dates.parsed:
         return None
 
-    since = _SINCE.search(question) is not None
+    since = _SINCE.search(question) is not None or _FROM_DATE.search(question) is not None
     until = _UNTIL.search(question) is not None
     between = _BETWEEN.search(question) is not None
 
@@ -461,6 +770,53 @@ def _explicit_range(
             label=f"{start.date().isoformat()}..{last.date().isoformat()}",
         )
     )
+
+
+def _is_one_calendar_day(window: TimeRange) -> bool:
+    """Whether the window is exactly one local calendar day (a 23- or 25-hour one included)."""
+    return (
+        window.start == _day_start(window.start) and window.start + timedelta(days=1) == window.end
+    )
+
+
+def _clock_window(
+    question: str,
+    clock: re.Match[str],
+    *,
+    zone: ZoneInfo,
+    axis: TimeAxis,
+    moment: datetime,
+    default_recent_days: int,
+) -> TimeResolution:
+    """Hours of one day: the day the question names (today when it names none), between two clocks.
+
+    An end that is not after the start crosses midnight - "בין 22:00 ל-02:00" is the evening and
+    the small hours after it, into the next day. The hours are wall-clock in the application's
+    zone, so they mean the same on the night the clocks change. Hours need exactly one day: "השבוע
+    בין 08:00 ל-10:00" is a different set of windows for every day of it, which one range cannot
+    say, so it is refused rather than answered for the whole week.
+    """
+    first_hour, first_minute, last_hour, last_minute = (int(part) for part in clock.groups())
+    if max(first_hour, last_hour) > 23 or max(first_minute, last_minute) > 59:
+        return TimeResolution(unresolved=clock.group(0).strip())
+    rest = f"{question[: clock.start()]} {question[clock.end() :]}"
+    base = resolve_window(
+        rest, timezone=str(zone), axis=axis, now=moment, default_recent_days=default_recent_days
+    )
+    if base.is_unresolved:
+        return base
+    if base.window is None:
+        day, label = _day_start(moment), "היום"
+    elif _is_one_calendar_day(base.window):
+        day, label = base.window.start, base.window.label
+    else:
+        return TimeResolution(unresolved=clock.group(0).strip())
+    start = day.replace(hour=first_hour, minute=first_minute)
+    end = day.replace(hour=last_hour, minute=last_minute)
+    if end <= start:
+        end = end + timedelta(days=1)
+    stated = f"{first_hour:02d}:{first_minute:02d}–{last_hour:02d}:{last_minute:02d}"
+    return TimeResolution(window=TimeRange(start, end, axis, label=f"{label} {stated}"))
 
 
 def _elapsed_before(moment: datetime, delta: timedelta) -> datetime:
@@ -593,6 +949,22 @@ def resolve_window(
     moment = (now or datetime.now(UTC)).astimezone(zone)
     found = TimeResolution
 
+    # -- hours of a day ------------------------------------------------------
+    clock = _CLOCK_RANGE.search(question)
+    if clock is not None:
+        return _clock_window(
+            question,
+            clock,
+            zone=zone,
+            axis=axis,
+            moment=moment,
+            default_recent_days=default_recent_days,
+        )
+    stray = _CLOCK_TOKEN.search(question)
+    if stray is not None:
+        # A clock time with no second end is a point, not a window: refused, never ignored.
+        return found(unresolved=stray.group(0))
+
     explicit = _explicit_range(question, zone, axis, moment)
     if explicit is not None:
         return explicit
@@ -601,6 +973,11 @@ def resolve_window(
     span = _month_span(question, zone, axis, moment)
     if span is not None:
         return span
+
+    # -- days of the week -----------------------------------------------------
+    weekdays = _weekday_window(question, zone, axis, moment)
+    if weekdays is not None:
+        return weekdays
 
     # -- windows ahead of now -----------------------------------------------
     ahead = _ahead_window(question, moment, axis)

@@ -34,7 +34,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_session_factory
 from app.jobs.dataset_selection import resolve_datasets
-from app.services.servicenow import access
+from app.jobs.manual_context import manual_context
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import (
@@ -99,7 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--refresh-existing",
         action="store_true",
         help="Also rewrite rows the source has not changed since they were stored. Needed once "
-        "after a column is added to the mirror (e.g. `u_new_status`): those rows lack a value the "
+        "after a column is added to the mirror (e.g. `u_project_name`): those rows lack a value "
+        "the "
         "source already has, and their source version has not moved. A row that is older than the "
         "stored one is still never written. Implies --allow-rerun.",
     )
@@ -269,7 +270,8 @@ def _main(argv: list[str] | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
-    with access.synchronization(access.CONTEXT_MANUAL):
+    # A tool, not a sync: it reads outside the hourly budget and every request is recorded as such.
+    with manual_context("initial_servicenow_import", unbudgeted=True):
         return _main(argv)
 
 

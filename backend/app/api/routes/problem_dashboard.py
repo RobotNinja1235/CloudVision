@@ -17,17 +17,28 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from app.api.dashboard_support import applied_range
+from app.api.dashboard_support import (
+    SearchLimit,
+    SearchOffset,
+    SearchSpecDep,
+    SearchText,
+    applied_range,
+    search_error,
+)
 from app.api.deps import SessionDep, TeamQuery
 from app.schemas.dashboards import (
     BoardResponse,
     DurationResponse,
     NatureResponse,
     RecordDetail,
+    SearchField,
+    SearchFieldsResponse,
+    SearchRecordsResponse,
     StatusRecordsResponse,
 )
 from app.schemas.time_range import TimeRangeDep
 from app.services.dashboards import common, details, problems
+from app.services.dashboards.search_filters import FilterError, describe
 
 router = APIRouter(prefix="/analytics/problems")
 
@@ -112,6 +123,48 @@ def read_bar_records(
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StatusRecordsResponse(applied_range=applied_range(window), **page)
+
+
+@router.get(
+    "/search-records",
+    response_model=SearchRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of every problem, narrowed by the words typed in the page's search",
+)
+def read_search_records(
+    session: SessionDep,
+    spec: SearchSpecDep,
+    q: SearchText = "",
+    offset: SearchOffset = 0,
+    limit: SearchLimit = 10,
+) -> SearchRecordsResponse:
+    try:
+        page = problems.search(
+            session,
+            q,
+            offset=offset,
+            limit=limit,
+            conditions=spec.conditions,
+            match=spec.match,
+            sort=spec.sort,
+        )
+    except FilterError as exc:
+        raise search_error(exc) from exc
+    return SearchRecordsResponse(query=q, **page)
+
+
+@router.get(
+    "/search-fields",
+    response_model=SearchFieldsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The fields the problems list can be filtered and ordered by, with their choices",
+)
+def read_search_fields(session: SessionDep) -> SearchFieldsResponse:
+    return SearchFieldsResponse(
+        fields=[
+            SearchField.model_validate(item) for item in describe(problems.search_fields(), session)
+        ]
+    )
 
 
 @router.get(

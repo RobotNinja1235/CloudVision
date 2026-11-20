@@ -16,11 +16,15 @@ from fastapi import APIRouter, status
 from app.api.deps import SessionDep, SettingsDep
 from app.schemas.sync import (
     ServiceNowSyncStatusResponse,
+    SyncHealthResponse,
+    SyncProblemResponse,
     SyncRunSummary,
     TableSyncStatusResponse,
 )
+from app.services.servicenow.config import configured_instance
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.source_schema import load_resolved_schema
+from app.services.sync import health, servicenow_queries
 from app.services.sync.freshness import FreshnessThresholds
 from app.services.sync.status import RunSummary, build_servicenow_sync_status
 
@@ -101,6 +105,65 @@ def read_servicenow_sync_status(
                 last_run=_run_response(table.last_run),
             )
             for table in report.tables
+        ],
+    )
+
+
+@router.get(
+    "/health",
+    response_model=SyncHealthResponse,
+    summary="Is what CloudVision shows in step with ServiceNow",
+    responses={status.HTTP_200_OK: {"description": "The verdict behind the page notice"}},
+)
+def read_sync_health(session: SessionDep, settings: SettingsDep) -> SyncHealthResponse:
+    """One word for the whole page - ``ok``, ``delayed``, ``out_of_sync`` - and what is behind.
+
+    Read-only and DB-only, like the status above: after an outage it is the endpoint that says the
+    system is not synchronised, since when, how many rounds were missed, when the next one runs
+    and from where it will read. A deployment with no ServiceNow source answers
+    ``not_configured`` - there is nothing to be behind.
+    """
+    now = datetime.now(tz=UTC)
+    instance = configured_instance(settings)
+    if not instance:
+        return SyncHealthResponse(
+            state="not_configured",
+            generated_at=now,
+            interval_minutes=settings.servicenow_sync_interval_minutes,
+        )
+    try:
+        source_tables = {
+            dataset: table.internal_name for dataset, table in load_resolved_schema().tables.items()
+        }
+    except ServiceNowConfigurationError:
+        source_tables = {}
+    verdict = health.build_sync_health(
+        session,
+        settings,
+        now=now,
+        source_tables=source_tables,
+        next_round_at=servicenow_queries.next_round_at(
+            session, interval_minutes=settings.servicenow_sync_interval_minutes, now=now
+        ),
+    )
+    return SyncHealthResponse(
+        state=verdict.state,  # type: ignore[arg-type]
+        generated_at=verdict.generated_at,
+        interval_minutes=verdict.interval_minutes,
+        last_success_at=verdict.last_success_at,
+        behind_minutes=verdict.behind_minutes,
+        missed_rounds=verdict.missed_rounds,
+        next_round_at=verdict.next_round_at,
+        resumes_from=verdict.resumes_from,
+        problems=[
+            SyncProblemResponse(
+                source=item.source,
+                freshness=item.freshness,
+                last_success_at=item.last_success_at,
+                last_status=item.last_status,
+                last_error=item.last_error,
+            )
+            for item in verdict.problems
         ],
     )
 

@@ -38,16 +38,21 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, func, literal, nullslast, or_, select
+from sqlalchemy import Select, case, func, literal, nullslast, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.change_analysis import CHANGE_TYPE_SEED
 from app.models.servicenow import (
     CHANGE_U_STATE_CLOSED,
+    CHANGE_U_STATE_IMPLEMENT,
     CHANGE_U_STATE_LABELS,
+    CHANGE_U_TYPE_LABELS,
     ChangeRequest,
 )
 from app.schemas.time_range import TimeRange
+from app.services.analytics.common import like_pattern, search_words
 from app.services.changeforge.classification import effective_change_type
+from app.services.dashboards import search_filters as filters
 
 #: The axis these charts filter on: when the activity finished.
 EXECUTION_AXIS = ChangeRequest.db_actual_end_date
@@ -247,6 +252,8 @@ def lifecycle_records(
             ChangeRequest.short_description,
             ChangeRequest.assignment_group,
             ChangeRequest.start_date,
+            ChangeRequest.end_date,
+            ChangeRequest.u_state,
         )
         .where(*where)
         .order_by(ChangeRequest.start_date.desc().nullslast(), ChangeRequest.sys_id.asc())
@@ -268,6 +275,197 @@ def lifecycle_records(
                 "number": row.number,
                 "short_description": row.short_description,
                 "date": row.start_date.isoformat() if row.start_date else None,
+                "state_value": row.u_state,
+                "state_label": (
+                    CHANGE_U_STATE_LABELS.get(row.u_state, str(row.u_state))
+                    if row.u_state is not None
+                    else None
+                ),
+                "planned_start": row.start_date.isoformat() if row.start_date else None,
+                "planned_end": row.end_date.isoformat() if row.end_date else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+def _numbers(keys: list[str]) -> list[int]:
+    return [int(key) for key in keys if key.lstrip("-").isdigit()]
+
+
+def search_fields() -> tuple[filters.Field, ...]:
+    """What the activities list can be filtered and ordered by, in the words of the Activities page.
+
+    The start and the end *in fact* are those of an activity that has started - in execution or
+    finished - and of no other: for one waiting to run the mirror may hold the plan copied into
+    them (ChangeForge's rule that the planner's start is the operational start), and a filter on
+    "started on the 17th" must not find an activity that has not started.
+    """
+    started = ChangeRequest.u_state.in_((CHANGE_U_STATE_IMPLEMENT, CHANGE_U_STATE_CLOSED))
+    states = [state for state in LIFECYCLE_SEQUENCE]
+    return (
+        filters.Field("number", "מספר", filters.TEXT, ChangeRequest.number),
+        filters.Field("name", "שם הפעילות", filters.TEXT, ChangeRequest.short_description),
+        filters.Field(
+            "status",
+            "סטטוס",
+            filters.CHOICE,
+            ChangeRequest.u_state,
+            # Canceled stays off, as on the strip: the list this filters never holds one.
+            options=lambda session: [
+                filters.Option(str(state), CHANGE_U_STATE_LABELS[state]) for state in states
+            ],
+            chosen=lambda keys: ChangeRequest.u_state.in_(_numbers(keys)),
+            sort=case(
+                *[(ChangeRequest.u_state == state, index) for index, state in enumerate(states)],
+                else_=len(states),
+            ),
+            text_valued=False,
+        ),
+        filters.Field(
+            "team",
+            "צוות",
+            filters.CHOICE,
+            ChangeRequest.assignment_group,
+            options=lambda session: filters.named_options(session, ChangeRequest.assignment_group),
+            chosen=lambda keys: func.btrim(ChangeRequest.assignment_group).in_(keys),
+            sort=func.lower(func.btrim(ChangeRequest.assignment_group)),
+        ),
+        filters.Field(
+            "service",
+            "שירות",
+            filters.CHOICE,
+            ChangeRequest.business_service,
+            options=lambda session: filters.named_options(session, ChangeRequest.business_service),
+            chosen=lambda keys: func.btrim(ChangeRequest.business_service).in_(keys),
+            sort=func.lower(func.btrim(ChangeRequest.business_service)),
+        ),
+        filters.Field("planned_start", "התחלה מתוכננת", filters.DATE, ChangeRequest.start_date),
+        filters.Field("planned_end", "סיום מתוכנן", filters.DATE, ChangeRequest.end_date),
+        filters.Field(
+            "actual_start",
+            "התחלה בפועל",
+            filters.DATE,
+            case((started, ChangeRequest.db_actual_start_date), else_=None),
+        ),
+        filters.Field(
+            "actual_end",
+            "סיום בפועל",
+            filters.DATE,
+            case((started, ChangeRequest.db_actual_end_date), else_=None),
+        ),
+        filters.Field(
+            "nature",
+            "מהות הפעילות",
+            filters.CHOICE,
+            effective_change_type(),
+            options=lambda session: [
+                filters.Option(key, hebrew) for key, _english, hebrew, _order in CHANGE_TYPE_SEED
+            ],
+            text_valued=False,
+        ),
+        filters.Field(
+            "type",
+            "סוג הפעילות",
+            filters.CHOICE,
+            ChangeRequest.u_type,
+            options=lambda session: [
+                filters.Option(str(code), label) for code, label in CHANGE_U_TYPE_LABELS.items()
+            ],
+            chosen=lambda keys: ChangeRequest.u_type.in_(_numbers(keys)),
+            text_valued=False,
+        ),
+        filters.Field("description", "תיאור", filters.TEXT, ChangeRequest.description),
+    )
+
+
+def search(
+    session: Session,
+    query: str | None,
+    *,
+    offset: int = 0,
+    limit: int = 10,
+    conditions: tuple[filters.Condition, ...] = (),
+    match: str = "all",
+    sort: filters.Sort | None = None,
+) -> dict[str, Any]:
+    """Every activity on the strip, newest planned start first, narrowed by the words typed.
+
+    No range and no team: the whole list, found by what a reader remembers of an activity - its
+    number, its title, its team, its service or its status - and, for whoever knows what they are
+    after, the conditions of ``search_fields`` and the order of a column. Canceled stays off, as on
+    the strip.
+    """
+    fields = search_fields()
+    where: list[Any] = [ChangeRequest.u_state.in_(LIFECYCLE_SEQUENCE)]
+    for word in search_words(query):
+        pattern = like_pattern(word)
+        options: list[Any] = [
+            column.ilike(pattern, escape="\\")
+            for column in (
+                ChangeRequest.number,
+                ChangeRequest.short_description,
+                ChangeRequest.assignment_group,
+                ChangeRequest.business_service,
+            )
+        ]
+        states = [
+            state
+            for state in LIFECYCLE_SEQUENCE
+            if word.casefold() in CHANGE_U_STATE_LABELS.get(state, "").casefold()
+        ]
+        if states:
+            options.append(ChangeRequest.u_state.in_(states))
+        where.append(or_(*options))
+    where.extend(filters.build(fields, conditions, match=match))
+
+    size = max(1, min(limit, 50))
+    total = int(
+        session.execute(select(func.count()).select_from(ChangeRequest).where(*where)).scalar_one()
+    )
+    rows = session.execute(
+        select(
+            ChangeRequest.sys_id,
+            ChangeRequest.number,
+            ChangeRequest.short_description,
+            ChangeRequest.assignment_group,
+            ChangeRequest.u_state,
+            ChangeRequest.business_service,
+            ChangeRequest.start_date,
+            ChangeRequest.end_date,
+        )
+        .where(*where)
+        .order_by(
+            *(
+                filters.order_clauses(fields, sort, [ChangeRequest.sys_id.asc()])
+                or [ChangeRequest.start_date.desc().nullslast(), ChangeRequest.sys_id.asc()]
+            )
+        )
+        .offset(max(0, offset))
+        .limit(size)
+    ).all()
+    return {
+        "total": total,
+        "offset": max(0, offset),
+        "limit": size,
+        "records": [
+            {
+                "team_id": row.assignment_group.strip() if row.assignment_group else None,
+                "team_name": _team_label(row.assignment_group),
+                "mapping_status": "mapped" if (row.assignment_group or "").strip() else "none",
+                "sys_id": row.sys_id,
+                "number": row.number,
+                "short_description": row.short_description,
+                "date": row.start_date.isoformat() if row.start_date else None,
+                "state_value": row.u_state,
+                "state_label": (
+                    CHANGE_U_STATE_LABELS.get(row.u_state, str(row.u_state))
+                    if row.u_state is not None
+                    else None
+                ),
+                "service": (row.business_service or "").strip() or None,
+                "planned_start": row.start_date.isoformat() if row.start_date else None,
+                "planned_end": row.end_date.isoformat() if row.end_date else None,
             }
             for row in rows
         ],
@@ -341,6 +539,10 @@ def bar_records(
             ChangeRequest.short_description,
             ChangeRequest.assignment_group,
             ChangeRequest.db_actual_end_date,
+            ChangeRequest.u_state,
+            ChangeRequest.business_service,
+            ChangeRequest.start_date,
+            ChangeRequest.end_date,
             (value if value is not None else literal(None)).label("measured"),
             effective_change_type().label("change_type"),
         )
@@ -364,6 +566,15 @@ def bar_records(
                 "number": row.number,
                 "short_description": row.short_description,
                 "date": row.db_actual_end_date.isoformat() if row.db_actual_end_date else None,
+                "state_value": row.u_state,
+                "state_label": (
+                    CHANGE_U_STATE_LABELS.get(row.u_state, str(row.u_state))
+                    if row.u_state is not None
+                    else None
+                ),
+                "service": (row.business_service or "").strip() or None,
+                "planned_start": row.start_date.isoformat() if row.start_date else None,
+                "planned_end": row.end_date.isoformat() if row.end_date else None,
                 # Delay is seconds, overrun a percentage; the page says which by the chart opened.
                 "quantity": float(row.measured) if row.measured is not None else None,
                 "unit": {"delay": "seconds", "overrun": "percent"}.get(measure),
@@ -494,8 +705,9 @@ def types_by_team(
     """The AI classification mix per team, over completed activities.
 
     Returns the type labels present and one row per team, so the frontend can
-    draw a stacked bar without deciding which categories exist. At most
-    :data:`TEAM_CHART_LIMIT` teams, the busiest first.
+    draw a stacked bar without deciding which categories exist. **Every** team,
+    the busiest first: this chart is not capped at :data:`TEAM_CHART_LIMIT` (the owner,
+    2026-10-20 - the nature of the activities by team may have more than five teams).
 
     ``db_change_type``, never ``u_type``. They are different dimensions - one
     is CloudVision's inference about what the work was, the other is the
@@ -542,11 +754,9 @@ def types_by_team(
         for name, buckets in by_team.items()
     ]
     teams.sort(key=lambda item: (-item["total"], item["team"]))
-    teams = teams[:TEAM_CHART_LIMIT]
 
-    # The labels are recomputed from the teams that survived. Otherwise the
-    # legend would name a category that only a truncated team had, and the
-    # reader would look for a colour that appears in no bar.
+    # The labels are the categories some team really has, so the legend never names a colour
+    # that appears in no bar.
     present = sorted({label for row in teams for label, count in row["counts"].items() if count})
     for row in teams:
         row["counts"] = {label: row["counts"].get(label, 0) for label in present}

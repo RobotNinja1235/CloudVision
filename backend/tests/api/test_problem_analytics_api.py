@@ -72,6 +72,8 @@ DASHBOARD_ROUTES = (
     "investigation-duration",
     "nature",
     "bar-records",
+    "search-records",
+    "search-fields",
     "record/{sys_id}",
 )
 #: Every measurement a page-level team narrows. The drill-down list narrows by

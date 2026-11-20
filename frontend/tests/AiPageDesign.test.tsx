@@ -241,7 +241,7 @@ describe("the AI page", () => {
       expect(note.querySelector(".chat-message__notice-icon svg")).not.toBeNull();
     });
 
-    it("keeps the sources one click away, under the answer, collapsed", async () => {
+    it("draws no list of the sources under the answer (the owner, 2026-11-09)", async () => {
       stubServer(
         answer({
           sources: [
@@ -260,10 +260,7 @@ describe("the AI page", () => {
       await ask("מה קרה החודש?");
       await screen.findByText("היו ארבע פעילויות החודש.");
 
-      const sources = document.querySelector("details.answer-sources") as HTMLDetailsElement;
-      expect(sources).not.toBeNull();
-      expect(sources.open).toBe(false);
-      expect(sources.querySelector(".source-card .source-card__icon svg")).not.toBeNull();
+      expect(document.querySelector("details.answer-sources")).toBeNull();
     });
   });
 
@@ -315,16 +312,63 @@ describe("the AI page", () => {
     });
 
     it("reads an answer from its first line, with the question that prompted it just above", async () => {
-      stubServer();
-      renderWithProviders(<AiHomePage />);
+      // jsdom lays nothing out, so the geometry is given: the transcript starts at 100, the
+      // question at 340 and the transcript has already been scrolled 500 - where the reader
+      // is taken can then be computed instead of guessed from which method was called.
+      const TRANSCRIPT_TOP = 100;
+      const QUESTION_TOP = 340;
+      const SCROLLED = 500;
+      const ROOM_ABOVE_THE_QUESTION = 16;
+      const measured = Element.prototype.getBoundingClientRect;
+      const scrolledBy = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        const top = this.classList.contains("chat__transcript")
+          ? TRANSCRIPT_TOP
+          : this.classList.contains("chat-message--user")
+            ? QUESTION_TOP
+            : 0;
+        return {
+          top,
+          bottom: top,
+          left: 0,
+          right: 0,
+          width: 0,
+          height: 0,
+          x: 0,
+          y: top,
+        } as DOMRect;
+      };
+      Object.defineProperty(Element.prototype, "scrollTop", {
+        configurable: true,
+        get(this: Element) {
+          return this.classList.contains("chat__transcript") ? SCROLLED : 0;
+        },
+      });
+      try {
+        stubServer();
+        renderWithProviders(<AiHomePage />);
 
-      await ask("מה קרה החודש?");
-      await screen.findByText("היו ארבע פעילויות החודש.");
+        await ask("מה קרה החודש?");
+        await screen.findByText("היו ארבע פעילויות החודש.");
 
-      // The question's turn is what is brought into view: it sits directly above the answer, so
-      // the reader gets both, and an answer longer than the screen is read from the top.
-      await waitFor(() => expect(scrolledIntoView.length).toBeGreaterThan(0));
-      expect(scrolledIntoView.at(-1)).toHaveClass("chat-message--user");
+        // The answer is read from its first line, with the question just above it: the transcript
+        // - and only the transcript - is moved so that the question sits a little below its top.
+        const transcript = document.querySelector(".chat__transcript");
+        await waitFor(() =>
+          expect(scrolledTo.at(-1)?.options.top).toBe(
+            QUESTION_TOP - TRANSCRIPT_TOP + SCROLLED - ROOM_ABOVE_THE_QUESTION,
+          ),
+        );
+        expect(scrolledTo.at(-1)?.element).toBe(transcript);
+        expect(scrolledTo.every(({ element }) => element === transcript)).toBe(true);
+        // Nothing around it slides: the page frame does not scroll, and moving the question into
+        // view would have moved every ancestor too.
+        expect(scrolledIntoView).toEqual([]);
+      } finally {
+        Element.prototype.getBoundingClientRect = measured;
+        if (scrolledBy) Object.defineProperty(Element.prototype, "scrollTop", scrolledBy);
+        else delete (Element.prototype as { scrollTop?: number }).scrollTop;
+      }
     });
   });
 });

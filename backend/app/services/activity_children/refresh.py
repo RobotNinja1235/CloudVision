@@ -32,7 +32,7 @@ Everything read is GET, through the client whose transport refuses every other v
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -245,6 +245,7 @@ def apply_file_listing(
     outcome: RefreshOutcome,
     moved_from: set[str],
     emptied_is_suspect: bool = True,
+    complete_ids: Collection[str] | None = None,
 ) -> FileChanges:
     """Apply the source's COMPLETE list of the files of ``ids`` to the copy, in ``session``.
 
@@ -264,9 +265,15 @@ def apply_file_listing(
     deleted the last file (the window refresh, which reads a whole list and would see a lost
     permission as a loss of many files at once, which is held back either way).
 
+    ``complete_ids`` names the activities whose list is COMPLETE; by default that is every one of
+    ``ids``. An activity in ``ids`` but not in ``complete_ids`` has only some of its files in
+    ``listing`` (the files the source changed in a window, whichever activity they are on): its
+    new and changed files are applied, and a file the list does not name is NOT read as gone.
+
     Nothing is committed: the caller owns the transaction.
     """
     wanted = set(ids)
+    complete = wanted if complete_ids is None else set(complete_ids)
     changes = FileChanges()
     returned_files = {
         related.identity(row.get("sys_id")): row
@@ -341,7 +348,7 @@ def apply_file_listing(
                 changes.changed += 1
                 # When this version was first seen: what the wait for its bytes is counted from.
                 # A file listed again unchanged is not collected anew - a list every cycle would
-                # otherwise restart that wait, and rewrite every row, every ten minutes.
+                # otherwise restart that wait, and rewrite every row, every cycle.
                 prior_file.collected_at = now
             for name, value in fields.items():
                 setattr(prior_file, name, value)
@@ -353,7 +360,7 @@ def apply_file_listing(
     retire_files = set()
     held_files: dict[str, set[str]] = {}
     for file_id, prior_file in files_by_id.items():
-        if prior_file.activity_sys_id in wanted and prior_file.missing_at is None:
+        if prior_file.activity_sys_id in complete and prior_file.missing_at is None:
             held_files.setdefault(prior_file.activity_sys_id, set()).add(file_id)
     for file_id in _decide_retirements(
         key=KEY_FILES,

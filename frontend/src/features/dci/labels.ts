@@ -88,7 +88,7 @@ export const UNKNOWN_REASON_LABELS: Record<DciUnknownReason, string> = {
 export const OUTAGE_END_LABELS: Record<DciOutageEnd, string> = {
   recovered: "חזר לפעולה",
   evidence_lost: "אין עדות מעבר לכך",
-  down_at_range_end: "עדיין למטה בסוף הטווח",
+  down_at_range_end: "עדיין למטה",
 };
 
 /**

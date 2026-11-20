@@ -1,7 +1,8 @@
 import type { ReactElement } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 import { AppShell } from "@/layout/AppShell";
+import { CHANGE_BASE_PATH, presetForSlug } from "@/navigation/changeRanges";
 import { routableRoutes } from "@/navigation/routes";
 import { ActivityCoordinationPage } from "@/pages/ActivityCoordinationPage";
 import { AiHomePage } from "@/pages/AiHomePage";
@@ -34,6 +35,39 @@ const IMPLEMENTED_PAGES: Record<string, ReactElement> = {
   "/dci": <DciPage />,
 };
 
+/**
+ * The pages whose address takes a part after the one in the navigation. The AI page's conversation
+ * is `/ai/12`: one route for both `/ai` and `/ai/12`, so the page stays mounted - the answer on
+ * screen is not thrown away and fetched again - when the address moves from the new chat to the
+ * conversation it has just become.
+ */
+const ROUTE_PATTERNS: Record<string, string> = {
+  "/ai": "/ai/:sessionId?",
+};
+
+/**
+ * `/statistics/changes/last-week`, the address the Activities dashboard used to have, opens the
+ * dashboard on `/statistics/changes?range=last-week`, the form every dashboard's address has. A
+ * bookmark or a link somebody sent keeps working; the other parameters (team, dates) are kept, and
+ * a slug that names no range is dropped so the page puts its own right.
+ */
+function LegacyChangeRange() {
+  const { rangeSlug } = useParams<{ rangeSlug?: string }>();
+  const { search, hash } = useLocation();
+  // The range first, as every dashboard writes it, then whatever else the old address carried.
+  const params = new URLSearchParams();
+  if (rangeSlug !== undefined && presetForSlug(rangeSlug) !== undefined) {
+    params.set("range", rangeSlug);
+  }
+  for (const [key, value] of new URLSearchParams(search)) {
+    if (key !== "range") params.append(key, value);
+  }
+  const query = params.toString();
+  return (
+    <Navigate replace to={{ pathname: CHANGE_BASE_PATH, search: query ? `?${query}` : "", hash }} />
+  );
+}
+
 export function App() {
   return (
     <Routes>
@@ -46,17 +80,14 @@ export function App() {
         {routableRoutes().map((route) => (
           <Route
             key={route.path}
-            path={route.path}
+            path={ROUTE_PATTERNS[route.path] ?? route.path}
             element={IMPLEMENTED_PAGES[route.path] ?? <ComingSoonPage />}
           />
         ))}
 
-        {/* The Change dashboard carries its selected time range in the path,
-            so a filter selection is a place: refresh, Back, Forward and a
-            pasted link all restore it without any of them being special-cased.
-            The bare path above still resolves - the page canonicalises it to
-            the default range with a replace navigation. */}
-        <Route path="/statistics/changes/:rangeSlug" element={<ChangeActivityPage />} />
+        {/* The Change dashboard used to carry its range in the path. Its address is now the
+            one the other dashboards have (`?range=`), and the old one is sent to it. */}
+        <Route path="/statistics/changes/:rangeSlug" element={<LegacyChangeRange />} />
 
         {/* The Phase 01 infrastructure view. Kept reachable for operators but
             deliberately outside the product navigation - it reports on the

@@ -1,0 +1,846 @@
+/* ---------------------------------------------------------------------------
+   Phones.
+
+   Every rule of this sheet is inside the one query below - a phone held upright (640px and under) or on
+   its side (a screen not taller than 500px and not wider than 1024px) - so the product on a laptop or a
+   desktop is, by construction, exactly what the other sheets draw. Nothing here changes a colour: it
+   changes how much room things take, what stacks on what, and how big a finger-sized thing is.
+   (A media query counts a rem as 16px: 40rem is 640px, 31.25rem is 500px, 64rem is 1024px.)
+
+   What the sheet decides, in order:
+   1. the page: one size of text, narrow gutters, and no sideways scroll;
+   2. the header: the links are one row that scrolls by finger, the dashboards' sub-pages among them;
+   3. the dashboards: the filter card, the cards and their tables;
+   4. the dialogs: a record, or a list of records, is a sheet that fills the screen;
+   5. the other pages, one by one.
+   --------------------------------------------------------------------------- */
+
+@media (max-width: 40rem), (max-height: 31.25rem) and (max-width: 64rem) {
+  /* --- 1. the page ------------------------------------------------------------------------------ */
+
+  /* A notch larger than the desktop's 12.8px, because a phone is read at arm's length: the small
+     print of the cards (10.5px) becomes 11.5px, the body 14px. Every size of the product is in rem,
+     so this one line scales them all together. */
+  html {
+    font-size: 87.5%;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  :root {
+    --page-pad: 0.9rem;
+    /* The dialogs of records are the whole screen (below), not 100rem or a window less the room the
+       record's side arrows stand in. */
+    --records-dialog-width: 100vw;
+    --record-zoom: 1;
+  }
+
+  /* The safety net: whatever is wider than the screen is cut at the screen's edge instead of making
+     the whole page scroll sideways (or the browser zoom out to fit it). What is wider is also fixed
+     where it is found - the net is not the fix. `clip`, not `hidden`: it makes no scroll container, so
+     the header still sticks. */
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  .page,
+  .app-shell__content {
+    max-width: 100%;
+  }
+
+  /* --- 2. the header ---------------------------------------------------------------------------- */
+
+  /* The sub-pages of the statistics group are links in the row like the others: one touch to a
+     dashboard instead of two, and nothing opens in the flow and pushes the page down. */
+  .app-nav__item--group {
+    display: contents;
+  }
+
+  .app-nav__group-toggle {
+    display: none;
+  }
+
+  .app-nav__list .app-nav__submenu,
+  .app-nav__list .app-nav__submenu[hidden] {
+    display: contents;
+    position: static;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+    animation: none;
+    transition: none;
+  }
+
+  .app-nav__submenu > .app-nav__item {
+    animation: none !important;
+  }
+
+  .app-nav__submenu .app-nav__link {
+    width: auto;
+    min-height: var(--header-control);
+    padding: 0 var(--nav-pad);
+    border-radius: 0.9rem;
+    color: rgba(255, 255, 255, 0.88);
+    font-size: var(--nav-font);
+    text-shadow: none;
+  }
+
+  .app-nav__submenu .app-nav__link:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+
+  .app-nav__submenu .app-nav__link--active,
+  .app-nav__submenu .app-nav__link--active:hover {
+    background-color: var(--color-accent);
+    color: #ffffff;
+  }
+
+  .app-nav__submenu .app-nav__icon {
+    display: none;
+  }
+
+  .app-nav__list {
+    /* One row, whatever the width of the phone (on its side it is wider than the 832px under which the
+       row stops wrapping), and no bar under it. */
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 0.3rem;
+    padding-bottom: 0.1rem;
+    /* A row of links that scrolls snaps to them, so a flick ends on a link and not in the middle of one. */
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app-nav__list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .app-nav__list .app-nav__link,
+  .app-nav__submenu .app-nav__link {
+    scroll-snap-align: center;
+  }
+
+  /* --- 3. the dashboards ------------------------------------------------------------------------ */
+
+  /* The page's own title and its filter card: the three dashboards and the Activities one lay the card
+     out as one row of fields that never wraps (dashboards.css), which on a phone ran off the screen.
+     Here the title takes the line, the sentence under it wraps, and the card is the width of the page
+     with its fields stacked - the range and the team side by side, anything wider (the Impact, the
+     requester) on a line of its own. */
+  .ops-dashboard .stats-header__inner,
+  .changes-page .stats-header__inner,
+  .stats-header__inner {
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+
+  .ops-dashboard .stats-header__identity,
+  .changes-page .stats-header__identity,
+  .stats-header__identity {
+    flex: 1 1 100%;
+  }
+
+  .ops-dashboard .stats-header__lead,
+  .changes-page .stats-header__lead,
+  .stats-header__lead {
+    white-space: normal;
+  }
+
+  .stats-header__title {
+    font-size: 1.7rem;
+  }
+
+  .ops-dashboard .stats-header__controls,
+  .changes-page .stats-header__controls,
+  .ops-dashboard .stats-header__controls:has(.time-range__custom),
+  .changes-page .stats-header__controls:has(.time-range__custom),
+  .stats-header__controls,
+  .stats-header__controls--compact,
+  .stats-header__controls--compact:has(.time-range__custom) {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .ops-dashboard .stats-filters,
+  .changes-page .stats-filters,
+  .ops-dashboard .stats-filters:has(.time-range__custom),
+  .changes-page .stats-filters:has(.time-range__custom),
+  .stats-filters,
+  .stats-filters:has(.time-range__custom),
+  .stats-header__controls--compact .stats-filters:has(.time-range__custom) {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0.6rem;
+    padding: 0.7rem;
+  }
+
+  .ops-dashboard .stats-filters > *,
+  .changes-page .stats-filters > *,
+  .ops-dashboard .stats-filters > .ops-impact:not(.ops-impact--four),
+  .changes-page .stats-filters > .ops-impact:not(.ops-impact--four),
+  .ops-dashboard .stats-filters > .ops-impact--four,
+  .changes-page .stats-filters > .ops-impact--four,
+  .ops-dashboard .stats-filters > .time-range:has(.time-range__custom),
+  .changes-page .stats-filters > .time-range:has(.time-range__custom) {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* A field that holds a row of chips, or the two dates of a custom range, is a whole line. */
+  .stats-filters > .ops-impact,
+  .stats-filters .time-range__custom,
+  .stats-filters .time-range__applied,
+  .stats-filters .time-range__error {
+    grid-column: 1 / -1;
+  }
+
+  /* The selects keep their icon and chevron in a smaller room, so a name still shows in half a card. */
+  .stats-filters__select,
+  .stats-filters .time-range__select {
+    padding-inline: 2.15rem 1.85rem;
+    background-position:
+      right 0.55rem center,
+      left 0.6rem center;
+  }
+
+  .stats-filters .time-range__custom {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.3rem 0.6rem;
+  }
+
+  .ops-dashboard .stats-filters .time-range__date,
+  .changes-page .stats-filters .time-range__date,
+  .stats-filters .time-range__date {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* The controls of the filter card are the size of a finger. */
+  .stats-filters__select,
+  .stats-filters .time-range__select,
+  .stats-filters .time-range__date,
+  .ops-impact__control {
+    height: 2.9rem;
+  }
+
+  .stats-filters__label,
+  .stats-filters .time-range__label,
+  .ops-dashboard .stats-filters__label,
+  .ops-dashboard .stats-filters .time-range__label {
+    font-size: 0.9rem;
+  }
+
+  /* The title's two marks - the link to ServiceNow and the search - are touched, not pointed at. */
+  .stats-header__title-button {
+    min-height: 2.4rem;
+  }
+
+  .stats-header__search-button,
+  .stats-header__mark-link {
+    min-width: 2.4rem;
+    min-height: 2.4rem;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* What a small mark does: a chip's cross and the Impact's arrow are a few pixels wide, and a finger
+     is not. The press area grows round them without the mark itself changing. */
+  .ops-impact__remove,
+  .ops-impact__toggle {
+    position: relative;
+  }
+
+  .ops-impact__remove::after,
+  .ops-impact__toggle::after {
+    content: "";
+    position: absolute;
+    inset: -0.7rem;
+  }
+
+  /* The note on the SLA column stood to the right of its mark and ran off the screen; it opens inside it. */
+  .ops-sla-info__tip {
+    inset-inline-end: auto;
+    right: -0.6rem;
+    left: auto;
+    width: min(24rem, calc(100vw - 2.4rem));
+  }
+
+  .ops-sla-info__table {
+    width: 100%;
+  }
+
+  .top-table__record {
+    font-size: 0.95rem;
+  }
+
+  /* The tables under the charts - the longest this, the biggest that - are lists of cards: a row is a
+     card, the record's number and its name on top, and every other figure beside the name of what it
+     is. A table of seven columns cannot be read on a screen of 390px, and one that scrolls sideways
+     hides its first columns. The number stays a link; a row still opens its record. */
+  .table-scroll {
+    overflow-x: visible;
+  }
+
+  .top-table,
+  .top-table tbody,
+  .top-table tr,
+  .top-table td {
+    display: block !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+
+  .top-table {
+    width: 100% !important;
+    border: 0;
+  }
+
+  .top-table thead {
+    display: none !important;
+  }
+
+  .top-table tbody {
+    display: flex !important;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .top-table tbody tr {
+    display: flex !important;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.7rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.65rem;
+    background-color: var(--color-surface);
+  }
+
+  .top-table td,
+  .top-table tbody tr:nth-child(even) td {
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    text-align: start !important;
+    white-space: normal !important;
+    background: none !important;
+    font-size: 0.95rem;
+  }
+
+  .top-table td:has(> .top-table__record) {
+    order: 1;
+    flex: 1 1 auto;
+  }
+
+  .top-table td:has(> .top-table__description),
+  .top-table td[data-align="start"] {
+    order: 2;
+    flex: 1 1 100%;
+    color: var(--color-text);
+    font-size: 1.02rem;
+    font-weight: 600;
+  }
+
+  .top-table
+    td:not(:has(> .top-table__record), :has(> .top-table__description), [data-align="start"]) {
+    order: 3;
+    display: inline-flex !important;
+    align-items: baseline;
+    gap: 0.35rem;
+    color: var(--color-text-muted);
+    font-weight: 600;
+  }
+
+  .top-table
+    td:not(
+      :has(> .top-table__record),
+      :has(> .top-table__description),
+      [data-align="start"]
+    )::before {
+    content: attr(data-label) ":";
+    flex: none;
+    color: var(--color-text-soft);
+    font-weight: 500;
+  }
+
+  .top-table .top-table__description,
+  .top-table td[data-align="start"] > * {
+    display: block;
+    max-width: 100%;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+  }
+
+  /* --- 4. the dialogs --------------------------------------------------------------------------- */
+
+  /* A dialog of records is a sheet: it takes the whole screen, square-cornered, and its parts scroll
+     inside it. (The list, the record and the search are all this.) */
+  .modal-overlay,
+  .modal-overlay:has(.ops-records--search) {
+    padding: 0;
+    align-items: stretch;
+    overflow-y: visible;
+  }
+
+  .modal-dialog,
+  .modal-dialog.ops-records,
+  .modal-dialog.ops-records.ops-records--search,
+  .modal-dialog.ops-detail {
+    width: 100%;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    max-height: none;
+    border-radius: 0;
+    zoom: 1;
+  }
+
+  /* The list. Its heading is a line; the rows below it are cards, one under the other, and the arrows
+     that page them sit at the foot of the sheet. */
+  .ops-records__header {
+    padding: 0.6rem 0.8rem;
+    gap: 0.6rem;
+  }
+
+  .ops-records__close {
+    width: 2.6rem;
+    height: 2.6rem;
+  }
+
+  .ops-records__title {
+    min-width: 0;
+    flex-wrap: wrap;
+    font-size: 1.2rem;
+  }
+
+  .ops-records__badge {
+    font-size: 1.1rem;
+    padding: 0.2rem 0.8rem;
+  }
+
+  .ops-records__body {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .ops-records__summary {
+    height: auto;
+    min-height: 0;
+    padding: 0.5rem 0.9rem 0.3rem;
+  }
+
+  .ops-records__state {
+    min-height: 14rem;
+  }
+
+  .ops-records__scroll,
+  .ops-records--search .ops-records__scroll {
+    min-height: 0;
+    padding: 0 0.7rem 0.7rem;
+    overflow-x: visible;
+  }
+
+  .ops-records__spacer {
+    display: none;
+  }
+
+  .ops-records .assistant-record-results__pager {
+    position: sticky;
+    bottom: 0;
+    min-height: 3.4rem;
+    padding: 0.5rem 0.9rem;
+  }
+
+  .assistant-record-results__pager button {
+    width: 2.8rem;
+    height: 2.8rem;
+  }
+
+  /* A row is a card: the number and the status on the first line, the name under them, and what is
+     left - the team, the project, the date - as small named facts. Every cell says what it is
+     (`data-label`), because the heading row is gone. */
+  .ops-records__table,
+  .ops-records__table tbody,
+  .ops-records__table tr,
+  .ops-records__table td {
+    display: block;
+  }
+
+  .ops-records__table colgroup,
+  .ops-records__table thead {
+    display: none;
+  }
+
+  .ops-records__table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .ops-records__table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.7rem;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.7rem;
+    background-color: var(--color-surface);
+  }
+
+  .ops-records__table td,
+  .ops-records__table [data-align="start"] {
+    height: auto;
+    padding: 0;
+    border: 0;
+    font-size: 1rem;
+    text-align: start;
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .ops-records__table td[data-column="number"] {
+    order: 1;
+    flex: 1 1 auto;
+  }
+
+  .ops-records__table td[data-column="status"],
+  .ops-records__table td[data-column="activity_status"],
+  .ops-records__table td[data-column="impact"] {
+    order: 2;
+    flex: 0 0 auto;
+  }
+
+  .ops-records__table td[data-column="name"] {
+    order: 3;
+    flex: 1 1 100%;
+    font-size: 1.05rem;
+  }
+
+  .ops-records__table td[data-column="name"] .ops-clip {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+  }
+
+  .ops-records__table
+    td:not(
+      [data-column="number"],
+      [data-column="status"],
+      [data-column="activity_status"],
+      [data-column="impact"],
+      [data-column="name"]
+    ) {
+    order: 4;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    flex: 0 1 auto;
+    max-width: 100%;
+    color: var(--color-text-muted);
+    font-size: 0.92rem;
+    font-weight: 600;
+  }
+
+  .ops-records__table
+    td:not(
+      [data-column="number"],
+      [data-column="status"],
+      [data-column="activity_status"],
+      [data-column="impact"],
+      [data-column="name"]
+    )::before {
+    content: attr(data-label) ":";
+    flex: none;
+    color: var(--color-text-soft);
+    font-weight: 500;
+  }
+
+  .ops-records__table td .ops-clip {
+    max-width: 100%;
+  }
+
+  /* The search list's tabs and its box: each one a line, and the deep filter's rows stacked. */
+  .ops-records__tabbar {
+    padding: 0.4rem 0.7rem 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ops-records__tabbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ops-records__tabbar-tab {
+    flex: 0 0 auto;
+    padding: 0.6rem 0.9rem;
+    font-size: 1rem;
+  }
+
+  .ops-records__search {
+    padding: 0.6rem 0.7rem 0.2rem;
+  }
+
+  .ops-records__search svg {
+    inset-inline-start: 1.5rem;
+  }
+
+  .ops-records__search input {
+    min-height: 2.9rem;
+    font-size: 1rem;
+  }
+
+  .ops-filter {
+    padding: 0.35rem 0.7rem 0.5rem;
+  }
+
+  .ops-filter__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-filter__toggle,
+  .ops-filter__add,
+  .ops-filter__cancel,
+  .ops-filter__apply {
+    min-height: 2.7rem;
+  }
+
+  .ops-filter__panel {
+    max-height: 60vh;
+    max-height: 60dvh;
+  }
+
+  /* On a phone the rows take the room: the ways to add one follow them, and only "cancel" and "apply"
+     stay in view. */
+  .ops-filter__foot {
+    display: contents;
+  }
+
+  .ops-filter__adders {
+    margin-top: 0.8rem;
+  }
+
+  .ops-filter__actions {
+    position: sticky;
+    bottom: -0.85rem;
+    z-index: 1;
+    margin: 0.8rem -0.85rem -0.85rem;
+    padding: 0.6rem 0.85rem 0.85rem;
+    border-top: 1px solid var(--color-border);
+    background-color: var(--ai-surface-soft);
+  }
+
+  /* The record. Its header is two lines (the actions and the place in the list above, its name under
+     them), its sections are one column, and the two arrows that step through the list float at the
+     foot of the sheet, over a corner each, instead of standing outside a dialog that has no outside. */
+  .coord-dialog__header,
+  .ops-detail .ops-records__header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem 0.6rem;
+    padding: 0.6rem 0.8rem;
+  }
+
+  .coord-dialog__title,
+  .ops-detail .ops-records__title {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    font-size: 1.2rem;
+    text-align: start;
+    justify-content: flex-start;
+  }
+
+  .coord-dialog__actions {
+    grid-column: 2;
+    grid-row: 1;
+    justify-content: flex-end;
+  }
+
+  .coord-dialog__meta {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  .coord-dialog__body {
+    padding: 0.8rem 0.8rem 5rem;
+    gap: 0.8rem;
+  }
+
+  .coord-dialog__footer {
+    padding: 0.5rem 0.8rem;
+    flex-wrap: wrap;
+  }
+
+  .coord-dialog__side {
+    top: auto;
+    bottom: 3.6rem;
+    width: 2.9rem;
+    height: 2.9rem;
+    opacity: 0.94;
+  }
+
+  .coord-dialog__side--previous {
+    right: 0.6rem;
+  }
+
+  .coord-dialog__side--next {
+    left: 0.6rem;
+  }
+
+  .coord-dialog__close,
+  .coord-dialog__back {
+    min-height: 2.6rem;
+  }
+
+  .coord-dialog__close {
+    min-width: 2.6rem;
+    justify-content: center;
+  }
+
+  /* The words of a record, a size a phone reads: the name and the description are the largest text in
+     the sheet, and the strip of cards over them wraps instead of running off the edge. */
+  .coord-hero {
+    padding: 0.9rem;
+  }
+
+  .coord-hero__head {
+    flex-wrap: wrap;
+    gap: 0.7rem;
+  }
+
+  .coord-hero__title {
+    font-size: 1.3rem;
+  }
+
+  .coord-hero__text,
+  .record-detail .record-detail__description .ops-detail__field dd {
+    font-size: 1.05rem;
+    line-height: 1.65;
+  }
+
+  .record-detail .record-detail__subject dd {
+    font-size: 1.3rem;
+  }
+
+  .record-detail .record-detail__strip,
+  .record-detail .record-detail__strip-group {
+    gap: 0.5rem;
+  }
+
+  .record-detail .record-detail__strip-group {
+    flex: 1 1 100%;
+  }
+
+  .record-detail .record-detail__strip-divider {
+    display: none;
+  }
+
+  .record-detail .record-detail__strip .ops-detail__field,
+  .record-detail .record-detail__strip .coord-fact,
+  .record-detail--problem .record-detail__strip .ops-detail__field,
+  .record-detail--problem .record-detail__strip .coord-fact {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .record-detail .record-detail__resources .ops-detail__fields--section {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .coord-procedure {
+    padding-top: 2rem;
+  }
+
+  .coord-procedure__title {
+    font-size: 1.5rem;
+  }
+
+  .coord-related__col--text {
+    min-width: 9rem;
+  }
+
+  /* The line above a list ("shown 1-10 of 33") has room over the first card. */
+  .ops-records__summary {
+    margin-bottom: 0.2rem;
+  }
+
+  /* --- 5. every page: small print and small targets --------------------------------------------- */
+
+  /* Nothing a person has to read is under 11px, and nothing they have to press is a few. */
+  .top-table td a.top-table__record,
+  .top-table__record {
+    font-size: 0.95rem !important;
+  }
+
+  .ops-impact__chip,
+  .dci-ratio,
+  .lifecycle__footnote {
+    font-size: 0.85rem;
+  }
+
+  .ai-sidebar__search-input {
+    min-height: 2.7rem;
+    font-size: 1rem;
+  }
+
+  .ai-sidebar__open {
+    min-height: 2.7rem;
+  }
+
+  .ai-sidebar__menu-button {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+
+  .coord-search__input {
+    min-height: 2.7rem;
+    font-size: 1rem;
+  }
+
+  .dci-view-toggle__button {
+    min-height: 2.5rem;
+  }
+
+  .dci-site__open,
+  .data-table__toggle {
+    min-height: 2.4rem;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/* A phone on its side has height for one thing at a time: the header scrolls away with the page, and the
+   sticky bars under it (the title and the filter card of a dashboard) stop sticking, instead of keeping
+   half the screen. */
+@media (max-height: 31.25rem) and (max-width: 64rem) {
+  .app-shell__header,
+  .stats-header {
+    position: static;
+  }
+
+  .app-shell__header {
+    animation: none;
+  }
+}

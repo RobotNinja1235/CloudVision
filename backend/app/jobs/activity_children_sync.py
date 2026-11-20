@@ -61,6 +61,7 @@ from sqlalchemy import func, or_, select
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
+from app.jobs.manual_context import manual_context
 from app.models.activity_children import KEY_FILES, ActivityChildState
 from app.models.servicenow import ChangeRequest
 from app.models.sync import SyncRun
@@ -79,7 +80,6 @@ from app.services.activity_children.service import (
     ActivityChildrenSyncService,
 )
 from app.services.activity_coordination import detail, record, record_db
-from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig, configured_instance
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
@@ -356,7 +356,12 @@ def _main(argv: list[str] | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
-    with access.synchronization(access.CONTEXT_MANUAL):
+    arguments = build_parser().parse_args(argv)
+    # Discovery and the comparison only look at an instance (they may look at one this database
+    # does not belong to); the cycle, the bytes and the nightly comparison write what they read.
+    explores = bool(arguments.discover or arguments.compare is not None)
+    # A tool, not a sync: it reads outside the hourly budget and every request is recorded as such.
+    with manual_context("activity_children_sync", unbudgeted=True, explores=explores):
         return _main(argv)
 
 

@@ -17,6 +17,7 @@ import httpx
 
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.db.session import get_session_factory
 from app.services.ai.factory import build_classifier_gateway
 from app.services.change_classification.model import (
     ClassificationModel,
@@ -24,6 +25,7 @@ from app.services.change_classification.model import (
 )
 from app.services.change_classification.service import ChangeClassificationService
 from app.services.change_classification.taxonomy import verify_taxonomy_matches_lookup
+from app.services.classification_memory import ClassificationMemory
 
 logger = get_logger(__name__)
 
@@ -87,7 +89,9 @@ def build_classification_service(
         },
     )
     return ChangeClassificationService(
-        model, min_confidence=settings.change_classification_min_confidence
+        model,
+        min_confidence=settings.change_classification_min_confidence,
+        memory=ClassificationMemory(get_session_factory()),
     )
 
 

@@ -195,7 +195,7 @@ export function standing({
       return { kind: "upcoming", text: `${base} ואמורה להתחיל ${inTime(now, start, timeZone)}` };
     }
     case STATE_IMPLEMENT:
-      return { kind: "running", text: "הסטטוס של הפעילות הוא בביצוע" };
+      return { kind: "running", text: "הפעילות בביצוע כעת" };
     case STATE_CLOSED:
       return {
         kind: "done",

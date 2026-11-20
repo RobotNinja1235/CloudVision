@@ -29,14 +29,14 @@ from app.models.assistant import (
     AiMessage,
     AiMessageSource,
 )
-from app.models.servicenow import STATE_LABELS_BY_TABLE
 from app.services.assistant.evidence import (
     SOURCE_LABELS,
     STRUCTURED,
     STRUCTURED_LABEL,
     EvidencePackage,
 )
-from app.services.assistant.plans import ConversationContext, StructuredOperation
+from app.services.assistant.plans import ConversationContext
+from app.services.assistant.record_tables import normalised
 
 #: Titles are a truncation of the first question. Long enough to recognise a
 #: conversation in a list, short enough to be a label rather than a paragraph.
@@ -260,47 +260,15 @@ def _legacy_label(source: AiMessageSource) -> str:
     return f"{origin} · {reference}" if origin and reference else (origin or reference)
 
 
-def _with_state_labels(payload: dict[str, Any]) -> dict[str, Any]:
-    """A stored listing, with the status word on every row.
-
-    Rows stored before the table had a status column carry the state's number and no word. The
-    word is the dashboards' own, read from the same ladder the executor uses now, so a
-    conversation reopened from yesterday shows the same status a new answer would - and the
-    word is never stored twice, in a form that could drift from the ladder.
-    """
-    if payload.get("operation") != str(StructuredOperation.LIST_RECORDS):
-        return payload
-    ladder = STATE_LABELS_BY_TABLE.get(str(payload.get("source_table")))
-    if not ladder:
-        return payload
-
-    def labelled(rows: Any) -> Any:
-        if not isinstance(rows, list):
-            return rows
-        out: list[Any] = []
-        for row in rows:
-            if isinstance(row, dict) and "state_label" not in row:
-                try:
-                    label = ladder.get(int(row["state"])) if row.get("state") is not None else None
-                except (TypeError, ValueError):
-                    label = None
-                row = {**row, "state_label": label}
-            out.append(row)
-        return out
-
-    return {
-        **payload,
-        "value": labelled(payload.get("value")),
-        "representative_records": labelled(payload.get("representative_records")),
-    }
-
-
 def replayed_source(source: AiMessageSource) -> dict[str, Any]:
     """One stored source, as the turn that cited it returned it.
 
-    Rows written since the payload exists give it back verbatim - the same
-    dictionary the live answer carried, so a reopened conversation renders
-    identically to the one that was just asked.
+    Rows written since the payload exists give it back as the live answer
+    carried it, so a reopened conversation renders identically to the one that
+    was just asked. A *listing* is brought to the form a new one has first
+    (``record_tables.normalised``): the status word from the ladder in use now
+    (never stored twice, in a form that could drift from it), the start in fact
+    only for an activity that has started, and the table's columns.
 
     Older rows have only the typed columns. They are returned as they are:
     every value that row actually holds, and nothing for the fields it never
@@ -312,7 +280,7 @@ def replayed_source(source: AiMessageSource) -> dict[str, Any]:
     stored = source.extra or {}
     payload = stored.get(PAYLOAD)
     if isinstance(payload, dict):
-        return _with_state_labels(dict(payload))
+        return normalised(dict(payload))
 
     legacy: dict[str, Any] = {
         "evidence_id": source.evidence_id,

@@ -68,6 +68,10 @@ DASHBOARD_ENDPOINTS = [
     f"{PREFIX}/completed/types-by-team",
     # The activities behind one bar of a chart (delay, overrun, type), by the chart's own filter.
     f"{PREFIX}/completed/bar-records",
+    # Every activity of the strip, narrowed by the words typed in the page's search bar.
+    f"{PREFIX}/search-records",
+    # The fields that list can be filtered and ordered by, and the choices of each.
+    f"{PREFIX}/search-fields",
 ]
 
 ALL_CHANGE_ENDPOINTS = [*ENDPOINTS, *DASHBOARD_ENDPOINTS]
@@ -1185,6 +1189,8 @@ class TestDocumentationMatchesTheRoutes:
         for path in DASHBOARD_ENDPOINTS:
             if path.endswith("/teams"):
                 continue  # the selector's own source; it lists every team
+            if path.endswith(("/search-records", "/search-fields")):
+                continue  # the page's whole list, found by words and conditions: no team here
             parameters = {
                 parameter["name"]: parameter
                 for parameter in paths[path]["get"].get("parameters", [])

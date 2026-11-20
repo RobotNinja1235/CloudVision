@@ -120,6 +120,7 @@ def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[Classif
                 change.c.sys_id,
                 change.c.short_description,
                 change.c.description,
+                change.c.u_type,
             ).where(change.c.sys_id.in_(list(change_sys_ids)))
         )
         .mappings()
@@ -131,6 +132,7 @@ def load_inputs(session: Session, change_sys_ids: Sequence[str]) -> list[Classif
             change_sys_id=row["sys_id"],
             short_description=row["short_description"],
             description=row["description"],
+            u_type=row["u_type"],
         )
         for row in rows
     ]

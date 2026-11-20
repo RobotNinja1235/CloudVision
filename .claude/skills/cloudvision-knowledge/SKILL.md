@@ -5,9 +5,11 @@ disable-model-invocation: true
 ---
 
 Read `knowledge-packs/assistant-handoff/README.md` and `source-rules.md` first.
-For a technical article, inspect `knowledge-packs/cloud-technologies/manifest.json`
-and the neighboring topic articles; use primary sources and original summaries.
-For an organization-specific article, require verified company evidence, not
+General technology articles are retired (`knowledge-packs/RETIRED.md`): the closed-network
+model already knows them, so do not add one. The assistant's teaching package is
+`knowledge-packs/ai_knowledge/` (start at `START_HERE.md`); after editing it, or the registry it
+describes, run `python -m app.jobs.build_ai_knowledge --write` and `--check`.
+For an organization-specific document, require verified company evidence, not
 ServiceNow/Grafana/WhatsApp DEVELOPMENT demo rows. Add a Q&A example that checks
 the source boundary, then run the dry-run import and focused tests. Never run a
 `--confirm` import or index refresh without the operator's explicit approval.

@@ -38,7 +38,7 @@ from sqlalchemy import Select, distinct, func, nullslast, select, true
 from sqlalchemy.orm import Session
 
 from app.models.organization import Team
-from app.models.servicenow import INCIDENT_STATE_HEBREW, INCIDENT_STATE_LABELS, Incident
+from app.models.servicenow import Incident
 from app.schemas.time_range import TimeRange
 from app.services.analytics.common import (
     bucket_expression,
@@ -50,6 +50,7 @@ from app.services.analytics.common import (
     team_filter,
     team_resolution,
 )
+from app.services.servicenow import vocabulary as servicenow_vocabulary
 
 #: The column each population is filtered on. Named rather than implied,
 #: because the difference between them is the difference between two answers.
@@ -109,10 +110,10 @@ def state_label(state: int | None) -> tuple[str, str | None]:
     """
     if state is None:
         return "מצב לא ידוע", None
-    display = INCIDENT_STATE_LABELS.get(state)
+    display = servicenow_vocabulary.state_ladder("incident", hebrew=False).get(state)
     if display is None:
         return f"מצב {state}", None
-    return INCIDENT_STATE_HEBREW[state], display
+    return servicenow_vocabulary.state_ladder("incident", hebrew=True)[state], display
 
 
 def priority_label(priority: int | None) -> str:

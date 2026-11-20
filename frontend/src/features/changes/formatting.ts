@@ -64,7 +64,9 @@ export function formatDuration(seconds: number | null): string {
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);
   const minutes = Math.floor((total % 3600) / 60);
-  if (days > 0) return hours > 0 ? `${days} ימים ${hours} ש׳` : `${days} ימים`;
+  // A day or more is said in days and hours: the minutes no longer matter.
+  const dayWord = days === 1 ? "יום" : "ימים";
+  if (days > 0) return hours > 0 ? `${days} ${dayWord} ${hours} ש׳` : `${days} ${dayWord}`;
   if (hours > 0) return minutes > 0 ? `${hours} ש׳ ${minutes} דק׳` : `${hours} ש׳`;
   return `${minutes} דק׳`;
 }

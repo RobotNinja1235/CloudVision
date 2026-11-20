@@ -24,6 +24,23 @@ STATUS_SKIPPED = "skipped"
 #: is already covering the same ground.
 STATUS_ALREADY_RUNNING = "already_running"
 
+#: Every table of the cycle was already requested in this hourly slot (a start-up right after a
+#: round, a second worker): nothing was asked, and nothing is wrong - the claim holder covers it.
+STATUS_SLOT_CLAIMED = "slot_claimed"
+
+#: A table whose single answer may have been cut off. It is not written, its position stays, and
+#: the next round asks again; what the operator must change is the page limit (or the window).
+BLOCKED_CAPACITY = "blocked_capacity"
+
+#: A table whose single answer does not prove it is the whole window - no count of matching rows,
+#: a count that contradicts the rows, a next page nobody may read. Nothing is written and the
+#: position stays, as for ``blocked_capacity``; what the operator must look at is the instance (it
+#: does not send counts, or a proxy strips them), not the page limit.
+INCOMPLETE_RESPONSE = "incomplete_response"
+
+#: The blockages that mean "the one answer cannot be taken for the whole window".
+ANSWER_BLOCKAGES = frozenset({BLOCKED_CAPACITY, INCOMPLETE_RESPONSE})
+
 
 @dataclass
 class RecordCounts:
@@ -72,6 +89,13 @@ class TableSyncResult:
     #: :mod:`app.services.sync.cursor`.
     cursor_advanced_to: SyncCursor | None = None
     error_summary: str | None = None
+    #: Why a table was not synchronised when that is not a failure of the source: the one answer
+    #: it was allowed may have been cut off (``blocked_capacity``). The table's position did not
+    #: move and nothing of the window was written; ``status`` is ``failed`` so every consumer
+    #: that counts failures counts this.
+    blockage: str | None = None
+    #: HTTP attempts this table cost in the cycle (a failed one counts), as the transport saw it.
+    requests: int = 0
 
     @property
     def succeeded(self) -> bool:
@@ -100,9 +124,14 @@ class SyncResult:
             status=STATUS_ALREADY_RUNNING,
         )
 
+    @classmethod
+    def slot_claimed(cls, started_at: datetime) -> SyncResult:
+        """Every table was already requested in this slot; this cycle asked for nothing."""
+        return cls(started_at=started_at, finished_at=started_at, status=STATUS_SLOT_CLAIMED)
+
     @property
     def succeeded(self) -> bool:
-        return self.status in (STATUS_SUCCEEDED, STATUS_ALREADY_RUNNING)
+        return self.status in (STATUS_SUCCEEDED, STATUS_ALREADY_RUNNING, STATUS_SLOT_CLAIMED)
 
     @property
     def counts(self) -> RecordCounts:
@@ -134,7 +163,11 @@ class SyncResult:
 
 
 __all__ = [
+    "ANSWER_BLOCKAGES",
+    "BLOCKED_CAPACITY",
+    "INCOMPLETE_RESPONSE",
     "STATUS_ALREADY_RUNNING",
+    "STATUS_SLOT_CLAIMED",
     "STATUS_FAILED",
     "STATUS_PARTIAL",
     "STATUS_SKIPPED",

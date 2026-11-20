@@ -34,11 +34,11 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_engine, get_session_factory
 from app.jobs.dataset_selection import resolve_datasets
+from app.jobs.manual_context import manual_context
 from app.services.change_classification.factory import build_classification_service
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import build_embedding_backend
 from app.services.search.service import SearchIndexService
-from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
 from app.services.servicenow.config import ServiceNowConfig
 from app.services.servicenow.exceptions import (
@@ -47,8 +47,9 @@ from app.services.servicenow.exceptions import (
 )
 from app.services.servicenow.sanitizer import sanitize_message
 from app.services.servicenow.source_schema import load_resolved_schema
-from app.services.sync.results import STATUS_ALREADY_RUNNING, SyncResult
+from app.services.sync.results import STATUS_ALREADY_RUNNING, STATUS_SLOT_CLAIMED, SyncResult
 from app.services.sync.servicenow_sync import SYNC_ORDER, ServiceNowSyncService
+from app.services.sync.source_round import build_slot_budget
 
 logger = get_logger(__name__)
 
@@ -88,6 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Records per ServiceNow request. Defaults to SERVICENOW_IMPORT_PAGE_SIZE.",
     )
+    parser.add_argument(
+        "--unbudgeted",
+        action="store_true",
+        help="Read outside the hourly budget: page after page, no claims, as one catch-up after "
+        "a long outage. Every request is recorded as unbudgeted. Without it the command shares "
+        "the schedule's budget - a table the slot has already asked for is not asked again - "
+        "and --dry-run counts as unbudgeted (it asks for a first page the schedule may have).",
+    )
     return parser
 
 
@@ -96,6 +105,11 @@ def print_summary(result: SyncResult) -> None:
     if result.status == STATUS_ALREADY_RUNNING:
         print("Another synchronisation cycle is already running; this one did nothing.")
         print("That is expected when a cycle overruns its interval - no action needed.")
+        return
+
+    if result.status == STATUS_SLOT_CLAIMED:
+        print("Every table was already requested in this hourly slot; this run asked for nothing.")
+        print("The next slot's round (or the claim holder) covers the window - no action needed.")
         return
 
     heading = (
@@ -166,8 +180,7 @@ def build_search_index_service(settings: Settings) -> SearchIndexService | None:
     return SearchIndexService(get_session_factory(), backend, engine=get_engine())
 
 
-def _main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def _main(args: argparse.Namespace) -> int:
     settings = get_settings()
     configure_logging(settings)
 
@@ -191,6 +204,8 @@ def _main(argv: list[str] | None = None) -> int:
         args.table, {d: t.internal_name for d, t in schema.tables.items()}, SYNC_ORDER
     )
 
+    # On the budget exactly like the scheduler's own cycle, unless the operator released it.
+    budgeted = settings.servicenow_sync_strict_single_request and not is_unbudgeted(args)
     with ServiceNowClient(servicenow_config) as client:
         service = ServiceNowSyncService(
             client,
@@ -206,6 +221,10 @@ def _main(argv: list[str] | None = None) -> int:
             page_size=page_size,
             overlap_seconds=settings.servicenow_sync_overlap_seconds,
             clock_skew_seconds=settings.servicenow_sync_clock_skew_seconds,
+            strict_single_request=budgeted,
+            strict_page_limit=settings.servicenow_sync_strict_page_limit,
+            slot_budget=build_slot_budget(get_session_factory(), settings) if budgeted else None,
+            require_total_count=settings.servicenow_sync_require_total_count,
         )
         try:
             result = service.run_cycle(datasets=datasets, dry_run=args.dry_run)
@@ -224,10 +243,20 @@ def _main(argv: list[str] | None = None) -> int:
     return EXIT_OK if result.succeeded else EXIT_FAILED
 
 
+def is_unbudgeted(args: argparse.Namespace) -> bool:
+    """Whether this run asks outside the hourly budget: released by the operator, or a dry run."""
+    return bool(args.unbudgeted or args.dry_run)
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution."""
-    with access.synchronization(access.CONTEXT_MANUAL):
-        return _main(argv)
+    """Run the command. Whatever it reads from ServiceNow, it reads as a *manual* execution.
+
+    On the schedule's budget unless ``--unbudgeted`` (or ``--dry-run``) says otherwise; either way
+    the transport's gate sees every request (see :mod:`app.jobs.manual_context`).
+    """
+    args = build_parser().parse_args(argv)
+    with manual_context("servicenow_sync", unbudgeted=is_unbudgeted(args)):
+        return _main(args)
 
 
 if __name__ == "__main__":

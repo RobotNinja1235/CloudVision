@@ -49,8 +49,8 @@ def _settings() -> Settings:
 class TestGlobalCadence:
     """One scheduler, one interval, every dataset. The change is global."""
 
-    def test_the_interval_is_ten_minutes(self) -> None:
-        assert _settings().servicenow_sync_interval_minutes == 10
+    def test_the_interval_is_one_hour(self) -> None:
+        assert _settings().servicenow_sync_interval_minutes == 60
 
     def test_there_is_exactly_one_servicenow_interval_setting(self) -> None:
         """No per-*dataset* interval exists, so none can drift from the others.

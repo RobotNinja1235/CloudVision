@@ -72,7 +72,7 @@ if no browser was seen for `SERVICENOW_SYNC_BROWSER_GRACE_SECONDS` (default 180)
 `status=skipped reason=no_browser_open`, no request made. **Not affected:** the 03:00 comparison (B), which runs with every
 browser closed, and the run at start-up. Other sources (WhatsApp, Grafana) are not ServiceNow and are not held.
 Consequences, plainly: with nobody looking the copy ages; the first turn after a browser opens comes at the next tick
-(up to ten minutes), so the data can be up to that old when somebody opens it after a closed night; and a presence check
+(up to an hour), so the data can be up to that old when somebody opens it after a closed night; and a presence check
 that cannot be made never stops a synchronisation. `SERVICENOW_SYNC_REQUIRES_BROWSER=false` restores the old behaviour.
 A presence beat is not a reason to read ServiceNow - it only makes the scheduler willing to run the turn it would have run.
 
@@ -96,10 +96,23 @@ sent before this header existed were `python-httpx/<version>`, which any script 
 there the comparison with CloudVision's own log is the evidence (see "Verified on the development
 instance"). Timestamps in the API are UTC; the ServiceNow UI shows the viewing user's own zone.
 
-## The files window: last week to next month, one list per cycle
+## The files: the activities the round pulled, one list per cycle
+
+> **Changed 2026-11-06 (the owner's rule).** The list no longer names every published activity of a
+> window of dates. It names **the activities the Change mirror pulled since the last complete read**
+> (read from the mirror: `change_request.sys_updated_on` between the cohort's position and the
+> mirror's own), and a second branch with **the files that changed on the attachment table's own clock**.
+> The two positions are `sync_state` rows (`sys_attachment#activities`, `sys_attachment#files`) that
+> move only with a complete, applied answer. The request carries no `sysparm_limit`. A file added to an
+> activity nobody touched is found by its own clock; a file *deleted* from one is noticed when the
+> activity next moves (a deleted file leaves no row for a clock to find). Everything below describes the
+> earlier date-window list and is kept for what it still says about completeness, deletions and the
+> status line; where it names the window as the list's population, the cohort above is meant.
+
+### (earlier design) last week to next month
 
 The files of the activities that fall between **last week and next month** are kept current by the
-scheduled cycle, in **one request** every ten minutes. Nothing a person does on the page asks for
+scheduled cycle, in **one request** every hour. Nothing a person does on the page asks for
 them, and nothing the page does reaches ServiceNow: it reads PostgreSQL, which this keeps up to date.
 
 **Which dates.** From `ACTIVITY_FILES_WINDOW_PAST_DAYS` days ago (default 7) to
@@ -117,10 +130,10 @@ week of the board shows). An activity the copy has never published is not in the
 refresh reads all its files whatever their timestamps.
 
 ```
-cycle:  detect -> fill (waiting and unpublished activities)
+cycle:  detect (strict: apply the changed rows)  | catch-up only: fill (waiting and unpublished activities)
         -> ONE list GET  sys_attachment ? table_sys_id IN <every published activity of the window>
                                           ^ table_name IN change_request, ZZ_YYchange_request
-        -> complete?  (X-Total-Count == rows <= the request's limit)   no: split by activities, never page
+        -> complete?  (X-Total-Count == rows <= the request's limit)   no: not applied (the catch-up splits, never pages)
         -> apply it   new / newer -> pending;  absent -> retired (bytes deleted), unless it looks like a read problem
         -> bytes      the files of the window first, then everything else (as always)
 ```
@@ -130,14 +143,19 @@ cycle:  detect -> fill (waiting and unpublished activities)
 purpose `files_window_list` (the User-Agent says so in ServiceNow's own log, the cycle's log line has
 `sn_purpose=files_window_list`). The identities are the server's own, from the mirror, validated, and encoded
 by the HTTP library. A window of more than `ACTIVITY_FILES_WINDOW_MAX_ACTIVITIES` (100) activities is read
-in as few requests as fit - the list is in the request's address - each complete on its own.
+in as few requests as fit - the list is in the request's address - each complete on its own - **by the
+operator's catch-up only**. The scheduled cycle (strict single request) promises one request: it lists the
+100 activities whose planned start is **nearest to today** and counts the rest in `files_window.truncated`
+(the window is then not `complete`); the farther ones keep what they had until they come nearer.
 
 **Complete, or nothing.** The instance's own `X-Total-Count` must equal the rows received and be within the
-limit. A list that is not (a cap reached, no count, a different count) is **not applied**: it is split in two
-by activities and each half read again, down to one activity; an activity whose files cannot be listed in one
-request, or whose request failed, keeps exactly what it had, and the cycle's record says so
-(`files_window.incomplete_activities`, state `failed`). It is never paged: the answer to an offset moves
-under it. Nothing is retired on an answer that is not provably whole.
+limit. A list that is not (a cap reached, no count, a different count) is **not applied**. The operator's
+catch-up splits it in two by activities and reads each half again, down to one activity; the scheduled cycle
+does not - the halves would be more requests to a table the slot has already spent - so the whole list keeps
+what it had. An activity whose files cannot be listed in one request, or whose request failed, keeps exactly
+what it had, and the cycle's record says so (`files_window.incomplete_activities`, state `failed`). It is
+never paged: the answer to an offset moves under it. Nothing is retired on an answer that is not provably
+whole.
 
 **What the list does that the incremental scan cannot.** The scan finds *rows that changed after a cursor*;
 it cannot see a file whose timestamp predates the cursor, and it cannot see a deletion. The list is the
@@ -158,10 +176,12 @@ changes: the nightly comparison and the activity-by-activity refresh work as des
 **One request for the files, not two.** While the window is on, the files' change scan (`delta_scan` on
 `sys_attachment`) is **not made**: the window's list is the only request the cycle makes to that table, so the
 files cost one GET like every other table. The consequence is stated plainly: a changed file of an activity
-*outside* the window is no longer found by a scan every ten minutes; it is found when that activity is refreshed
+*outside* the window is no longer found by a scan every hour; it is found when that activity is refreshed
 for another reason (a change in one of its related tables, which still has its own scan) and by the 03:00
 comparison. Inside the window nothing is lost - the list sees more than the scan did. Switch the window off
-(`ACTIVITY_FILES_WINDOW_ENABLED=false`) and the scan returns.
+(`ACTIVITY_FILES_WINDOW_ENABLED=false`) and the scan returns. In the strict mode the scan can only mark the
+file's activity *waiting*; the read that would settle it is the catch-up's (`--cycle`), so the record shows
+"waiting" until an operator runs it. That is the price of turning the window off under the hourly budget.
 
 **What it costs.** One GET per cycle - the idle cycle is **13 requests** (mirror 6, children 7, the files' one among
 them) - plus, only when something changed, the bytes of what is new (counted apart: list, download and revalidation
@@ -238,18 +258,60 @@ of one query; see `SERVICENOW_INCREMENTAL_SYNC.md`, "One query per page".)
    row that changed marks its activity *waiting*; a row that moved between two activities
    marks both. The cursor and the marks are written in one transaction. A child changing
    does not touch its Change, so the Change's own watermark cannot find it - which is why the
-   streams exist.
-3. **Fill.** Waiting activities, then activities never published - upcoming ones first,
-   nearest first - are refreshed in batches of at most twenty, until none is left or the
-   cycle's time budget (`ACTIVITY_CHILDREN_CYCLE_BUDGET_SECONDS`) is spent.
+   streams exist. With the strict single request on (the default) each stream is **one
+   request, with no second page and no retry**, claimed for the hourly slot before it is sent
+   (`servicenow_request_claims`): a start-up after a restart inside the same hour finds the
+   claim and asks none of them again (`slot_claimed`, not a failure - the next slot takes the whole gap from the
+   cursor). An answer that may be cut off - it fills `SERVICENOW_SYNC_STRICT_PAGE_LIMIT`, or the
+   instance counts more rows than came - **blocks that stream** (`blocked_capacity`): nothing is
+   marked and its cursor stays, while the other streams carry on. An operator's catch-up with
+   the strict mode off pages as before and has no budget. Each cycle's run record carries every
+   stream's `blockage`.
+
+   **The rows themselves are applied from that one read.** In the strict mode a related table's
+   stream asks for the *approved columns* of the rows that changed (`display_value=all`, the same
+   list the refresh reads) and stores them in the very transaction that moves the cursor: a new row
+   is added, a known one is updated in place, a row that moved to another activity leaves the old
+   one by itself, a copy older than the stored one is ignored, and a row with no parent belongs to
+   no activity. A row of an activity the mirror does not hold yet is kept. Nothing is marked
+   waiting and nothing is read again, so **a changed row costs no second request** - measured
+   before this, an idle slot sent 13 requests and the slot in which 129 child rows changed sent 20,
+   because the refresh asked every `u_*` table and `sys_attachment` a second time. The run
+   record's `requests_by_table` is the evidence (what the transport saw, not the claims).
+
+   **A stream that read its window to the end closes it (2026-10-23):** its position moves to the
+   newest closed second (`closed_through`), so a stream with nothing new asks for nothing next time.
+   **The request reaches back by the overlap** (`SERVICENOW_SYNC_OVERLAP_SECONDS`, 300): a row
+   that became visible late - committed after the timestamp it carries, at or before the
+   stream's position - is behind a cursor that asks only for what follows, and would never be
+   seen. The few rows read twice are applied again in place and change nothing; the position
+   still never moves backwards. A finite overlap cannot promise rows that appear arbitrarily
+   late: that is a limitation of the source's clock.
+3. **Fill - the operator's catch-up, not the scheduled cycle.** Waiting activities, then
+   activities never published - upcoming ones first, nearest first - are refreshed in batches of
+   at most twenty, until none is left or the cycle's time budget
+   (`ACTIVITY_CHILDREN_CYCLE_BUDGET_SECONDS`) is spent. It is a second request to every table it
+   touches, which the hourly budget does not allow, so the strict cycle does not do it; it is
+   what `python -m app.jobs.activity_children_sync --cycle` runs. What the strict cycle does
+   instead of publishing through the fill: once every related-table stream has read through the
+   cycle, an activity **created after the streams started** is published - every one of its
+   related rows was stamped after it existed, so every one is in the delta already applied. The
+   moment the streams started is kept in `sync_state` (`__streams_started__`; written when a
+   stream's cursor is created, or - for streams that were already running - the first time a
+   strict cycle completes, which is the conservative answer). An activity **older** than that is
+   not guessed to be complete: it stays unpublished (and `--status` counts it) until the
+   catch-up gives it its first look. A stream that was blocked, failed or skipped in the cycle
+   publishes nothing in it.
 4. **Files window.** One list request for the files of every published activity from last week to next
    month; what it finds new, replaced or deleted is applied from that one answer (see "The files window").
+   Its table (`sys_attachment`) is claimed for the slot like a stream's, so a start-up inside the hour does
+   not list the files again.
 5. **Files.** After the metadata is published, every file whose current version is not
    stored yet is fetched, the window's first (next section). This is the same cycle, the same lock, the same
    process: there is no second scheduler, no attachment poller and no job that wakes up to
    "check ServiceNow".
 
-**A batch is read whole and published whole.** Every stream of the batch's activities (file
+**A batch is read whole and published whole** (the refresh - the catch-up's, and the repair of the nightly comparison). Every stream of the batch's activities (file
 columns, file metadata, each mapped table) is read, and only when all were read is anything
 written, in one transaction. If any read fails, nothing is written, the activities keep what
 they had, and the failure is remembered so the next cycle backs off (two to the power of the
@@ -361,7 +423,12 @@ refresh reads all of its files whatever their timestamps.
    (its bytes cannot be shown to belong to the version the metadata names); the newer
    version is recorded as the work and retried at once, a bounded number of times, then by a
    later run. A file the source no longer returns is a failed download, **not** a conclusion
-   that it was deleted.
+   that it was deleted. **Not in the strict single-request mode:** that read is a second request to
+   `sys_attachment` in a slot whose budget the files list has already spent, so the scheduled cycle
+   stores the bytes for the version the list observed (the size check of step 4 still applies). A
+   file edited between the list and the download is seen as changed by the next slot's list, and
+   its bytes are fetched again - for up to an hour a file may hold bytes newer than the version it
+   is labelled with, never older.
 4. The received length is compared with the size the source reported.
 5. Each validated file is published in a **short transaction**: its row is locked, an older
    version is refused if a newer one is stored, and the bytes and the metadata of their
@@ -394,6 +461,12 @@ record says so (`too_large`), and opening it never goes to ServiceNow - there is
 from ServiceNow" fallback. A later, smaller version of the same file starts over.
 
 ### Concurrency and bounds
+
+**Switching the bytes off.** `ACTIVITY_ATTACHMENTS_DOWNLOAD_ENABLED=false` keeps the files' metadata and
+makes no download request at all (the cycle reports `stopped_by = download_disabled`); the default,
+`true`, is what the system has always done. Each download that does happen is a request recorded as a
+`binary` dispatch (`servicenow_dispatches`), and its volume is bounded by the settings below, not by a
+claim. Keeping the bytes or not is the owner's decision; nothing here approves a larger budget.
 
 Defaults (all `ACTIVITY_ATTACHMENTS_*`, see `.env.example`): 2 downloads in flight, rounds of 8
 files, at most 300 seconds and 256 MiB per ten-minute cycle (four times that at night), 2
@@ -489,7 +562,7 @@ never a fetch, never a redirect to a source address.
 ## Deletions
 
 **Incremental scans cannot detect a deletion**: a deleted row has no readable `sys_updated_on`.
-There is no dependency on `sys_audit_delete`, and no full inventory scan every ten minutes.
+There is no dependency on `sys_audit_delete`, and no full inventory scan every hour.
 Disappearance is discovered by the **nightly complete reconciliation**, or by any other
 complete read of the activity (a refresh for another reason reads all its files).
 
@@ -511,7 +584,7 @@ collapse of the inventory. Each is reported and removes nothing.
   that a removal is waiting. It is applied only by a later complete read, at least
   `ACTIVITY_CHILDREN_REMOVAL_CONFIRM_MINUTES` (default **360**) after the first, that still reports it; a read
   that sees them again **cancels** it and nothing is rewritten or fetched again.
-* **When that later read happens.** The activity is not re-read every ten minutes meanwhile: such a read
+* **When that later read happens.** The activity is not re-read every hour meanwhile: such a read
   could not decide anything before the time is up. It is read again by **the first ten-minute cycle at or after
   first-seen + 360 minutes** (`refresh.removal_due`) - or sooner if the source reports a real change to the
   activity (an ordinary change marks it waiting, as always). If that read is incomplete (a stream failed), it
@@ -527,7 +600,7 @@ collapse of the inventory. Each is reported and removes nothing.
 
 **How long a deletion takes to show.** For a file of an activity in **the files window** (last week to next month):
 the next ten-minute cycle - its one list names every file the activity has (see "The files window"). For every other
-activity: not within ten minutes. The nightly comparison finds it (03:00,
+activity: not within the hour. The nightly comparison finds it (03:00,
 within 24 hours; later if a night is missed or failed - the comparison does not run by day). If it is
 plausible (the activity keeps other files) it is applied by that same run's refresh. If it looks like a
 read problem it is first seen by that refresh and applied by the first ten-minute cycle at or after six
@@ -589,11 +662,19 @@ that nothing changed at the source afterwards.
   activity the copy already holds - the mirror and this job run in the same turn, this one 90 seconds
   later, and the files' bytes follow in the same cycle's last step. A Change that is new at the source is
   in the mirror after the mirror's turn and has its related data in the same turn (before the offset it
-  waited for the next one). There is no promise of ten minutes during failures, backlogs or large imports.
+  waited for the next one). There is no promise of an hour during failures, backlogs or large imports.
 * A start-up synchronisation may reflect it sooner.
 * Failures, backlogs, a first backfill and large downloads can extend that; the record says so (a failed
   stream, a stale copy, a file that is waiting or outdated).
 * Deletions follow the rules above.
+* **A related table is not asked for while the activities gave no output (2026-11-07, the owner's rule).** The
+  six related tables and the files list hang on the activities (the Change mirror). In an hour in which no
+  activity moved since a table's position, the request is not sent - the position stays and the next read asks
+  for everything since. There is no longest age: a change made **only on a related row or a file** (which does
+  not touch the activity) is learned when an activity next moves, and not before. The first look of a table and
+  the retry of a failed read are always sent. The cycle itself still completes every hour, so the "checked"
+  moment above is the cycle's. `DEPENDENT_QUIET_ENABLED=false` asks every table every hour, as before; the
+  window of the requests shows, per table, whether the last round sent or skipped its read, and why.
 * **User interaction never revalidates against the source.** Opening a record or a file shows what the last
   synchronisation stored, and says how old that is.
 

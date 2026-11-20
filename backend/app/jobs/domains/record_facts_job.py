@@ -4,10 +4,12 @@ Four steps over four small services (:mod:`app.services.record_facts`), run one 
 on the ServiceNow cycle's own cadence, a little behind it so they see what the cycle just
 mirrored:
 
-``first_response``       when each ticket was first answered (reads ServiceNow, GET only);
+``feeds``                the one step that reads ServiceNow (the request variables, the Urgent
+                         tickets' first answer, any switched-on staged feed), once per table;
 ``request_variables``    what each request's catalogue form said (reads ServiceNow, GET only);
 ``sla_matches``          which SLA definitions each ticket carries (reads ServiceNow, GET only);
-``problem_nature``       what kind of fault each problem is (asks the classifier model).
+``problem_nature``       what kind of fault each problem is (asks the classifier model);
+``activity_nature``      what kind of activity each change is (asks the same model).
 
 **One step failing does not stop the others.** They share nothing but the schedule: a ServiceNow
 read that fails leaves the model step free to run, and a model that is down leaves the reads free.

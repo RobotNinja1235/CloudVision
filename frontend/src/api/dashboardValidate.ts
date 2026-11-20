@@ -1,11 +1,21 @@
 import type { AppliedRange, MappingStatus } from "@/types/analytics";
 import type {
   BoardResponse,
+  ClusterOption,
+  ClustersResponse,
+  ContactSource,
+  ContactState,
+  DetailContact,
+  DetailField,
+  DetailValue,
+  DetailVariable,
   DurationRecord,
   DurationResponse,
   FalseUrgentResponse,
+  FirstResponseHistory,
   FalseUrgentState,
   FalseUrgentTeam,
+  FirstResponseBasis,
   NatureResponse,
   NatureTeam,
   NatureValue,
@@ -15,14 +25,24 @@ import type {
   ResourceRequest,
   ResourceResponse,
   ResourceUnit,
+  SimilarProblem,
+  SimilarProblems,
   SlaState,
   StageCount,
   StageKey,
   RecordsDateKind,
+  RecordsPage,
+  SearchArity,
+  SearchField,
+  SearchFieldKind,
+  SearchFieldsResponse,
+  SearchRecordsResponse,
   StatusRecord,
   StatusRecordsResponse,
   TeamDuration,
   TeamRef,
+  VariablesCoverage,
+  VariablesCoverageState,
 } from "@/types/dashboards";
 
 import { MalformedResponseError } from "./validate";
@@ -140,6 +160,7 @@ export function validateBoard(value: unknown): BoardResponse {
     applied_range: appliedRange(body.applied_range),
     impacts: impacts(body.impacts),
     requester: textOrNull(body.requester ?? null, "סוג הפונה"),
+    cluster: textOrNull(body.cluster ?? null, "קלאסטר"),
     stages,
     total,
     unclassified_count: count(body.unclassified_count, "רשומות ללא סטטוס"),
@@ -195,7 +216,37 @@ export function validateDuration(value: unknown): DurationResponse {
     records: list(body.records, "הרשומות").map(durationRecord),
     measured_count: measured,
     population_count: population,
+    basis: firstResponseBasis(body.basis ?? null, population),
   };
+}
+
+function firstResponseBasis(value: unknown, population: number): FirstResponseBasis | null {
+  if (value === null) return null;
+  const body = record(value, "בסיס המדידה");
+  const basis: FirstResponseBasis = {
+    instance_recorded: count(body.instance_recorded, "טיקטים לפי המקור"),
+    sla_recorded: count(body.sla_recorded ?? 0, "טיקטים לפי ה-SLA"),
+    journal_urgent: count(body.journal_urgent, "טיקטי Urgent לפי היומן"),
+    awaiting_urgent: count(body.awaiting_urgent, "טיקטי Urgent שממתינים"),
+    not_measured: count(body.not_measured, "טיקטים ללא מדידה"),
+    negative_interval: count(body.negative_interval ?? 0, "תגובות לפני הפתיחה"),
+    unverified_journal: count(body.unverified_journal ?? 0, "תוצאות יומן שלא אומתו"),
+    journal_cohort: textOrNull(body.journal_cohort ?? null, "אוכלוסיית היומן"),
+    rule_version: textOrNull(body.rule_version ?? null, "גרסת הכלל"),
+  };
+  const placed =
+    basis.instance_recorded +
+    basis.sla_recorded +
+    basis.journal_urgent +
+    basis.awaiting_urgent +
+    basis.not_measured +
+    basis.negative_interval;
+  // Every ticket of the population is in exactly one place; a basis that does not add up would
+  // draw a confident, wrong account of where the figure comes from. (`unverified_journal` is a
+  // part of `not_measured`, said apart, so it is not placed a second time.)
+  if (placed !== population) fail("בסיס המדידה אינו שווה לגודל האוכלוסייה");
+  if (basis.unverified_journal > basis.not_measured) fail("תוצאות יומן שלא אומתו מעל לא נמדדו");
+  return basis;
 }
 
 function projectTotal(value: unknown): ProjectTotal {
@@ -219,6 +270,8 @@ function resourceRequest(value: unknown): ResourceRequest {
     short_description: textOrNull(body.short_description, "כותרת בקשה"),
     project_id: textOrNull(body.project_id ?? null, "מזהה פרויקט"),
     project: textOrNull(body.project, "פרויקט"),
+    cluster: textOrNull(body.cluster ?? null, "קלאסטר"),
+    service: textOrNull(body.service ?? null, "שירות") ?? undefined,
     impact: textOrNull(body.impact ?? null, "Impact"),
     impact_label: textOrNull(body.impact_label ?? null, "תווית Impact"),
     quantity: amount(body.quantity, "כמות"),
@@ -227,6 +280,21 @@ function resourceRequest(value: unknown): ResourceRequest {
     status_label: textOrNull(body.status_label, "שם סטטוס"),
     status_value: textOrNull(body.status_value, "ערך סטטוס"),
   };
+}
+
+function clusterOption(value: unknown): ClusterOption {
+  const body = record(value, "קלאסטר");
+  return {
+    value: text(body.value, "שם קלאסטר"),
+    label: text(body.label, "תווית קלאסטר"),
+    count: count(body.count, "מספר הבקשות בקלאסטר"),
+  };
+}
+
+/** The clusters the Requests page can be narrowed to, by name. */
+export function validateClusters(value: unknown): ClustersResponse {
+  const body = record(value, "תגובת הקלאסטרים");
+  return { clusters: list(body.clusters, "הקלאסטרים").map(clusterOption) };
 }
 
 export function validateResource(value: unknown): ResourceResponse {
@@ -242,10 +310,17 @@ export function validateResource(value: unknown): ResourceResponse {
     applied_range: appliedRange(body.applied_range),
     impacts: impacts(body.impacts),
     requester: text(body.requester ?? "all", "סוג הפונה"),
+    cluster: textOrNull(body.cluster ?? null, "קלאסטר"),
     resource: resource as ResourceKey,
     unit: unit as ResourceUnit,
+    status_key: text(body.status_key ?? "closed", "שלב הבקשות"),
     projects: list(body.projects, "הפרויקטים").map(projectTotal),
     requests: list(body.requests, "הבקשות").map(resourceRequest),
+    // Absent on an answer from before it existed: no total is said, which is not zero.
+    total_quantity:
+      body.total_quantity === undefined || body.total_quantity === null
+        ? null
+        : amount(body.total_quantity, "סך הכמות"),
     measured_count: measured,
     population_count: population,
   };
@@ -264,11 +339,24 @@ function statusRecord(value: unknown): StatusRecord {
     service: textOrNull(body.service ?? null, "שירות"),
     project: textOrNull(body.project ?? null, "פרויקט"),
     project_id: textOrNull(body.project_id ?? null, "מזהה פרויקט"),
+    cluster: textOrNull(body.cluster ?? null, "קלאסטר"),
     duration_seconds: numberOrNull(body.duration_seconds, "משך"),
     quantity: numberOrNull(body.quantity, "כמות"),
     unit: textOrNull(body.unit ?? null, "יחידה"),
     nature_label: textOrNull(body.nature_label ?? null, "מהות"),
+    // Only some lists carry a status or the planned dates; a list without them has no such column.
+    state_key: textOrNull(body.state_key ?? null, "שלב הרשומה") ?? undefined,
+    state_label: textOrNull(body.state_label ?? null, "מצב הרשומה") ?? undefined,
+    state_value: stateValue(body.state_value),
+    planned_start: textOrNull(body.planned_start ?? null, "התחלה מתוכננת") ?? undefined,
+    planned_end: textOrNull(body.planned_end ?? null, "סיום מתוכנן") ?? undefined,
   };
+}
+
+/** An activity's stored ``u_state``: a whole number that may be negative (-5, -3, -2, -1 are states). */
+function stateValue(value: unknown): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  return typeof value === "number" && Number.isInteger(value) ? value : fail("מצב אינו מספר שלם");
 }
 
 function numberOrNull(value: unknown, what: string): number | null {
@@ -278,8 +366,8 @@ function numberOrNull(value: unknown, what: string): number | null {
 
 const DATE_KINDS: readonly string[] = ["opened", "created", "planned_start", "completed"];
 
-export function validateStatusRecords(value: unknown): StatusRecordsResponse {
-  const body = record(value, "תגובת הרשומות");
+/** The part of a records response every list has: the rows, where they are, how many there are. */
+function recordsPage(body: Record<string, unknown>): RecordsPage {
   const total = count(body.total, "סך הרשומות");
   const offset = count(body.offset, "היסט העמוד");
   const limit = count(body.limit, "גודל העמוד");
@@ -289,11 +377,6 @@ export function validateStatusRecords(value: unknown): StatusRecordsResponse {
   const kind = body.date_kind ?? "opened";
   if (typeof kind !== "string" || !DATE_KINDS.includes(kind)) fail("סוג התאריך שגוי");
   return {
-    applied_range: appliedRange(body.applied_range),
-    impacts: impacts(body.impacts),
-    requester: textOrNull(body.requester ?? null, "סוג הפונה"),
-    status_key: text(body.status_key, "מפתח הסטטוס"),
-    status_label: text(body.status_label, "שם הסטטוס"),
     total,
     offset,
     limit,
@@ -302,6 +385,64 @@ export function validateStatusRecords(value: unknown): StatusRecordsResponse {
     status: textOrNull(body.status ?? null, "מצב הנתונים"),
     reason: textOrNull(body.reason ?? null, "סיבת אי-זמינות"),
   };
+}
+
+export function validateStatusRecords(value: unknown): StatusRecordsResponse {
+  const body = record(value, "תגובת הרשומות");
+  return {
+    ...recordsPage(body),
+    applied_range: appliedRange(body.applied_range),
+    impacts: impacts(body.impacts),
+    requester: textOrNull(body.requester ?? null, "סוג הפונה"),
+    cluster: textOrNull(body.cluster ?? null, "קלאסטר"),
+    status_key: text(body.status_key, "מפתח הסטטוס"),
+    status_label: text(body.status_label, "שם הסטטוס"),
+  };
+}
+
+export function validateSearchRecords(value: unknown): SearchRecordsResponse {
+  const body = record(value, "תגובת החיפוש");
+  return { ...recordsPage(body), query: typeof body.query === "string" ? body.query : "" };
+}
+
+const FIELD_KINDS: readonly string[] = ["text", "choice", "date"];
+const ARITIES: readonly string[] = ["none", "one", "two", "many"];
+
+function searchField(value: unknown): SearchField {
+  const body = record(value, "שדה בחיפוש");
+  const kind = text(body.kind, "סוג השדה");
+  if (!FIELD_KINDS.includes(kind)) fail("סוג השדה אינו מוכר");
+  const operators = list(body.operators, "התנאים של השדה").map((item) => {
+    const operator = record(item, "תנאי");
+    const arity = text(operator.arity, "מספר הערכים");
+    if (!ARITIES.includes(arity)) fail("מספר הערכים בתנאי אינו מוכר");
+    return {
+      key: text(operator.key, "מפתח התנאי"),
+      label: text(operator.label, "שם התנאי"),
+      arity: arity as SearchArity,
+    };
+  });
+  if (operators.length === 0) fail("לשדה אין תנאים");
+  const options =
+    body.options === null || body.options === undefined
+      ? null
+      : list(body.options, "הערכים של השדה").map((item) => {
+          const option = record(item, "ערך");
+          return { value: text(option.value, "ערך"), label: text(option.label, "שם הערך") };
+        });
+  return {
+    key: text(body.key, "מפתח השדה"),
+    label: text(body.label, "שם השדה"),
+    kind: kind as SearchFieldKind,
+    operators,
+    sortable: body.sortable === true,
+    options,
+  };
+}
+
+export function validateSearchFields(value: unknown): SearchFieldsResponse {
+  const body = record(value, "תגובת השדות");
+  return { fields: list(body.fields, "השדות").map(searchField) };
 }
 
 const FALSE_URGENT_STATES: readonly string[] = ["available", "partial", "unavailable"];
@@ -342,6 +483,11 @@ export function validateFalseUrgent(value: unknown): FalseUrgentResponse {
     total,
     population_count: population,
     checked_count: checked,
+    // Absent on an older answer: nothing was counted apart then, which is zero, not unknown.
+    environment_unknown_count: count(body.environment_unknown_count ?? 0, "סביבה לא ידועה"),
+    // Absent on an older answer: nothing was counted from the unknown, which is the company's rule.
+    unknown_counted: body.unknown_counted === true,
+    production_excluded_count: count(body.production_excluded_count ?? 0, "טיקטים בפרודקשן"),
   };
 }
 
@@ -377,6 +523,172 @@ export function validateNature(value: unknown): NatureResponse {
 
 const KINDS: readonly string[] = ["incident", "request", "problem"];
 
+const VALUE_KINDS: readonly string[] = [
+  "text",
+  "number",
+  "boolean",
+  "choice",
+  "list",
+  "datetime",
+  "date",
+  "reference",
+];
+
+function detailValue(value: unknown): DetailValue {
+  const body = record(value, "ערך");
+  const kind = body.kind;
+  if (typeof kind !== "string" || !VALUE_KINDS.includes(kind)) fail("סוג ערך שגוי");
+  return {
+    kind: kind as DetailValue["kind"],
+    text: textOrNull(body.text ?? null, "ערך"),
+    items: list(body.items ?? [], "פריטי הרשימה").map((item) => text(item, "פריט")),
+  };
+}
+
+function detailField(value: unknown): DetailField {
+  const body = record(value, "שדה");
+  const order = body.order;
+  if (typeof order !== "number" || !Number.isFinite(order)) fail("סדר שדה שגוי");
+  return {
+    key: text(body.key, "מפתח שדה"),
+    label: text(body.label, "שם שדה"),
+    group: text(body.group, "קבוצת שדה"),
+    group_label: text(body.group_label, "שם קבוצה"),
+    order: order as number,
+    evidence: text(body.evidence ?? "UNKNOWN", "רמת ראיה"),
+    source: textOrNull(body.source ?? null, "שם השדה במקור"),
+    value: detailValue(body.value),
+  };
+}
+
+function detailNames(value: unknown): Record<string, string> {
+  // Absent on an older answer: then no technical name is shown for the dialog's own fields.
+  if (value === undefined || value === null) return {};
+  const body = record(value, "שמות השדות");
+  return Object.fromEntries(
+    Object.entries(body).map(([key, name]) => [key, text(name, "שם שדה במקור")]),
+  );
+}
+
+function detailVariable(value: unknown): DetailVariable {
+  const body = record(value, "משתנה");
+  const order = body.order ?? null;
+  if (order !== null && !(typeof order === "number" && Number.isFinite(order))) {
+    fail("סדר משתנה שגוי");
+  }
+  return {
+    name: text(body.name, "שם משתנה"),
+    label: text(body.label, "תווית משתנה"),
+    order: order as number | null,
+    value: detailValue(body.value),
+  };
+}
+
+const HISTORY_STATES: readonly string[] = [
+  "known_first_response",
+  "no_response_with_complete_coverage",
+  "earliest_observed_only",
+  "unknown_history",
+];
+
+function firstResponseHistory(value: unknown): FirstResponseHistory | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !HISTORY_STATES.includes(value))
+    fail("מצב היסטוריית התגובה שגוי");
+  return value as FirstResponseHistory;
+}
+
+const CONTACT_STATES: readonly string[] = [
+  "resolved",
+  "phone_unavailable",
+  "pending",
+  "not_found",
+  "no_contact",
+];
+const CONTACT_SOURCES: readonly string[] = ["user", "snapshot"];
+
+function contactSource(value: unknown): ContactSource | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !CONTACT_SOURCES.includes(value)) fail("מקור איש קשר שגוי");
+  return value as ContactSource;
+}
+
+function detailContact(value: unknown): DetailContact {
+  const body = record(value, "איש קשר");
+  const state = body.state;
+  if (typeof state !== "string" || !CONTACT_STATES.includes(state)) fail("מצב איש קשר שגוי");
+  return {
+    role: text(body.role, "תפקיד איש קשר"),
+    state: state as ContactState,
+    name: textOrNull(body.name ?? null, "שם איש קשר"),
+    phone: textOrNull(body.phone ?? null, "טלפון איש קשר"),
+    name_source: contactSource(body.name_source),
+    phone_source: contactSource(body.phone_source),
+    as_of: textOrNull(body.as_of ?? null, "מועד אימות איש קשר"),
+  };
+}
+
+const COVERAGE_STATES: readonly string[] = [
+  "covered",
+  "off",
+  "no_baseline",
+  "before_baseline",
+  "not_read_yet",
+  "blocked",
+];
+
+/** Absent on an answer from before it existed: nothing is said, which is not "covered". */
+function variablesCoverage(value: unknown): VariablesCoverage | null {
+  if (value === undefined || value === null) return null;
+  const body = record(value, "כיסוי משתני הבקשה");
+  const state = body.state;
+  if (typeof state !== "string" || !COVERAGE_STATES.includes(state)) {
+    fail("מצב כיסוי משתני הבקשה שגוי");
+  }
+  return {
+    state: state as VariablesCoverageState,
+    baseline: textOrNull(body.baseline ?? null, "תחילת הכיסוי"),
+    read_through: textOrNull(body.read_through ?? null, "סוף הכיסוי"),
+    blockage: textOrNull(body.blockage ?? null, "סיבת החסימה"),
+  };
+}
+
+const SIMILAR_STATES: readonly string[] = ["found", "none", "unknown"];
+const SIMILAR_REASONS: readonly string[] = ["no_service", "no_nature", "no_start"];
+
+function similarProblem(value: unknown): SimilarProblem {
+  const body = record(value, "תקלה דומה");
+  return {
+    ...team(body),
+    sys_id: text(body.sys_id, "מזהה תקלה דומה"),
+    number: textOrNull(body.number ?? null, "מספר תקלה דומה"),
+    short_description: textOrNull(body.short_description ?? null, "שם תקלה דומה"),
+    started_at: textOrNull(body.started_at ?? null, "מועד תחילת תקלה דומה"),
+    status_key: textOrNull(body.status_key ?? null, "שלב תקלה דומה"),
+    status_label: textOrNull(body.status_label ?? null, "סטטוס תקלה דומה"),
+  };
+}
+
+/** Absent for a ticket, a request and an answer from before it existed: nothing is said. */
+function similarProblems(value: unknown): SimilarProblems | null {
+  if (value === undefined || value === null) return null;
+  const body = record(value, "תקלות דומות");
+  const state = body.state;
+  if (typeof state !== "string" || !SIMILAR_STATES.includes(state)) fail("מצב התקלות הדומות שגוי");
+  const reason = body.reason ?? null;
+  if (reason !== null && (typeof reason !== "string" || !SIMILAR_REASONS.includes(reason))) {
+    fail("סיבת אי-הבדיקה של תקלות דומות שגויה");
+  }
+  return {
+    state: state as SimilarProblems["state"],
+    reason: reason as SimilarProblems["reason"],
+    window_start: textOrNull(body.window_start ?? null, "תחילת חלון התקלות הדומות"),
+    window_end: textOrNull(body.window_end ?? null, "סוף חלון התקלות הדומות"),
+    total: count(body.total ?? 0, "מספר התקלות הדומות"),
+    items: list(body.items ?? [], "התקלות הדומות").map(similarProblem),
+  };
+}
+
 export function validateRecordDetail(value: unknown): RecordDetail {
   const body = record(value, "הרשומה");
   const kind = body.kind;
@@ -407,13 +719,16 @@ export function validateRecordDetail(value: unknown): RecordDetail {
     service: optional("service"),
     project: optional("project"),
     project_id: optional("project_id"),
+    cluster: optional("cluster"),
     opened_at: optional("opened_at"),
     resolved_at: optional("resolved_at"),
     closed_at: optional("closed_at"),
     first_response_at: optional("first_response_at"),
     first_response_minutes: minutes as number | null,
     first_response_state: slaState(body.first_response_state),
+    first_response_history: firstResponseHistory(body.first_response_history),
     nature_label: optional("nature_label"),
+    similar: similarProblems(body.similar),
     resources: list(body.resources ?? [], "המשאבים").map((item) => {
       const resource = record(item, "משאב");
       const key = resource.key;
@@ -425,6 +740,22 @@ export function validateRecordDetail(value: unknown): RecordDetail {
         key: key as ResourceKey,
         unit: unit as ResourceUnit,
         value: amountValue === null ? null : amount(amountValue, "כמות משאב"),
+      };
+    }),
+    // Absent on an older answer: then there is nothing registry-driven to show, which is not
+    // an error and not an empty box.
+    fields: list(body.fields ?? [], "שדות הרשומה").map(detailField),
+    team_names: list(body.team_names ?? [], "הצוותים").map((name) => text(name, "שם צוות")),
+    names: detailNames(body.names),
+    contacts: list(body.contacts ?? [], "אנשי הקשר").map(detailContact),
+    variables: list(body.variables ?? [], "משתני הבקשה").map(detailVariable),
+    variables_coverage: variablesCoverage(body.variables_coverage),
+    unbound: list(body.unbound ?? [], "שדות שלא נקשרו").map((item) => {
+      const field = record(item, "שדה שלא נקשר");
+      return {
+        key: text(field.key, "מפתח שדה"),
+        label: text(field.label, "שם שדה"),
+        binding: text(field.binding ?? "", "קישור"),
       };
     }),
     created_at: optional("created_at"),

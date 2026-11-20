@@ -75,7 +75,7 @@ class TestTheSchedule:
         job = registered().get_job(scheduler_job.JOB_IDS[DOMAIN_ACTIVITY_CHILDREN])
 
         assert isinstance(job.trigger, IntervalTrigger)
-        assert job.trigger.interval.total_seconds() == 600
+        assert job.trigger.interval.total_seconds() == 3600
         assert job.max_instances == 1 and job.coalesce is True
 
     def test_the_nightly_comparison_is_a_cron_job_at_three_in_israel(self) -> None:

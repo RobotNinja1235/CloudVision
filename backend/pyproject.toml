@@ -34,6 +34,9 @@ dependencies = [
     # client-side binding, and it is what lets the vector column be declared
     # without a fixed dimension.
     "pgvector>=0.3",
+    # Reads and writes the assistant knowledge package's manifest (build_ai_knowledge). Already
+    # present through uvicorn[standard]; declared because this code imports it directly.
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]

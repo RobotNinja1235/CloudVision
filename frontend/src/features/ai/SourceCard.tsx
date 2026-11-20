@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { FALLBACK_TIMEZONE } from "@/api/uiConfig";
+import { bidiDir } from "@/components/bidi";
 import type { AssistantSource } from "@/types/assistant";
 import { EVIDENCE_EXACT_RECORD, EVIDENCE_STRUCTURED } from "@/types/assistant";
 
@@ -64,7 +66,7 @@ const ORIGIN_LABELS: Record<string, string> = {
 
 const GENERAL_KNOWLEDGE = "general_knowledge";
 
-function formatTimestamp(value?: string | null): string | null {
+function formatTimestamp(value: string | null | undefined, timeZone: string): string | null {
   if (!value) {
     return null;
   }
@@ -73,6 +75,7 @@ function formatTimestamp(value?: string | null): string | null {
     return value;
   }
   return parsed.toLocaleString("he-IL", {
+    timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -136,7 +139,14 @@ function teamLabel(source: AssistantSource): string | null {
   return null;
 }
 
-export function SourceCard({ source }: { source: AssistantSource }) {
+export function SourceCard({
+  source,
+  timeZone = FALLBACK_TIMEZONE,
+}: {
+  source: AssistantSource;
+  /** The zone the source's instant is written in: the application's, never the reader's. */
+  timeZone?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const structured = source.evidence_type === EVIDENCE_STRUCTURED;
   const kindLabel = ROLE_LABELS[source.evidence_type] ?? "מקור";
@@ -160,7 +170,7 @@ export function SourceCard({ source }: { source: AssistantSource }) {
   // the query that produced it. An evidence token is never a human heading.
   const fallbackHeading =
     source.display_label?.trim() || (structured ? "חישוב מהמסד" : "מקור מידע");
-  const timestamp = formatTimestamp(source.source_timestamp);
+  const timestamp = formatTimestamp(source.source_timestamp, timeZone);
   const team = teamLabel(source);
   const detailId = `source-detail-${source.evidence_id}`;
   const scalarValue = structured ? scalarOf(source) : null;
@@ -242,7 +252,9 @@ export function SourceCard({ source }: { source: AssistantSource }) {
                 {String(row.number ?? row.name ?? row.sys_id ?? "")}
               </span>
               {typeof row.short_description === "string" && row.short_description ? (
-                <span className="source-card__row-text">{row.short_description}</span>
+                <span className="source-card__row-text" dir={bidiDir(row.short_description)}>
+                  {row.short_description}
+                </span>
               ) : null}
             </li>
           ))}

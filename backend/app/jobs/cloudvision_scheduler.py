@@ -43,6 +43,8 @@ from __future__ import annotations
 import contextlib
 import signal
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import FrameType
 
@@ -55,6 +57,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.paths import resolve_export_directory
 from app.db.session import get_engine, get_session_factory
+from app.jobs import resilience
 from app.jobs.domains.activity_children_job import (
     ActivityChildrenDomainJob,
     ActivityChildrenReconcileJob,
@@ -87,22 +90,32 @@ from app.services.change_classification.factory import (
     build_classification_model,
     build_classification_service,
 )
-from app.services.record_facts.first_response import FirstResponseService
+from app.services.classification_memory import ClassificationMemory
+from app.services.record_facts import feeds_step
+from app.services.record_facts.activity_nature import ActivityNatureService
 from app.services.record_facts.forms import load_mapping
 from app.services.record_facts.problem_nature import ProblemNatureService
 from app.services.record_facts.request_variables import RequestVariablesService
 from app.services.record_facts.results import StepResult, record_step_outcome
+from app.services.record_facts.service_names import STEP as SERVICE_NAMES_STEP
+from app.services.record_facts.service_names import ServiceNamesService
 from app.services.record_facts.sla import SlaMatchesService
+from app.services.record_facts.team_names import STEP as TEAM_NAMES_STEP
+from app.services.record_facts.team_names import TeamNamesService
 from app.services.search.exceptions import EmbeddingBackendError
 from app.services.search.factory import build_embedding_backend
 from app.services.search.service import SearchIndexService
 from app.services.servicenow import access
 from app.services.servicenow.client import ServiceNowClient
-from app.services.servicenow.config import ServiceNowConfig
+from app.services.servicenow.config import ServiceNowConfig, configured_instance
 from app.services.servicenow.exceptions import ServiceNowConfigurationError
 from app.services.servicenow.sanitizer import sanitize_message
 from app.services.servicenow.source_schema import load_resolved_schema
+from app.services.sync.dispatch_gate import gate_for
+from app.services.sync.general_sync import gate as general_gate
 from app.services.sync.servicenow_sync import ServiceNowSyncService
+from app.services.sync.slots import ensure_anchor, next_slot_start
+from app.services.sync.source_round import build_round_service, build_slot_budget
 from app.services.whatsapp import selector
 from app.services.whatsapp.importer import WhatsAppExportImporter
 from app.services.whatsapp.monitor import MonitorConfig, WhatsAppExportMonitor
@@ -139,6 +152,9 @@ ALREADY_RUNNING_MESSAGE = (
 TRIGGER_STARTUP = "startup"
 TRIGGER_INTERVAL = "interval"
 TRIGGER_NIGHTLY = "nightly"
+#: A round that could not start because the database or the network was not back yet, tried again
+#: a little later in the same slot. A label like the others: the budget is the slot's.
+TRIGGER_RETRY = "retry"
 
 #: What this process is. The API server is deliberately not a scheduler: one
 #: inside an ASGI app runs once per worker, so two workers would mean two cycles
@@ -228,11 +244,15 @@ def _servicenow_context(job: DomainJob, trigger: str) -> contextlib.AbstractCont
     """The ServiceNow context a job runs in: the schedule's, never one a caller chose.
 
     A job of another domain (WhatsApp, Grafana) gets none - it has no business with
-    ServiceNow, and would be refused if it tried.
+    ServiceNow, and would be refused if it tried. The context carries the dispatch gate of the
+    deployment (:mod:`app.services.sync.dispatch_gate`): every GET of the job passes the hourly
+    budget at the transport, whatever code sends it.
     """
     if job.domain not in SERVICENOW_DOMAINS:
         return contextlib.nullcontext()
-    return access.synchronization(_CONTEXT_OF_TRIGGER.get(trigger, access.CONTEXT_SCHEDULED))
+    name = _CONTEXT_OF_TRIGGER.get(trigger, access.CONTEXT_SCHEDULED)
+    gate = gate_for(get_settings(), get_session_factory(), name)
+    return access.synchronization(name, gate=gate)
 
 
 def _nobody_is_looking(job: DomainJob) -> bool:
@@ -245,7 +265,7 @@ def _nobody_is_looking(job: DomainJob) -> bool:
     if job.domain not in SERVICENOW_DOMAINS:
         return False
     settings = get_settings()
-    if not settings.servicenow_sync_requires_browser:
+    if not settings.servicenow_polling_needs_browser:
         return False
     try:
         return not presence.browser_open(
@@ -256,7 +276,24 @@ def _nobody_is_looking(job: DomainJob) -> bool:
         return False
 
 
-def run_job(job: DomainJob, *, trigger: str) -> JobOutcome:
+@dataclass(frozen=True)
+class ReadinessGate:
+    """What a ServiceNow round needs before it starts, and what to do when it is not there.
+
+    ``check`` waits (a short while) for the database and the network; ``retry`` schedules the job
+    again a little later. A round that does not start spends nothing: the slot's budget is claimed
+    only when a request is about to leave.
+    """
+
+    check: Callable[[DomainJob], resilience.Readiness]
+    retry: Callable[[DomainJob], None]
+    #: Why a ServiceNow round should wait for the system's first sync (the general sync), or None.
+    #: Only the deployment's gate asks the database (see :func:`first_sync_waiting`); a gate built
+    #: without it never holds a round up.
+    first_sync: Callable[[DomainJob], str | None] | None = None
+
+
+def run_job(job: DomainJob, *, trigger: str, gate: ReadinessGate | None = None) -> JobOutcome:
     """Run one domain job and log its outcome. Never raises.
 
     An exception escaping into APScheduler is logged by the library but can also
@@ -271,6 +308,36 @@ def run_job(job: DomainJob, *, trigger: str) -> JobOutcome:
             extra={"component": COMPONENT, "trigger": trigger, **outcome.as_log_fields()},
         )
         return outcome
+    if gate is not None and job.domain in SERVICENOW_DOMAINS:
+        verdict = gate.check(job)
+        if not verdict.ready:
+            outcome = JobOutcome(
+                domain=job.domain, status=STATUS_SKIPPED, reason=f"not_ready_{verdict.missing}"
+            )
+            logger.warning(
+                "cloudvision_job_not_ready",
+                extra={
+                    "component": COMPONENT,
+                    "trigger": trigger,
+                    "missing": verdict.missing,
+                    "waited_seconds": round(verdict.waited_seconds, 1),
+                    **outcome.as_log_fields(),
+                },
+            )
+            gate.retry(job)
+            return outcome
+        waiting = gate.first_sync(job) if gate.first_sync is not None else None
+        if waiting is not None:
+            # The hourly sync reads what changed since a position, and a database that was never
+            # loaded has none: the first sync comes first (see
+            # :mod:`app.services.sync.general_sync`). Not a failure and not retried - the next
+            # interval asks again.
+            outcome = JobOutcome(domain=job.domain, status=STATUS_SKIPPED, reason=waiting)
+            logger.info(
+                "cloudvision_job_waiting_for_the_first_sync",
+                extra={"component": COMPONENT, "trigger": trigger, **outcome.as_log_fields()},
+            )
+            return outcome
     try:
         with _servicenow_context(job, trigger):
             outcome = job.run_once(trigger=trigger)
@@ -294,11 +361,108 @@ def run_job(job: DomainJob, *, trigger: str) -> JobOutcome:
     return outcome
 
 
+class _Retrier:
+    """Schedules a job that could not start to be tried again in a couple of minutes.
+
+    A chain of retries is bounded (``max_attempts``) and forgotten once it has been quiet for a
+    quarter of an hour, so a network that is down for a day does not make a retry every two
+    minutes for ever, and the next hourly slot starts afresh.
+    """
+
+    QUIET = timedelta(minutes=15)
+
+    def __init__(
+        self,
+        scheduler: BlockingScheduler,
+        *,
+        delay_seconds: int,
+        max_attempts: int,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._scheduler = scheduler
+        self._delay = timedelta(seconds=delay_seconds)
+        self._max = max_attempts
+        self._clock = clock
+        self._attempts: dict[str, tuple[int, datetime]] = {}
+        self._gate: ReadinessGate | None = None
+
+    def bind(self, gate: ReadinessGate) -> None:
+        self._gate = gate
+
+    def __call__(self, job: DomainJob) -> None:
+        now = self._clock()
+        count, last = self._attempts.get(job.domain, (0, now))
+        if now - last > self.QUIET:
+            count = 0
+        count += 1
+        self._attempts[job.domain] = (count, now)
+        if count > self._max:
+            logger.error(
+                "cloudvision_retry_given_up",
+                extra={"component": COMPONENT, "domain": job.domain, "attempts": count - 1},
+            )
+            return
+        self._scheduler.add_job(
+            lambda bound=job: run_job(bound, trigger=TRIGGER_RETRY, gate=self._gate),
+            trigger=DateTrigger(run_date=now + self._delay),
+            id=f"{JOB_IDS[job.domain]}:retry",
+            name=f"CloudVision {job.domain} retry {count}",
+            replace_existing=True,
+            max_instances=1,
+            misfire_grace_time=None,
+        )
+
+
+def first_sync_waiting(settings: Settings) -> Callable[[DomainJob], str | None]:
+    """Whether a round waits for the first sync, asked of this deployment's own database."""
+    instance = configured_instance(settings)
+
+    def waiting(job: DomainJob) -> str | None:
+        del job
+        return general_gate.waiting_reason(get_session_factory(), instance)
+
+    return waiting
+
+
+def build_readiness_gate(
+    scheduler: BlockingScheduler,
+    settings: Settings,
+    *,
+    database: Callable[[], bool] | None = None,
+    network: Callable[[], bool] | None = None,
+    first_sync: Callable[[DomainJob], str | None] | None = None,
+) -> ReadinessGate:
+    """The gate of this deployment: its database, its ServiceNow host, its retry."""
+    host = settings.servicenow_host
+    database = database or (lambda: resilience.database_answers(get_engine()))
+    network = network or (lambda: resilience.host_answers(host) if host else True)
+    retrier = _Retrier(
+        scheduler,
+        delay_seconds=settings.scheduler_not_ready_retry_seconds,
+        max_attempts=settings.scheduler_not_ready_max_attempts,
+    )
+
+    def check(job: DomainJob) -> resilience.Readiness:
+        del job
+        return resilience.wait_until_ready(
+            database=database,
+            network=network,
+            wait_seconds=settings.scheduler_ready_wait_seconds,
+            poll_seconds=5.0,
+        )
+
+    gate = ReadinessGate(check=check, retry=retrier, first_sync=first_sync)
+    retrier.bind(gate)
+    return gate
+
+
 def build_scheduler(
     jobs: list[DomainJob],
     settings: Settings,
     *,
     scheduler: BlockingScheduler | None = None,
+    anchor: datetime | None = None,
+    gate: ReadinessGate | None = None,
 ) -> BlockingScheduler:
     """Register one APScheduler job per enabled domain, without starting it.
 
@@ -329,8 +493,8 @@ def build_scheduler(
             # Default-argument binding, not closure capture: a bare `lambda:
             # run_job(job, ...)` would have every registered job call whichever
             # one the loop variable ended on.
-            lambda bound=job: run_job(bound, trigger=TRIGGER_INTERVAL),
-            trigger=_interval_trigger(settings, job.domain),
+            lambda bound=job: run_job(bound, trigger=TRIGGER_INTERVAL, gate=gate),
+            trigger=_interval_trigger(settings, job.domain, anchor),
             id=JOB_IDS[job.domain],
             name=f"CloudVision {job.domain} domain job",
             # A run that overruns its interval must not be joined by the next.
@@ -344,15 +508,27 @@ def build_scheduler(
     return instance
 
 
-def _interval_trigger(settings: Settings, domain: str) -> IntervalTrigger:
+def _interval_trigger(
+    settings: Settings, domain: str, anchor: datetime | None = None
+) -> IntervalTrigger:
     """The domain's interval, in phase with the others but for its start offset.
 
-    An interval trigger with no start date first fires one interval from now; the children
-    job's does so one interval *and its offset* from now, so every turn of it follows the
-    mirror's by the same head start.
+    With an ``anchor`` (the schedule's grid, written once and shared by every process) a ServiceNow
+    domain fires on the grid: ``anchor + k * interval``, the next one after now - so the slot a
+    round belongs to is the same for every worker and a restart does not shift the schedule, and a
+    round that runs long does not push the next one back. The children job and the feeds follow the
+    mirror by the same head start, inside the same slot.
+
+    Without one (a test, a domain that is not a ServiceNow reader) the trigger first fires one
+    interval - and its offset - from now, as it always did.
     """
     interval = timedelta(minutes=interval_minutes(settings, domain))
     offset = start_offset(domain)
+    if anchor is not None and domain in SERVICENOW_DOMAINS:
+        return IntervalTrigger(
+            minutes=interval_minutes(settings, domain),
+            start_date=next_slot_start(datetime.now(UTC), anchor, interval) + offset,
+        )
     if not offset:
         return IntervalTrigger(minutes=interval_minutes(settings, domain))
     return IntervalTrigger(
@@ -479,6 +655,10 @@ def describe_jobs(jobs: list[DomainJob], settings: Settings) -> list[dict[str, o
         }
         if job.enabled:
             entry["interval_minutes"] = interval_minutes(settings, job.domain)
+            if job.domain in SERVICENOW_DOMAINS:
+                # Said at start-up, because "hourly" means two different things: every hour, or
+                # every hour while somebody has the application open.
+                entry["polling"] = settings.servicenow_polling_policy
         else:
             # Ask the job why rather than guessing, so a disabled domain says
             # something an operator can act on.
@@ -551,6 +731,10 @@ def build_servicenow_job(
         page_size=settings.servicenow_import_page_size,
         overlap_seconds=settings.servicenow_sync_overlap_seconds,
         clock_skew_seconds=settings.servicenow_sync_clock_skew_seconds,
+        strict_single_request=settings.servicenow_sync_strict_single_request,
+        strict_page_limit=settings.servicenow_sync_strict_page_limit,
+        slot_budget=build_slot_budget(get_session_factory(), settings),
+        require_total_count=settings.servicenow_sync_require_total_count,
     )
     return ServiceNowDomainJob(service), servicenow_config.host
 
@@ -578,8 +762,23 @@ def build_activity_children_jobs(
         ]
     client = stack.enter_context(ServiceNowClient(servicenow_config))
     service = ActivityChildrenSyncService(
-        client, get_session_factory(), settings, engine=get_engine()
+        client,
+        get_session_factory(),
+        settings,
+        engine=get_engine(),
+        # The same hourly budget as the mirror's and the round's: a detection stream and the files
+        # window's list are each asked once per slot, and a start-up inside the hour asks for none.
+        slot_budget=build_slot_budget(get_session_factory(), settings),
+        strict_single_request=settings.servicenow_sync_strict_single_request,
+        strict_page_limit=settings.servicenow_sync_strict_page_limit,
+        require_total_count=settings.servicenow_sync_require_total_count,
     )
+    if not settings.activity_children_nightly_reconcile_enabled:
+        # No deletions are synchronised: the nightly inventory exists to find them.
+        return [
+            ActivityChildrenDomainJob(service),
+            DisabledDomainJob(DOMAIN_ACTIVITY_CHILDREN_RECONCILE, "deletions_not_synchronised"),
+        ]
     return [ActivityChildrenDomainJob(service), ActivityChildrenReconcileJob(service)]
 
 
@@ -602,33 +801,35 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
         servicenow_config = ServiceNowConfig.from_settings(settings)
     except ServiceNowConfigurationError:
         disabled += [
-            disabled_step("first_response", "not_configured"),
+            disabled_step("feeds", "not_configured"),
             disabled_step("request_variables", "not_configured"),
             disabled_step("sla_matches", "not_configured"),
+            disabled_step(TEAM_NAMES_STEP, "not_configured"),
+            disabled_step(SERVICE_NAMES_STEP, "not_configured"),
         ]
     else:
         client = stack.enter_context(ServiceNowClient(servicenow_config))
+        # The one step that reaches ServiceNow: every table the steps below need is read here,
+        # once per round, and they read what it kept. It runs first.
         steps.append(
             (
-                "first_response",
-                FirstResponseService(
-                    client,
-                    session_factory,
-                    lookback_days=settings.record_facts_lookback_days,
-                    batch_size=settings.record_facts_batch_size,
-                ).run,
+                feeds_step.STEP,
+                feeds_step.build_step(
+                    build_round_service(
+                        client,
+                        session_factory,
+                        settings,
+                        engine=get_engine(),
+                        slot_budget=build_slot_budget(session_factory, settings),
+                    )
+                ),
             )
         )
         steps.append(
             (
                 "sla_matches",
                 SlaMatchesService(
-                    client,
-                    session_factory,
-                    wanted_name=settings.false_urgent_sla_name,
-                    wanted_sys_id=settings.false_urgent_sla_sys_id,
-                    lookback_days=settings.record_facts_lookback_days,
-                    batch_size=settings.record_facts_batch_size,
+                    session_factory, lookback_days=settings.record_facts_lookback_days
                 ).run,
             )
         )
@@ -636,14 +837,18 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
             (
                 "request_variables",
                 RequestVariablesService(
-                    client,
                     session_factory,
                     mapping=load_mapping(),
                     lookback_days=settings.record_facts_lookback_days,
-                    batch_size=settings.record_facts_batch_size,
                 ).run,
             )
         )
+        # Local - it reads PostgreSQL and writes PostgreSQL: the team names the records carry become
+        # the dictionary every page reads, now that the group table is not read from the instance.
+        # There are records to read only where ServiceNow is configured.
+        steps.append((TEAM_NAMES_STEP, TeamNamesService(session_factory).run))
+        # The same for the services: names from the records, teams from the weekly categories.
+        steps.append((SERVICE_NAMES_STEP, ServiceNamesService(session_factory).run))
 
     model = build_classification_model(settings)
     if model is None:
@@ -658,6 +863,25 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
                     lookback_days=settings.record_facts_lookback_days,
                     concurrency=settings.record_facts_classifier_concurrency,
                     min_confidence=settings.problem_nature_min_confidence,
+                    memory=ClassificationMemory(session_factory),
+                ).run,
+            )
+        )
+
+    # The nature of each activity (``מהות הפעילות``): the same model, asked about every change
+    # that is owed an answer, so a database built from empty has them a few minutes after its
+    # first sync - as it has the nature of each problem.
+    classification = build_classification_service(settings)
+    if classification is None:
+        disabled.append(disabled_step("activity_nature", "no_classifier_gateway_configured"))
+    else:
+        steps.append(
+            (
+                "activity_nature",
+                ActivityNatureService(
+                    classification,
+                    session_factory,
+                    concurrency=settings.record_facts_classifier_concurrency,
                 ).run,
             )
         )
@@ -671,7 +895,9 @@ def build_record_facts_job(stack: contextlib.ExitStack, settings: Settings) -> D
     return RecordFactsDomainJob(steps, disabled=disabled, on_result=remember)
 
 
-def schedule_startup_catch_up(scheduler: BlockingScheduler, jobs: list[DomainJob]) -> None:
+def schedule_startup_catch_up(
+    scheduler: BlockingScheduler, jobs: list[DomainJob], gate: ReadinessGate | None = None
+) -> None:
     """Run each enabled domain once, immediately, as its own scheduled job.
 
     Direct sequential calls were the previous approach, and they had two
@@ -691,13 +917,30 @@ def schedule_startup_catch_up(scheduler: BlockingScheduler, jobs: list[DomainJob
             # the day does not make it due.
             continue
         scheduler.add_job(
-            lambda bound=job: run_job(bound, trigger=TRIGGER_STARTUP),
+            lambda bound=job: run_job(bound, trigger=TRIGGER_STARTUP, gate=gate),
             trigger=DateTrigger(run_date=now + start_offset(job.domain)),
             id=f"{JOB_IDS[job.domain]}:startup",
             name=f"CloudVision {job.domain} startup catch-up",
             max_instances=1,
             misfire_grace_time=None,
         )
+
+
+def handle_resume(scheduler: BlockingScheduler, away_seconds: float) -> None:
+    """The machine was asleep (or the process frozen) for ``away_seconds``: start work again.
+
+    Every pooled database connection died with the sleep, so they are dropped (the next query
+    opens a fresh one instead of meeting a dead one), and the schedule is woken: what fell due
+    while asleep runs now, once (``coalesce``), instead of when the process's own timer wakes.
+    A job that finds the network or the database not back yet waits for them before it asks
+    anything (:class:`ReadinessGate`) and is tried again in the same slot.
+    """
+    logger.warning(
+        "cloudvision_scheduler_resumed",
+        extra={"component": COMPONENT, "away_seconds": round(away_seconds)},
+    )
+    get_engine().dispose()
+    scheduler.wakeup()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -737,7 +980,18 @@ def main(argv: list[str] | None = None) -> int:
             )
             return EXIT_PREFLIGHT_FAILED
 
-        scheduler = build_scheduler(jobs, settings)
+        # The hourly grid: written once, shared by every process that reads this database, never
+        # moved. Every ServiceNow reader fires on it.
+        anchor = ensure_anchor(get_session_factory(), datetime.now(UTC))
+        # The scheduler is made first: the gate's retry registers jobs on it.
+        scheduler = BlockingScheduler(timezone="UTC")
+        gate = build_readiness_gate(scheduler, settings, first_sync=first_sync_waiting(settings))
+        scheduler = build_scheduler(jobs, settings, scheduler=scheduler, anchor=anchor, gate=gate)
+        watch = resilience.ResumeWatch(
+            lambda away: handle_resume(scheduler, away),
+            beat_seconds=settings.scheduler_resume_beat_seconds,
+            gap_seconds=settings.scheduler_resume_gap_seconds,
+        )
 
         def request_shutdown(signum: int, frame: FrameType | None) -> None:
             del frame
@@ -745,6 +999,7 @@ def main(argv: list[str] | None = None) -> int:
                 "cloudvision_scheduler_stopping",
                 extra={"component": COMPONENT, "signal": signum},
             )
+            watch.stop()
             # wait=True lets an in-flight cycle finish its current page and
             # release its advisory lock, instead of leaving a run stuck in
             # `running` until the lock's session is reaped.
@@ -768,13 +1023,15 @@ def main(argv: list[str] | None = None) -> int:
         if settings.servicenow_sync_run_on_start:
             # Catch up immediately rather than carrying the downtime gap for a
             # whole interval. Safe because every domain's window is state-driven.
-            schedule_startup_catch_up(scheduler, jobs)
+            schedule_startup_catch_up(scheduler, jobs, gate)
 
         # Ctrl-C and SIGTERM both arrive here after the handler above has
         # already asked for an orderly shutdown; there is nothing left to do but
         # let the loop end.
+        watch.start()
         with contextlib.suppress(KeyboardInterrupt, SystemExit):  # pragma: no cover
             scheduler.start()
+        watch.stop()
 
     logger.info("cloudvision_scheduler_stopped", extra={"component": COMPONENT})
     return EXIT_OK

@@ -15,7 +15,8 @@ import type { CustomDateRange, TimePreset } from "@/types/timeRange";
  * | custom    | `from`, `to`       | only with `range=custom`            | that date: the reader's    |
  * | team      | `team`             | every team (absent)                 | every team                 |
  * | impact    | `impact`           | every level (absent)                | every level                |
- * | requester | `requester`        | everyone (absent)                   | everyone                   |
+ * | requester | `requester`        | customers (absent)                  | the customers              |
+ * | cluster   | `cluster`          | every cluster (absent)              | that text: it is data      |
  *
  * **The range is always written**, as the Activities dashboard writes its path. A bare address
  * means "the range the reader had", which is not the same range for two readers, so a copied link
@@ -39,12 +40,19 @@ export const TO_KEY = "to";
 export const TEAM_KEY = "team";
 export const IMPACT_KEY = "impact";
 export const REQUESTER_KEY = "requester";
+export const CLUSTER_KEY = "cluster";
 
 /** The longest identity the API accepts. Anything longer cannot be a group. */
 export const MAX_TEAM_LENGTH = 64;
 
+/** The longest cluster name the API accepts (the same bound as any value of a filter). */
+export const MAX_CLUSTER_LENGTH = 200;
+
 export const REQUESTER_KINDS = ["all", "customers", "supporters"] as const;
 export type RequesterKind = (typeof REQUESTER_KINDS)[number];
+
+/** What Requests shows until the reader chooses: the customers (the owner, 2026-11-09). "All" is written. */
+export const DEFAULT_REQUESTER: RequesterKind = "customers";
 
 /** A real calendar day written `YYYY-MM-DD`: `2026-02-30` and `2026-1-5` are not. */
 export function isCalendarDate(value: string): boolean {
@@ -107,7 +115,17 @@ export function parseImpact(params: URLSearchParams, levels: readonly string[]):
 
 export function parseRequester(params: URLSearchParams): RequesterKind {
   const raw = params.get(REQUESTER_KEY);
-  return REQUESTER_KINDS.find((kind) => kind === raw) ?? "all";
+  return REQUESTER_KINDS.find((kind) => kind === raw) ?? DEFAULT_REQUESTER;
+}
+
+/**
+ * The cluster the address names, or null for every cluster. A cluster is data - the name of one the
+ * requests carry - not a closed list, so any text the API accepts is kept as written (trimmed); only
+ * a blank or an impossibly long one is no selection.
+ */
+export function parseCluster(params: URLSearchParams): string | null {
+  const raw = params.get(CLUSTER_KEY)?.trim() ?? "";
+  return raw.length > 0 && raw.length <= MAX_CLUSTER_LENGTH ? raw : null;
 }
 
 /** What `impact` is written as: the chosen levels in the filter's order, or nothing for all. */
@@ -140,6 +158,8 @@ export interface FilterSpec {
   impactLevels?: readonly string[];
   /** Whether the page has the type-of-requester filter. */
   requester?: boolean;
+  /** Whether the page has the cluster filter (Requests). */
+  cluster?: boolean;
 }
 
 /**
@@ -164,7 +184,10 @@ export function canonicalParams(
   wanted.set(TEAM_KEY, parseTeam(params));
   if (spec.requester) {
     const kind = parseRequester(params);
-    wanted.set(REQUESTER_KEY, kind === "all" ? null : kind);
+    wanted.set(REQUESTER_KEY, kind === DEFAULT_REQUESTER ? null : kind);
+  }
+  if (spec.cluster) {
+    wanted.set(CLUSTER_KEY, parseCluster(params));
   }
   if (spec.impactLevels) {
     wanted.set(IMPACT_KEY, impactValue(parseImpact(params, spec.impactLevels), spec.impactLevels));

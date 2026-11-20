@@ -367,15 +367,26 @@ class TestStateFilter:
             assert result.filters.lifecycle is Lifecycle.CLOSED, question
 
     def test_a_state_the_table_cannot_express_is_a_clarification(self, db: Session) -> None:
-        """``sc_req_item`` has no verified enumeration.
+        """A request has six states, and "בביצוע" - a change's - is not one of them.
 
-        Discovery captured its choices from sample records rather than from the
-        instance's choice dictionary, and the captured set holds no terminal
-        state at all. Counting every request item instead would answer a
-        broader question and present it as the answer to this one.
+        Counting every request instead would answer a broader question and present it as the
+        answer to this one.
         """
-        result = _plan(db, "כמה בקשות בטיפול היו?")
+        result = _plan(db, "כמה בקשות בביצוע היו?")
         assert result.route is Route.CLARIFICATION
+
+    def test_a_request_has_its_own_state_ladder(self, db: Session) -> None:
+        """The owner confirmed the six: this word used to be refused for want of an enumeration."""
+        assert _plan(db, "כמה בקשות בטיפול היו?").filters.states == (2,)
+
+    def test_a_state_that_is_read_but_never_shown_is_said_not_counted_as_zero(
+        self, db: Session
+    ) -> None:
+        """On Hold (5) is stored so a request moving out of it is noticed, and is shown nowhere."""
+        result = _plan(db, "כמה בקשות בהמתנה היו?")
+
+        assert result.route is Route.CLARIFICATION
+        assert "לא מוצגות" in result.clarification_question
 
     def test_an_axis_word_is_not_also_a_state_filter(self, db: Session) -> None:
         """ "נפתחו" says *when*, not *which state*.
@@ -1123,10 +1134,19 @@ class TestTimeAxis:
         assert opened.time_range.axis is not updated.time_range.axis
 
     def test_an_axis_a_table_does_not_have_is_a_clarification(self, db: Session) -> None:
-        """Incidents have no execution-start column, so the question has no
+        """Tickets have no execution-start column, so the question has no
         answer rather than an approximate one."""
-        result = _plan(db, "כמה תקלות התחילו החודש?")
+        result = _plan(db, "כמה טיקטים התחילו החודש?")
         assert result.route is Route.CLARIFICATION
+        assert "אין התחלה בפועל" in result.clarification_question
+
+    def test_a_problem_is_placed_by_the_fault_not_by_the_record(self, db: Session) -> None:
+        """`work_start` is when the fault began; the problem is opened afterwards."""
+        began = _plan(db, "כמה תקלות התחילו החודש?")
+        opened = _plan(db, "כמה תקלות נפתחו החודש?")
+        assert began.time_range is not None and opened.time_range is not None
+        assert began.time_range.axis is TimeAxis.ACTUAL_START
+        assert opened.time_range.axis is TimeAxis.CREATED
 
     def test_a_window_with_no_axis_language_defaults_per_table(self, db: Session) -> None:
         """ "Recent" is a different clock for an activity than for a ticket.
@@ -1145,6 +1165,73 @@ class TestTimeAxis:
         tickets = _plan(db, "כמה טיקטים היו החודש?")
         assert tickets.time_range is not None
         assert tickets.time_range.axis is TimeAxis.CREATED
+
+
+class TestOverlap:
+    """ "What was active during" is an interval question; only a record with an interval has one."""
+
+    @pytest.mark.parametrize(
+        ("question", "table"),
+        [
+            ("אילו פעילויות היו פעילות מחר?", "change_request"),
+            ("אילו תקלות היו פעילות אתמול?", "problem"),
+            ("כמה פעילויות חופפות לשבוע הבא?", "change_request"),
+            ("כמה פעילויות במהלך השבוע הבא?", "change_request"),
+            ("כמה תקלות במהלך השבוע שעבר?", "problem"),
+            ("how many changes were active tomorrow?", "change_request"),
+        ],
+    )
+    def test_it_is_asked_on_the_overlap_axis(self, db: Session, question: str, table: str) -> None:
+        result = _plan(db, question)
+
+        assert result.time_range is not None, result.clarification_question
+        assert result.time_range.axis is TimeAxis.OVERLAP
+        assert result.structured_request is not None
+        assert result.structured_request.table == table
+
+    def test_the_activity_noun_alone_is_not_an_overlap(self, db: Session) -> None:
+        result = _plan(db, "כמה פעילויות היו השבוע?")
+
+        assert result.time_range is not None
+        assert result.time_range.axis is TimeAxis.ACTIVITY_START
+
+    def test_during_a_week_is_still_this_week_for_a_ticket(self, db: Session) -> None:
+        """A ticket has no interval, so "during" has nothing to mean but "in"."""
+        result = _plan(db, "כמה טיקטים נפתחו במהלך השבוע?")
+
+        assert result.time_range is not None
+        assert result.time_range.axis is TimeAxis.CREATED
+
+    def test_asking_a_ticket_what_was_active_is_a_clarification_that_says_why(
+        self, db: Session
+    ) -> None:
+        result = _plan(db, "אילו טיקטים היו פעילים אתמול?")
+
+        assert result.route is Route.CLARIFICATION
+        assert "זמן התחלה וזמן סיום" in result.clarification_question
+        assert "overlap" not in result.clarification_question
+
+    def test_a_follow_up_with_a_new_window_stays_on_the_overlap_axis(self, db: Session) -> None:
+        asked = _plan(db, "אילו פעילויות היו פעילות מחר?")
+        followed = _plan(db, "ומה בשבוע הבא?", inherited=asked.context)
+
+        assert followed.time_range is not None, followed.clarification_question
+        assert followed.time_range.axis is TimeAxis.OVERLAP
+        assert followed.time_range.label == "השבוע הבא"
+
+    def test_the_window_that_was_applied_is_said_back_with_what_overlap_includes(
+        self, db: Session
+    ) -> None:
+        result = _plan(db, "כמה פעילויות היו פעילות מחר?")
+        assert result.structured_request is not None
+        fact = execute(
+            db, result.structured_request, filters=result.filters, time_range=result.time_range
+        )
+
+        answer = render_fact(fact, timezone=TZ)
+
+        assert "מחר" in answer
+        assert "כולל מה שהתחיל לפני כן" in answer
 
 
 class TestListing:
@@ -2138,3 +2225,100 @@ class TestTheCatalogueNumberOfOneService:
         assert result.structured_request is not None
         assert result.structured_request.operation is StructuredOperation.COUNT_RECORDS
         assert result.structured_request.table == "change_request"
+
+
+class TestShowMeThemAfterACount:
+    """ "כמה תקלות יש לצוות Data" and then "תראה לי אותם" is one conversation.
+
+    The owner's screenshot (2026-10-20): the count said six problems of the Network team, and
+    "תראה לי אותם" came back as eighty-five activities - the dataset and the team were lost, because
+    "אותם" was not among the words that mark a follow-up and "הצג" carries no pronoun at all.
+    """
+
+    SHOW_THEM = (
+        "תראה לי אותם",
+        "תראה לי אותן",
+        "תציג אותם",
+        "הצג אותם",
+        "הצג",
+        "תראה לי",
+        "תפרט",
+        "מי הם?",
+        "מהן?",
+        "אפשר לראות אותם?",
+        "show them",
+        "list them",
+    )
+
+    @pytest.mark.parametrize("followup", SHOW_THEM)
+    def test_the_listing_is_the_counted_population(self, db: Session, followup: str) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Data", sys_updated_on=NOW))
+        db.commit()
+        counted = _plan(db, "כמה תקלות יש לצוות Data")
+        assert counted.structured_request is not None
+        assert counted.structured_request.operation is StructuredOperation.COUNT_RECORDS
+
+        shown = _plan(db, followup, inherited=counted.context)
+
+        assert shown.route is not Route.CLARIFICATION, shown.clarification_question
+        assert shown.structured_request is not None, (
+            followup,
+            shown.route,
+            shown.normalized_question,
+        )
+        assert shown.structured_request.table == "problem", (
+            "the dataset was lost",
+            shown.structured_request,
+        )
+        assert shown.structured_request.operation is StructuredOperation.LIST_RECORDS
+        assert "7" * 32 in shown.filters.teams, "the team was lost"
+
+    def test_a_new_question_that_names_its_own_dataset_is_not_a_continuation(
+        self, db: Session
+    ) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Data", sys_updated_on=NOW))
+        db.commit()
+        counted = _plan(db, "כמה תקלות יש לצוות Data")
+
+        fresh = _plan(db, "תראה לי את הטיקטים", inherited=counted.context)
+
+        assert fresh.structured_request is not None
+        assert fresh.structured_request.table == "incident"
+
+    def test_an_open_filter_with_a_show_verb_narrows_the_counted_population(
+        self, db: Session
+    ) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Data", sys_updated_on=NOW))
+        db.commit()
+        counted = _plan(db, "כמה תקלות יש לצוות Data")
+
+        shown = _plan(db, "תראה לי רק את הפתוחות", inherited=counted.context)
+
+        assert shown.structured_request is not None
+        assert shown.structured_request.table == "problem"
+        assert shown.structured_request.operation is StructuredOperation.LIST_RECORDS
+        assert "7" * 32 in shown.filters.teams
+
+    def test_a_conjunction_and_a_dataset_asks_the_same_question_of_that_dataset(
+        self, db: Session
+    ) -> None:
+        db.add(SysUserGroup(sys_id="7" * 32, name="Data", sys_updated_on=NOW))
+        db.commit()
+        counted = _plan(db, "כמה תקלות יש לצוות Data")
+
+        other = _plan(db, "והטיקטים?", inherited=counted.context)
+
+        assert other.structured_request is not None
+        assert other.structured_request.table == "incident"
+        assert other.structured_request.operation is StructuredOperation.COUNT_RECORDS
+        assert "7" * 32 in other.filters.teams
+
+    def test_a_show_verb_opening_a_conversation_is_not_a_dangling_reference(
+        self, db: Session
+    ) -> None:
+        """With nothing established, "הצג" has nothing to inherit and must not demand context."""
+        opening = _plan(db, "תראה לי את הטיקטים")
+
+        assert opening.route is not Route.CLARIFICATION, opening.clarification_question
+        assert opening.structured_request is not None
+        assert opening.structured_request.table == "incident"

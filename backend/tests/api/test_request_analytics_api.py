@@ -293,11 +293,15 @@ class TestSurface:
             path for path in app.openapi()["paths"] if path.startswith("/api/analytics/requests")
         }
         # The redesigned dashboard's routes (the board and one per resource, spelled out in the
-        # schema as {resource}) sit beside these nine; tests/schema/test_dashboards.py owns them.
+        # schema as {resource}, and the cluster filter's list) sit beside these nine;
+        # tests/schema/test_dashboards.py owns them.
         dashboard = {
             f"{PREFIX}/board",
+            f"{PREFIX}/clusters",
             f"{PREFIX}/status-records",
             f"{PREFIX}/bar-records",
+            f"{PREFIX}/search-records",
+            f"{PREFIX}/search-fields",
             f"{PREFIX}/record/{{sys_id}}",
             f"{PREFIX}/resources/{{resource}}",
         }
@@ -329,8 +333,8 @@ class TestSurface:
             "/api/analytics/changes/longest-delayed",
         } <= set(paths)
         incident_routes = {p for p in paths if p.startswith("/api/analytics/incidents")}
-        # Nine of its own, plus the redesigned dashboard's eight (counted by its own suite).
-        assert len(incident_routes) == 9 + 8
+        # Nine of its own, plus the redesigned dashboard's ten (counted by its own suite).
+        assert len(incident_routes) == 9 + 10
 
 
 class TestTimeContract:
@@ -506,10 +510,35 @@ class TestRangeMetricsAreNotFilteredByCurrentState:
         "endpoint", ["summary", "by-team", "by-urgency", "by-priority", "trend"]
     )
     def test_no_range_statement_filters_on_state(self, endpoint: str) -> None:
-        """A hardcoded open-state list is the other shape of the same error."""
+        """A hardcoded open-state list is the other shape of the same error.
+
+        The one mention allowed is the visibility rule (``app.services.servicenow.visibility``):
+        requests in the states the registry hides - Closed Incomplete and On Hold - are read and
+        stored but are in no figure. It is the registry's list, not a list of open states.
+        """
+        from app.services.servicenow import vocabulary
+
+        hidden = ", ".join(str(value) for value in vocabulary.hidden_request_states())
+        visibility = f"(sc_req_item.state is null or (sc_req_item.state not in ({hidden})))"
         for sql in statements_for(endpoint):
-            lowered = " ".join(sql.split()).lower()
+            lowered = " ".join(sql.split()).lower().replace(visibility, "")
             assert "sc_req_item.state" not in lowered, f"{endpoint} filters intake by state"
+
+    @pytest.mark.parametrize(
+        "endpoint", ["summary", "by-team", "by-urgency", "by-priority", "trend", "lifecycle"]
+    )
+    def test_every_range_statement_applies_the_visibility_rule(self, endpoint: str) -> None:
+        from app.services.servicenow import vocabulary
+
+        hidden = ", ".join(str(value) for value in vocabulary.hidden_request_states())
+        visibility = f"(sc_req_item.state is null or (sc_req_item.state not in ({hidden})))"
+        reads = [
+            " ".join(sql.split()).lower()
+            for sql in statements_for(endpoint)
+            if "from sc_req_item" in " ".join(sql.split()).lower()
+        ]
+        assert reads
+        assert all(visibility in sql for sql in reads), f"{endpoint} lists hidden requests"
 
 
 class TestNullOrderingIsStructural:

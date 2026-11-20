@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 
+import { bidiDir } from "@/components/bidi";
 import { attachmentUrl } from "@/api/coordination";
 import type { AttachmentFile, AttachmentGroup, RecordAttachments } from "@/types/coordination";
 
@@ -122,7 +123,7 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
       )}
       <div className="coord-file__meta">
         {!openable ? (
-          <span className="coord-file__name coord-file__name--static" dir="auto">
+          <span className="coord-file__name coord-file__name--static" dir={bidiDir(file.file_name)}>
             {file.file_name}
           </span>
         ) : file.is_image ? (
@@ -131,7 +132,7 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
             href={inlineHref}
             target="_blank"
             rel="noopener noreferrer"
-            dir="auto"
+            dir={bidiDir(file.file_name)}
           >
             {file.file_name}
           </a>
@@ -142,13 +143,13 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
             target="_blank"
             rel="noopener noreferrer"
             download
-            dir="auto"
+            dir={bidiDir(file.file_name)}
           >
             {file.file_name}
           </a>
         )}
         {details.length > 0 ? (
-          <span className="coord-file__details" dir="auto">
+          <span className="coord-file__details" dir={bidiDir(details.join(" · "))}>
             {details.join(" · ")}
           </span>
         ) : null}
@@ -156,7 +157,7 @@ function FileItem({ file, timeZone }: { file: AttachmentFile; timeZone: string }
           <span
             className={`coord-file__note coord-file__note--${note.tone}`}
             role="status"
-            dir="auto"
+            dir={bidiDir(note.text)}
           >
             {note.text}
           </span>
@@ -253,6 +254,7 @@ export function RecordFiles({
   return (
     <section className="coord-related coord-related--full coord-files" aria-labelledby={titleId}>
       <h3 className="coord-files__head" id={titleId}>
+        <PaperclipIcon className="coord-files__head-icon" />
         <span className="coord-related__label">קבצים</span>
         <span className="coord-related__count">{`${count} ${count === 1 ? "קובץ" : "קבצים"}`}</span>
       </h3>

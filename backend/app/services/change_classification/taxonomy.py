@@ -93,54 +93,75 @@ ALLOWED_CHANGE_TYPES: frozenset[str] = frozenset(t.value for t in ChangeType)
 #: during inference, and kept if inference fails.
 DEFAULT_CHANGE_TYPE_VALUE = DEFAULT_CHANGE_TYPE
 
-#: Definitions handed to the model, from the amendment's category semantics.
-#: The model picks the **central purpose** of the activity, not a keyword: the
-#: distinctions below are exactly the ones a single keyword gets wrong.
+#: Definitions handed to the model: what each type is, with examples and the line that separates it
+#: from the type nearest to it. Written in Hebrew (the language the activities are written in) from
+#: the owner's own definitions (2026-11-20) and kept **here, in code, not in the database**: the
+#: database is disposable, and a database built from empty must classify the way the old one did.
+#: The model picks the **central purpose** of the activity, not a keyword: the lines that say
+#: "when it is X instead" are exactly the distinctions a single keyword gets wrong.
 TAXONOMY_DEFINITIONS: tuple[tuple[ChangeType, str], ...] = (
     (
         ChangeType.MAINTENANCE,
-        "Planned operational or maintenance work: installing a new system, "
-        "service or component; deployment; health, integrity or load testing; "
-        "a DR exercise or failover test; releasing a new application version. "
-        "Deploying or releasing a new version of an application belongs here, "
-        "not under upgrade.",
+        "התקנה של מערכת, שירות או רכיב חדש; בדיקות תקינות; שחרור עומסים וצוואר בקבוק; "
+        "תרגיל DR או Failover; Deployment (פריסה של משהו שעדיין לא היה קיים). "
+        "דוגמאות: התקנת שרת חדש, הקמת שירות או רכיב, בדיקת עומסים או תקינות, ניקוי לוגים ופינוי "
+        "מקום, איזון עומסים, בדיקת Failover, פריסה ראשונה של יישום. "
+        "כשהפעילות מעדכנת גרסה של דבר שכבר קיים, זה שדרוג ולא תחזוקה.",
     ),
     (
         ChangeType.UPGRADE,
-        "Upgrading or updating an existing server, platform, system or "
-        "component: server updates, patches, operating-system upgrades, "
-        "database or platform upgrades, component and firmware version "
-        "upgrades.",
+        "עדכון של שרתים, התקנת Patch, שדרוג גרסה, או עדכון לגרסה חדשה של אפליקציה שכבר רצה. "
+        "דוגמאות: Patch אבטחה, שדרוג מערכת הפעלה, שדרוג גרסה של מסד נתונים, Kubernetes או "
+        "פלטפורמה, עדכון Firmware, העלאת גרסה חדשה של יישום קיים. "
+        "כשהפעילות מתקינה משהו חדש שלא היה קיים, זו תחזוקה; כשהמטרה היא להעביר לסביבה אחרת, זו "
+        "מיגרציה.",
     ),
     (
         ChangeType.BACKUP_RESTORE,
-        "Backup, restore, recovery from backup, or a snapshot taken "
-        "specifically for backup or recovery. A DR or failover exercise stays "
-        "under maintenance unless the core task is restoring backed-up data.",
+        "גיבוי של מידע במערכת, או שחזור של דבר אחרי שנמחק או אבד. "
+        "דוגמאות: הפעלת גיבוי, שחזור מגיבוי, Snapshot שנלקח לצורך גיבוי או שחזור, בדיקת שחזור, "
+        "החזרת קובץ או מסד נתונים שנמחקו. "
+        "תרגיל DR או Failover נשאר תחזוקה, אלא אם המשימה המרכזית היא שחזור נתונים מגיבוי.",
     ),
     (
         ChangeType.MIGRATION,
-        "Moving data, a system, a server, a service or a workload to another "
-        "environment: data centre to data centre, region to region, cluster to "
-        "cluster, environment to environment, platform to platform. Requires "
-        "meaningful source-to-destination movement.",
+        "העברה של מידע, מערכת או שרת לסביבה אחרת, כולל יצירת מסד נתונים חדש בין Data Centers, "
+        "אזורים או מערכות. "
+        "דוגמאות: העברת מכונה וירטואלית בין אתרים, העברת מסד נתונים לאשכול אחר, מעבר בין אזורי "
+        "ענן, מעבר מפלטפורמה לפלטפורמה, העתקת סביבה לסביבה חדשה. "
+        "חייבת להיות תנועה ממשית ממקור ליעד. העתקה לצורך גיבוי בלבד היא גיבוי ושחזור.",
     ),
     (
         ChangeType.DECOMMISSIONING,
-        "Decommissioning or removal: deleting or removing an application, "
-        "retiring a service, decommissioning a VM or resource, scrapping "
-        "physical hardware, taking an old component out of service.",
+        "מחיקה של דברים שאין בהם שימוש במערכת: מחיקה אפליקטיבית (אפליקציה, שירות, משאב או "
+        "מכונה וירטואלית שאינם בשימוש), או גריטה ומחיקה של רכיב פיזי. "
+        "דוגמאות: הוצאת שרת משימוש, מחיקת מכונה שאינה בשימוש, גריטת חומרה, סגירת שירות ישן, "
+        "ניקוי רכיבים שיצאו מהשימוש. "
+        "מחיקה שנעשית כחלק מתיקון תקלה היא טיפול בתקלה, ושחזור של משהו שנמחק הוא גיבוי ושחזור.",
     ),
     (
         ChangeType.CERTIFICATE_RENEWAL,
-        "Certificate renewal, replacement or rotation as the primary purpose, "
-        "including SSL/TLS and PKI expiry and replacement. This wins even when "
-        "deployment or restart steps are part of the procedure.",
+        "חידוש תעודות (Certificate או CA) שפגו או עומדות לפוג. "
+        "דוגמאות: חידוש תעודת SSL או TLS, החלפת תעודת CA, רוטציה של תעודה, החלפת תעודה לפני פקיעה. "
+        "זה גובר גם כשבנוהל יש צעדי פריסה או הפעלה מחדש.",
     ),
     (
         ChangeType.INCIDENT_REMEDIATION,
-        "Remediating an existing fault, incident, outage or malfunction.",
+        "טיפול בתקלה, באירוע או בהשבתה קיימים: הפעילות הועלתה בגלל שקיימת תקלה. "
+        "סימנים: התייחסות לתקלה או לאירוע (INC, PRB, תקלה, השבתה, כשל, קריסה), תיקון דחוף, "
+        "מניעת הרחבה של פגיעה. "
+        "פעילות שמזכירה תקלה רק כרקע, כשמטרתה שדרוג, תחזוקה או משהו אחר, שייכת לסוג האחר ולא לכאן.",
     ),
+)
+
+#: Rules for the choices where two types fit. Kept beside the definitions, so that what teaches the
+#: model lives in one place.
+DECISION_RULES: tuple[str, ...] = (
+    "חידוש תעודות גובר על כל סוג אחר כשחידוש תעודה הוא מטרת הפעילות.",
+    "דבר חדש שלא היה קיים הוא תחזוקה; עדכון גרסה של דבר שקיים הוא שדרוג.",
+    "תנועה ממקור ליעד היא מיגרציה, גם אם בדרך מתבצע גם עדכון.",
+    "מחיקה של משהו שאינו בשימוש היא גריטה; שחזור של משהו שנמחק הוא גיבוי ושחזור.",
+    "טיפול בתקלה נבחר רק כשמטרת הפעילות היא לתקן תקלה או אירוע קיימים.",
 )
 
 
@@ -163,6 +184,7 @@ def verify_taxonomy_matches_lookup() -> None:
 
 __all__ = [
     "ALLOWED_CHANGE_TYPES",
+    "DECISION_RULES",
     "DEFAULT_CHANGE_TYPE_VALUE",
     "TAXONOMY_DEFINITIONS",
     "ChangeType",

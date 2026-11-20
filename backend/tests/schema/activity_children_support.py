@@ -78,8 +78,14 @@ class FakeServiceNow(FakeInstance):
     failing: dict[str, int] = field(default_factory=dict)
     #: table -> how many requests it answers before it starts failing with 500.
     fail_after: dict[str, int] = field(default_factory=dict)
+    #: The status ``fail_after`` answers with: 500 (unavailable) unless a test needs another.
+    fail_status: int = 500
     #: attachment sys_id -> what its download answers.
     blobs: dict[str, Blob] = field(default_factory=dict)
+    #: How many rows an answer holds when the request names no ``sysparm_limit`` - the instance's
+    #: own default page. The hourly pull sends none (the owner's rule, 2026-11-06), so a test makes
+    #: an answer "cut off by the instance" by lowering this.
+    default_limit: int = 10_000
 
     def downloads(self) -> list[str]:
         """The attachment sys_ids whose bytes were requested, in order."""
@@ -141,7 +147,7 @@ class FakeServiceNow(FakeInstance):
         if table in self.store and request.url.path.startswith("/api/now/table/"):
             self.requests.append(request)
             if table in self.fail_after and len(self.calls_to(table)) > self.fail_after[table]:
-                return httpx.Response(500, json={"error": {"message": "down"}})
+                return httpx.Response(self.fail_status, json={"error": {"message": "down"}})
             return self._serve(table, request)
         return super().handle(request)
 
@@ -150,7 +156,7 @@ class FakeServiceNow(FakeInstance):
     def _serve(self, table: str, request: httpx.Request) -> httpx.Response:
         params = parse_qs(request.url.query.decode())
         query = params.get("sysparm_query", [""])[0]
-        limit = int(params.get("sysparm_limit", ["100"])[0])
+        limit = int(params.get("sysparm_limit", [str(self.default_limit)])[0])
         offset = int(params.get("sysparm_offset", ["0"])[0])
         shape = params.get("sysparm_display_value", ["false"])[0]
         wanted = [f for f in params.get("sysparm_fields", [""])[0].split(",") if f]

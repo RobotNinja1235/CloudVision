@@ -10,8 +10,16 @@ import type { TimeRangeState } from "@/features/time-range/timeRangeState";
 
 import { PRESET_LABELS } from "./constants";
 import { ImpactFilter, type ImpactOption } from "./ImpactFilter";
+import { ClusterFilter } from "./ClusterFilter";
 import { RequesterFilter } from "./RequesterFilter";
-import type { Requester } from "@/api/dashboards";
+import type { DashboardPage, Requester } from "@/api/dashboards";
+
+/** The list of records each page is about, which its title opens the search on. */
+const SEARCH_PAGE_OF: Partial<Record<StatisticsSource, DashboardPage>> = {
+  tickets: "incidents",
+  requests: "requests",
+  problems: "problems",
+};
 
 /**
  * The header of the Tickets, Requests and Problems pages.
@@ -36,6 +44,7 @@ export function DashboardHeader({
   baseUrl,
   impact,
   requester,
+  cluster,
 }: {
   titleId: string;
   title: string;
@@ -54,10 +63,13 @@ export function DashboardHeader({
   };
   /** Requests only: all of them, the customers', or the supporters'. */
   requester?: { value: Requester; onChange: (kind: Requester) => void };
+  /** Requests only: every cluster, or one (the request's catalogue variable `cluster`). */
+  cluster?: { value: string | null; onChange: (cluster: string | null) => void };
 }) {
   return (
     <StatisticsHeader
       titleId={titleId}
+      searchPage={SEARCH_PAGE_OF[source]}
       title={title}
       lead={lead}
       sourceUrl={buildStatisticsTableUrl(baseUrl, source)}
@@ -74,13 +86,20 @@ export function DashboardHeader({
         />
       }
       filters={
-        impact || requester ? (
+        impact || requester || cluster ? (
           <>
             {requester ? (
               <RequesterFilter
                 id={`${titleId}-requester`}
                 value={requester.value}
                 onChange={requester.onChange}
+              />
+            ) : null}
+            {cluster ? (
+              <ClusterFilter
+                id={`${titleId}-cluster`}
+                value={cluster.value}
+                onChange={cluster.onChange}
               />
             ) : null}
             {impact ? <ImpactFilter {...impact} /> : null}

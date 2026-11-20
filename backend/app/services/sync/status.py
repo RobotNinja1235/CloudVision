@@ -18,7 +18,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.common import SOURCE_SERVICENOW
+from app.models.servicenow_general_sync import (
+    TABLE_HANDED_OVER,
+    ServiceNowGeneralSync,
+    ServiceNowGeneralSyncTable,
+)
 from app.models.sync import SyncRun, SyncState
+from app.services.servicenow import registry
 from app.services.servicenow.models import LogicalDataset
 from app.services.sync.audit import STATUS_SUCCEEDED
 from app.services.sync.freshness import (
@@ -176,6 +182,28 @@ def _last_successful_sync(session: Session) -> dict[str, datetime]:
     }
 
 
+def _handed_over(session: Session) -> dict[str, datetime]:
+    """When the general sync gave each table to the hourly sync (the newest such run of a table).
+
+    A table the first sync loaded and handed over *has* been looked at: what it holds is current
+    up to that position. Without this the page called the whole system "never synchronised" from
+    the end of the first sync until the first hourly round after it - up to an hour of a red
+    notice about a first sync that was done (found by rebuilding the demonstration database,
+    2026-11-19).
+    """
+    statement = (
+        select(ServiceNowGeneralSyncTable.source_table, ServiceNowGeneralSync.handover_at)
+        .join(ServiceNowGeneralSync, ServiceNowGeneralSync.id == ServiceNowGeneralSyncTable.run_id)
+        .where(
+            ServiceNowGeneralSyncTable.status == TABLE_HANDED_OVER,
+            ServiceNowGeneralSync.handover_at.is_not(None),
+        )
+        .order_by(ServiceNowGeneralSyncTable.source_table, ServiceNowGeneralSync.id.desc())
+        .distinct(ServiceNowGeneralSyncTable.source_table)
+    )
+    return {table: moment for table, moment in session.execute(statement) if moment is not None}
+
+
 def resolve_overall(tables: list[TableSyncStatus]) -> str:
     """Worst-case roll-up.
 
@@ -206,6 +234,7 @@ def build_servicenow_sync_status(
     watermarks = _watermarks(session)
     last_runs = _latest_table_runs(session)
     last_successes = _last_successful_sync(session)
+    handed_over = _handed_over(session)
 
     tables: list[TableSyncStatus] = []
     for dataset in SYNC_ORDER:
@@ -215,10 +244,31 @@ def build_servicenow_sync_status(
             # stale would send an operator chasing a sync problem that is
             # really a discovery problem.
             continue
+        if not registry.table_enabled(source_table):
+            # The registry does not read it (the group names, since 2026-11-07: they come with the
+            # records). A table nobody asks for is not behind.
+            continue
+        # A table read less often than every round (the service catalogue, weekly) is behind only
+        # when it is late for *its* rhythm, with the same allowance every table gets.
+        every = registry.refresh_every_hours(source_table)
+        limits = thresholds
+        if every is not None:
+            limits = FreshnessThresholds(
+                delayed_after_minutes=int(every * 60) + thresholds.delayed_after_minutes,
+                stale_after_minutes=int(every * 60) + thresholds.stale_after_minutes,
+            )
         watermark = watermarks.get(source_table)
         # A table that has never synchronised has no successful run and no
         # watermark, and both readings agree it is `never_synced`.
-        looked_at = last_successes.get(source_table)
+        # The newer of the last hourly success and the first sync's hand-over.
+        looked_at = max(
+            (
+                moment
+                for moment in (last_successes.get(source_table), handed_over.get(source_table))
+                if moment is not None
+            ),
+            default=None,
+        )
         tables.append(
             TableSyncStatus(
                 dataset=dataset,
@@ -226,7 +276,7 @@ def build_servicenow_sync_status(
                 last_successful_watermark=watermark,
                 last_successful_sync_at=looked_at,
                 lag_seconds=lag_seconds(looked_at, now),
-                freshness=classify_freshness(looked_at, now, thresholds),
+                freshness=classify_freshness(looked_at, now, limits),
                 last_run=_summarise(last_runs.get(source_table)),
             )
         )

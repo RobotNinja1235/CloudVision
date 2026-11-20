@@ -76,9 +76,7 @@ describe("the header", () => {
     renderWithProviders(<App />, { route: ROUTE });
 
     expect(await screen.findByRole("heading", { level: 1, name: /טיקטים/ })).toBeInTheDocument();
-    expect(
-      screen.getByText("ניתוח ומעקב אחר טיקטים, זמני תגובה וטיפול בצוותי הענן"),
-    ).toBeInTheDocument();
+    expect(      screen.getByText("ניתוח ומעקב אחר טיקטים, זמני תגובה וטיפול בצוותי הענן"),).toBeInTheDocument();
   });
 
   it("links the title mark to the whole incident list in ServiceNow", async () => {
@@ -428,6 +426,67 @@ describe("the status rail", () => {
   });
 });
 
+describe("the corners of a card", () => {
+  const card = async (name: string) => await screen.findByRole("region", { name });
+
+  it("says closed, in green, in the handling card: a handling time is a closed ticket's", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const handling = await card("זמן טיפול ממוצע לפי צוות");
+
+    const chip = handling.querySelector<HTMLElement>(".panel__status");
+    expect(chip).toHaveTextContent("נסגרו");
+    expect(chip).toHaveAttribute("data-tone", "green");
+    expect(handling.querySelector(".panel__header")).toContainElement(chip);
+  });
+
+  it("says all statuses, in grey, in the first-response card and in False Urgent", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    for (const name of ["זמן תגובה ראשוני ממוצע לפי צוות", "כמות False Urgent לפי צוות"]) {
+      const chip = (await card(name)).querySelector<HTMLElement>(".panel__status");
+      expect(chip, name).toHaveTextContent("כל הסטטוסים");
+      expect(chip, name).toHaveAttribute("data-tone", "gray");
+    }
+  });
+
+  it("has no total in any chart's bottom corner: only Requests says it (owner, 2026-10-27)", async () => {
+    renderWithProviders(<App />, { route: ROUTE });
+
+    for (const name of [
+      "זמן טיפול ממוצע לפי צוות",
+      "זמן תגובה ראשוני ממוצע לפי צוות",
+      "כמות False Urgent לפי צוות",
+    ]) {
+      const panel = await card(name);
+      // Once the chart has its figures: a card that is still loading has no total either.
+      await waitFor(() => expect(within(panel).queryByText("טוען…"), name).toBeNull());
+      expect(panel.querySelector(".panel__total"), name).toBeNull();
+      expect(panel.querySelector(".panel__frame"), name).toBeNull();
+    }
+  });
+
+  it("keeps its status on a False Urgent card that cannot be computed", async () => {
+    stubApi(
+      routes({
+        "/analytics/incidents/false-urgent": falseUrgent({
+          status: "unavailable",
+          reason: "sla_definition_not_found",
+          teams: [],
+          total: 0,
+        }),
+      }),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    const urgent = await card("כמות False Urgent לפי צוות");
+    await within(urgent).findByRole("note");
+
+    expect(urgent.querySelector(".panel__total")).toBeNull();
+    expect(urgent.querySelector(".panel__status")).toHaveTextContent("כל הסטטוסים");
+  });
+});
+
 describe("the two cards", () => {
   it("puts handling time in the right-hand card and the first response in the left-hand one", async () => {
     renderWithProviders(<App />, { route: ROUTE });
@@ -605,7 +664,8 @@ describe("False Urgent", () => {
     expect(await within(table).findByText("Help Desk")).toBeInTheDocument();
     expect(table).toHaveTextContent("5");
     expect(table).toHaveTextContent("Network");
-    expect(await screen.findByText(/סה"כ 7 טיקטים/)).toBeInTheDocument();
+    // No total tile in the corner: only Requests says one (owner, 2026-10-27).
+    expect(screen.queryByText(/סה"כ 7 טיקטים/)).not.toBeInTheDocument();
   });
 
   it("is unavailable, and says why, when the SLA definition is not in ServiceNow", async () => {
@@ -626,13 +686,13 @@ describe("False Urgent", () => {
     const note = await (await card()).findByRole("note");
 
     expect(note).toHaveTextContent("הנתון אינו זמין");
-    expect(note).toHaveTextContent('בשם "Priority Critical"');
+    expect(note).toHaveTextContent('בשם "Priority Critical - Iron Swords"');
     expect((await card()).queryByRole("table")).not.toBeInTheDocument();
   });
 
   it.each([
     ["sla_data_not_read", "הגדרות ה-SLA עדיין לא נקראו"],
-    ["sla_definition_not_found", 'לא נמצאה ב-ServiceNow הגדרת SLA בשם "Priority Critical"'],
+    ["sla_definition_not_found", 'לא נמצאה ב-ServiceNow הגדרת SLA בשם "Priority Critical - Iron Swords"'],
     ["sla_definition_ambiguous", "נמצאו 2 הגדרות SLA בשם"],
     ["sla_read_failed", "הקריאה של הגדרות ה-SLA מ-ServiceNow נכשלה"],
     ["sla_read_forbidden", "אין הרשאת קריאה לטבלאות ה-SLA"],
@@ -681,8 +741,8 @@ describe("False Urgent", () => {
           teams: [],
           total: 0,
           similar_definitions: [
-            { sys_id: "a".repeat(32), name: "Priority Critical (old)" },
-            { sys_id: "b".repeat(32), name: "priority critical" },
+            { sys_id: "a".repeat(32), name: "Priority Critical - Iron Swords (old)" },
+            { sys_id: "b".repeat(32), name: "Priority Critical - Iron Swords" },
           ],
         }),
       }),
@@ -693,8 +753,8 @@ describe("False Urgent", () => {
     const text = notes.map((note) => note.textContent).join(" ");
 
     expect(text).toContain("לא נבחרו אוטומטית");
-    expect(text).toContain("Priority Critical (old)");
-    expect(text).toContain("priority critical");
+    expect(text).toContain("Priority Critical - Iron Swords (old)");
+    expect(text).toContain("Priority Critical - Iron Swords");
     expect(screen.queryByRole("table", { name: "False Urgent" })).not.toBeInTheDocument();
   });
 

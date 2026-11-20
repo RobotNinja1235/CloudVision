@@ -60,8 +60,12 @@ class ClassificationInput:
     change_sys_id: str
     short_description: str | None = None
     description: str | None = None
+    #: The source's own activity type (``u_type``). It is **not** evidence the model reads and
+    #: it is not in the fingerprint: it only decides the one rule that needs no model (an
+    #: activity raised for a fault is a fault remediation, :func:`.service.fault_reason`).
+    u_type: int | None = None
 
-    # There is deliberately nothing else here.
+    # There is deliberately nothing else here beyond that.
     #
     # ChangeForge fixes the classifier input at title plus description.
     # `assignment_group` and `business_service` are excluded on principle
@@ -175,6 +179,11 @@ class ClassificationOutcome:
     #: is the entire historical population, and an operator watching a rebuild
     #: should see that it declined the work rather than failed to find it.
     skipped_ineligible: int = 0
+    #: Changes whose type came from the decision memory (the same text, decided before), so the
+    #: model was not asked. Part of ``accepted``; never part of ``model_called``.
+    from_memory: int = 0
+    #: Activities classified by the one rule that needs no model (``u_type`` says a fault).
+    from_rule: int = 0
     #: (change_sys_id, status) for anything not accepted. Codes, never text.
     rejections: list[tuple[str, str]] = field(default_factory=list)
 
@@ -194,6 +203,8 @@ class ClassificationOutcome:
             changed_label=self.changed_label + other.changed_label,
             superseded=self.superseded + other.superseded,
             skipped_ineligible=self.skipped_ineligible + other.skipped_ineligible,
+            from_memory=self.from_memory + other.from_memory,
+            from_rule=self.from_rule + other.from_rule,
             rejections=self.rejections + other.rejections,
         )
 

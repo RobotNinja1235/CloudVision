@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
+import type { SearchPage } from "@/api/dashboards";
 import { LinkIcon } from "@/features/changes/icons";
+import { usePageSearchControl } from "@/features/search/pageSearchContext";
 import { TimeRangeSelector } from "@/features/time-range/TimeRangeSelector";
 import type { TimeRangeState } from "@/features/time-range/timeRangeState";
 import type { TimePreset } from "@/types/timeRange";
@@ -62,6 +64,7 @@ export function StatisticsHeader({
   compact = false,
   wide = false,
   presetLabels,
+  searchPage,
   children,
 }: {
   /** The id the page's landmark is labelled by. */
@@ -99,15 +102,60 @@ export function StatisticsHeader({
   wide?: boolean;
   /** Other words for some range presets, for a page that says them differently. */
   presetLabels?: Partial<Record<TimePreset, string>>;
+  /**
+   * The list of records this page is about, for the pages that have one. Its title is then the way
+   * into the search on that list: a click on the word opens "חיפוש <records> בServiceNow".
+   */
+  searchPage?: SearchPage;
   /** Anything else the page wants in the sticky region. */
   children?: ReactNode;
 }) {
+  const search = usePageSearchControl();
   return (
     <header className={`stats-header${wide ? " stats-header--wide" : ""}`}>
       <div className="stats-header__inner">
         <div className="stats-header__identity">
           <h1 id={titleId} className="stats-header__title">
-            {title}
+            {search && searchPage ? (
+              <span className="stats-header__search-pair">
+                <button
+                  type="button"
+                  className="stats-header__title-button"
+                  title={search.label(searchPage)}
+                  aria-haspopup="dialog"
+                  onClick={() => search.open(searchPage)}
+                >
+                  {title}
+                </button>
+                {/* The same way into the search, drawn: a magnifier beside the word. The word is the
+                    control for the keyboard and for a screen reader, so this one is for the pointer
+                    only; the two light up together, because they are one thing. */}
+                <button
+                  type="button"
+                  className="stats-header__search-button"
+                  title={search.label(searchPage)}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onClick={() => search.open(searchPage)}
+                >
+                  <svg
+                    className="stats-header__search-icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    focusable="false"
+                  >
+                    <circle cx="10.5" cy="10.5" r="6.5" />
+                    <path d="m15.4 15.4 5 5" />
+                  </svg>
+                </button>
+              </span>
+            ) : (
+              title
+            )}
             {sourceUrl ? (
               <a
                 className="stats-header__mark-link"

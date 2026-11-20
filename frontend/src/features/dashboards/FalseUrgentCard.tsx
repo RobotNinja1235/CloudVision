@@ -21,6 +21,10 @@ import { FalseUrgentRecordsDialog } from "./RecordsDialogs";
  *
  * A bar is a button: it opens the list of that team's tickets, by the same predicate that counted
  * it, so the list and the bar always agree.
+ *
+ * The environment is an AND on the report: a ticket in Production is not a false urgent, and one
+ * whose environment is empty or not a listed code is *unknown* - counted apart and said, never
+ * added to the bars. The card does not hide an Urgent ticket and does not change its Impact.
  */
 
 /** The bar of the tickets nobody was assigned to, as the owner's report names it. */
@@ -43,7 +47,32 @@ const REASONS: Record<string, (data: FalseUrgentResponse) => string> = {
     "הנתון אינו זמין: הקריאה של הגדרות ה-SLA מ-ServiceNow נכשלה (תקלת תקשורת או שהשרת אינו זמין). היא תנוסה שוב בסבב הבא.",
   sla_read_forbidden: () =>
     "הנתון אינו זמין: למשתמש האינטגרציה אין הרשאת קריאה לטבלאות ה-SLA ב-ServiceNow (contract_sla ו-task_sla).",
+  sla_source_off: () =>
+    "הנתון אינו זמין: משיכת task_sla כבויה (בוטלה), והכרטיס נשען עליה. עד שתוחזר אין נתוני SLA חדשים.",
 };
+
+/** What the card says about how much of the population it could judge. */
+function coverageNote(data: FalseUrgentResponse): string {
+  const lines: string[] = [];
+  if (data.status === "partial" && data.reason !== "environment_unknown") {
+    lines.push(
+      data.reason === "sla_source_off"
+        ? `הנתון חלקי: משיכת task_sla כבויה, ולכן ה-SLA של ${data.population_count - data.checked_count} מתוך ${data.population_count} הטיקטים בטווח לא נבדק.`
+        : `הנתון חלקי: ה-SLA של ${data.checked_count} מתוך ${data.population_count} הטיקטים בטווח נקראו עד כה, והיתר ייקראו בסבבים הבאים.`,
+    );
+  }
+  if (data.environment_unknown_count > 0) {
+    lines.push(
+      data.unknown_counted
+        ? ``
+        : `${data.environment_unknown_count} טיקטים עומדים בתנאי הבסיס אך הסביבה שלהם ריקה או לא מוכרת, ולכן אינם נספרים כ-False Urgent.`,
+    );
+  }
+  if (data.production_excluded_count > 0) {
+    lines.push(`${data.production_excluded_count} טיקטים בסביבת Production אינם נספרים.`);
+  }
+  return lines.join(" ");
+}
 
 export function FalseUrgentCard({
   range,
@@ -79,6 +108,8 @@ export function FalseUrgentCard({
       title="כמות False Urgent לפי צוות"
       subtitle={`טיקטים שדווחו בהתחלה כUrgent ולבסוף התברר שאינם.`}
       icon={<BarsIcon className="panel__mark" />}
+      // The state of a ticket does not narrow this card: it counts them whatever stage they are in.
+      status={{ label: "כל הסטטוסים", tone: "gray" }}
       isLoading={query.isPending}
       isError={query.isError}
       onRetry={() => void query.refetch()}
@@ -122,11 +153,7 @@ export function FalseUrgentCard({
               }
             }}
           />
-          <p className="ops-coverage">
-            {data.status === "partial"
-              ? `הנתון חלקי: ה-SLA של ${data.checked_count} מתוך ${data.population_count} הטיקטים בטווח נקראו עד כה, והיתר ייקראו בסבבים הבאים.`
-              : ``}
-          </p>
+          <p className="ops-coverage">{coverageNote(data)}</p>
         </>
       ) : null}
 

@@ -214,60 +214,14 @@ describe("AI/Home", () => {
   });
 
   describe("evidence", () => {
-    it("renders a source card for a retrieved record", async () => {
+    it("shows no list of the sources under an answer (the owner, 2026-11-09)", async () => {
       stubChat([jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] }))]);
 
       renderWithProviders(<AiHomePage />);
       await ask("מה קרה ב-CHG0012345?");
 
-      expect(await screen.findByText("פירוט מקורות לבדיקה: 1 רשומה תפעולית")).toBeInTheDocument();
-      // The origin and the record, not the citation token. "S1" is what the
-      // answer text points at; as a card heading it names nothing.
-      expect(screen.getByText("ServiceNow", { exact: false })).toBeInTheDocument();
-      expect(screen.getByText("CHG0012345")).toBeInTheDocument();
-      expect(screen.queryByText("S1")).not.toBeInTheDocument();
-      expect(screen.getByText("database migration")).toBeInTheDocument();
-    });
-
-    it("keeps a record number readable inside the Hebrew line", async () => {
-      stubChat([jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] }))]);
-
-      renderWithProviders(<AiHomePage />);
-      await ask("מה קרה ב-CHG0012345?");
-
-      // Explicit direction, so the bidirectional algorithm cannot reorder an
-      // identifier that is meaningless when reversed.
-      const reference = await screen.findByText("CHG0012345");
-      expect(reference).toHaveAttribute("dir", "ltr");
-    });
-
-    it("hides source detail until it is asked for", async () => {
-      stubChat([jsonResponse(chatResponse({ route: "semantic", sources: [recordSource] }))]);
-
-      renderWithProviders(<AiHomePage />);
-      const user = await ask("מה קרה ב-CHG0012345?");
-
-      const sourcesSummary = await screen.findByText("פירוט מקורות לבדיקה: 1 רשומה תפעולית");
-      expect(screen.queryByText("דור אינדקס")).not.toBeVisible();
-
-      await user.click(sourcesSummary);
-      const toggle = await screen.findByRole("button", { expanded: false });
-      await user.click(toggle);
-      expect(await screen.findByText("דור אינדקס")).toBeVisible();
-      expect(screen.getByText("7")).toBeInTheDocument();
-    });
-
-    it("presents a computed number as a database result", async () => {
-      stubChat([jsonResponse(chatResponse({ route: "structured", sources: [structuredSource] }))]);
-
-      renderWithProviders(<AiHomePage />);
-      await ask("כמה פעילויות היו החודש?");
-
-      expect(await screen.findByText("תוצאת מסד נתונים")).toBeInTheDocument();
-      // A computed number has no record number to show, so its heading names
-      // what produced it: the database, not the citation token "Q1".
-      expect(screen.getByText("CloudVision · חישוב מהמסד")).toBeInTheDocument();
-      expect(screen.queryByText("Q1")).not.toBeInTheDocument();
+      await screen.findByText("CloudVision AI");
+      expect(screen.queryByText(/פירוט מקורות לבדיקה/)).toBeNull();
     });
 
     it("does not write the internal route beside the answer's name", async () => {
@@ -351,8 +305,8 @@ describe("AI/Home", () => {
 
       const note = await screen.findByRole("note");
       expect(note).toHaveTextContent("תשובה חלקית");
-      // The authoritative half survives and is still shown as evidence.
-      expect(screen.getByText("תוצאת מסד נתונים")).toBeInTheDocument();
+      // The authoritative half survives (its source list is no longer drawn).
+      expect(screen.queryByText("תוצאת מסד נתונים")).toBeNull();
     });
 
     it("says a named record does not exist rather than showing another", async () => {
@@ -419,7 +373,7 @@ describe("AI/Home", () => {
       // The number is the answer, so it is set apart.
       expect(screen.getByText("17")).toHaveClass("answer-text__figure");
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
-      expect(screen.getByText("תוצאת מסד נתונים")).toBeInTheDocument();
+      expect(screen.queryByText("תוצאת מסד נתונים")).toBeNull();
     });
 
     it("shows no notice at all on a fully grounded answer", async () => {

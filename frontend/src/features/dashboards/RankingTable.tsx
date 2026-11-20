@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
 
+import { BidiText } from "@/components/BidiText";
+
+import { useRowSequence, type RowStepping } from "./recordSequence";
+
 /**
  * The table under a chart: the records behind the figure above it.
  *
@@ -24,11 +28,17 @@ export interface RankingColumn<T> {
   title?: (row: T) => string | null | undefined;
 }
 
+/** A cell that is plain text (a team's name, say) is written the way its script reads. */
+function bidiCell(content: ReactNode): ReactNode {
+  return typeof content === "string" ? <BidiText>{content}</BidiText> : content;
+}
+
 export function RankingTable<T extends { sys_id: string }>({
   rows,
   columns,
   caption,
   onRowClick,
+  stepping,
 }: {
   rows: readonly T[];
   columns: readonly RankingColumn<T>[];
@@ -39,7 +49,14 @@ export function RankingTable<T extends { sys_id: string }>({
    * source system, and following it does not open the row.
    */
   onRowClick?: (row: T) => void;
+  /**
+   * Makes the rows a list the open record can be stepped through: the kind of record they are and
+   * what a dialog may show of one while it loads. The arrows of the opened record's dialog then
+   * go to the row before and after it.
+   */
+  stepping?: RowStepping<T>;
 }) {
+  const raise = useRowSequence(rows, stepping);
   return (
     <div className="table-scroll">
       <table className="top-table ops-table">
@@ -67,7 +84,9 @@ export function RankingTable<T extends { sys_id: string }>({
               onClick={
                 onRowClick
                   ? (event) => {
-                      if (!(event.target as HTMLElement).closest("a")) onRowClick(row);
+                      if ((event.target as HTMLElement).closest("a")) return;
+                      raise();
+                      onRowClick(row);
                     }
                   : undefined
               }
@@ -77,6 +96,7 @@ export function RankingTable<T extends { sys_id: string }>({
                       if (event.target !== event.currentTarget) return;
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
+                        raise();
                         onRowClick(row);
                       }
                     }
@@ -86,10 +106,13 @@ export function RankingTable<T extends { sys_id: string }>({
               {columns.map((column) => (
                 <td
                   key={column.key}
+                  // The figure's name, said on the cell: on a phone a row is a card and the heading
+                  // row is gone (`mobile.css`).
+                  data-label={column.header}
                   data-align={column.align ?? "center"}
                   title={column.title?.(row) ?? undefined}
                 >
-                  {column.cell(row)}
+                  {bidiCell(column.cell(row))}
                 </td>
               ))}
             </tr>

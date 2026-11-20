@@ -23,21 +23,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from functools import lru_cache
+from functools import cache, lru_cache
 
 from app.models.change_analysis import CHANGE_TYPE_SEED
 from app.models.servicenow import (
     CHANGE_TABLE,
     CHANGE_U_STATE_LABELS,
     CHANGE_U_TYPE_LABELS,
-    INCIDENT_STATE_HEBREW,
-    INCIDENT_STATE_LABELS,
     INCIDENT_TABLE,
-    PROBLEM_STATE_HEBREW,
-    PROBLEM_STATE_LABELS,
     PROBLEM_TABLE,
+    REQUEST_ITEM_TABLE,
 )
 from app.services.assistant.plans import AverageField, GroupDimension, Lifecycle, TimeAxis
+from app.services.servicenow import registry as servicenow_registry
+from app.services.servicenow import vocabulary as servicenow_vocabulary
 
 # ---------------------------------------------------------------------------
 # Averages
@@ -152,6 +151,20 @@ TIME_AXIS_PHRASES: tuple[tuple[str, TimeAxis], ...] = (
     ("עודכנו", TimeAxis.UPDATED),
     ("עודכן", TimeAxis.UPDATED),
     ("updated", TimeAxis.UPDATED),
+    # What was going on *during* the window, not what began in it. Said with a verb of being
+    # ("היו פעילות"), because the bare "פעילות" is also the noun for an activity.
+    ("היו פעילות", TimeAxis.OVERLAP),
+    ("היו פעילים", TimeAxis.OVERLAP),
+    ("היה פעיל", TimeAxis.OVERLAP),
+    ("הייתה פעילה", TimeAxis.OVERLAP),
+    ("היתה פעילה", TimeAxis.OVERLAP),
+    ("חופפות", TimeAxis.OVERLAP),
+    ("חופפים", TimeAxis.OVERLAP),
+    ("חופף", TimeAxis.OVERLAP),
+    ("חופפת", TimeAxis.OVERLAP),
+    ("were active", TimeAxis.OVERLAP),
+    ("was active", TimeAxis.OVERLAP),
+    ("overlapping", TimeAxis.OVERLAP),
     ("נפתחו", TimeAxis.CREATED),
     ("נפתח", TimeAxis.CREATED),
     ("נוצרו", TimeAxis.CREATED),
@@ -257,6 +270,25 @@ _PROBLEM_EXTRA: dict[int, tuple[str, ...]] = {
     106: ("נפתרו", "נפתרה", "resolved"),
 }
 
+#: The request ladder the owner confirmed (1 Open ... 6 Awaiting Caller). "פתוחות" and "סגורות" are
+#: lifecycle words and are not here; "נסגרו" is the lifecycle too, so Closed Complete is reached by
+#: the words that say it was *completed*.
+_REQUEST_EXTRA: dict[int, tuple[str, ...]] = {
+    2: ("בטיפול", "בעבודה", "in progress", "work in progress"),
+    3: ("הושלמו", "הושלמה", "הושלם", "completed", "נסגרו בהצלחה"),
+    4: ("לא הושלמו", "נסגרו ללא השלמה", "incomplete"),
+    5: ("בהמתנה", "on hold"),
+    # "ממתין לפונה" is the word the Requests page says for the stage (and the table under an answer
+    # repeats it), so a reader who copies it into a question is understood.
+    6: ("ממתין לפונה", "ממתינות לפונה", "ממתינים לפונה", "בהמתנה לפונה", "awaiting caller"),
+}
+
+_EXTRA_BY_TABLE: dict[str, dict[int, tuple[str, ...]]] = {
+    INCIDENT_TABLE: _INCIDENT_EXTRA,
+    PROBLEM_TABLE: _PROBLEM_EXTRA,
+    REQUEST_ITEM_TABLE: _REQUEST_EXTRA,
+}
+
 #: Ladder labels that are generic lifecycle words rather than state names.
 #: Filtered out of the built tables for the reason above - the instance labels
 #: incident 7 and problem 107 "Closed", and that label is the lifecycle question.
@@ -280,22 +312,45 @@ def _state_table(
     )
 
 
-INCIDENT_STATE_PHRASES = _state_table(INCIDENT_STATE_LABELS, INCIDENT_STATE_HEBREW, _INCIDENT_EXTRA)
-PROBLEM_STATE_PHRASES = _state_table(PROBLEM_STATE_LABELS, PROBLEM_STATE_HEBREW, _PROBLEM_EXTRA)
+def state_phrases(table: str) -> tuple[tuple[str, int], ...]:
+    """The words a question may use for a state of this table, read against the live profile.
 
-#: Which table's ladder to read a state word against.
-#:
-#: ``sc_req_item`` is absent, and that is the finding rather than an omission:
-#: discovery captured its state choices from sample records rather than from the
-#: instance's choice dictionary, and the captured set contains no terminal state
-#: at all. Naming those numbers would be a guess wearing a label, so a specific
-#: state word on a request item is refused. Open and closed still work there,
-#: because ``active`` is a documented source fact - see :data:`LIFECYCLE_PHRASES`.
-STATE_PHRASES_BY_TABLE: dict[str, tuple[tuple[str, int], ...]] = {
-    CHANGE_TABLE: STATE_PHRASES,
-    INCIDENT_TABLE: INCIDENT_STATE_PHRASES,
-    PROBLEM_TABLE: PROBLEM_STATE_PHRASES,
-}
+    The ladders come from the registry (``servicenow.vocabulary.state_ladder``) every time, so the
+    company's Problem ladder - where 101 *Open* and 102 *Investigating* are both "בתחקור" - and
+    the six request states the owner confirmed are what is understood, and a word shared by two
+    states names both. A phrase maps to every code that carries it; nothing picks the first.
+
+    A change keeps its own ``u_state`` ladder (a contract in code). A table with no ladder has no
+    phrases, and a state word on it is refused rather than mapped onto a guess.
+    """
+    if table == CHANGE_TABLE:
+        return STATE_PHRASES
+    english = servicenow_vocabulary.state_ladder(table, hebrew=False)
+    if not english:
+        return ()
+    hebrew = servicenow_vocabulary.state_ladder(table, hebrew=True)
+    return _state_table(english, hebrew, _EXTRA_BY_TABLE.get(table, {}))
+
+
+def hidden_states(table: str) -> tuple[int, ...]:
+    """The states of this table that CloudVision reads and stores but shows nowhere.
+
+    Only a request has any (the company's Closed Incomplete and On Hold). A question that names
+    one is told so, not answered with a zero that reads as "there are none".
+    """
+    if table == REQUEST_ITEM_TABLE:
+        return servicenow_vocabulary.hidden_request_states()
+    return ()
+
+
+#: Which tables have a state ladder to read a state word against.
+STATE_TABLES: tuple[str, ...] = (CHANGE_TABLE, INCIDENT_TABLE, PROBLEM_TABLE, REQUEST_ITEM_TABLE)
+
+
+def state_phrases_by_table() -> dict[str, tuple[tuple[str, int], ...]]:
+    """Every table that has state phrases now, with them."""
+    return {table: phrases for table in STATE_TABLES if (phrases := state_phrases(table))}
+
 
 #: Words that ask for a lifecycle position rather than a particular state.
 #:
@@ -494,6 +549,21 @@ def time_axis(question: str) -> TimeAxis | None:
     return _first_phrase(question, TIME_AXIS_PHRASES)
 
 
+#: "during": for a record that lasts, "במהלך השבוע הבא" reads as the whole interval.
+DURING_PHRASES: tuple[str, ...] = ("במהלך", "during")
+
+
+def says_during(question: str) -> bool:
+    """Whether the question asks about the time *during* a window ("במהלך השבוע הבא").
+
+    Not an axis on its own: for a ticket "במהלך השבוע" is just "this week", and only a record with
+    an interval (a change, a problem) has a "during" that differs from "started in". The planner
+    applies it to those.
+    """
+    lowered = question.lower()
+    return any(_mentions_phrase(lowered, phrase) for phrase in DURING_PHRASES)
+
+
 def states(question: str, table: str = CHANGE_TABLE) -> tuple[int, ...]:
     """Every state of *this table's* ladder the question named.
 
@@ -508,7 +578,7 @@ def states(question: str, table: str = CHANGE_TABLE) -> tuple[int, ...]:
     """
     lowered = question.lower()
     found: list[int] = []
-    for phrase, code in STATE_PHRASES_BY_TABLE.get(table, ()):
+    for phrase, code in state_phrases(table):
         if code not in found and _mentions_phrase(lowered, phrase):
             found.append(code)
     return tuple(sorted(found))
@@ -528,24 +598,48 @@ def mentions_any(question: str, phrases: Sequence[str]) -> bool:
 
 def knows_states(table: str) -> bool:
     """Whether this table's state enumeration is one CloudVision verified."""
-    return table in STATE_PHRASES_BY_TABLE
+    return bool(state_phrases(table))
+
+
+def _int_labels(labels: dict[str, str]) -> dict[int, str]:
+    return {int(value): text for value, text in labels.items() if value.lstrip("-").isdigit()}
+
+
+@cache
+def _declared_state_words(profile: str) -> frozenset[str]:
+    """Every state word the registry file declares for one profile, live or not.
+
+    Read from the file, never by switching the live registry: a request must not change what every
+    other thread sees.
+    """
+    declared = servicenow_registry.load_registry(profile=profile)
+    words = {phrase for phrase, _ in STATE_PHRASES}
+    for table, name in servicenow_vocabulary.STATE_CHOICES_BY_TABLE.items():
+        choices = declared.choice_set(name)
+        english = _int_labels(choices.labels(hebrew=False))
+        hebrew = _int_labels(choices.labels(hebrew=True))
+        extra = _EXTRA_BY_TABLE.get(table, {})
+        words |= {phrase for phrase, _ in _state_table(english, hebrew, extra)}
+    return frozenset(words)
 
 
 def names_any_state(question: str) -> bool:
     """Whether the question names a state belonging to *any* known ladder.
 
-    Used to tell "asked about no state" from "asked about a state this table
-    cannot express". The second must be refused: "אילו בקשות בטיפול?" names a
-    real Incident state, and ``sc_req_item`` has no verified enumeration to map
-    it onto, so counting every request item would answer a broader question
-    while looking like the answer to the narrower one.
+    Used to tell "asked about no state" from "asked about a state this table cannot express". The
+    second must be refused: counting every record instead of the ones in a state the table does not
+    have would answer a broader question while looking like the answer to the narrower one.
+
+    "Known" includes the words of *both* declared profiles. The company's "בתחקור" is not a state of
+    the development instance; asked there, it is a state this table cannot express - and must not
+    be dropped, which would count every problem as the answer about the investigated ones.
     """
     lowered = question.lower()
-    return any(
-        _mentions_phrase(lowered, phrase)
-        for ladder in STATE_PHRASES_BY_TABLE.values()
-        for phrase, _ in ladder
+    live = {phrase for ladder in state_phrases_by_table().values() for phrase, _ in ladder}
+    declared = _declared_state_words(servicenow_registry.PROFILE_COMPANY) | _declared_state_words(
+        servicenow_registry.PROFILE_PDI
     )
+    return any(_mentions_phrase(lowered, phrase) for phrase in live | declared)
 
 
 def lifecycle(question: str) -> Lifecycle | None:
@@ -575,7 +669,7 @@ def negates_a_state(question: str) -> bool:
     lowered = question.lower()
     if lifecycle(question) is not None:
         return False
-    for ladder in STATE_PHRASES_BY_TABLE.values():
+    for ladder in state_phrases_by_table().values():
         for phrase, _ in ladder:
             for match in _pattern(phrase).finditer(lowered):
                 if _NEGATION.search(lowered[: match.start()]):
@@ -599,11 +693,9 @@ __all__ = [
     "AVERAGE_PHRASES",
     "CHANGE_TYPE_KEYS",
     "GROUP_PHRASES",
-    "INCIDENT_STATE_PHRASES",
     "LIFECYCLE_PHRASES",
-    "PROBLEM_STATE_PHRASES",
     "STATE_PHRASES",
-    "STATE_PHRASES_BY_TABLE",
+    "STATE_TABLES",
     "TIME_AXIS_PHRASES",
     "average_field",
     "change_types",
@@ -613,6 +705,8 @@ __all__ = [
     "mentions_any",
     "names_any_state",
     "negates_a_state",
+    "state_phrases",
+    "state_phrases_by_table",
     "states",
     "time_axis",
     "wants_average",

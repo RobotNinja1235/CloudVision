@@ -2,12 +2,14 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import type {
   BoardResponse,
+  ClustersResponse,
   DurationResponse,
   FalseUrgentResponse,
   NatureResponse,
   RecordDetail,
   ResourceKey,
   ResourceResponse,
+  SearchFieldsResponse,
   StatusRecordsResponse,
 } from "@/types/dashboards";
 import type { ResolvedTimeRange } from "@/types/timeRange";
@@ -16,11 +18,14 @@ import { toQuery } from "@/types/timeRange";
 import { apiFetch } from "./client";
 import {
   validateBoard,
+  validateClusters,
   validateDuration,
   validateFalseUrgent,
   validateNature,
   validateRecordDetail,
   validateResource,
+  validateSearchFields,
+  validateSearchRecords,
   validateStatusRecords,
 } from "./dashboardValidate";
 
@@ -104,12 +109,40 @@ function requesterExtra(requester: Requester | undefined): Record<string, string
   return requester && requester !== "all" ? { requester } : {};
 }
 
+/**
+ * The cluster the Requests page is narrowed to - the request's catalogue variable `cluster`. No
+ * cluster is the absence of the parameter, as "every impact" and "everyone" are; a name is sent as
+ * the list offered it.
+ */
+function clusterExtra(cluster: string | null | undefined): Record<string, string> {
+  return cluster ? { cluster } : {};
+}
+
+/** What the Requests page narrows its requests by besides the team and the Impact. */
+function narrowing(
+  requester: Requester | undefined,
+  cluster: string | null | undefined,
+): Record<string, string> {
+  return { ...requesterExtra(requester), ...clusterExtra(cluster) };
+}
+
+/** The clusters the requests carry, by name, with how many requests each: the cluster filter's list. */
+export function useClusters() {
+  return useQuery({
+    queryKey: [DASHBOARD_QUERY_ROOT, "requests", "clusters"] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<ClustersResponse> =>
+      validateClusters(await apiFetch<unknown>("/analytics/requests/clusters", { signal })),
+    staleTime: 60_000,
+  });
+}
+
 export function useBoard(
   page: DashboardPage,
   range: ResolvedTimeRange | null,
   team: Team,
   impacts: readonly string[] = [],
   requester?: Requester,
+  cluster?: string | null,
 ) {
   return useQuery(
     panel<BoardResponse>(
@@ -119,7 +152,7 @@ export function useBoard(
       range,
       team,
       impacts,
-      requesterExtra(requester),
+      narrowing(requester, cluster),
     ),
   );
 }
@@ -127,8 +160,8 @@ export function useBoard(
 /**
  * One page of the records behind a shape of a page's rail - the dialog's rows.
  *
- * The same range, team, Impact and requester the rail was counted with, and the stage's stored
- * value; `offset` is the page, a multiple of ten. The page being left stays on screen while the
+ * The same range, team, Impact, requester and cluster the rail was counted with, and the stage's
+ * stored value; `offset` is the page, a multiple of ten. The page being left stays on screen while the
  * next one loads (`keepPreviousData`), so the dialog does not collapse and jump on every arrow.
  */
 export function useStatusRecords(
@@ -139,6 +172,7 @@ export function useStatusRecords(
   team: Team,
   impacts: readonly string[] = [],
   requester?: Requester,
+  cluster?: string | null,
 ) {
   const base = panel<StatusRecordsResponse>(
     page,
@@ -151,7 +185,7 @@ export function useStatusRecords(
       status: status ?? "",
       offset: String(offset),
       limit: String(RECORDS_PAGE),
-      ...requesterExtra(requester),
+      ...narrowing(requester, cluster),
     },
   );
   return useQuery({
@@ -163,6 +197,111 @@ export function useStatusRecords(
 
 /** Ten to a page, as the assistant's record tables page. */
 export const RECORDS_PAGE = 10;
+
+/** The pages that have a record list of their own, and so a search bar. */
+export type SearchPage = DashboardPage | "changes";
+
+/**
+ * How a condition joins the one before it, as in a ServiceNow filter: `and` (`^`, the default - one
+ * more thing that must hold), `or` (`^OR` - an alternative of the condition before it) or `new`
+ * (`^NQ` - a new set of criteria; a record need only satisfy one set).
+ */
+export type SearchJoin = "and" | "or" | "new";
+
+/** One condition of a search list's filter: a field, a condition on it, and its values. */
+export interface SearchCondition {
+  field: string;
+  operator: string;
+  values: string[];
+  /** Absent is `and`; the first condition has nothing before it to join. */
+  join?: SearchJoin;
+}
+
+/** The order a column asked for. */
+export interface SearchSort {
+  field: string;
+  direction: "asc" | "desc";
+}
+
+/** What a search list is asked beyond its words: the conditions (each with its join) and the order. */
+export interface SearchSpec {
+  conditions: readonly SearchCondition[];
+  sort?: SearchSort | null;
+}
+
+/**
+ * A condition as the server is asked it: the join only where it says something (an `and` is what
+ * every condition is without one), and never on the first, which has nothing to join.
+ */
+function wireCondition(condition: SearchCondition, index: number): SearchCondition {
+  const { field, operator, values, join } = condition;
+  return index > 0 && (join === "or" || join === "new")
+    ? { field, operator, values, join }
+    : { field, operator, values };
+}
+
+/**
+ * Every record of a page, narrowed by the words typed in its search - no range: the page's whole
+ * list - and, for whoever knows what they are after, by conditions on its fields and ordered by a
+ * column. The page being left stays on screen while the next one loads, so typing does not blank
+ * the list between keystrokes.
+ *
+ * A request with no conditions and no order is exactly the one the plain search always made.
+ */
+export function useSearchRecords(
+  page: SearchPage,
+  words: string,
+  offset: number,
+  spec: SearchSpec = { conditions: [] },
+) {
+  const conditions =
+    spec.conditions.length > 0 ? JSON.stringify(spec.conditions.map(wireCondition)) : "";
+  const sort = spec.sort ? `${spec.sort.field}:${spec.sort.direction}` : "";
+  return useQuery({
+    queryKey: [
+      DASHBOARD_QUERY_ROOT,
+      page,
+      "search-records",
+      words,
+      offset,
+      conditions,
+      sort,
+    ] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const params = new URLSearchParams({
+        q: words,
+        offset: String(offset),
+        limit: String(RECORDS_PAGE),
+      });
+      if (conditions) params.set("filters", conditions);
+      if (sort) params.set("sort", sort);
+      const body = await apiFetch<unknown>(`/analytics/${page}/search-records?${params}`, {
+        signal,
+      });
+      return validateSearchRecords(body);
+    },
+    placeholderData: keepPreviousData,
+    // A filter the list cannot do is answered once, with its reason: asking again says it again.
+    retry: false,
+  });
+}
+
+/**
+ * The fields a search list can be filtered and ordered by - what each takes, the closed lists a
+ * choice is made from - as the server describes them. The screen draws its filter from this and
+ * offers nothing the server would refuse.
+ */
+export function useSearchFields(page: SearchPage, enabled = true) {
+  return useQuery({
+    queryKey: [DASHBOARD_QUERY_ROOT, page, "search-fields"] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<SearchFieldsResponse> => {
+      const body = await apiFetch<unknown>(`/analytics/${page}/search-fields`, { signal });
+      return validateSearchFields(body);
+    },
+    enabled,
+    staleTime: 5 * 60_000,
+  });
+}
 
 export function useFalseUrgent(
   range: ResolvedTimeRange | null,
@@ -210,7 +349,8 @@ export function useFalseUrgentRecords(
  * The records behind one bar of a chart - or one segment of a stacked bar.
  *
  * `params` names the bar (a team's id, a project's id, a nature) and the panel; the range, team,
- * Impact and requester are the page's own, because the bar was counted with exactly those.
+ * Impact, requester and cluster are the page's own, because the bar was counted with exactly
+ * those.
  */
 export function useBarRecords(
   page: DashboardPage,
@@ -220,6 +360,7 @@ export function useBarRecords(
   team: Team,
   impacts: readonly string[] = [],
   requester?: Requester,
+  cluster?: string | null,
 ) {
   const base = panel<StatusRecordsResponse>(
     page,
@@ -232,7 +373,7 @@ export function useBarRecords(
       ...(params ?? {}),
       offset: String(offset),
       limit: String(RECORDS_PAGE),
-      ...requesterExtra(requester),
+      ...narrowing(requester, cluster),
     },
   );
   return useQuery({
@@ -364,6 +505,7 @@ export function useRequestResource(
   team: Team,
   impacts: readonly string[],
   requester?: Requester,
+  cluster?: string | null,
 ) {
   return useQuery(
     panel<ResourceResponse>(
@@ -373,7 +515,7 @@ export function useRequestResource(
       range,
       team,
       impacts,
-      requesterExtra(requester),
+      narrowing(requester, cluster),
     ),
   );
 }

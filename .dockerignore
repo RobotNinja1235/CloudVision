@@ -1,0 +1,48 @@
+# What the image build never sees. The image holds the code, the registry and the built page - no
+# secret, no data, no developer tool.
+
+# Secrets and per-machine state
+.env
+.env.*
+!.env.example
+.runtime/
+input-export/*
+!input-export/README.md
+!input-export/.gitkeep
+
+# Version control and editors
+.git/
+.gitignore
+.gitattributes
+.vscode/
+.idea/
+.claude/
+.agents/
+.ruff_cache/
+
+# Python and Node leftovers (the image installs its own)
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+backend/.venv/
+backend/tests/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+frontend/.visual-parity/
+frontend/*.tsbuildinfo
+
+# Documents and references that are not read at run time. Only docs/servicenow is: the discovery
+# artifact the source schema is resolved from.
+docs/*
+!docs/servicenow
+visual-references/
+CloudVision.Codex.Review.md
+scripts/
+
+# Output of the packaging itself
+CloudVision-company-package/
+*.tar
+*.tar.gz
+*.zip

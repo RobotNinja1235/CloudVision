@@ -4,8 +4,6 @@ import type {
   Customer,
   CustomerListResponse,
   CustomerSystem,
-  KnowledgeDocumentDetail,
-  KnowledgeDocumentListResponse,
   ServiceDetail,
   ServiceKnowledge,
   ServiceKnowledgeDraft,
@@ -20,10 +18,9 @@ import { apiFetch } from "./client";
  *
  * Two things are deliberate here.
  *
- * **There is no writer for services or reference documents.** Not because a
- * component would misuse one, but because the server has no route to call: the
- * catalogue is ServiceNow's and the library arrives by importing a pack. A
- * hook here would be a hook whose request always 405s.
+ * **There is no writer for services.** Not because a component would misuse
+ * one, but because the server has no route to call: the catalogue is
+ * ServiceNow's. A hook here would be a hook whose request always 405s.
  *
  * **Every mutation invalidates the graph, not just the row it wrote.** Adding
  * a service to a system changes that system *and* what the service page shows
@@ -36,8 +33,6 @@ export const CUSTOMERS_KEY = "knowledge-customers";
 export const SYSTEMS_KEY = "knowledge-systems";
 export const SERVICES_KEY = "knowledge-services";
 export const SERVICE_KEY = "knowledge-service";
-export const DOCUMENTS_KEY = "knowledge-documents";
-export const DOCUMENT_KEY = "knowledge-document";
 
 /** How long a list stays fresh. Short: this is a screen people edit on. */
 const STALE_TIME = 5_000;
@@ -261,39 +256,6 @@ export function useRemoveDependency() {
         method: "DELETE",
       }),
     onSuccess: () => void client.invalidateQueries({ queryKey: [SERVICE_KEY] }),
-  });
-}
-
-// -- the reference library: reads only --------------------------------------
-
-export function useKnowledgeDocuments(query: string) {
-  return useQuery({
-    queryKey: [DOCUMENTS_KEY, query.trim()],
-    queryFn: async () => {
-      const documents: KnowledgeDocumentListResponse["documents"] = [];
-      let total = 0;
-      do {
-        const page = await apiFetch<KnowledgeDocumentListResponse>(
-          `/knowledge/documents${search(query, { limit: "200", offset: String(documents.length) })}`,
-        );
-        total = page.total;
-        documents.push(...page.documents);
-        if (page.documents.length === 0) break;
-      } while (documents.length < total);
-      return { documents, total };
-    },
-    placeholderData: (previous) => previous,
-    staleTime: 60_000,
-  });
-}
-
-export function useKnowledgeDocument(documentId: number | null) {
-  return useQuery({
-    queryKey: [DOCUMENT_KEY, documentId],
-    queryFn: () =>
-      apiFetch<KnowledgeDocumentDetail>(`/knowledge/documents/${documentId as number}`),
-    enabled: documentId !== null,
-    staleTime: 60_000,
   });
 }
 

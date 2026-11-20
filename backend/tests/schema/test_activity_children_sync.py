@@ -1078,7 +1078,9 @@ class TestRemovals:
         fake.remove(EXECUTION, sys_id("e", 1))
         fake.remove(EXECUTION, sys_id("e", 2))
         self.night(fake, session_factory)
-        fake.put(EXECUTION, step(3, A, "Added meanwhile", updated="2026-10-06 23:00:00"))
+        # Written after the night's cycle (at NOW + 12 h, past midnight): a row stamped before it
+        # would sit behind the position that cycle closed.
+        fake.put(EXECUTION, step(3, A, "Added meanwhile", updated="2026-10-07 01:00:00"))
 
         service(fake, session_factory, now=NOW + 14 * HOURS).run_cycle()
 

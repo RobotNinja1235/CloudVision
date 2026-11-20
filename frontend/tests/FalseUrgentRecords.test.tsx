@@ -41,7 +41,7 @@ const ROUTE = "/statistics/incidents";
 
 const NETWORK = "n".repeat(32);
 
-function api() {
+function api(records: unknown[] = manyRecords(5)) {
   return stubApi({
     "/ui-config": UI_CONFIG,
     "/analytics/incidents/teams": TEAM_OPTIONS,
@@ -60,7 +60,7 @@ function api() {
       status_label: "False Urgent",
       total: 5,
       date_kind: "created",
-      records: manyRecords(5),
+      records,
     }),
   });
 }
@@ -89,10 +89,44 @@ describe("the False Urgent bars", () => {
     expect(within(dialog).getByRole("heading")).toHaveTextContent("False Urgent · Network");
     expect(await within(dialog).findByText("INC0000001")).toBeInTheDocument();
     // The date column says it is the creation time: that is what the card's range is applied to.
-    expect(within(dialog).getByRole("columnheader", { name: "נוצר בתאריך" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("columnheader", { name: "נפתחה בתאריך" })).toBeInTheDocument();
     const url = asked.to("/analytics/incidents/false-urgent/records").slice(-1)[0] as string;
     expect(params(url).get("group")).toBe(NETWORK);
     expect(params(url).get("offset")).toBe("0");
+  });
+
+  it("say each ticket's status, a column no other list has", async () => {
+    const user = userEvent.setup();
+    api(
+      manyRecords(1).map((record) => ({
+        ...record,
+        state_key: "in_progress",
+        state_label: "בטיפול",
+      })),
+    );
+    renderWithProviders(<App />, { route: ROUTE });
+
+    await user.click(within(await card()).getByRole("button", { name: /Network: 5/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("columnheader", { name: "סטטוס" })).toBeInTheDocument();
+    expect(within(dialog).getByText("בטיפול")).toBeInTheDocument();
+  });
+
+  it("lists the columns in the owner's order", async () => {
+    const user = userEvent.setup();
+    api();
+    renderWithProviders(<App />, { route: ROUTE });
+
+    await user.click(within(await card()).getByRole("button", { name: /Network: 5/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("INC0000001");
+    expect(
+      within(dialog)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent),
+    ).toEqual(["מספר", "שם טיקט", "סטטוס", "צוות", "שירות", "פרויקט", "SLA", "נפתחה בתאריך"]);
   });
 
   it("ask for the tickets with no team by the word the server knows them by", async () => {

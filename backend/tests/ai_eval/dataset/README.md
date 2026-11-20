@@ -30,3 +30,15 @@ All four are reported separately; `--split all` mixes them and is only for the i
 
 Run with `python -m app.jobs.ai_evaluate --dataset backend/tests/ai_eval/dataset --split heldout`.
 See `docs/operations/AI_EVALUATION.md` for the schema, the metrics and how to read a report.
+
+## Retired cases
+
+On 2026-10-16 the general technology library was retired (`knowledge-packs/RETIRED.md`). The cases
+that asked what one of its articles said - the whole `general_definition`, `advanced_explanation` and
+`spelling_variants` categories, and any case whose expectation names a withdrawn article - stay in
+these files as history and are marked `retired` when the dataset is loaded. `python -m
+app.jobs.ai_evaluate` **skips them by default** and says how many it skipped: scoring them would
+report the retirement as a failure of the assistant. `--include-retired` runs them anyway (they are
+expected to fail: there is no library to be right about). New cases about what only this company has -
+the meaning of its codes, filters, time, follow-ups, nature classification - belong in
+`knowledge-packs/ai_knowledge/evaluation/`, where `expected_plans.jsonl` is executed by a test.

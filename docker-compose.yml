@@ -13,7 +13,11 @@ services:
       # host port : container port. The container keeps PostgreSQL on its
       # normal 5432; only the published host port differs. Services joining
       # this compose network connect to `db:5432`, not to the host port.
-      - "${POSTGRES_HOST_PORT:-5433}:5432"
+      #
+      # Published on 127.0.0.1 only, so the database is never reachable from the network. (A port
+      # Docker publishes on every address is open to the network even when a Linux firewall such as
+      # ufw says it is closed, so the address here is the guard.)
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - cloudvision-db-data:/var/lib/postgresql/data
       - ./docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/10-init-test-db.sql:ro
@@ -64,7 +68,10 @@ services:
       MKL_ENABLE_INSTRUCTIONS: AVX512_E4
       RAYON_NUM_THREADS: "8"
     ports:
-      - "${EMBEDDING_HOST_PORT:-8081}:80"
+      # 127.0.0.1 only, for the same reason as the database: the backend on this machine is the one
+      # client. (In the company profile the backend reaches it through an https address; see
+      # docs/operations/COMPANY_SETUP.he.md.)
+      - "127.0.0.1:${EMBEDDING_HOST_PORT:-8081}:80"
     volumes:
       # A host bind, deliberately kept as one: it is where the model already is,
       # and moving it into a named volume would mean downloading it again.

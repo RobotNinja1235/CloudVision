@@ -7,8 +7,13 @@ import type { ReactNode } from "react";
  * 1.11.2026, a time such as 11:00, or an ISO date - which is what the look-around is for. A date
  * written with dots matches nowhere in it, because every piece of it is followed or preceded by a
  * separator and another digit.
+ *
+ * A figure may carry its minus ("מצב -5"): the sign is part of the figure and the figure is written
+ * left to right, because in a right-to-left sentence a bare minus is a neutral and lands after the
+ * digits, as "5-".
  */
-const FIGURE = /(?<![\p{L}\p{N}_#]|\d[.,:/-])(\d+(?:[.,]\d{1,3})?%?)(?![\p{L}\p{N}_]|[.,:/-]\d)/gu;
+const FIGURE =
+  /(?<![\p{L}\p{N}_#]|\d[.,:/-])(-?\d+(?:[.,]\d{1,3})?%?)(?![\p{L}\p{N}_]|[.,:/-]\d)/gu;
 
 /** The sentence with its figures set apart, so the counts in a computed answer can be found at a glance. */
 export function withFigures(text: string): ReactNode[] {
@@ -18,7 +23,11 @@ export function withFigures(text: string): ReactNode[] {
     const at = match.index ?? 0;
     if (at > cursor) parts.push(text.slice(cursor, at));
     parts.push(
-      <strong key={at} className="answer-text__figure">
+      <strong
+        key={at}
+        className="answer-text__figure"
+        dir={match[0].startsWith("-") ? "ltr" : undefined}
+      >
         {match[0]}
       </strong>,
     );

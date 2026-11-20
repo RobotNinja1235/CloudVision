@@ -245,11 +245,11 @@ class TestTheCadenceIsWhatTheDocumentSays:
         assert job["coalesce"] is True
         assert job["misfire_grace_time"] is None
 
-    def test_the_interval_is_ten_minutes(self) -> None:
+    def test_the_interval_is_one_hour(self) -> None:
         instance = build_scheduler(
             [ServiceNowDomainJob(RecordingService())],  # type: ignore[arg-type]
             settings(),
             scheduler=_InertScheduler(),
         )
 
-        assert instance.jobs[0]["trigger"].interval.total_seconds() == 600
+        assert instance.jobs[0]["trigger"].interval.total_seconds() == 3600

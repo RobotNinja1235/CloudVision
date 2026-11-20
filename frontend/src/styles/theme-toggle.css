@@ -1,0 +1,201 @@
+/* ---------------------------------------------------------------------------
+   The theme switch (the header's last control) and the motion of the switch itself
+   ---------------------------------------------------------------------------
+   Everything here is new classes (`.theme-toggle*`, `.theme-switching`) or reads only while the
+   theme is being switched, so the bright look of the product - the page as it was before there was a
+   dark one - is not touched by anything in this sheet. The dark colours themselves are in
+   `theme-dark.css`.
+
+   The switch lives on the header, which is the same navy in both themes, so its own colours do not
+   depend on the theme: the track is the translucent white of the header's other controls, the knob is
+   white with a warm sun in bright and near-black with a pale crescent in dark. The state it draws is
+   `aria-checked`, the same attribute a screen reader announces.
+   --------------------------------------------------------------------------- */
+
+.theme-toggle {
+  --toggle-width: 5.6rem;
+  --toggle-height: var(--header-control);
+  --knob-size: 2.4rem;
+  --knob-inset: 0.3rem;
+  --toggle-ease: cubic-bezier(0.3, 1.35, 0.5, 1);
+  position: relative;
+  flex: none;
+  width: var(--toggle-width);
+  height: var(--toggle-height);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  cursor: pointer;
+  transition:
+    background-color 240ms ease,
+    box-shadow 240ms ease;
+}
+
+.theme-toggle:hover {
+  background-color: rgba(255, 255, 255, 0.3);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.theme-toggle[aria-checked="true"] {
+  background-color: rgba(3, 10, 28, 0.5);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.theme-toggle[aria-checked="true"]:hover {
+  background-color: rgba(3, 10, 28, 0.32);
+}
+
+.theme-toggle__track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+/* The two ends of the track: where the knob is, and where it goes. The mark of the mode the knob is
+   not on shows here, a step quieter than the knob's own. */
+.theme-toggle__slot {
+  position: absolute;
+  top: var(--knob-inset);
+  display: grid;
+  place-items: center;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.theme-toggle__slot--start {
+  inset-inline-start: var(--knob-inset);
+}
+
+.theme-toggle__slot--end {
+  inset-inline-end: var(--knob-inset);
+}
+
+.theme-toggle__glyph {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.theme-toggle__knob {
+  position: absolute;
+  top: var(--knob-inset);
+  inset-inline-start: var(--knob-inset);
+  display: grid;
+  place-items: center;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  border-radius: 50%;
+  background-color: #ffffff;
+  color: #f59e0b;
+  box-shadow: 0 2px 6px rgba(7, 26, 63, 0.38);
+  transition:
+    inset-inline-start 460ms var(--toggle-ease),
+    background-color 320ms ease,
+    color 320ms ease,
+    box-shadow 320ms ease,
+    transform 160ms ease;
+}
+
+.theme-toggle[aria-checked="true"] .theme-toggle__knob {
+  inset-inline-start: calc(100% - var(--knob-size) - var(--knob-inset));
+  background-color: #0a1226;
+  color: #cfdcff;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.theme-toggle:active .theme-toggle__knob {
+  transform: scale(0.9);
+}
+
+/* The knob carries the mark of the current mode; the other one is turned away and folded small, and
+   they trade places by turning. */
+.theme-toggle__icon {
+  grid-area: 1 / 1;
+  width: 1.4rem;
+  height: 1.4rem;
+  transition:
+    transform 460ms var(--toggle-ease),
+    opacity 240ms ease;
+}
+
+.theme-toggle__icon--moon {
+  opacity: 0;
+  transform: rotate(-80deg) scale(0.35);
+}
+
+.theme-toggle[aria-checked="true"] .theme-toggle__icon--sun {
+  opacity: 0;
+  transform: rotate(80deg) scale(0.35);
+}
+
+.theme-toggle[aria-checked="true"] .theme-toggle__icon--moon {
+  opacity: 1;
+  transform: none;
+}
+
+.theme-toggle:hover .theme-toggle__icon--sun {
+  transform: rotate(45deg);
+}
+
+.theme-toggle[aria-checked="true"]:hover .theme-toggle__icon--sun {
+  transform: rotate(80deg) scale(0.35);
+}
+
+.theme-toggle[aria-checked="true"]:hover .theme-toggle__icon--moon {
+  transform: rotate(-14deg);
+}
+
+@media (forced-colors: active) {
+  .theme-toggle {
+    border: 1px solid ButtonText;
+  }
+
+  .theme-toggle__knob {
+    background-color: ButtonText;
+    color: ButtonFace;
+  }
+}
+
+/* --- the switch itself: how the page changes look ---------------------------------------------------- */
+
+/* Where the browser can, the new theme spreads over the old one from the knob; the circle is drawn by
+   `setTheme`. The browser's own cross-fade of the two snapshots is switched off so it does not fight
+   the circle, and the new one is above the old. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+/* Where it cannot, every colour eases from one theme to the other. On the page only while the theme
+   is changing (`setTheme` puts the class on and takes it off), so a hover or a focus ring is never
+   slowed down by it. The switch is left out: its knob has a slide of its own. */
+html.theme-switching *:not(.theme-toggle, .theme-toggle *),
+html.theme-switching *:not(.theme-toggle, .theme-toggle *)::before,
+html.theme-switching *:not(.theme-toggle, .theme-toggle *)::after {
+  transition:
+    background-color 420ms ease,
+    color 420ms ease,
+    border-color 420ms ease,
+    fill 420ms ease,
+    stroke 420ms ease,
+    box-shadow 420ms ease,
+    outline-color 420ms ease !important;
+}

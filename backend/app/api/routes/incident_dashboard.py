@@ -19,17 +19,29 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from app.api.dashboard_support import applied_range, impacts_dependency
+from app.api.dashboard_support import (
+    SearchLimit,
+    SearchOffset,
+    SearchSpecDep,
+    SearchText,
+    applied_range,
+    impacts_dependency,
+    search_error,
+)
 from app.api.deps import SessionDep, TeamQuery
 from app.schemas.dashboards import (
     BoardResponse,
     DurationResponse,
     FalseUrgentResponse,
     RecordDetail,
+    SearchField,
+    SearchFieldsResponse,
+    SearchRecordsResponse,
     StatusRecordsResponse,
 )
 from app.schemas.time_range import TimeRangeDep
 from app.services.dashboards import common, details, false_urgent, tickets
+from app.services.dashboards.search_filters import FilterError, describe
 from app.services.dashboards.vocabulary import TICKET_IMPACTS
 
 router = APIRouter(prefix="/analytics/incidents")
@@ -55,7 +67,7 @@ def read_board(
     session: SessionDep, window: TimeRangeDep, impacts: ImpactsDep, team: TeamQuery = None
 ) -> BoardResponse:
     """New, waiting for the caller, in progress and closed - the tickets opened in the range,
-    by the stage ``u_new_status`` says each is in now. A ticket with no status, or one this page
+    by the stage its ``state`` puts each in now. A ticket with no status, or one this page
     does not know, is counted apart and never dropped."""
     return BoardResponse(
         applied_range=applied_range(window),
@@ -171,6 +183,48 @@ def read_bar_records(
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StatusRecordsResponse(applied_range=applied_range(window), impacts=list(impacts), **page)
+
+
+@router.get(
+    "/search-records",
+    response_model=SearchRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="A page of every ticket, narrowed by the words typed in the page's search",
+)
+def read_search_records(
+    session: SessionDep,
+    spec: SearchSpecDep,
+    q: SearchText = "",
+    offset: SearchOffset = 0,
+    limit: SearchLimit = 10,
+) -> SearchRecordsResponse:
+    try:
+        page = tickets.search(
+            session,
+            q,
+            offset=offset,
+            limit=limit,
+            conditions=spec.conditions,
+            match=spec.match,
+            sort=spec.sort,
+        )
+    except FilterError as exc:
+        raise search_error(exc) from exc
+    return SearchRecordsResponse(query=q, **page)
+
+
+@router.get(
+    "/search-fields",
+    response_model=SearchFieldsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="The fields the tickets list can be filtered and ordered by, with their choices",
+)
+def read_search_fields(session: SessionDep) -> SearchFieldsResponse:
+    return SearchFieldsResponse(
+        fields=[
+            SearchField.model_validate(item) for item in describe(tickets.search_fields(), session)
+        ]
+    )
 
 
 @router.get(

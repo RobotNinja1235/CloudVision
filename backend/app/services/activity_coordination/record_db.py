@@ -13,7 +13,9 @@ Where each piece comes from:
   the source holds it, reduced to plain text exactly as the live path reduces it).
   Their labels are the instance's own, kept in the stored ``form`` mapping, with the
   well-known English and Hebrew labels as a fallback. Present only for a field the
-  dictionary had, like the live record;
+  dictionary had, like the live record. After the ten come the owner's added fields
+  (:mod:`.extra_fields`), which are not typed columns but the mirror's registry
+  ``attributes``;
 * **the files** - ``activity_attachment_files`` (metadata only), placed in the file
   column that holds their identity (``activity_child_state.file_columns``) or filed
   under its name, the rest "קבצים מצורפים" - the live rules, unchanged;
@@ -62,7 +64,7 @@ from app.models.servicenow import (
     ChangeRequest,
 )
 from app.services.activity_children.mapping import SectionMapping, load_mappings
-from app.services.activity_coordination import metadata, related
+from app.services.activity_coordination import extra_fields, metadata, related
 from app.services.activity_coordination.detail import MirrorSummary
 from app.services.activity_coordination.record import (
     GENERAL_FILES_LABEL,
@@ -164,6 +166,23 @@ def _form_fields(row: ChangeRequest, mappings: Mapping[str, SectionMapping]) -> 
             kind = KIND_BY_TYPE.get(known[name].internal_type, "text")
             kind = "text" if kind == "html" else kind
         fields.append(FieldValue(name, label(name), kind, value, display))
+
+    # The added form fields (the owner, 2026-11-04) follow the ten. They are the registry's
+    # `attributes`, not typed columns: a field the instance sent (even empty) is present, a field
+    # its dictionary has is present (an activity without a value says so), and a field neither
+    # knows is absent - like the live record.
+    attributes = row.attributes or {}
+    for name, key in extra_fields.EXTRA_FIELDS.items():
+        meta = known.get(name) if known is not None else None
+        if known is not None and meta is None and key not in attributes:
+            continue
+        kind = "text"
+        if meta is not None:
+            kind = KIND_BY_TYPE.get(meta.internal_type, "text")
+            kind = "text" if kind == "html" else kind
+        value, display = extra_fields.stored_value(name, attributes.get(key))
+        shown = meta.label if meta else extra_fields.FALLBACK_LABELS[name]
+        fields.append(FieldValue(name, shown, kind, value, display))
     return fields
 
 

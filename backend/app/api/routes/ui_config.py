@@ -38,6 +38,7 @@ def read_ui_config(settings: SettingsDep) -> UiConfigResponse:
         timezone=settings.app_timezone,
         servicenow_base_url=settings.servicenow_public_base_url,
         grafana_dashboard_url=settings.grafana_dashboard_url,
+        sights_url=settings.sights_link,
     )
 
 

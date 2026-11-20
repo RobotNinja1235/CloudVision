@@ -274,10 +274,48 @@ def _visible_column(meta: FieldMeta, parent_field: str | None) -> bool:
     )
 
 
+def _with_company_names(
+    columns: tuple[FieldMeta, ...],
+    dictionary: dict[str, FieldMeta],
+    renames: tuple[tuple[str, str], ...],
+    parent_field: str | None,
+) -> tuple[FieldMeta, ...]:
+    """The columns, with the company's spelling in place of the demonstration's.
+
+    ``renames`` pairs a misspelled column of the demonstration instance with the company's name.
+    Where the dictionary holds the company's column it takes the misspelled one's place (or the
+    end of the list, when the layout never showed the misspelled one) and the misspelled column is
+    dropped; where it does not, nothing changes.
+    """
+    result = list(columns)
+    for wrong, right in renames:
+        company = dictionary.get(right)
+        if company is None or not _visible_column(company, parent_field):
+            continue
+        names = [column.name for column in result]
+        if wrong in names:
+            index = names.index(wrong)
+            result[index] = company
+            if right in names[:index] + names[index + 1 :]:
+                result = [c for i, c in enumerate(result) if i != index]
+        elif right not in names:
+            result.append(company)
+    return tuple(result)
+
+
 def read_related_table(
-    client: ServiceNowClient, table: str, *, parent_table: str = CHANGE_TABLE
+    client: ServiceNowClient,
+    table: str,
+    *,
+    parent_table: str = CHANGE_TABLE,
+    renames: tuple[tuple[str, str], ...] = (),
+    fields: tuple[str, ...] = (),
 ) -> RelatedTableMeta:
-    """Everything the instance says about one related table of a Change."""
+    """Everything the instance says about one related table of a Change.
+
+    ``fields`` is the section's explicit contract (``SectionSpec.fields``): when given, exactly
+    those columns the table has are kept, in that order, and the table's list layout is not even
+    read. Otherwise the Default list layout decides which columns, and in what order."""
     validate_table_name(table)
     if not table_exists(client, table):
         return RelatedTableMeta(table, False, None, None, "table_not_found", ())
@@ -308,12 +346,16 @@ def read_related_table(
         else:
             reason = "ambiguous_parent_reference"
 
-    layout = read_list_layout(client, table)
-    if layout:
-        ordered = [dictionary[name] for name in layout if name in dictionary]
+    if fields:
+        ordered = [dictionary[name] for name in fields if name in dictionary]
     else:
-        ordered = sorted(dictionary.values(), key=lambda meta: meta.name)
+        layout = read_list_layout(client, table)
+        if layout:
+            ordered = [dictionary[name] for name in layout if name in dictionary]
+        else:
+            ordered = sorted(dictionary.values(), key=lambda meta: meta.name)
     columns = tuple(meta for meta in ordered if _visible_column(meta, parent_field))
+    columns = _with_company_names(columns, dictionary, renames, parent_field)
 
     return RelatedTableMeta(table, True, parent_field, source, reason, columns)
 

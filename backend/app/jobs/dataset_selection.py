@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from app.services.servicenow import registry
 from app.services.servicenow.models import LogicalDataset
 
 
@@ -23,7 +24,13 @@ def resolve_datasets(
     an operator reading a failure log can paste back exactly what they saw.
     """
     if not requested:
-        return tuple(order)
+        # No table named: what the registry reads. A table it switched off (the group names, since
+        # 2026-11-07) is read only when an operator names it.
+        return tuple(
+            dataset
+            for dataset in order
+            if dataset not in schema_tables or registry.table_enabled(schema_tables[dataset])
+        )
 
     by_internal = {internal: dataset for dataset, internal in schema_tables.items()}
     selected: list[LogicalDataset] = []

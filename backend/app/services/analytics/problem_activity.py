@@ -44,8 +44,6 @@ from app.models.correlation import MessageRecordLink
 from app.models.organization import Team
 from app.models.servicenow import (
     PROBLEM_RESOLVED_STATES,
-    PROBLEM_STATE_HEBREW,
-    PROBLEM_STATE_LABELS,
     PROBLEM_TABLE,
     CmdbCiService,
     Problem,
@@ -66,6 +64,7 @@ from app.services.analytics.common import (
     team_filter,
     team_resolution,
 )
+from app.services.servicenow import vocabulary as servicenow_vocabulary
 from app.services.whatsapp.source_key import occurred_at
 
 #: The timestamp every range-scoped figure on this page filters on. Named
@@ -143,10 +142,10 @@ def state_label(state: int | None) -> tuple[str, str | None]:
     """
     if state is None:
         return "מצב לא ידוע", None
-    display = PROBLEM_STATE_LABELS.get(state)
+    display = servicenow_vocabulary.state_ladder("problem", hebrew=False).get(state)
     if display is None:
         return f"מצב {state}", None
-    return PROBLEM_STATE_HEBREW[state], display
+    return servicenow_vocabulary.state_ladder("problem", hebrew=True)[state], display
 
 
 def _seconds(expression: Any) -> Any:
@@ -761,12 +760,13 @@ def detail(session: Session, sys_id: str) -> dict[str, Any] | None:
     double count the first time somebody aggregates over it.
     """
     claimants = _claimants_lateral()
+    description = getattr(Problem, servicenow_vocabulary.problem_description_column())
     row = session.execute(
         select(
             Problem.sys_id,
             Problem.number,
             Problem.short_description,
-            Problem.description,
+            description.label("description"),
             Problem.cause_notes,
             Problem.state,
             Problem.active,

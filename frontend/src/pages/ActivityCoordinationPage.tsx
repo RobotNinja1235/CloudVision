@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { useCoordinationActivities, useFilesWindow } from "@/api/coordination";
 import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
+import { markReturnToDialog } from "@/components/dialogReturn";
 import { ActivityDialog } from "@/features/coordination/ActivityDialog";
 import { ActivitySearch } from "@/features/coordination/ActivitySearch";
 import { FilesWindowStatusLine } from "@/features/coordination/FilesWindowStatusLine";
@@ -13,6 +14,8 @@ import { MonthCalendar } from "@/features/coordination/MonthCalendar";
 import { TeamPaletteProvider } from "@/features/coordination/TeamPaletteProvider";
 import { TeamTimeline } from "@/features/coordination/TeamTimeline";
 import { useRecordPrefetch } from "@/features/coordination/useRecordPrefetch";
+import { useOpenRecordLists } from "@/features/dashboards/recordListRegistry";
+import { setRecordPaging, type RecordStepper } from "@/features/dashboards/recordSequence";
 import {
   boardTitle,
   dayBoundaries,
@@ -97,6 +100,9 @@ export function ActivityCoordinationPage() {
   const [params, setParams] = useSearchParams();
   const { selection, valid } = parseSelection(params);
   const openSysId = params.get("activity");
+  // The header's search lists records of every kind; a row of that list opens its activity in the
+  // list's own place, so this page does not draw it a second time (`?activity=` is shared).
+  const openLists = useOpenRecordLists();
   // The search lives in the address bar too: a reload or Back keeps it, and it is still
   // there when an opened activity is closed.
   const searchQuery = params.get("q") ?? "";
@@ -161,10 +167,13 @@ export function ActivityCoordinationPage() {
   const goBack = () => {
     const previous = trail[trail.length - 1];
     if (!previous) return;
+    // The activity it returns to is put back where it was, without the entrance of a dialog opened afresh.
+    markReturnToDialog();
     setTrail(trail.slice(0, -1));
     openActivity(previous);
   };
   const closeActivity = () => {
+    setRecordPaging(false);
     setTrail([]);
     const next = new URLSearchParams(params);
     next.delete("activity");
@@ -186,6 +195,25 @@ export function ActivityCoordinationPage() {
     [items],
   );
   const openIndex = ordered.findIndex((item) => item.sys_id === openSysId);
+  // The arrows of the dialog: the board's activities in that order, one at a time.
+  const stepper: RecordStepper | null =
+    openIndex >= 0 && ordered.length > 1
+      ? {
+          position: `${openIndex + 1} / ${ordered.length}`,
+          hasPrevious: openIndex > 0,
+          hasNext: openIndex < ordered.length - 1,
+          go: (direction) => {
+            const target = ordered[openIndex + direction];
+            if (!target) return;
+            setRecordPaging(true);
+            stepTo(target.sys_id);
+          },
+        }
+      : null;
+  // A dialog that is not open is not being stepped through: the next one opens the way it always has.
+  useEffect(() => {
+    if (!openSysId) setRecordPaging(false);
+  }, [openSysId]);
   // The real current date: once the page has been open past midnight it is the
   // rolled-over one, not the day the relative weeks were counted from.
   const todayDate = rolledTo ?? today;
@@ -353,7 +381,7 @@ export function ActivityCoordinationPage() {
           </p>
         ) : null}
 
-        {openSysId ? (
+        {openSysId && openLists === 0 ? (
           <ActivityDialog
             key={openSysId}
             sysId={openSysId}
@@ -364,13 +392,7 @@ export function ActivityCoordinationPage() {
             onOpenActivity={stepTo}
             onOpenSimilar={openSimilar}
             onBack={trail.length > 0 ? goBack : null}
-            previousSysId={openIndex > 0 ? ordered[openIndex - 1]!.sys_id : null}
-            nextSysId={
-              openIndex >= 0 && openIndex < ordered.length - 1
-                ? ordered[openIndex + 1]!.sys_id
-                : null
-            }
-            position={openIndex >= 0 ? `${openIndex + 1} / ${ordered.length}` : null}
+            stepper={stepper}
           />
         ) : null}
       </main>

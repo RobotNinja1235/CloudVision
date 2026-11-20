@@ -24,7 +24,12 @@ import {
   useService,
   useServices,
 } from "@/api/knowledge";
-import { KNOWLEDGE_FIELDS, type KnowledgeField, type ServiceKnowledgeDraft } from "@/types/knowledge";
+import { bidiDir } from "@/components/bidi";
+import {
+  KNOWLEDGE_FIELDS,
+  type KnowledgeField,
+  type ServiceKnowledgeDraft,
+} from "@/types/knowledge";
 
 import { ServiceSelector } from "./ServiceSelector";
 import { useDebounced } from "./useDebounced";
@@ -148,10 +153,7 @@ function ServiceDetailView({ serviceId }: { serviceId: string }) {
 
   const { service, knowledge, consumers, requires, required_by: requiredBy } = detail.data;
   const current: ServiceKnowledgeDraft =
-    draft ??
-    Object.fromEntries(
-      KNOWLEDGE_FIELDS.map((field) => [field, knowledge?.[field] ?? ""]),
-    );
+    draft ?? Object.fromEntries(KNOWLEDGE_FIELDS.map((field) => [field, knowledge?.[field] ?? ""]));
 
   return (
     <div className="service-detail">
@@ -161,7 +163,9 @@ function ServiceDetailView({ serviceId }: { serviceId: string }) {
         <h4 id="service-source-heading" className="service-source__title">
           <span aria-hidden="true">🔒</span> מקור: ServiceNow
         </h4>
-        <p className="service-source__note">נתוני מקור — מתעדכנים מ-ServiceNow ואינם ניתנים לעריכה.</p>
+        <p className="service-source__note">
+          נתוני מקור — מתעדכנים מ-ServiceNow ואינם ניתנים לעריכה.
+        </p>
         <dl className="service-source__facts">
           <dt>שם</dt>
           <dd>{service.name ?? "—"}</dd>
@@ -170,7 +174,7 @@ function ServiceDetailView({ serviceId }: { serviceId: string }) {
             {service.number ?? "—"}
           </dd>
           <dt>תיאור</dt>
-          <dd>{service.short_description ?? "—"}</dd>
+          <dd dir={bidiDir(service.short_description)}>{service.short_description ?? "—"}</dd>
           <dt>סטטוס</dt>
           <dd>{service.operational_status_label ?? "—"}</dd>
           <dt>צוות אחראי</dt>

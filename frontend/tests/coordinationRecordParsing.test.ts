@@ -60,6 +60,10 @@ describe("a record", () => {
       "start_date",
       "u_duration",
       "end_date",
+      // The three added on 2026-11-04 follow the ten, in the order the server sends them.
+      "u_operational_impact_selectbox",
+      "u_affected_sites",
+      "u_merhav",
     ]);
     expect(record.attachments.groups[0]).toEqual({
       field: "u_previous_a",

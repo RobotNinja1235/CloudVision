@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 
-import { ChartPanel, TopPanel } from "@/features/statistics/panels";
+import {
+  ChartPanel,
+  TopPanel,
+  type PanelStatus,
+  type PanelTotal,
+} from "@/features/statistics/panels";
 
 /**
  * One card, one question: a chart on top and the records behind it underneath, in the same card.
@@ -9,11 +14,16 @@ import { ChartPanel, TopPanel } from "@/features/statistics/panels";
  * pending request are three different things and each says so - and the table is the same figure
  * seen record by record, never a different population. The table is collapsible and open by
  * default: the rows are half of what the card is for.
+ *
+ * `status` says in the card's top corner which status every record in it is in, and `total` how
+ * much the chart rests on in its bottom corner (see `ChartPanel`).
  */
 export function ChartTableCard({
   title,
   subtitle,
   icon,
+  status,
+  total,
   isPending,
   isError,
   onRetry,
@@ -26,6 +36,8 @@ export function ChartTableCard({
   title: string;
   subtitle: string;
   icon: ReactNode;
+  status?: PanelStatus;
+  total?: PanelTotal;
   isPending: boolean;
   isError: boolean;
   onRetry: () => void;
@@ -41,6 +53,8 @@ export function ChartTableCard({
       title={title}
       subtitle={subtitle}
       icon={icon}
+      status={status}
+      total={total}
       isLoading={isPending}
       isError={isError}
       onRetry={onRetry}

@@ -217,3 +217,89 @@ class TestAReopenedAnswerCitesWhatTheLiveAnswerCited:
         # Never stored on this row, so never guessed.
         assert card.get("title") is None
         assert "value" not in [key for key in card if key == "value" and card[key] == 0]
+
+
+def activities_listing() -> StructuredFact:
+    """A table of activities, as the executor builds it: one waiting to run, one finished."""
+    waiting = {
+        "sys_id": "w" * 32,
+        "number": "CHG0030116",
+        "short_description": "העברת שירות תורים",
+        "state": -3,
+        "state_label": None,
+        "planned_start": "2026-10-25T04:00:00+00:00",
+        # What ChangeForge copies in from the plan: not a start in fact.
+        "actual_start": "2026-10-25T04:00:00+00:00",
+        "actual_end": None,
+    }
+    finished = {
+        "sys_id": "f" * 32,
+        "number": "CHG0030089",
+        "short_description": "שדרוג",
+        "state": 3,
+        "state_label": None,
+        "planned_start": "2026-10-07T07:00:00+00:00",
+        "actual_start": "2026-10-07T07:00:00+00:00",
+        "actual_end": "2026-10-07T09:45:00+00:00",
+    }
+    return StructuredFact(
+        evidence_id="Q1",
+        operation=StructuredOperation.LIST_RECORDS,
+        table="change_request",
+        value=[waiting, finished],
+        unit="records",
+        contributing_count=2,
+        representative=(waiting, finished),
+    )
+
+
+class TestAReopenedTableIsDrawnAsANewOneIs:
+    """The table's own words and columns do not depend on when the answer was written.
+
+    An answer written before the table said "ממתין לביצוע" stored ``-3`` and no word, and one
+    written before it knew which activities had started stored whatever ``db_actual_start_date``
+    held. Reopened, it is brought to what a new answer says - the word from the ladder in use now,
+    a start in fact only for an activity that has started, and the table's columns.
+    """
+
+    def test_a_new_listing_carries_its_columns(self, factory: sessionmaker[Session]) -> None:
+        package = EvidencePackage(facts=[activities_listing()])
+        conversation_id = turn(factory, None, "פעילויות", package)
+
+        card = replayed(factory, conversation_id)[0][0]
+
+        assert [column["key"] for column in card["columns"]] == [
+            "number",
+            "name",
+            "status",
+            "team",
+            "service",
+            "planned_start",
+            "actual_start",
+        ]
+
+    def test_an_old_listing_is_labelled_and_given_its_columns_on_the_way_out(
+        self, factory: sessionmaker[Session]
+    ) -> None:
+        package = EvidencePackage(facts=[activities_listing()])
+        conversation_id = turn(factory, None, "פעילויות", package)
+        with factory() as session:
+            # As it was stored before the columns existed.
+            session.execute(
+                text("UPDATE ai_message_sources SET metadata = metadata #- '{payload,columns}'")
+            )
+            session.commit()
+
+        card = replayed(factory, conversation_id)[0][0]
+
+        waiting, finished = card["value"]
+        assert waiting["state_label"] == "ממתין לביצוע"
+        assert finished["state_label"] == "הסתיים"
+        # The rows are as they were stored; the column says when the start in fact is drawn.
+        assert waiting["actual_start"] == "2026-10-25T04:00:00+00:00"
+        assert finished["actual_start"] == "2026-10-07T07:00:00+00:00"
+        assert finished["actual_end"] == "2026-10-07T09:45:00+00:00"
+        assert card["columns"][-1]["field"] == "actual_start"
+        assert card["columns"][-1]["visible_when"] == {"field": "state", "in": [-1, 3]}
+        # The same rows are the representatives, labelled the same way.
+        assert card["representative_records"][0]["state_label"] == "ממתין לביצוע"

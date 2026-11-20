@@ -1,0 +1,185 @@
+{
+  "change_request": [
+    {
+      "key": "number",
+      "label": "מספר",
+      "kind": "number",
+      "field": "number"
+    },
+    {
+      "key": "name",
+      "label": "שם",
+      "kind": "name",
+      "field": "short_description"
+    },
+    {
+      "key": "status",
+      "label": "סטטוס",
+      "kind": "status",
+      "field": "state_label"
+    },
+    {
+      "key": "team",
+      "label": "צוות",
+      "kind": "text",
+      "field": "team"
+    },
+    {
+      "key": "service",
+      "label": "שירות",
+      "kind": "text",
+      "field": "service"
+    },
+    {
+      "key": "planned_start",
+      "label": "התחלה מתוכננת",
+      "kind": "moment",
+      "field": "planned_start"
+    },
+    {
+      "key": "actual_start",
+      "label": "התחלה בפועל",
+      "kind": "moment",
+      "field": "actual_start",
+      "visible_when": {
+        "field": "state",
+        "in": [
+          -1,
+          3
+        ]
+      }
+    }
+  ],
+  "incident": [
+    {
+      "key": "number",
+      "label": "מספר",
+      "kind": "number",
+      "field": "number"
+    },
+    {
+      "key": "name",
+      "label": "שם",
+      "kind": "name",
+      "field": "short_description"
+    },
+    {
+      "key": "status",
+      "label": "סטטוס",
+      "kind": "status",
+      "field": "state_label"
+    },
+    {
+      "key": "team",
+      "label": "צוות",
+      "kind": "text",
+      "field": "team"
+    },
+    {
+      "key": "service",
+      "label": "שירות",
+      "kind": "text",
+      "field": "service"
+    },
+    {
+      "key": "project",
+      "label": "פרויקט",
+      "kind": "text",
+      "field": "project"
+    },
+    {
+      "key": "opened",
+      "label": "נפתח בתאריך",
+      "kind": "moment",
+      "field": "opened_at"
+    }
+  ],
+  "problem": [
+    {
+      "key": "number",
+      "label": "מספר",
+      "kind": "number",
+      "field": "number"
+    },
+    {
+      "key": "name",
+      "label": "שם",
+      "kind": "name",
+      "field": "short_description"
+    },
+    {
+      "key": "status",
+      "label": "סטטוס",
+      "kind": "status",
+      "field": "state_label"
+    },
+    {
+      "key": "team",
+      "label": "צוות",
+      "kind": "text",
+      "field": "team"
+    },
+    {
+      "key": "service",
+      "label": "שירות",
+      "kind": "text",
+      "field": "service"
+    },
+    {
+      "key": "opened",
+      "label": "נפתח בתאריך",
+      "kind": "moment",
+      "field": "opened_at"
+    }
+  ],
+  "sc_req_item": [
+    {
+      "key": "number",
+      "label": "מספר",
+      "kind": "number",
+      "field": "number"
+    },
+    {
+      "key": "name",
+      "label": "שם",
+      "kind": "name",
+      "field": "short_description"
+    },
+    {
+      "key": "status",
+      "label": "סטטוס",
+      "kind": "status",
+      "field": "state_label"
+    },
+    {
+      "key": "team",
+      "label": "צוות",
+      "kind": "text",
+      "field": "team"
+    },
+    {
+      "key": "service",
+      "label": "שירות",
+      "kind": "text",
+      "field": "service"
+    },
+    {
+      "key": "project",
+      "label": "פרויקט",
+      "kind": "text",
+      "field": "project"
+    },
+    {
+      "key": "cluster",
+      "label": "קלאסטר",
+      "kind": "text",
+      "field": "cluster"
+    },
+    {
+      "key": "opened",
+      "label": "נפתח בתאריך",
+      "kind": "moment",
+      "field": "opened_at"
+    }
+  ]
+}

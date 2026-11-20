@@ -1,8 +1,11 @@
 # CloudVision - the catalogue variables the Requests dashboard reads.
 #
-# A request item's form variables are not columns of `sc_req_item`: they are read from
-# `sc_item_option_mtom`, `sc_item_option` and `item_option_new`, GET only, by the record-facts
-# job. This file says what the *instance* calls the variables a fact comes from. Names are the
+# A request item's form variables are not columns of `sc_req_item`, but its own read asks for them BY
+# NAME (the owner, 2026-11-07): `variables.<name>` is a field of the one `sc_req_item` request, declared
+# as an attribute field of the `request_item` source in `config/servicenow_schema.toml`, and the
+# answers are kept under `sc_req_item.attributes`; the record-facts job turns them into facts. This
+# file says what the *instance* calls the variables a fact comes from, and every resource name
+# below must also be such a registry field (a test keeps the two files in step). Names are the
 # variables' technical names (`item_option_new.name`), compared case-insensitively. Everything
 # is optional; delete what you do not need.
 #
@@ -29,10 +32,24 @@
 [variables]
 urgent_production_issue = "is_an_urgent_production_issue"
 
+# The "Increase Your Budget" catalogue item: four questions whose text starts with "Additional
+# Amount of" (CPU (Limits), RAM (GiB), Block Storage (GiB), Object Storage (GiB)). These are the
+# technical names of the PDI demonstration, and the owner named the same four for the company
+# (2026-11-07); a deployment binds its own here and in the registry. The old
+# `sc_req_item` columns u_cpu / u_memory / u_object / u_block are not read any more.
+cpu = "requested_cpu"
+memory = "requested_ram"
+block_storage = "requested_block_storage"
+object_storage = "requested_object_storage"
+
 # Uncomment and set the names this instance's catalogue items use.
 # project = "project_name"
 # planned_date = "planned_date"
-# object_storage = "object_storage_size"
-# block_storage = "block_storage_size"
-# memory = "memory_size"
-# cpu = "cpu_count"
+
+# The unit a bare number is in when the question states it and the answer does not repeat it. An
+# answer that carries a unit ("2 TB") keeps its own. GiB is not GB: it is converted exactly (the
+# dashboard shows storage in TB and memory in GB). CPU is a count and has no unit.
+[units]
+memory = "GiB"
+block_storage = "GiB"
+object_storage = "GiB"

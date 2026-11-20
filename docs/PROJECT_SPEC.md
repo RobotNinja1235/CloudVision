@@ -2808,6 +2808,8 @@ short_description, description, u_type, start_date, end_date,
 assignment_group, business_service, u_duration
 ```
 
+The three form fields the activity record shows beyond these (`u_operational_impact_selectbox`, `u_affected_sites`, `u_merhav`; the owner, 2026-11-04) are not part of this contract and are not typed columns: they are declared in `config/servicenow_schema.toml` as `attributes` fields of the code-managed `change_request` source, asked for in the same single read and kept in `change_request.attributes`. The thirteen typed columns remain exhaustive.
+
 The source-choice mapping recorded in that roadmap is:
 
 | Field | Source value | Meaning |
@@ -3057,7 +3059,7 @@ honest distinction between empty, restricted, failed, and unmapped data.
 
 | Order | Source table | Requirement |
 | --- | --- | --- |
-| 1 | `u_list_activity_promotions` | Participants; verify current `u_user` reference versus legacy image `u_name` |
+| 1 | `u_list_activity_promotions` | Participants: six plain-text columns, no reference (the owner, 2026-11-07): `u_name`, `u_facility`, `u_number_mobile`, `u_role`, `u_seniority`, `u_team` (the link to the activity, `u_change`, is the parent) |
 | 2 | `u_preliminary_actions_preparations` | Preparation actions, responsible factor, state, notes as actually mapped |
 | 3 | `u_perform_change` | Ordered execution steps and verified fields |
 | 4 | `u_roll_back` | Ordered rollback steps and verified fields |

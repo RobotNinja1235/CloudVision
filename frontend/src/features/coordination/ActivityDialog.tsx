@@ -1,20 +1,26 @@
 import { useId } from "react";
 
+import { bidiDir } from "@/components/bidi";
 import { useActivityRecord } from "@/api/coordination";
 import { ModalDialog } from "@/components/ModalDialog";
 import { buildServiceNowRecordUrl } from "@/features/changes/serviceNowLinks";
+import { RecordStepArrows } from "@/features/dashboards/RecordStepArrows";
+import type { RecordStepper } from "@/features/dashboards/recordSequence";
 import type { RecordForm, RecordFreshness } from "@/types/coordination";
 
 import { ApprovalChip, ApprovalControls } from "./ApprovalStamp";
+import { AreaChip } from "./AreaChip";
+import { EssenceSection } from "./EssenceSection";
 import { RecordFields } from "./RecordFields";
+import { ExceptionsSection } from "./ExceptionsSection";
+import { NamesToggle } from "./NamesToggle";
 import { FilesNote, RecordFiles } from "./RecordFiles";
 import { RelatedPanel } from "./RelatedPanel";
 import { groupSections } from "./relatedRows";
-import { SimilarActivities } from "./SimilarActivities";
 import { fieldsFromSummary, stateTone } from "./fieldLayout";
 import { useShowFieldNames } from "./fieldNames";
 import { ExternalIcon } from "./recordIcons";
-import { formatInstant } from "./text";
+import { displayValue, formatInstant } from "./text";
 
 /**
  * The record behind a card, in a centred modal over the board.
@@ -31,15 +37,17 @@ import { formatInstant } from "./text";
  * What a record shows is exactly what the owner named, in parts that each have their
  * own state, so one failing never blanks another:
  *
- * 1. the **form fields** - ten Change fields, with the instance's own labels as the
- *    synchronisation stored them, arranged by what each is: the description large, the
- *    start, duration and end drawn as one interval, and the facts beside them;
- * 2. what **CloudVision** adds from its own database - the nature (a model's
- *    classification, marked as such) and whether there were similar activities lately,
+ * 1. the **form fields** - ten Change fields, then the two lists the owner added (the unique
+ *    impact and the affected sites), with the instance's own labels as the synchronisation
+ *    stored them, arranged by what each is: the description large, the start, duration and end
+ *    drawn as one interval, and the facts beside them. The area (`u_merhav`) is the chip beside
+ *    the position in the header;
+ * 2. what **CloudVision** adds from its own database - the section "מהות הפעילות": the nature (a
+ *    model's classification, marked as such) and whether there were similar activities lately,
  *    with the activities themselves when there were;
  * 3. the **files**, when there are any, opened from the bytes stored in PostgreSQL - each
- *    one saying whether what is stored is current - and one short word when there are
- *    none;
+ *    one saying whether what is stored is current - and one short chip, in the left corner of
+ *    the first section, when there are none;
  * 4. the **six related tables**, each with its first rows already in hand.
  *
  * All of it is CloudVision's own copy: opening, refreshing, retrying or paging never
@@ -141,11 +149,14 @@ export interface ActivityDialogProps {
   onOpenSimilar?: (sysId: string) => void;
   /** Return to the record this one was opened from, when there is one. */
   onBack?: (() => void) | null;
-  /** The activities before and after this one on the board, when there are any. */
-  previousSysId?: string | null;
-  nextSysId?: string | null;
-  /** "3 / 12": where this one stands among the board's activities. */
-  position?: string | null;
+  /**
+   * The arrows to the activities before and after this one in the list it was opened from (the
+   * board, a table, the records behind a bar), and where it stands among them ("3 / 12"). Absent
+   * when it is in no list, or its list holds only it.
+   */
+  stepper?: RecordStepper | null;
+  /** What the two arrows are called for a screen reader; the board's words unless a list says its own. */
+  stepLabels?: { previous: string; next: string };
   /**
    * Whether the coordination meeting's approval is part of what is shown: the approve button and
    * the stamp. On by default (the coordination page is where it is decided); a dashboard that
@@ -163,9 +174,8 @@ export function ActivityDialog({
   onOpenActivity,
   onOpenSimilar,
   onBack = null,
-  previousSysId = null,
-  nextSysId = null,
-  position = null,
+  stepper = null,
+  stepLabels = { previous: "הפעילות הקודמת בלוח", next: "הפעילות הבאה בלוח" },
   approval: showApproval = true,
 }: ActivityDialogProps) {
   const titleId = useId();
@@ -179,22 +189,40 @@ export function ActivityDialog({
   const tone = stateTone(data?.summary.u_state ?? null);
   const reload = () => void record.refetch();
   const fetchedAt = data ? formatInstant(data.form.fetched_at, timeZone) : null;
+  // The activity's area (`u_merhav`) is a chip beside the position in the header. It is read from the
+  // form's fields, so it is there only once the form is: the stored summary has no area.
+  const area =
+    data?.form.state === "loaded"
+      ? data.form.fields.find((field) => field.name === "u_merhav")
+      : undefined;
+  const areaText = area ? displayValue(area, timeZone) : null;
 
   return (
-    <ModalDialog titleId={titleId} onClose={onClose} className="coord-dialog">
+    // An activity with a way back (to its list, to the activity before it) has no close button: a press on
+    // the dim area beside it is that same way back.
+    <ModalDialog
+      titleId={titleId}
+      onClose={onClose}
+      onOutsidePress={onBack ?? undefined}
+      className="coord-dialog"
+    >
       <header className="coord-dialog__header">
-        <h2 id={titleId} className="coord-dialog__title" tabIndex={-1} dir="auto">
+        <h2 id={titleId} className="coord-dialog__title" tabIndex={-1} dir={bidiDir(title)}>
           {title}
         </h2>
         <div className="coord-dialog__meta">
           {showApproval && data?.approval ? <ApprovalChip key={data.approval.approved_at} /> : null}
-          {position ? (
+          {/* The area stands right of the position: the counter is the leftmost thing of the header. */}
+          <AreaChip text={areaText} formLoaded={data?.form.state === "loaded"} />
+          {stepper ? (
             <span className="coord-dialog__position" dir="ltr">
-              {position}
+              {stepper.position}
             </span>
           ) : null}
         </div>
         <div className="coord-dialog__actions">
+          {/* The rightmost thing in the header is the way out: the way back when there is one (and
+              then there is no close button), the close button when there is not. */}
           {onBack ? (
             <button type="button" className="coord-dialog__back" onClick={onBack}>
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -209,22 +237,23 @@ export function ActivityDialog({
               </svg>
               חזור
             </button>
-          ) : null}
-          <button
-            type="button"
-            className="coord-dialog__close"
-            aria-label="סגירה"
-            onClick={onClose}
-          >
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-              <path
-                d="M6 6l12 12M18 6L6 18"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+          ) : (
+            <button
+              type="button"
+              className="coord-dialog__close"
+              aria-label="סגירה"
+              onClick={onClose}
+            >
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <path
+                  d="M6 6l12 12M18 6L6 18"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          )}
           {data ? (
             <span className={`coord-state coord-state--${tone}`}>
               {data.summary.state_label ?? "מצב לא ידוע"}
@@ -233,45 +262,12 @@ export function ActivityDialog({
         </div>
       </header>
 
-      {position ? (
-        <>
-          <button
-            type="button"
-            className="coord-dialog__side coord-dialog__side--previous"
-            aria-label="הפעילות הקודמת בלוח"
-            disabled={!previousSysId}
-            onClick={() => previousSysId && onOpenActivity(previousSysId)}
-          >
-            <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
-              <path
-                d="M9 5l7 7-7 7"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="coord-dialog__side coord-dialog__side--next"
-            aria-label="הפעילות הבאה בלוח"
-            disabled={!nextSysId}
-            onClick={() => nextSysId && onOpenActivity(nextSysId)}
-          >
-            <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
-              <path
-                d="M15 5l-7 7 7 7"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
-        </>
+      {stepper ? (
+        <RecordStepArrows
+          stepper={stepper}
+          previousLabel={stepLabels.previous}
+          nextLabel={stepLabels.next}
+        />
       ) : null}
 
       <div className="coord-dialog__body">
@@ -301,18 +297,6 @@ export function ActivityDialog({
               {showApproval ? (
                 <ApprovalControls sysId={sysId} approval={data.approval} timeZone={timeZone} />
               ) : null}
-              <FilesNote attachments={data.attachments} onRetry={reload} />
-              <label className="coord-names-toggle">
-                <input
-                  type="checkbox"
-                  checked={showNames}
-                  onChange={(event) => setShowNames(event.target.checked)}
-                />
-                <span>
-                  {"הצג "}
-                  <bdi dir="ltr">field_name</bdi>
-                </span>
-              </label>
             </div>
 
             {data.freshness && freshnessNote(data.freshness, timeZone) ? (
@@ -336,19 +320,27 @@ export function ActivityDialog({
               fields={
                 data.form.state === "loaded" ? data.form.fields : fieldsFromSummary(data.summary)
               }
-              nature={data.nature}
-              similar={data.similar}
               stateSince={data.summary.state_since}
               timeZone={timeZone}
               showNames={showNames}
+              recordUrl={link}
+              filesNote={<FilesNote attachments={data.attachments} onRetry={reload} />}
             />
-            <SimilarActivities
+            <ExceptionsSection summary={data.summary} timeZone={timeZone} showNames={showNames} />
+            <EssenceSection
+              nature={data.nature}
               similar={data.similar}
               timeZone={timeZone}
+              showNames={showNames}
               serviceNowBaseUrl={serviceNowBaseUrl}
               onOpen={onOpenSimilar ?? onOpenActivity}
             />
             <RecordFiles attachments={data.attachments} timeZone={timeZone} showNames={showNames} />
+            <section className="coord-procedure" aria-labelledby="coord-procedure-title">
+              <h3 className="coord-procedure__title" id="coord-procedure-title">
+                נוהל מתח
+              </h3>
+            </section>
             <div className="coord-related-grid">
               {groupSections(data.sections).map(({ main, attached }) => (
                 <RelatedPanel
@@ -388,6 +380,8 @@ export function ActivityDialog({
             <bdi dir="ltr">{fetchedAt}</bdi>
           </span>
         ) : null}
+        {/* The names checkbox is at the left corner of the footer, on the line of the link. */}
+        {data ? <NamesToggle checked={showNames} onChange={setShowNames} /> : null}
       </footer>
     </ModalDialog>
   );

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -40,6 +41,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -180,6 +182,7 @@ INCIDENT_STATE_LABELS: dict[int, str] = {
     1: "New",
     2: "In Progress",
     3: "On Hold",
+    4: "Awaiting Caller",
     6: "Resolved",
     7: "Closed",
     8: "Canceled",
@@ -229,6 +232,7 @@ INCIDENT_STATE_HEBREW: dict[int, str] = {
     1: "חדש",
     2: "בטיפול",
     3: "בהמתנה",
+    4: "ממתין לפונה",
     6: "נפתר",
     7: "סגור",
     8: "בוטל",
@@ -262,19 +266,6 @@ def _sys_id() -> Mapped[str]:
 def _reference() -> Mapped[str | None]:
     """A ServiceNow reference column: holds the referenced sys_id."""
     return mapped_column(String(SYS_ID_LENGTH), nullable=True)
-
-
-def _dashboard_status() -> Mapped[str | None]:
-    """The instance's custom ``u_new_status`` choice, kept as ServiceNow stores it.
-
-    The raw stored value - ``new``, ``awaiting_caller``, ``in_progress``, ``closed`` and the like
-    - never a label and never a number, and never converted into the native ``state``. A record
-    nobody has given the new status yet holds NULL, and a value the instance adds later is kept
-    verbatim so it can be reported rather than lost. What the values mean on each table is
-    :mod:`app.services.dashboards.vocabulary`'s business; the three tables share a column name and
-    not a vocabulary.
-    """
-    return mapped_column(String(64), nullable=True)
 
 
 def _display_name() -> Mapped[str | None]:
@@ -355,6 +346,22 @@ class ServiceNowBuiltInStateMixin:
     state: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
 
+class ServiceNowAttributesMixin:
+    """The registry's open-ended fields: one JSONB ``attributes`` column, for the three mirrors
+    whose dialogs show fields that are not typed columns.
+
+    ``config/servicenow_schema.toml`` declares them (``store = "attributes"``). A field added there
+    is asked for in the read the table already gets and kept here, with no migration; it is merged
+    key by key (see :func:`app.db.upsert.upsert_rows`), so a field a response did not carry leaves
+    the stored value alone and one it carried empty clears it. Nothing that is filtered, grouped or
+    searched on lives here: those are typed columns. Never read for a record's *identity*.
+    """
+
+    attributes: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}", default=dict
+    )
+
+
 class ServiceNowOperationalAssignmentMixin:
     """``active`` and ``assigned_to`` - for the three mirrors that keep them.
 
@@ -379,7 +386,7 @@ class ServiceNowOperationalAssignmentMixin:
 ServiceNowMirror = ServiceNowMirrorCore
 
 
-class ChangeRequest(ServiceNowMirrorCore, Base):
+class ChangeRequest(ServiceNowMirrorCore, ServiceNowAttributesMixin, Base):
     """Mirror of ``change_request`` - the operational change activity table.
 
     This resolves the planning document's ``request_change`` /
@@ -407,11 +414,17 @@ class ChangeRequest(ServiceNowMirrorCore, Base):
     ``active`` and ``assigned_to`` from Change only.
 
     **The source contract is exhaustive.** Thirteen ServiceNow facts are
-    mirrored here and nothing else. ``work_start`` and ``work_end`` were
+    mirrored here as typed columns and nothing else. ``work_start`` and ``work_end`` were
     mirrored before the amendment and are not on that list, so they are gone
     too - they were ServiceNow's own actual timestamps, never CloudVision's
     actual-timing authority, and keeping them would have left ingestion asking
     for a broader contract than the one that was adopted.
+
+    The one addition is not a column: ``attributes`` (the registry's open-ended JSONB, as on the
+    other three operational mirrors) holds the activity record's added form fields -
+    ``u_operational_impact_selectbox``, ``u_affected_sites`` and ``u_merhav``, declared in
+    ``config/servicenow_schema.toml`` (the owner, 2026-11-04). They ride the one read the table
+    already gets and are shown only; nothing is filtered, grouped or derived from them.
     """
 
     __tablename__ = CHANGE_TABLE
@@ -509,6 +522,7 @@ class Incident(
     ServiceNowReferenceIdentityMixin,
     ServiceNowBuiltInStateMixin,
     ServiceNowOperationalAssignmentMixin,
+    ServiceNowAttributesMixin,
     Base,
 ):
     """Mirror of ``incident`` - customer tickets.
@@ -538,7 +552,6 @@ class Incident(
     caller_id: Mapped[str | None] = _reference()
     company: Mapped[str | None] = _reference()
     business_service: Mapped[str | None] = _reference()
-    u_new_status: Mapped[str | None] = _dashboard_status()
     #: The project the ticket belongs to, a reference: the identity, and (below) its display text,
     #: both from the one response the synchronisation already makes. Grouping and filtering use
     #: the identity; two projects with one name are two projects.
@@ -549,6 +562,13 @@ class Incident(
     u_first_response_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: The category, as the instance stores it: ``customer issue``, ``usage/configuration issue``,
+    #: ``question`` - spaces and slashes are part of the value. Never snake-cased, never relabelled.
+    category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: The environment choice, raw (``1`` non production, ``4`` pre production, ``2`` production,
+    #: ``3`` unknown / not relevant). Text, because it is a code and not a quantity. A company
+    #: field: absent from the development instance, where it simply stays NULL.
+    u_environment: Mapped[str | None] = mapped_column(String(32), nullable=True)
     #: Latest journal entry only. See the class docstring.
     comments: Mapped[str | None] = mapped_column(Text, nullable=True)
     work_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -559,9 +579,15 @@ class Problem(
     ServiceNowReferenceIdentityMixin,
     ServiceNowBuiltInStateMixin,
     ServiceNowOperationalAssignmentMixin,
+    ServiceNowAttributesMixin,
     Base,
 ):
-    """Mirror of ``problem`` - reported operational problems and outages."""
+    """Mirror of ``problem`` - reported operational problems and outages.
+
+    In the company the text of a problem is ``u_internal_info`` ("Internal info"), not the standard
+    ``description``: the registry's ``problem_description`` binding says which column every
+    consumer reads, so neither is read by name outside it.
+    """
 
     __tablename__ = PROBLEM_TABLE
     __table_args__ = (
@@ -576,11 +602,24 @@ class Problem(
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cause_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     business_service: Mapped[str | None] = _reference()
-    u_new_status: Mapped[str | None] = _dashboard_status()
+    #: The company's text of a problem ("Internal info"). NULL in a profile that has none.
+    u_internal_info: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: When the problem actually began and ended: the axis of "when did it happen". Nullable: an
+    #: open problem has no end, and none is made up.
+    work_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    work_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The reason choice (``u_reason_incident``), raw. Distinct from ``u_reason_incidents`` (the
+    #: details text, an attribute).
+    u_reason_incident: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class CmdbCiService(Base):
     """Mirror of ``cmdb_ci_service`` - the company's cloud service catalogue.
+
+    **Read once a week since 2026-11-07** (the registry's ``refresh_every_hours = 168``): the
+    catalogue changes rarely and nothing hangs on its freshness within the hour, so the scheduled
+    round leaves it out until a week has passed since its last read, then reads the same delta from
+    the stored position. A full cycle by hand, or ``--table cmdb_ci_service``, reads it at once.
 
     The authoritative list of what the cloud offers: PostgreSQL, OpenShift,
     SSO, Kafka, object storage. CloudVision reads it and never writes it, and
@@ -635,9 +674,18 @@ class CmdbCiService(Base):
 
 
 class SysUserGroup(Base):
-    """Mirror of ``sys_user_group`` - the assignment groups records point at.
+    """The assignment groups records point at - a name dictionary.
 
-    Mirrored for exactly one fact: the group's **name**. Incident, Problem and
+    **Since 2026-11-07 it is not read from ServiceNow.** The owner cancelled that request: every
+    record already names its group with the identity and the display name in one answer
+    (``attributes['assignment_group_ref']``; a request also walks ``assignment_group.parent``,
+    kept as ``attributes['group_parent']``), and the record-facts step ``team_names``
+    (:mod:`app.services.record_facts.team_names`) fills this table from them with no request. The
+    rows keep the shape below, so every reader of the table is unchanged; ``sys_updated_on`` is the
+    newest record's that names the group, and a group no record names is not here (the rows the old
+    mirror left stay). Everything below describes what the table was made for, which still holds.
+
+    It was a mirror made for exactly one fact: the group's **name**. Incident, Problem and
     Request Item all store ``assignment_group`` as the referenced ``sys_id``,
     and until this table existed there was nothing on the instance side to
     resolve those identities against - ``teams`` is CloudVision's own mapping
@@ -692,6 +740,7 @@ class RequestItem(
     ServiceNowReferenceIdentityMixin,
     ServiceNowBuiltInStateMixin,
     ServiceNowOperationalAssignmentMixin,
+    ServiceNowAttributesMixin,
     Base,
 ):
     """Mirror of ``sc_req_item`` - customer requested items.
@@ -709,18 +758,23 @@ class RequestItem(
     __table_args__ = (
         Index("ix_sc_req_item_opened_at", "opened_at"),
         Index("ix_sc_req_item_priority", "priority"),
+        Index("ix_sc_req_item_cluster", "cluster"),
     )
 
     priority: Mapped[int | None] = mapped_column(Integer, nullable=True)
     urgency: Mapped[int | None] = mapped_column(Integer, nullable=True)
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: When the request was closed (the task's own ``closed_at``): the end of its timeline.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The service the request is for, a reference to ``cmdb_ci_service``: its identity, named the
+    #: way a ticket's is.
+    business_service: Mapped[str | None] = _reference()
     requested_for: Mapped[str | None] = _reference()
     opened_by: Mapped[str | None] = _reference()
     company: Mapped[str | None] = _reference()
     cat_item: Mapped[str | None] = _reference()
     #: Parent sc_request. Not mirrored in Phase 03; stored as raw identity.
     request: Mapped[str | None] = _reference()
-    u_new_status: Mapped[str | None] = _dashboard_status()
     #: The project, as on an incident: identity and display text from the same response.
     u_project: Mapped[str | None] = _reference()
     u_project_name: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -735,6 +789,10 @@ class RequestItem(
     #: read returned it - ``true``, ``false``, empty or something else - so a stored ``false`` is
     #: told from an answer that never arrived. Normalised at read time, never here.
     urgent_production_issue_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The cluster the request is for: the request's catalogue variable ``cluster``
+    #: (``variables.cluster``), kept by its display text. Not a column of ``sc_req_item``; the one
+    #: read of the table asks for it by that dotted name (2026-11-03).
+    cluster: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 __all__ = [
@@ -772,6 +830,7 @@ __all__ = [
     "RequestItem",
     "SysUserGroup",
     "ServiceNowMirror",
+    "ServiceNowAttributesMixin",
     "ServiceNowBuiltInStateMixin",
     "ServiceNowMirrorCore",
     "ServiceNowReferenceIdentityMixin",

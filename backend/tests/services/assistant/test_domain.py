@@ -23,9 +23,7 @@ import pytest
 from app.models.servicenow import (
     CHANGE_TABLE,
     CHANGE_U_STATE_LABELS,
-    INCIDENT_STATE_HEBREW,
     INCIDENT_TABLE,
-    PROBLEM_STATE_HEBREW,
     PROBLEM_TABLE,
     REQUEST_ITEM_TABLE,
     SERVICE_TABLE,
@@ -108,10 +106,24 @@ class TestOneSourceOfTruth:
     def test_the_renderer_names_answers_from_the_handbook(self) -> None:
         assert rendering.TABLE_NOUNS is domain.ENTITY_NOUNS
 
-    def test_the_state_ladders_come_from_the_model_constants(self) -> None:
+    def test_the_state_ladders_are_the_words_the_pages_say(self) -> None:
+        """An activity's is its own ``u_state`` ladder; the other three are what the Cloud
+        Statistics page of the table calls each state - the stage its rail draws it at."""
         assert domain.ENTITIES[CHANGE_TABLE].states == dict(CHANGE_U_STATE_LABELS)
-        assert domain.ENTITIES[INCIDENT_TABLE].states == dict(INCIDENT_STATE_HEBREW)
-        assert domain.ENTITIES[PROBLEM_TABLE].states == dict(PROBLEM_STATE_HEBREW)
+        # A ticket Resolved and Closed are both "נסגר": the last shape of the Tickets rail.
+        assert domain.ENTITIES[INCIDENT_TABLE].states == {
+            1: "חדש",
+            2: "בטיפול",
+            3: "בהמתנה",
+            4: "ממתין לפונה",
+            6: "נסגר",
+            7: "נסגר",
+            8: "בוטל",
+        }
+        problems = domain.ENTITIES[PROBLEM_TABLE].states
+        assert set(problems.values()) == {"בתחקור", "נפתר"}
+        assert problems[106] == problems[107] == "נפתר"
+        assert problems[101] == "בתחקור"
 
     def test_the_number_prefixes_come_from_the_identifier_parser(self) -> None:
         for prefix, table in NUMBER_PREFIXES.items():
@@ -211,9 +223,11 @@ class TestCapabilities:
         assert REQUEST_ITEM_TABLE not in by_key["filter_service"].entities
         assert INCIDENT_TABLE in by_key["filter_service"].entities
 
-    def test_a_named_state_is_offered_only_where_the_ladder_was_verified(self) -> None:
+    def test_a_named_state_is_offered_where_a_ladder_is_known(self) -> None:
+        """A request has its six confirmed states since the owner listed them (2026-10-16); a
+        table with no ladder in the registry is still not offered a state filter."""
         by_key = {capability.key: capability for capability in domain.CAPABILITIES}
-        assert REQUEST_ITEM_TABLE not in by_key["filter_state"].entities
+        assert REQUEST_ITEM_TABLE in by_key["filter_state"].entities
 
     def test_open_and_closed_are_offered_everywhere(self) -> None:
         """``active`` is a documented source fact, so the lifecycle question is
@@ -248,9 +262,23 @@ class TestBriefingIsComposedNotDumped:
         assert "בהמתנה" not in without
         assert "בהמתנה" in with_states
 
-    def test_an_unverified_ladder_says_so_rather_than_going_quiet(self) -> None:
-        """Silence would read as "no states here". The truth is "CloudVision did
-        not verify them", which is why a named state is refused."""
+    def test_a_request_carries_its_six_confirmed_states(self) -> None:
+        """A request's ladder is the owner's (USER_CONFIRMED), so the briefing gives it - and no
+        longer says the ladder was not verified, which it told the model for as long as the table
+        had no words (the table under the answer shows these words)."""
+        text = domain.briefing([REQUEST_ITEM_TABLE], include_states=True)
+        # The words the Requests page says (the stage each state is drawn at), not the registry's.
+        assert "6=ממתין לפונה" in text
+        assert "1=נפתחה" in text
+        assert "3=נסגרה" in text
+        assert "לא אומת" not in text
+
+    def test_a_table_with_no_ladder_says_so_rather_than_going_quiet(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Silence would read as "no states here". The truth would be "CloudVision has no words
+        for them", which is why a named state is refused - said for a table that lacks a ladder."""
+        monkeypatch.setattr(domain, "state_ladder", lambda table: {})
         text = domain.briefing([REQUEST_ITEM_TABLE], include_states=True)
         assert "לא אומת" in text
 

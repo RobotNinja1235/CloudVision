@@ -1,0 +1,315 @@
+# CloudVision - what every table is, for the old-versus-new database reconciliation.
+#
+# Read by `python -m app.jobs.reconcile_databases` (app/services/reconcile/policy.py). A table or a column
+# this file does not mention is reported as UNMAPPED: an open question, never a footnote. Nothing here
+# holds a secret, a hash or a credential.
+#
+#   class: business_source | derived | technical | search_cache | other_source | application
+#   identity: the columns that identify a row across databases (default: the primary key, or the first
+#             unique constraint when the primary key is a surrogate `id`; none = compared as a multiset)
+#   version_columns: the source's own version of a row; it is how a difference is explained, never hidden
+#   technical_columns: column = "why it is a technical difference" (excluded from value comparison)
+
+version = 1
+
+# --- ServiceNow raw ---------------------------------------------------------------------------
+
+[tables.incident]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+
+[tables.problem]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+
+[tables.sc_req_item]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+
+[tables.change_request]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+
+[tables.cmdb_ci_service]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+
+[tables.sys_user_group]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+
+[tables.sla_definitions]
+class = "business_source"
+version_columns = ["sys_updated_on"]
+[tables.sla_definitions.technical_columns]
+checked_at = "when this installation last read the definition"
+
+# --- the activity record's children and files ----------------------------------------------------
+
+[tables.activity_child_rows]
+class = "business_source"
+version_columns = ["source_updated_at"]
+[tables.activity_child_rows.technical_columns]
+collected_at = "when this installation read the row"
+missing_at = "when this installation noticed the row gone"
+mapping_version = "this installation's own counter of how many times the section mapping was verified"
+
+[tables.activity_child_state]
+class = "derived"
+note = "the per-activity detection state; each installation builds its own"
+[tables.activity_child_state.technical_columns]
+synced_at = "when this installation last refreshed the activity"
+attempted_at = "when this installation last tried"
+mapping_version = "this installation's own mapping counter"
+
+[tables.activity_child_sources]
+class = "application"
+note = "the registry of child sections, seeded by the code"
+
+[tables.activity_attachment_files]
+class = "business_source"
+[tables.activity_attachment_files.technical_columns]
+collected_at = "when this installation read the file's metadata"
+content_attempted_at = "when this installation last tried to download the bytes"
+[tables.activity_attachment_content]
+class = "business_source"
+note = "file bytes are compared by length and SHA-256; absence is expected on a metadata-only path"
+[tables.activity_attachment_content.technical_columns]
+published_at = "when this installation stored the bytes"
+[tables.activity_approval_events]
+class = "business_source"
+
+# --- request variables, people, derived facts -------------------------------------------------
+
+[tables.request_variables]
+class = "business_source"
+version_columns = ["ownership_updated_on"]
+note = "one row per ownership (answer): ownership, option and definition identities are all kept"
+[tables.request_variables.technical_columns]
+run_id = "the run that wrote the row (local run numbering)"
+fetched_at = "when this installation read the row"
+
+[tables.request_item_variables]
+class = "derived"
+version_columns = ["source_updated_at"]
+note = "the form facts of a request, projected from request_variables and the description"
+[tables.request_item_variables.technical_columns]
+checked_at = "when this installation last evaluated the request"
+
+[tables.servicenow_users]
+class = "business_source"
+version_columns = ["source_updated_at"]
+note = "a name and a phone per referenced user with the user's own clock; new in revision 0048"
+[tables.servicenow_users.technical_columns]
+run_id = "local run numbering"
+fetched_at = "when this installation read the row"
+checked_through = "this installation's own check clock"
+
+[tables.incident_first_responses]
+class = "derived"
+[tables.incident_first_responses.technical_columns]
+checked_at = "when this installation last evaluated the ticket"
+[tables.incident_sla_checks]
+class = "derived"
+[tables.incident_sla_checks.technical_columns]
+checked_at = "when this installation last read the ticket's SLAs"
+[tables.incident_slas]
+class = "derived"
+[tables.incident_slas.technical_columns]
+checked_at = "when this installation last read the SLA"
+[tables.change_state_history]
+class = "derived"
+[tables.change_classifications]
+class = "derived"
+[tables.record_classifications]
+class = "derived"
+[tables.record_classifications.technical_columns]
+classified_at = "when this installation classified the record"
+
+# --- technical state: each installation builds its own ----------------------------------------
+
+[tables.alembic_version]
+class = "technical"
+[tables.sync_runs]
+class = "technical"
+[tables.sync_state]
+class = "technical"
+[tables.servicenow_request_claims]
+class = "technical"
+[tables.servicenow_dispatches]
+class = "technical"
+[tables.servicenow_last_requests]
+class = "technical"
+[tables.servicenow_fences]
+class = "technical"
+[tables.servicenow_bootstrap]
+class = "technical"
+[tables.servicenow_handoff]
+class = "technical"
+[tables.servicenow_feed_baselines]
+class = "technical"
+[tables.servicenow_feed_rows]
+class = "technical"
+[tables.record_fact_steps]
+class = "technical"
+[tables.client_presence]
+class = "technical"
+[tables.changeforge_cutover]
+class = "technical"
+[tables.search_index_generations]
+class = "technical"
+[tables.whatsapp_sync_state]
+class = "technical"
+[tables.whatsapp_monitor_state]
+class = "technical"
+[tables.whatsapp_ingest_batches]
+class = "technical"
+
+# --- search and AI -------------------------------------------------------------------------------
+
+[tables.search_documents]
+class = "search_cache"
+[tables.search_chunks]
+class = "search_cache"
+[tables.company_search_revisions]
+class = "search_cache"
+[tables.company_search_revisions.technical_columns]
+created_at = "when this installation created the revision"
+updated_at = "when this installation last advanced it"
+[tables.ai_conversations]
+class = "application"
+[tables.ai_messages]
+class = "application"
+[tables.ai_message_sources]
+class = "application"
+[tables.change_type_values]
+class = "application"
+
+# --- other sources (not part of a ServiceNow rehearsal) -------------------------------------------
+
+[tables.whatsapp_messages]
+class = "other_source"
+[tables.whatsapp_message_occurrences]
+class = "other_source"
+[tables.conversation_groups]
+class = "other_source"
+[tables.conversation_group_messages]
+class = "other_source"
+[tables.message_record_links]
+class = "other_source"
+[tables.dci_sites]
+class = "other_source"
+[tables.dci_links]
+class = "other_source"
+[tables.dci_observations]
+class = "other_source"
+[tables.knowledge_documents]
+class = "other_source"
+[tables.knowledge_imports]
+class = "other_source"
+[tables.source_imports]
+class = "other_source"
+[tables.source_records]
+class = "other_source"
+[tables.cloud_service_dependencies]
+class = "other_source"
+[tables.cloud_service_knowledge]
+class = "other_source"
+[tables.customers]
+class = "other_source"
+[tables.customer_systems]
+class = "other_source"
+[tables.customer_system_services]
+class = "other_source"
+[tables.org_units]
+class = "other_source"
+[tables.org_relationships]
+class = "other_source"
+[tables.people]
+class = "other_source"
+[tables.teams]
+class = "other_source"
+[tables.team_memberships]
+class = "other_source"
+
+# --- columns that changed on purpose --------------------------------------------------------------
+
+[columns."sc_req_item.u_cpu"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "request_variables (requested_cpu) projected to request_item_variables.cpu_gb"
+[columns."sc_req_item.u_memory"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "request_variables (requested_ram) projected to request_item_variables.memory_gb"
+[columns."sc_req_item.u_object"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "request_variables (requested_object_storage) projected to request_item_variables.object_storage_tb"
+[columns."sc_req_item.u_block"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "request_variables (requested_block_storage) projected to request_item_variables.block_storage_tb"
+[columns."sc_req_item.opened_by"]
+status = "INTENTIONALLY_RETIRED"
+note = "no screen, query or answer read it; the person of a request is the requested-for binding"
+
+[columns."incident.u_new_status"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "state (the stage of a record is read from the native state through the registry ladders)"
+note = "dropped in migration 0052 (2026-10-20); nothing reads or asks for it"
+[columns."problem.u_new_status"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "state (the stage of a record is read from the native state through the registry ladders)"
+note = "dropped in migration 0052 (2026-10-20); nothing reads or asks for it"
+[columns."sc_req_item.u_new_status"]
+status = "INTENTIONALLY_RETIRED"
+replaced_by = "state (the stage of a record is read from the native state through the registry ladders)"
+note = "dropped in migration 0052 (2026-10-20); nothing reads or asks for it"
+
+[columns."incident.category"]
+status = "NEW_FIELD"
+source = "a typed mirror column added 2026-10-16; a record gets its value when the instance next sends it"
+[columns."incident.u_first_response_at"]
+status = "NEW_FIELD"
+source = "the owner's first-response field, added to the mirror after the old rows were read"
+[columns."incident.u_environment"]
+status = "NEW_FIELD"
+source = "a typed mirror column added 2026-10-16"
+
+[columns."sc_req_item.attributes.requester_id"]
+status = "NEW_FIELD"
+source = "registry field requester_id (binding request_requester): the requested-for user's identity, same read"
+
+# --- relationships to check -----------------------------------------------------------------------
+
+[[relations]]
+name = "request_variables.request_sys_id -> sc_req_item.sys_id"
+child = "request_variables"
+child_columns = ["request_sys_id"]
+parent = "sc_req_item"
+parent_columns = ["sys_id"]
+
+[[relations]]
+name = "request_item_variables.request_item_sys_id -> sc_req_item.sys_id"
+child = "request_item_variables"
+child_columns = ["request_item_sys_id"]
+parent = "sc_req_item"
+parent_columns = ["sys_id"]
+
+[[relations]]
+name = "activity_child_rows.activity_sys_id -> change_request.sys_id"
+child = "activity_child_rows"
+child_columns = ["activity_sys_id"]
+parent = "change_request"
+parent_columns = ["sys_id"]
+
+[[relations]]
+name = "incident_first_responses.incident_sys_id -> incident.sys_id"
+child = "incident_first_responses"
+child_columns = ["incident_sys_id"]
+parent = "incident"
+parent_columns = ["sys_id"]
+
+[[relations]]
+name = "incident_sla_checks.incident_sys_id -> incident.sys_id"
+child = "incident_sla_checks"
+child_columns = ["incident_sys_id"]
+parent = "incident"
+parent_columns = ["sys_id"]
