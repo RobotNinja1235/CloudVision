@@ -2,8 +2,11 @@ import { useMemo } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type {
-  DatabaseTables,
+  GrafanaOutput,
+  GrafanaOverview,
+  GrafanaPhase,
   KnowledgeSources,
+  PostgresOverview,
   ServiceNowOutput,
   ServiceNowQueries,
   SessionDetail,
@@ -189,15 +192,48 @@ export function useServiceNowOutput(
 }
 
 /**
- * The tables of CloudVision's own database and how many rows each holds - names and counts only.
- *
- * Read from the database (nothing reaches ServiceNow), and only while the window's database category
- * is open: counting every table is not free, and the list is what a person looks at then.
+ * The "Postgres DB" category of the sources window: the server, and every table with its rows and
+ * its size. Read from the database (nothing leaves), and only while the category is open: counting
+ * every table is not free.
  */
-export function useDatabaseTables(enabled: boolean) {
+export function usePostgresOverview(enabled: boolean) {
   return useQuery({
-    queryKey: [SERVICENOW_QUERIES_QUERY_KEY, "database-tables"],
-    queryFn: () => apiFetch<DatabaseTables>("/servicenow/database-tables"),
+    queryKey: [SERVICENOW_QUERIES_QUERY_KEY, "postgres-overview"],
+    queryFn: () => apiFetch<PostgresOverview>("/postgres/overview"),
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * The "Grafana" category: what the deployment is told about Grafana, what the DCI sync last did,
+ * and every request that left for Grafana with a summary of what came back. Read from the
+ * database; opening it sends nothing to Grafana.
+ */
+export function useGrafanaOverview(enabled: boolean) {
+  return useQuery({
+    queryKey: [SERVICENOW_QUERIES_QUERY_KEY, "grafana-overview"],
+    queryFn: () => apiFetch<GrafanaOverview>("/grafana/overview"),
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * What Grafana answered to one request, as much of it as was kept - asked for when a person opens
+ * it, one request at a time: the list carries summaries, never an answer (it can be a quarter of a
+ * megabyte). The moment of the request is in the key, so a newer request is a different answer.
+ */
+export function useGrafanaOutput(
+  phase: GrafanaPhase,
+  purpose: string,
+  requestedAt: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: [SERVICENOW_QUERIES_QUERY_KEY, "grafana-output", phase, purpose, requestedAt],
+    queryFn: () =>
+      apiFetch<GrafanaOutput>(`/grafana/requests/${phase}/${encodeURIComponent(purpose)}/output`),
     enabled,
     staleTime: 15_000,
   });

@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { KnowledgeSourcesButton, POPUP_TITLE } from "@/features/ai/KnowledgeSources";
 import { QUERIES_TITLE } from "@/features/ai/ServiceNowQueries";
 import type {
-  DatabaseTables,
   GeneralSync,
   GeneralSyncTable,
   KnowledgeSources,
@@ -17,10 +16,10 @@ import type {
 import { jsonResponse, renderWithProviders } from "./testUtils";
 
 /**
- * The window's three lists (2026-11-10): the hourly pull (as it was), the general sync - the system's
- * first sync, with its own request for each table - and the tables of the database with their row
- * counts. What must be right: each list shows its own things and only its own, the database list is
- * asked for only when it is opened, and nothing here ever asks ServiceNow.
+ * ServiceNow's two lists in the sources window (2026-11-10): the hourly pull (as it was) and the
+ * general sync - the system's first sync, with its own request for each table. What must be right:
+ * each list shows its own things and only its own, and nothing here ever asks ServiceNow. (The
+ * database, which was a third list here until 2026-11-21, is a source of its own: PostgresDb.test.tsx.)
  */
 
 const INCIDENT_URL =
@@ -117,22 +116,6 @@ function queries(overrides: Partial<ServiceNowQueries> = {}): ServiceNowQueries 
   };
 }
 
-function database(overrides: Partial<DatabaseTables> = {}): DatabaseTables {
-  return {
-    generated_at: "2026-10-28T02:10:00+00:00",
-    database: "cloudvision",
-    total_tables: 4,
-    total_rows: 215_412,
-    tables: [
-      { name: "alembic_version", rows: 1, approximate: false },
-      { name: "incident", rows: 17_000, approximate: false },
-      { name: "search_chunks", rows: 198_411, approximate: true },
-      { name: "whatsapp_messages", rows: 0, approximate: false },
-    ],
-    ...overrides,
-  };
-}
-
 function sources(): KnowledgeSources {
   return {
     generated_at: "2026-10-28T02:10:00+00:00",
@@ -149,7 +132,6 @@ const CONFIG = {
 
 interface World {
   list?: ServiceNowQueries;
-  tables?: DatabaseTables | Error;
   outputs?: Record<string, ServiceNowOutput>;
 }
 
@@ -157,10 +139,6 @@ function serve(world: World = {}): void {
   vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
     const url = String(input);
     if (url.includes("/ui-config")) return jsonResponse(CONFIG);
-    if (url.includes("/servicenow/database-tables")) {
-      const found = world.tables ?? database();
-      return found instanceof Error ? jsonResponse({ detail: "no" }, 500) : jsonResponse(found);
-    }
     const asked = /\/servicenow\/queries\/([^/?]+)\/output(\?phase=(\w+))?$/.exec(url);
     if (asked) {
       const key = `${asked[3] ?? "hourly"}:${decodeURIComponent(asked[1] as string)}`;
@@ -202,16 +180,18 @@ beforeEach(() => {
   serve();
 });
 
-describe("the window's three lists", () => {
-  it("has the hourly list, the general sync and the database, and opens on the hourly one", async () => {
+describe("the lists of ServiceNow in the window", () => {
+  it("opens on ServiceNow, with the hourly list and the general sync", async () => {
     const dialog = await openQueries();
 
-    const tabs = within(dialog).getAllByRole("tab");
+    const sources = within(dialog).getByRole("tablist", { name: "מקורות המידע" });
+    const lists = within(dialog).getByRole("tablist", { name: "קטגוריות של הבקשות" });
 
+    expect(within(sources).getAllByRole("tab")[0]).toHaveAttribute("aria-selected", "true");
+    const tabs = within(lists).getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent?.replace(/\d+$/, ""))).toEqual([
       "סנכרון שעתי",
       "סנכרון כללי",
-      "טבלאות מהDB",
     ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(tabs[1]).toHaveAttribute("aria-selected", "false");
@@ -224,7 +204,9 @@ describe("the window's three lists", () => {
     const dialog = await openQueries();
     await within(dialog).findByText("incident", { selector: "code" });
 
-    const [hourly, generalTab] = within(dialog).getAllByRole("tab");
+    const [hourly, generalTab] = within(
+      within(dialog).getByRole("tablist", { name: "קטגוריות של הבקשות" }),
+    ).getAllByRole("tab");
 
     expect(within(hourly as HTMLElement).getByText("2")).toBeInTheDocument();
     expect(within(generalTab as HTMLElement).getByText("1")).toBeInTheDocument();
@@ -234,7 +216,7 @@ describe("the window's three lists", () => {
     const dialog = await openQueries();
     await openTab(dialog, "סנכרון כללי");
 
-    const panel = within(dialog).getByRole("tabpanel");
+    const panel = within(dialog).getByRole("tabpanel", { name: /סנכרון כללי/ });
 
     expect(panel).toHaveAttribute(
       "aria-labelledby",
@@ -256,6 +238,14 @@ describe("the window's three lists", () => {
     await userEvent.keyboard("{ArrowRight}");
 
     expect(first).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("never asks ServiceNow for anything", async () => {
+    const dialog = await openQueries();
+    await openTab(dialog, "סנכרון כללי");
+    await within(dialog).findByText("incident", { selector: "code" });
+
+    expect(asked().filter((url) => url.includes("service-now.com"))).toEqual([]);
   });
 });
 
@@ -485,117 +475,5 @@ describe("the general sync", () => {
 
     expect(within(summary).getByText("רץ עכשיו")).toBeInTheDocument();
     expect(summary).toHaveTextContent("הסבבים השעתיים ממתינים עד שהסנכרון הכללי יסתיים");
-  });
-});
-
-describe("the tables of the database", () => {
-  it("asks for the counts only when the list is opened", async () => {
-    const dialog = await openQueries();
-    await within(dialog).findByText("incident", { selector: "code" });
-
-    expect(asked().some((url) => url.includes("/database-tables"))).toBe(false);
-
-    await openTab(dialog, "טבלאות מהDB");
-
-    await within(dialog).findByText("search_chunks");
-    expect(asked().filter((url) => url.endsWith("/servicenow/database-tables"))).toHaveLength(1);
-  });
-
-  it("lists every table with how many rows it holds, and the totals", async () => {
-    const dialog = await openQueries();
-    await openTab(dialog, "טבלאות מהDB");
-
-    await within(dialog).findByText("search_chunks");
-
-    const names = Array.from(dialog.querySelectorAll(".sn-dbtables__name")).map(
-      (el) => el.textContent,
-    );
-    expect(names).toEqual(["alembic_version", "incident", "search_chunks", "whatsapp_messages"]);
-    const counts = Array.from(dialog.querySelectorAll(".sn-dbtables__rows")).map(
-      (el) => el.textContent,
-    );
-    expect(counts).toEqual(["1", "17,000", "~198,411", "0"]);
-    expect(within(dialog).getByTestId("db-total")).toHaveTextContent("4 טבלאות · 215,412 רשומות");
-  });
-
-  it("marks an estimate as one, and a table that could not be counted as such", async () => {
-    serve({
-      tables: database({
-        tables: [
-          { name: "big_table", rows: 5_000_000, approximate: true },
-          { name: "locked_table", rows: null, approximate: false },
-        ],
-        total_tables: 2,
-        total_rows: 5_000_000,
-      }),
-    });
-    const dialog = await openQueries();
-    await openTab(dialog, "טבלאות מהDB");
-
-    const big = (await within(dialog).findByText("big_table")).closest("li") as HTMLElement;
-    const locked = within(dialog).getByText("locked_table").closest("li") as HTMLElement;
-
-    expect(big.querySelector(".sn-dbtables__rows")).toHaveAttribute(
-      "title",
-      expect.stringContaining("הערכה"),
-    );
-    expect(locked).toHaveTextContent("לא נספרה");
-  });
-
-  it("is filtered by the name and ordered by the size on request", async () => {
-    const dialog = await openQueries();
-    await openTab(dialog, "טבלאות מהDB");
-    await within(dialog).findByText("search_chunks");
-
-    await userEvent.click(within(dialog).getByRole("button", { name: "לפי כמות" }));
-    const bySize = Array.from(dialog.querySelectorAll(".sn-dbtables__name")).map(
-      (el) => el.textContent,
-    );
-    expect(bySize).toEqual(["search_chunks", "incident", "alembic_version", "whatsapp_messages"]);
-
-    await userEvent.type(
-      within(dialog).getByRole("searchbox", { name: "סינון לפי שם טבלה" }),
-      "chunk",
-    );
-
-    expect(
-      Array.from(dialog.querySelectorAll(".sn-dbtables__name")).map((el) => el.textContent),
-    ).toEqual(["search_chunks"]);
-    expect(within(dialog).getByText(/טבלה אחת מתאימות/)).toBeInTheDocument();
-  });
-
-  it("says when no table has that name", async () => {
-    const dialog = await openQueries();
-    await openTab(dialog, "טבלאות מהDB");
-    await within(dialog).findByText("search_chunks");
-
-    await userEvent.type(
-      within(dialog).getByRole("searchbox", { name: "סינון לפי שם טבלה" }),
-      "zzz",
-    );
-
-    expect(within(dialog).getByText("אין טבלה בשם הזה.")).toBeInTheDocument();
-  });
-
-  it("says it could not load, and tries again", async () => {
-    serve({ tables: new Error("down") });
-    const dialog = await openQueries();
-    await openTab(dialog, "טבלאות מהDB");
-
-    expect(await within(dialog).findByText(/לא ניתן לטעון את רשימת הטבלאות/)).toBeInTheDocument();
-
-    serve();
-    await userEvent.click(within(dialog).getByRole("button", { name: "ניסיון נוסף" }));
-
-    expect(await within(dialog).findByText("search_chunks")).toBeInTheDocument();
-  });
-
-  it("never asks ServiceNow for anything", async () => {
-    const dialog = await openQueries();
-    await openTab(dialog, "סנכרון כללי");
-    await openTab(dialog, "טבלאות מהDB");
-    await within(dialog).findByText("search_chunks");
-
-    expect(asked().filter((url) => url.includes("service-now.com"))).toEqual([]);
   });
 });

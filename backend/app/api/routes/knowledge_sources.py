@@ -55,11 +55,13 @@ from app.models.whatsapp import (
 from app.schemas.knowledge_sources import (
     GrafanaDciSourceResponse,
     KnowledgeSourcesResponse,
+    PostgresSourceResponse,
     ServiceNowSourceResponse,
     WhatsAppImportResponse,
     WhatsAppSourceResponse,
     WhatsAppValidationResponse,
 )
+from app.services.dci.config import DciConfigurationError, GrafanaAccess
 from app.services.sync import knowledge_sources
 from app.services.sync.locking import (
     WHATSAPP_CORRELATION_LOCK_KEY,
@@ -127,8 +129,26 @@ def read_knowledge_sources(
         grafana_dci=GrafanaDciSourceResponse(
             status=report.grafana_dci.status,  # type: ignore[arg-type]
             last_successful_sync_at=report.grafana_dci.last_successful_sync_at,
+            configured=_grafana_reachable_in_principle(settings),
+        ),
+        postgres=PostgresSourceResponse(
+            status=report.postgres.status,  # type: ignore[arg-type]
+            database=report.postgres.database,
+            server_version=report.postgres.server_version,
+            size_bytes=report.postgres.size_bytes,
+            tables=report.postgres.tables,
+            rows_estimate=report.postgres.rows_estimate,
         ),
     )
+
+
+def _grafana_reachable_in_principle(settings: Settings) -> bool:
+    """Whether Grafana has an address and a token - a boolean; neither value leaves."""
+    try:
+        GrafanaAccess.from_settings(settings)
+    except DciConfigurationError:
+        return False
+    return True
 
 
 @router.post(

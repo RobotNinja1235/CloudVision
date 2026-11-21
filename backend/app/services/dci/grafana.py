@@ -16,6 +16,13 @@ network - the same two-layer shape as the ServiceNow client.
 
 The adapter knows HTTP, status codes and Grafana's JSON envelopes. It does not
 know what a DCI site or line is; that is `mapping`'s job.
+
+**Every request is reported.** A client built with a ``recorder`` hands it one
+:class:`~app.services.dci.captures.Exchange` per request - the address as sent, how it ended, what
+Grafana answered, whether it worked or not - so that what Grafana returns can be read (the owner,
+2026-11-21). Reporting never changes a request and never fails one: a recorder that raises is
+logged and forgotten. For inspection there is one more way to read (``read_json``): any ``GET``,
+which the transport already permits and which cannot change anything.
 """
 
 from __future__ import annotations
@@ -24,14 +31,19 @@ import re
 import ssl
 import time
 from collections.abc import Callable
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Protocol
 from urllib.parse import quote
 
 import httpx
 
 from app.core.logging import get_logger, register_secret
 from app.services.dci import contract
-from app.services.dci.config import DciSourceConfig
+from app.services.dci.captures import (
+    PURPOSE_DASHBOARD,
+    Exchange,
+    Recorder,
+)
 from app.services.servicenow.sanitizer import REDACTED, sanitize_message
 
 logger = get_logger(__name__)
@@ -44,6 +56,26 @@ MAX_RETRY_AFTER_SECONDS = 30.0
 #: Grafana service-account tokens have a recognisable prefix; redact any that
 #: reaches a message, whatever produced it.
 _TOKEN_RE = re.compile(r"\bglsa_[A-Za-z0-9_]+")
+
+
+class GrafanaEndpoint(Protocol):
+    """What the client needs to reach Grafana: where, as whom, and how long to wait.
+
+    The DCI source's configuration is one (it needs a dashboard and panels as well); the access that
+    inspection runs on - an address and a token and nothing else - is another.
+    """
+
+    @property
+    def base_url(self) -> str: ...
+
+    @property
+    def token(self) -> str: ...
+
+    @property
+    def timeout_seconds(self) -> float: ...
+
+    @property
+    def host(self) -> str: ...
 
 
 class GrafanaWriteRefused(RuntimeError):
@@ -90,14 +122,16 @@ class GrafanaClient:
 
     def __init__(
         self,
-        config: DciSourceConfig,
+        config: GrafanaEndpoint,
         *,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
         max_retries: int = 2,
         backoff_seconds: float = 1.0,
+        recorder: Recorder | None = None,
     ) -> None:
         self._config = config
+        self._recorder = recorder
         self._sleep = sleep
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
@@ -132,9 +166,11 @@ class GrafanaClient:
 
     # -- the two reads -------------------------------------------------------
 
-    def get_dashboard(self, uid: str) -> dict[str, Any]:
+    def get_dashboard(self, uid: str, *, purpose: str = PURPOSE_DASHBOARD) -> dict[str, Any]:
         path = f"/api/dashboards/uid/{quote(uid, safe='')}"
-        response = self._send("GET", path, not_found=contract.ERROR_DASHBOARD_NOT_FOUND)
+        response = self._send(
+            "GET", path, not_found=contract.ERROR_DASHBOARD_NOT_FOUND, purpose=purpose
+        )
         body = self._json(response, path)
         dashboard = body.get("dashboard") if isinstance(body, dict) else None
         if not isinstance(dashboard, dict):
@@ -143,8 +179,30 @@ class GrafanaClient:
             )
         return dashboard
 
+    def read_json(
+        self,
+        path: str,
+        *,
+        purpose: str,
+        params: dict[str, str] | None = None,
+        not_found: str = contract.ERROR_SOURCE_HTTP,
+    ) -> Any:
+        """Any ``GET`` of Grafana, as JSON: what an inspection reads beyond the source's two calls.
+
+        The transport lets nothing but ``GET`` (and the query API's ``POST``) through, so this can
+        read and cannot change. A failure is the same :class:`GrafanaSourceError` the two reads
+        raise, after the request has been reported.
+        """
+        response = self._send("GET", path, params=params, not_found=not_found, purpose=purpose)
+        return self._json(response, path)
+
     def query(
-        self, queries: list[dict[str, Any]], *, time_from: str = "now-1h", time_to: str = "now"
+        self,
+        queries: list[dict[str, Any]],
+        *,
+        time_from: str = "now-1h",
+        time_to: str = "now",
+        purpose: str = "query",
     ) -> dict[str, Any]:
         """Execute panel queries; returns Grafana's ``results`` by refId.
 
@@ -154,7 +212,11 @@ class GrafanaClient:
         """
         body = {"queries": queries, "from": time_from, "to": time_to}
         response = self._send(
-            "POST", QUERY_PATH, json=body, not_found=contract.ERROR_DATASOURCE_NOT_FOUND
+            "POST",
+            QUERY_PATH,
+            json=body,
+            not_found=contract.ERROR_DATASOURCE_NOT_FOUND,
+            purpose=purpose,
         )
         payload = self._json(response, QUERY_PATH)
         results = payload.get("results") if isinstance(payload, dict) else None
@@ -182,14 +244,17 @@ class GrafanaClient:
         path: str,
         *,
         json: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
         not_found: str,
+        purpose: str | None = None,
     ) -> httpx.Response:
         attempts = self._max_retries + 1
         last: GrafanaSourceError | None = None
         for attempt in range(1, attempts + 1):
             started = time.perf_counter()
+            began = datetime.now(UTC)
             try:
-                response = self._http.request(method, path, json=json)
+                response = self._http.request(method, path, json=json, params=params)
             except httpx.TimeoutException:
                 last = GrafanaSourceError(contract.ERROR_TIMEOUT, f"{method} {path} timed out")
                 self._log(method, path, attempt, None, started, reason=contract.ERROR_TIMEOUT)
@@ -206,19 +271,91 @@ class GrafanaClient:
             else:
                 self._log(method, path, attempt, response.status_code, started)
                 if response.status_code < 400:
+                    self._report(
+                        purpose, method, path, params, json, began, started, attempt, response, None
+                    )
                     return response
                 error = self._error_for(response, method, path, not_found=not_found)
                 if response.status_code not in RETRYABLE_STATUS_CODES:
+                    self._report(
+                        purpose,
+                        method,
+                        path,
+                        params,
+                        json,
+                        began,
+                        started,
+                        attempt,
+                        response,
+                        error,
+                    )
                     raise error
                 last = error
                 if attempt < attempts:
                     self._sleep(self._retry_delay(attempt, response))
                     continue
+                self._report(
+                    purpose, method, path, params, json, began, started, attempt, response, error
+                )
                 raise error
             if attempt < attempts:
                 self._sleep(self._retry_delay(attempt, None))
+            else:
+                assert last is not None
+                self._report(
+                    purpose, method, path, params, json, began, started, attempt, None, last
+                )
         assert last is not None
         raise last
+
+    def _report(
+        self,
+        purpose: str | None,
+        method: str,
+        path: str,
+        params: dict[str, str] | None,
+        body: dict[str, Any] | None,
+        began: datetime,
+        started: float,
+        attempt: int,
+        response: httpx.Response | None,
+        error: GrafanaSourceError | None,
+    ) -> None:
+        """Hand the finished request to the recorder; never raise, never change the request."""
+        if self._recorder is None or purpose is None:
+            return
+        try:
+            if response is not None:
+                sent = response.request.url.raw_path.decode("ascii", "replace")
+            else:
+                sent = self._http.build_request(method, path, params=params).url.raw_path.decode(
+                    "ascii", "replace"
+                )
+            self._recorder(
+                Exchange(
+                    purpose=purpose,
+                    method=method,
+                    path=sent,
+                    request_body=body,
+                    started_at=began,
+                    elapsed_ms=int((time.perf_counter() - started) * 1000),
+                    attempts=attempt,
+                    status_code=response.status_code if response is not None else None,
+                    error_kind=error.kind if error is not None else None,
+                    error_message=redact(error, self._config.token) if error is not None else None,
+                    body_text=response.text if response is not None else None,
+                    response_bytes=len(response.content) if response is not None else None,
+                    content_type=response.headers.get("content-type")
+                    if response is not None
+                    else None,
+                )
+            )
+        except Exception:  # noqa: BLE001 - reporting a request must never fail it
+            logger.warning(
+                "grafana_exchange_not_reported",
+                extra={"component": COMPONENT, "purpose": purpose},
+                exc_info=True,
+            )
 
     def _retry_delay(self, attempt: int, response: httpx.Response | None) -> float:
         if response is not None:
@@ -317,6 +454,7 @@ def _is_tls(exc: BaseException) -> bool:
 __all__ = [
     "QUERY_PATH",
     "GrafanaClient",
+    "GrafanaEndpoint",
     "GrafanaSourceError",
     "GrafanaWriteRefused",
     "ReadOnlyGrafanaTransport",

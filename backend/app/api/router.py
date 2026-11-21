@@ -16,10 +16,12 @@ from app.api.routes import (
     big_project,
     company_knowledge,
     dci,
+    grafana,
     health,
     incident_analytics,
     incident_dashboard,
     knowledge_sources,
+    postgres,
     presence,
     problem_analytics,
     problem_dashboard,
@@ -50,6 +52,8 @@ api_router.include_router(dci.router, tags=["dci"])
 api_router.include_router(assistant.router, tags=["ai"])
 api_router.include_router(knowledge_sources.router, tags=["sources"])
 api_router.include_router(servicenow_queries.router, tags=["sources"])
+api_router.include_router(grafana.router, tags=["sources"])
+api_router.include_router(postgres.router, tags=["sources"])
 api_router.include_router(company_knowledge.router, tags=["knowledge"])
 
 __all__ = ["api_router"]

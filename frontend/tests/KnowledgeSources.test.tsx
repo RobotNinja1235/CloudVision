@@ -68,6 +68,15 @@ function validationResult(
   };
 }
 
+const POSTGRES: NonNullable<KnowledgeSources["postgres"]> = {
+  status: "ready",
+  database: "cloudvision",
+  server_version: "16.4",
+  size_bytes: 10 * 1024 * 1024,
+  tables: 74,
+  rows_estimate: 8_169,
+};
+
 function stub(body: KnowledgeSources | Error) {
   vi.mocked(fetch).mockImplementation(async (): Promise<Response> => {
     if (body instanceof Error) {
@@ -137,7 +146,11 @@ describe("knowledge sources", () => {
 
       const dialog = await open();
 
-      expect(within(dialog).getByRole("heading")).toHaveTextContent("מקורות הידע של CloudVision");
+      // The popup has headings under its own title (the place the information is kept), so it is
+      // the title - the first level - that is asked for.
+      expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent(
+        "מקורות הידע של CloudVision",
+      );
     });
 
     it("shows exactly the three source categories", async () => {
@@ -150,6 +163,45 @@ describe("knowledge sources", () => {
         .getAllByRole("listitem")
         .map((item) => item.querySelector(".knowledge__name")?.textContent);
       expect(names).toEqual(["WhatsApp", "ServiceNow", "Grafana DCI Dashboard"]);
+    });
+
+    it("puts the place the information is kept under its own heading, after the sources", async () => {
+      stub(status({ postgres: POSTGRES }));
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      const heading = await within(dialog).findByRole("heading", {
+        name: "שמירת המידע של CloudVision",
+      });
+
+      const lists = Array.from(dialog.querySelectorAll("ul.knowledge__cards"));
+      const namesIn = (list: Element | undefined) =>
+        Array.from(list?.querySelectorAll(".knowledge__name") ?? []).map(
+          (item) => item.textContent,
+        );
+      expect(lists).toHaveLength(2);
+      // The three sources are still exactly three; the database is not a fourth source.
+      expect(namesIn(lists[0])).toEqual(["WhatsApp", "ServiceNow", "Grafana DCI Dashboard"]);
+      expect(namesIn(lists[1])).toEqual(["Postgres DB"]);
+      expect(heading.tagName).toBe("H3");
+      expect(lists[1]).toHaveAttribute("aria-labelledby", heading.id);
+      // Below the sources, not above them.
+      expect(lists[0]?.compareDocumentPosition(heading) === Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        true,
+      );
+    });
+
+    it("shows no such section from a backend that does not report its database", async () => {
+      stub(status());
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      await within(dialog).findByText("WhatsApp");
+
+      expect(
+        within(dialog).queryByRole("heading", { name: "שמירת המידע של CloudVision" }),
+      ).toBeNull();
+      expect(within(dialog).queryByText("Postgres DB")).toBeNull();
     });
 
     it("says so when the status cannot be loaded", async () => {
@@ -244,11 +296,10 @@ describe("knowledge sources", () => {
   });
 
   describe("Grafana DCI", () => {
-    it("says לא מחובר, because CloudVision does not ingest it yet", async () => {
+    it("says לא מחובר, because nothing was ever read from it", async () => {
       /*
-       * The reference design shows this card as live. It is not. A green card
-       * here is the one kind of error a reader cannot detect from the screen:
-       * they would trust a number that was never loaded.
+       * A green card here is the one kind of error a reader cannot detect from
+       * the screen: they would trust a number that was never loaded.
        */
       stub(status());
       renderWithProviders(<KnowledgeSourcesButton />);
@@ -256,7 +307,48 @@ describe("knowledge sources", () => {
       const card = await cardFor(await open(), "Grafana DCI Dashboard");
 
       expect(within(card).getByText("לא מחובר")).toBeInTheDocument();
-      expect(within(card).getByText("טרם הוטמע כמקור נתונים")).toBeInTheDocument();
+      expect(within(card).getByText("לא הוגדר חיבור")).toBeInTheDocument();
+    });
+
+    it("says there is an address and a token, and that the dashboard was not read yet", async () => {
+      // Not "not set up": the category of the window beside it can already show what Grafana
+      // answers, and the card must not send the reader to configure what is configured.
+      stub(
+        status({
+          grafana_dci: { status: "not_connected", last_successful_sync_at: null, configured: true },
+        }),
+      );
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = await cardFor(await open(), "Grafana DCI Dashboard");
+
+      expect(within(card).getByText("הכתובת והטוקן מוגדרים")).toBeInTheDocument();
+      expect(within(card).getByText("עוד לא נקרא לוח ה-DCI")).toBeInTheDocument();
+      expect(within(card).queryByText("פעיל")).not.toBeInTheDocument();
+      expect(within(card).queryByText("לא הוגדר חיבור")).not.toBeInTheDocument();
+    });
+
+    it("has the same two marks as ServiceNow: the link to the source, and the one that opens its window", async () => {
+      vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+        return String(input).includes("/ui-config")
+          ? jsonResponse({
+              timezone: "Asia/Jerusalem",
+              grafana_dashboard_url: "https://org.grafana.net/d/han62lx",
+            })
+          : jsonResponse(status());
+      });
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const card = await cardFor(await open(), "Grafana DCI Dashboard");
+
+      await within(card).findByRole("link", { name: "פתיחת לוח ה-DCI ב-Grafana בלשונית חדשה" });
+      const marks = Array.from(card.querySelectorAll(".knowledge__name .knowledge__link"));
+      expect(marks).toHaveLength(2);
+      expect(marks.map((mark) => mark.tagName)).toEqual(["A", "BUTTON"]);
+      for (const mark of marks) {
+        expect(mark.querySelector(".knowledge__link-icon")).not.toBeNull();
+      }
+      expect(marks[1]).toHaveAccessibleName("בקשות ל־Grafana והתשובות שלהן");
     });
 
     it("never claims it is active", async () => {
@@ -410,6 +502,24 @@ describe("knowledge sources", () => {
       expect(new Set(sources).size).toBe(3);
     });
 
+    it("gives the database a mark of its own too, drawn here and not a brand's", async () => {
+      stub(status({ postgres: POSTGRES }));
+      renderWithProviders(<KnowledgeSourcesButton />);
+
+      const dialog = await open();
+      const card = await cardFor(dialog, "Postgres DB");
+      const logo = card.querySelector("img.knowledge__logo") as HTMLImageElement;
+      const all = Array.from(dialog.querySelectorAll("img.knowledge__logo")).map((node) =>
+        node.getAttribute("src"),
+      );
+
+      expect(all).toHaveLength(4);
+      expect(new Set(all).size).toBe(4);
+      expect(logo.getAttribute("src")).toMatch(/postgres/i);
+      expect(logo).toHaveAttribute("alt", "");
+      expect(logo).toHaveAttribute("aria-hidden", "true");
+    });
+
     it("serves them from the bundle rather than from a brand's servers", async () => {
       // A hotlinked logo is a request to a third party on every page view and
       // a blank card the moment they change a path.
@@ -420,7 +530,7 @@ describe("knowledge sources", () => {
       for (const logo of dialog.querySelectorAll("img.knowledge__logo")) {
         const src = logo.getAttribute("src") ?? "";
         expect(src).not.toMatch(/^https?:/);
-        expect(src).toMatch(/whatsapp|servicenow|grafana/i);
+        expect(src).toMatch(/whatsapp|servicenow|grafana|postgres/i);
       }
     });
 
@@ -522,6 +632,18 @@ describe("the AI navigation label", () => {
  * anchoring contract; the rendered check is a browser one.
  */
 describe("the knowledge-sources trigger", () => {
+  // Its own answer: these tests used to rely on the stub the block before them left behind, and
+  // failed when run on their own.
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    stub(status());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   it("is marked with a drawn database, not a platform emoji", async () => {
     renderWithProviders(<KnowledgeSourcesButton />);
 

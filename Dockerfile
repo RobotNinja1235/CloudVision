@@ -2,7 +2,7 @@
 #
 # CloudVision - the whole system in one image (2026-11-11).
 #
-#   docker build -t cloudvision:0.2.0 .
+#   docker build -t cloudvision:0.2.1 .
 #
 # One image, several commands (docker/entrypoint.sh): `api` serves the HTTP API and the web page,
 # `scheduler` is the only process that reads ServiceNow, `migrate` builds the database schema, and
@@ -36,7 +36,7 @@ RUN grep -viE '^(pytest|pytest-cov|pytest-randomly|ruff|coverage|iniconfig|plugg
 # ---- 3. The image ------------------------------------------------------------------------------
 FROM python:3.14-slim
 
-ARG CLOUDVISION_VERSION=0.2.0
+ARG CLOUDVISION_VERSION=0.2.1
 LABEL org.opencontainers.image.title="CloudVision" \
       org.opencontainers.image.description="Cloud operations intelligence: API, web page and scheduler" \
       org.opencontainers.image.version="${CLOUDVISION_VERSION}"

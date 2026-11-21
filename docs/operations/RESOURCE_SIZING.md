@@ -165,7 +165,7 @@ bytes come after it, from the scheduler's own bounded cycles; the first search i
 
 1. Run `python -m app.jobs.servicenow_general_sync --dry-run` on the company's instance: it prints the count
    of every table of the window, including the files and the journal - the figures this document guesses.
-2. After the first sync open the window "פרטי בקשות GET" → *טבלאות מהDB*: the real row count of every table.
+2. After the first sync open the sources window (the database icon in the header, then the mark of the *Postgres DB* card) → *Postgres DB*: the real row count and the real size of every table, heap, large values and indexes apart, and the size of the whole database.
 3. `python -m app.jobs.resource_report` prints the size of the fifteen largest tables (heap and indexes
    apart) and the memory settings; divide a table's size by its rows for the real bytes a row.
 4. `docker stats` shows the embedding service's memory.

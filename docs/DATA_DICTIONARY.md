@@ -1787,6 +1787,39 @@ The last request of the regular pull that left for each table of an instance, wi
 
 - `ix_servicenow_last_requests_dispatch` on `dispatch_id`
 
+### `grafana_last_requests`
+
+**Ownership:** CloudVision metadata
+
+The last request that left for Grafana for each purpose, and what Grafana answered (the owner, 2026-11-21; migration `0061`). It exists so that what Grafana returns can be *seen*: the company's Grafana answers differently from the one the DCI source contract was written against, and reading the answer is the first step to a mapping. One row per `(source_host, phase, purpose)`, replaced by the next request of the same purpose, so the table never grows. `phase` is `sync` (the DCI source's own reads, every `GRAFANA_SYNC_INTERVAL_MINUTES`) or `inspection` (the wider look - health, the dashboards the token can see, the datasources, the configured dashboard with all its panels - once a day by the scheduler, or by hand with `python -m app.jobs.grafana_inspect`). `purpose` is `health`, `search`, `datasources`, `dashboard` or `panel:<id>`. `request_path` is the path and query as sent - never a host, never a header - and `request_json` the JSON body of a query. `summary_json` is always kept and is small whatever Grafana sent (a dashboard's panels and variables, a query's frames with their fields, types and a few rows); `output_text` is the answer itself up to `GRAFANA_LAST_ANSWER_BYTES` (default 262144; `0` keeps none), cut and marked `output_truncated` when it is longer. A list of datasources keeps its summary only: it names other systems. The token is never stored. A failure to write the row is logged and never stops the request. Read by `GET /api/grafana/overview` and `GET /api/grafana/requests/{phase}/{purpose}/output` (the Grafana category of the sources window).
+
+**Primary key:** `(source_host, phase, purpose)`
+
+| Column | Type | Null | Origin |
+|---|---|---|---|
+| `source_host` | VARCHAR(255) | no | CloudVision metadata |
+| `phase` | VARCHAR(16) | no | CloudVision metadata |
+| `purpose` | VARCHAR(64) | no | CloudVision metadata |
+| `method` | VARCHAR(8) | no | CloudVision metadata |
+| `request_path` | TEXT | no | CloudVision metadata |
+| `request_json` | TEXT | yes | CloudVision metadata |
+| `requested_at` | TIMESTAMP WITH TIME ZONE | no | CloudVision metadata |
+| `elapsed_ms` | INTEGER | no | CloudVision metadata |
+| `attempts` | INTEGER | no | CloudVision metadata |
+| `status_code` | INTEGER | yes | CloudVision metadata |
+| `error_kind` | VARCHAR(48) | yes | CloudVision metadata |
+| `error_message` | VARCHAR(400) | yes | CloudVision metadata |
+| `response_bytes` | INTEGER | yes | CloudVision metadata |
+| `content_type` | VARCHAR(96) | yes | CloudVision metadata |
+| `summary_json` | TEXT | no | CloudVision metadata |
+| `output_text` | TEXT | yes | CloudVision metadata |
+| `output_bytes` | INTEGER | yes | CloudVision metadata |
+| `output_truncated` | BOOLEAN | no | CloudVision metadata |
+
+**Check constraints:**
+
+- `ck_grafana_last_requests_phase_allowed`: `phase IN ('sync', 'inspection')`
+
 ### `servicenow_general_syncs`
 
 **Ownership:** CloudVision metadata

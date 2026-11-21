@@ -1,13 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import grafanaLogo from "@/assets/logos/grafana.svg";
+import postgresLogo from "@/assets/logos/postgres.svg";
 import serviceNowLogo from "@/assets/logos/servicenow.svg";
 import whatsappLogo from "@/assets/logos/whatsapp.svg";
 
 import { ApiError } from "@/api/client";
 import { FALLBACK_TIMEZONE, useUiConfig } from "@/api/uiConfig";
 import { LinkIcon } from "@/features/changes/icons";
-import { ServiceNowQueriesButton, ServiceNowQueriesDialog } from "./ServiceNowQueries";
+import { shortVersion, sizeText } from "./postgresWords";
+import { SourceButton, SourcesDialog } from "./SourcesDialog";
+import type { SourceKind } from "./sourcesCatalog";
 import {
   useConfirmWhatsAppExport,
   useKnowledgeSources,
@@ -16,6 +19,7 @@ import {
 import type {
   GrafanaDciSourceState,
   KnowledgeSources,
+  PostgresSourceState,
   ServiceNowSourceState,
   SourceStatus,
   WhatsAppSourceState,
@@ -29,10 +33,16 @@ import type {
  * something was actually loaded, and the honest answers - never imported, not
  * configured, not connected - are rendered as plainly as the good ones.
  *
- * That matters most for the DCI dashboard. CloudVision has no ingestion path
- * for it yet, so it says `לא מחובר`. A green card there would be the one kind
- * of error a reader cannot detect from the screen: they would trust a number
- * that was never loaded.
+ * That matters most for the DCI dashboard: a green card for a Grafana that was
+ * never read would be the one kind of error a reader cannot detect from the
+ * screen - they would trust a number that was never loaded. So it says
+ * `לא מחובר` until a sync has actually read it - and, when there is an address
+ * and a token but no reading yet, says that plainly under it, never `פעיל`.
+ *
+ * Below the sources, under its own heading, is where the information is kept:
+ * CloudVision's own Postgres database. It is not a source of anything - it is
+ * the place every source ends up - so it is its own section, with its own mark
+ * that opens the category of the window that lists its tables and what they weigh.
  */
 
 export const POPUP_TITLE = "מקורות הידע של CloudVision";
@@ -121,7 +131,43 @@ function grafanaDetail(state: GrafanaDciSourceState, timeZone: string): string[]
     const synced = formatMoment(state.last_successful_sync_at, timeZone);
     return synced ? [`סונכרן לאחרונה: ${synced}`] : ["מחובר"];
   }
-  return ["טרם הוטמע כמקור נתונים"];
+  // An address and a token, and nothing read yet: the category of the window can already show what
+  // Grafana answers, and the card says so rather than "not connected".
+  return state.configured ? ["הכתובת והטוקן מוגדרים", "עוד לא נקרא לוח ה-DCI"] : ["לא הוגדר חיבור"];
+}
+
+function count(value: number): string {
+  return value.toLocaleString("he-IL");
+}
+
+function postgresDetail(state: PostgresSourceState): string[] {
+  if (state.status !== "ready") {
+    return ["לא ניתן לקרוא את מסד הנתונים"];
+  }
+  // Three short lines, each of one kind of thing: a line that mixes a name, a version, a size and a
+  // count wraps in the middle of a figure on a card this narrow, and reads in a jumbled order.
+  const lines: string[] = [];
+  if (state.database) {
+    lines.push(state.database);
+  }
+  const engine = [
+    state.server_version ? `PostgreSQL ${shortVersion(state.server_version)}` : null,
+    state.size_bytes !== null ? sizeText(state.size_bytes) : null,
+  ].filter((part): part is string => part !== null);
+  if (engine.length > 0) {
+    lines.push(engine.join(" · "));
+  }
+  const facts: string[] = [];
+  if (state.tables !== null) {
+    facts.push(state.tables === 1 ? "טבלה אחת" : `${count(state.tables)} טבלאות`);
+  }
+  if (state.rows_estimate !== null) {
+    facts.push(`כ-${count(state.rows_estimate)} רשומות`);
+  }
+  if (facts.length > 0) {
+    lines.push(facts.join(" · "));
+  }
+  return lines;
 }
 
 interface CardProps {
@@ -394,7 +440,7 @@ function promotionFailure(error: unknown): string {
 }
 
 /**
- * The three source cards.
+ * The source cards, and under them the place the information is kept.
  *
  * Its own component so that where a source *lives* is read only while the popup
  * is open. The button is on every page and asks for nothing until it is used -
@@ -408,45 +454,70 @@ function SourceCards({
   onOpenQueries,
 }: {
   data: KnowledgeSources;
-  onOpenQueries: () => void;
+  onOpenQueries: (source: SourceKind) => void;
 }) {
   const { data: config } = useUiConfig();
   const timeZone = config?.timezone ?? FALLBACK_TIMEZONE;
+  const storageId = useId();
 
   return (
-    <ul className="knowledge__cards">
-      <SourceCardRow
-        name="WhatsApp"
-        logo={whatsappLogo}
-        status={data.whatsapp.status}
-        lines={whatsappDetail(data.whatsapp, timeZone)}
-      >
-        <WhatsAppImportControl />
-      </SourceCardRow>
-      <SourceCardRow
-        name="ServiceNow"
-        logo={serviceNowLogo}
-        status={data.servicenow.status}
-        lines={serviceNowDetail(data.servicenow, timeZone)}
-        href={config?.servicenow_base_url}
-        linkLabel="פתיחת ServiceNow בלשונית חדשה"
-        // Not offered where nothing is configured: there is no request to show, and a mark that
-        // opens an empty window looks like it should have worked.
-        action={
-          data.servicenow.status === "not_configured" ? null : (
-            <ServiceNowQueriesButton onOpen={onOpenQueries} />
-          )
-        }
-      />
-      <SourceCardRow
-        name="Grafana DCI Dashboard"
-        logo={grafanaLogo}
-        status={data.grafana_dci.status}
-        lines={grafanaDetail(data.grafana_dci, timeZone)}
-        href={config?.grafana_dashboard_url}
-        linkLabel="פתיחת לוח ה-DCI ב-Grafana בלשונית חדשה"
-      />
-    </ul>
+    <>
+      <ul className="knowledge__cards">
+        <SourceCardRow
+          name="WhatsApp"
+          logo={whatsappLogo}
+          status={data.whatsapp.status}
+          lines={whatsappDetail(data.whatsapp, timeZone)}
+        >
+          <WhatsAppImportControl />
+        </SourceCardRow>
+        <SourceCardRow
+          name="ServiceNow"
+          logo={serviceNowLogo}
+          status={data.servicenow.status}
+          lines={serviceNowDetail(data.servicenow, timeZone)}
+          href={config?.servicenow_base_url}
+          linkLabel="פתיחת ServiceNow בלשונית חדשה"
+          // Not offered where nothing is configured: there is no request to show, and a mark that
+          // opens an empty window looks like it should have worked.
+          action={
+            data.servicenow.status === "not_configured" ? null : (
+              <SourceButton source="servicenow" onOpen={() => onOpenQueries("servicenow")} />
+            )
+          }
+        />
+        <SourceCardRow
+          name="Grafana DCI Dashboard"
+          logo={grafanaLogo}
+          status={data.grafana_dci.status}
+          lines={grafanaDetail(data.grafana_dci, timeZone)}
+          href={config?.grafana_dashboard_url}
+          linkLabel="פתיחת לוח ה-DCI ב-Grafana בלשונית חדשה"
+          // Always offered, unlike ServiceNow's: where Grafana is not set up the category is the
+          // place that says what to write and where, and what has been recorded so far.
+          action={<SourceButton source="grafana" onOpen={() => onOpenQueries("grafana")} />}
+        />
+      </ul>
+
+      {/* Not drawn by a backend that does not report its database: a card that says "not connected"
+          about a database the page is itself running on would be the one false thing on it. */}
+      {data.postgres ? (
+        <>
+          <h3 className="knowledge__subtitle" id={storageId}>
+            שמירת המידע של CloudVision
+          </h3>
+          <ul className="knowledge__cards" aria-labelledby={storageId}>
+            <SourceCardRow
+              name="Postgres DB"
+              logo={postgresLogo}
+              status={data.postgres.status}
+              lines={postgresDetail(data.postgres)}
+              action={<SourceButton source="postgres" onOpen={() => onOpenQueries("postgres")} />}
+            />
+          </ul>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -458,7 +529,8 @@ function SourceCards({
  */
 export function KnowledgeSourcesButton() {
   const [open, setOpen] = useState(false);
-  const [queriesOpen, setQueriesOpen] = useState(false);
+  // The category of the sources window that is open, if the window is.
+  const [queriesOpen, setQueriesOpen] = useState<SourceKind | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
@@ -472,7 +544,7 @@ export function KnowledgeSourcesButton() {
     // modal drawn outside the popup, so a click in it would read as "outside" and close the popup
     // - and the window with it, since it belongs to this component - and Escape, which the modal
     // owns, would close both instead of just the window.
-    if (!open || queriesOpen) {
+    if (!open || queriesOpen !== null) {
       return;
     }
     function onKeyDown(event: KeyboardEvent) {
@@ -536,11 +608,13 @@ export function KnowledgeSourcesButton() {
             </p>
           ) : null}
 
-          {data ? <SourceCards data={data} onOpenQueries={() => setQueriesOpen(true)} /> : null}
+          {data ? <SourceCards data={data} onOpenQueries={setQueriesOpen} /> : null}
         </div>
       ) : null}
 
-      {queriesOpen ? <ServiceNowQueriesDialog onClose={() => setQueriesOpen(false)} /> : null}
+      {queriesOpen !== null ? (
+        <SourcesDialog initialSource={queriesOpen} onClose={() => setQueriesOpen(null)} />
+      ) : null}
     </div>
   );
 }

@@ -1,0 +1,14 @@
+<!-- A mark for CloudVision's own database, drawn here: a database cylinder on the
+     blue PostgreSQL is usually shown in (#336791). It is a drawing of a database
+     and not PostgreSQL's elephant, which is the PostgreSQL Community
+     Association's trademark; it labels the card of the database and claims
+     nothing beyond that. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" focusable="false">
+  <title>Postgres DB</title>
+  <rect width="24" height="24" rx="5.4" fill="#336791" />
+  <g fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="12" cy="7" rx="5.8" ry="2.4" />
+    <path d="M6.2 7v10c0 1.35 2.6 2.4 5.8 2.4s5.8-1.05 5.8-2.4V7" />
+    <path d="M6.2 12c0 1.35 2.6 2.4 5.8 2.4s5.8-1.05 5.8-2.4" />
+  </g>
+</svg>

@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.services.dci import contract
+from app.services.dci.captures import panel_purpose
 from app.services.dci.config import REQUIRED_ROLES, DciSourceConfig
 from app.services.dci.grafana import GrafanaClient, GrafanaSourceError
 
@@ -93,7 +94,7 @@ def read_inventory(
                 contract.ERROR_QUERY_INVALID, f"panel {panel_id} is not on the dashboard"
             )
         queries, visible = _panel_queries(panel_id, panel)
-        results = client.query(queries)
+        results = client.query(queries, purpose=panel_purpose(panel_id))
         for ref in visible:
             label = f"panel {panel_id} query {ref}"
             result = results.get(ref)
@@ -130,6 +131,11 @@ def _panels(items: list[Any]) -> Iterator[dict[str, Any]]:
             continue
         yield item
         yield from _panels(item.get("panels") or [])
+
+
+def panels_of(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every panel of a dashboard in the order Grafana draws them, rows' own panels included."""
+    return list(_panels(dashboard.get("panels") or []))
 
 
 def _panels_by_id(items: list[Any]) -> dict[int, dict[str, Any]]:
@@ -280,4 +286,4 @@ def _custom_query_values(query: str) -> list[str]:
     return values
 
 
-__all__ = ["SourceInventory", "read_inventory", "required_fields"]
+__all__ = ["SourceInventory", "panels_of", "read_inventory", "required_fields"]

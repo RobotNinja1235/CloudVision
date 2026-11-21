@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     #: text and depends on no setting. A wrong pairing is caught from the answers
     #: (:mod:`app.services.servicenow.zone_guard`), not trusted.
     servicenow_query_literal_zone: str = "Asia/Jerusalem"
-    app_version: str = "0.2.0"
+    app_version: str = "0.2.1"
     service_name: str = "cloudvision-api"
 
     # --- Database ----------------------------------------------------------
@@ -1330,6 +1330,39 @@ class Settings(BaseSettings):
     #: Accepted runs a line may be missing from before it is deactivated. One
     #: absence from a complete inventory is not yet proof of decommissioning.
     dci_link_absence_grace_runs: int = 3
+    #: How much of Grafana's answer to each request is kept, as text, so that the window beside the
+    #: sources can show what Grafana returned (the owner, 2026-11-21): the whole answer when it
+    #: fits, otherwise its first part. 0 keeps only the shape of the answer - its fields, their
+    #: types and a few rows - and no text.
+    grafana_last_answer_bytes: int = 262_144
+    #: How often the scheduler reads the whole dashboard once, panel by panel, to show what Grafana
+    #: holds beyond the panels the DCI source names. 0: never from the scheduler (the command
+    #: ``python -m app.jobs.grafana_inspect`` still can).
+    grafana_inspection_interval_hours: int = 24
+    #: The most panels one such reading asks for. A dashboard with more is read in its own order and
+    #: the rest are named, not asked for.
+    grafana_inspection_max_panels: int = 30
+
+    @field_validator("grafana_last_answer_bytes")
+    @classmethod
+    def _grafana_answer_bytes_bounded(cls, value: int) -> int:
+        if not 0 <= value <= 4_194_304:
+            raise ValueError("must be between 0 and 4194304 bytes")
+        return value
+
+    @field_validator("grafana_inspection_interval_hours")
+    @classmethod
+    def _grafana_inspection_interval_bounded(cls, value: int) -> int:
+        if not 0 <= value <= 168:
+            raise ValueError("must be between 0 and 168 hours")
+        return value
+
+    @field_validator("grafana_inspection_max_panels")
+    @classmethod
+    def _grafana_inspection_panels_bounded(cls, value: int) -> int:
+        if not 1 <= value <= 100:
+            raise ValueError("must be between 1 and 100 panels")
+        return value
 
     @field_validator("grafana_dci_panel_ids")
     @classmethod

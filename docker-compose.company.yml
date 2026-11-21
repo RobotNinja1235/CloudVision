@@ -16,7 +16,7 @@
 name: cloudvision-company
 
 x-cloudvision: &cloudvision
-  image: ${CLOUDVISION_IMAGE:-cloudvision:0.2.0}
+  image: ${CLOUDVISION_IMAGE:-cloudvision:0.2.1}
   env_file: .env
   environment:
     # The database of THIS file, whatever DATABASE_URL says in .env: the service is called "db".

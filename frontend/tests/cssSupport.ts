@@ -19,6 +19,7 @@ export const STYLES_DIR = join(HERE, "..", "src", "styles");
 /** The sheets that draw the bright look, which is the look the dark one must leave alone. */
 export const BRIGHT_SHEETS = [
   "global.css",
+  "sources.css",
   "dashboards.css",
   "record-detail.css",
   "ai-motion.css",

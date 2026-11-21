@@ -1,0 +1,1430 @@
+/* --- the sources window ---------------------------------------------------------------------------
+   One window for the three places CloudVision's information passes through (the owner, 2026-11-21):
+   ServiceNow, Grafana, and the Postgres database it is kept in. The frame, the header and the
+   ServiceNow list are in global.css (`.sn-queries`); this sheet is the choice of source, the two
+   categories that are new - `.gf-*` for Grafana, `.pg-*` for Postgres DB - and the heading of the
+   popup that opens the window.
+
+   Only tokens of the page are used - no colour is written here - so the dark theme answers for all of
+   it without a rule of its own, and the ratchet in darkTheme.test.ts has nothing to ask about.
+   ---------------------------------------------------------------------------------------------------- */
+
+.modal-dialog.sn-queries {
+  --sources-mono: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  /* The three categories differ in length. A window that keeps its height does not jump when the
+     reader moves between them; it grows past this only for a list that needs it. */
+  min-height: min(44rem, calc(100vh - 4.6rem));
+}
+
+/* --- the popup: where the information is kept -------------------------------------------------- */
+
+.knowledge__subtitle {
+  margin: 1rem 0 0.6rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-heading);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+/* --- the choice of source ---------------------------------------------------------------------- */
+
+.sn-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.6rem 1.3rem;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-surface-muted);
+}
+
+.sn-sources__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 1rem 0.4rem 0.9rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.sn-sources__tab:hover {
+  background-color: var(--color-surface);
+  color: var(--color-heading);
+}
+
+.sn-sources__tab[aria-selected="true"] {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-surface);
+  color: var(--color-heading);
+  box-shadow: var(--shadow-sm);
+}
+
+.sn-sources__tab:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.sn-sources__logo {
+  flex: none;
+  width: 1.3rem;
+  height: 1.3rem;
+  border-radius: 0.3rem;
+  object-fit: contain;
+}
+
+/* What is under the choice of source: the category itself, which scrolls inside its own body. */
+.sn-queries__pane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* --- Postgres DB ------------------------------------------------------------------------------- */
+
+.pg {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* The six hues of the families of tables, set once and read by whatever is drawn in one: the chip, the
+   dot, the part of the bar, the edge of the row. A hue nobody named is the grey. */
+.pg-chip,
+.pg-row,
+.pg-share__item,
+.pg-share__part {
+  --hue: var(--sn-family-5);
+  --hue-ground: var(--sn-family-5-ground);
+  --hue-text: var(--sn-family-5-text);
+}
+
+.pg-chip[data-hue="1"],
+.pg-row--1,
+.pg-share__item--1,
+.pg-share__part--1 {
+  --hue: var(--sn-family-1);
+  --hue-ground: var(--sn-family-1-ground);
+  --hue-text: var(--sn-family-1-text);
+}
+
+.pg-chip[data-hue="2"],
+.pg-row--2,
+.pg-share__item--2,
+.pg-share__part--2 {
+  --hue: var(--sn-family-2);
+  --hue-ground: var(--sn-family-2-ground);
+  --hue-text: var(--sn-family-2-text);
+}
+
+.pg-chip[data-hue="3"],
+.pg-row--3,
+.pg-share__item--3,
+.pg-share__part--3 {
+  --hue: var(--sn-family-3);
+  --hue-ground: var(--sn-family-3-ground);
+  --hue-text: var(--sn-family-3-text);
+}
+
+.pg-chip[data-hue="4"],
+.pg-row--4,
+.pg-share__item--4,
+.pg-share__part--4 {
+  --hue: var(--sn-family-4);
+  --hue-ground: var(--sn-family-4-ground);
+  --hue-text: var(--sn-family-4-text);
+}
+
+.pg-chip[data-hue="6"],
+.pg-row--6,
+.pg-share__item--6,
+.pg-share__part--6 {
+  --hue: var(--sn-family-6);
+  --hue-ground: var(--sn-family-6-ground);
+  --hue-text: var(--sn-family-6-text);
+}
+
+.pg-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.6rem;
+}
+
+.pg-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+}
+
+.pg-stat__label {
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.pg-stat__value {
+  color: var(--color-heading);
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* A name, not a figure (the database, a migration): the monospace, smaller, and it wraps after an
+   underscore rather than inside a word. */
+.pg-stat__value--id {
+  font-family: var(--sources-mono);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.pg-stat__hint {
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.pg-ext {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.pg-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.6rem;
+  border: 1px solid var(--hue);
+  border-radius: var(--radius-pill);
+  background-color: var(--hue-ground);
+  color: var(--hue-text);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pg-chip--plain {
+  border-color: var(--color-border-strong);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-family: var(--sources-mono);
+  font-weight: 600;
+}
+
+/* How the room is shared: one bar, and under it the families, each a button that narrows the list. */
+.pg-share {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+}
+
+.pg-share__bar {
+  display: flex;
+  height: 0.75rem;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-muted);
+}
+
+.pg-share__part {
+  display: block;
+  flex: 0 0 auto;
+  min-width: 2px;
+  height: 100%;
+  background-color: var(--hue);
+}
+
+.pg-share__part + .pg-share__part {
+  margin-inline-start: 1px;
+}
+
+.pg-share__legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.3rem 0.8rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pg-share__item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.pg-share__item:hover {
+  background-color: var(--color-surface-muted);
+}
+
+.pg-share__item[aria-pressed="true"] {
+  border-color: var(--hue);
+  background-color: var(--hue-ground);
+  color: var(--hue-text);
+}
+
+.pg-share__item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.pg-share__dot {
+  flex: none;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  background-color: var(--hue);
+}
+
+.pg-share__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.pg-share__figures {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.pg-share__sub {
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.pg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+}
+
+.pg-filter {
+  flex: 1 1 12rem;
+  max-width: 20rem;
+}
+
+.pg-filter input {
+  width: 100%;
+  padding: 0.3rem 0.85rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.pg-filter input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.pg-order {
+  display: inline-flex;
+  margin-inline-start: auto;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+}
+
+.pg-order button {
+  padding: 0.25rem 0.85rem;
+  border: 0;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pg-order button[aria-pressed="true"] {
+  background-color: var(--color-accent);
+  color: var(--color-surface);
+}
+
+.pg-order button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.pg-clear {
+  padding: 0.22rem 0.75rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pg-clear:hover {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.pg-clear:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* The tables: a name, how many rows, and what they weigh - the same three columns in the header and
+   in every row. The numbers are aligned to the same edge whatever the page's direction. */
+.pg-head,
+.pg-row__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem 11rem;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.pg-head {
+  margin-block-end: -0.4rem;
+  padding: 0 0.95rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.pg-head span:nth-child(n + 2) {
+  text-align: right;
+}
+
+.pg-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+}
+
+.pg-row {
+  border-top: 1px solid var(--color-border);
+  border-inline-start: 3px solid var(--hue);
+}
+
+.pg-row:first-child {
+  border-top: 0;
+}
+
+.pg-row__main {
+  width: 100%;
+  padding: 0.55rem 0.8rem;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.pg-row__main:hover {
+  background-color: var(--color-surface-muted);
+}
+
+.pg-row__main:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.pg-row__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.55rem;
+  min-width: 0;
+}
+
+.pg-row__name code {
+  color: var(--color-heading);
+  font-family: var(--sources-mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pg-row__chevron {
+  flex: none;
+  width: 0.95rem;
+  height: 0.95rem;
+  color: var(--color-text-muted);
+  transition: transform 160ms ease;
+}
+
+.pg-row__main[aria-expanded="true"] .pg-row__chevron {
+  transform: rotate(180deg);
+}
+
+.pg-row__rows {
+  color: var(--color-heading);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: right;
+}
+
+.pg-row__empty,
+.pg-row__unknown {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.pg-row__size {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.3rem;
+  color: var(--color-heading);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.pg-row__bar {
+  display: block;
+  width: 100%;
+  height: 0.32rem;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-muted);
+}
+
+.pg-row__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--hue);
+}
+
+.pg-row__detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.7rem 1rem;
+  margin: 0;
+  padding: 0.75rem 0.95rem 0.85rem;
+  border-top: 1px dashed var(--color-border);
+  background-color: var(--color-surface-muted);
+  font-size: 0.82rem;
+}
+
+.pg-row__detail dt {
+  color: var(--color-text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.pg-row__detail dd {
+  margin: 0.1rem 0 0;
+  color: var(--color-heading);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.pg-row__sub {
+  margin-inline-start: 0.45rem;
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.pg-row__comment {
+  grid-column: 1 / -1;
+}
+
+.pg-row__comment dd {
+  color: var(--color-text);
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.pg-sub {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+}
+
+/* --- Grafana ----------------------------------------------------------------------------------- */
+
+.gf {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.gf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.9rem 1.05rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+}
+
+.gf-card__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  color: var(--color-heading);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.gf-count {
+  padding: 0.02rem 0.55rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.gf-muted {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.gf-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.6rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.gf-chip--ok {
+  border-color: var(--color-ok);
+  background-color: var(--color-ok-surface);
+  color: var(--color-ok);
+}
+
+.gf-chip--warn {
+  border-color: var(--color-warn);
+  background-color: var(--color-warn-surface);
+  color: var(--color-warn);
+}
+
+.gf-chip--bad {
+  border-color: var(--color-error);
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+}
+
+.gf-chip--quiet {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-muted);
+}
+
+.gf-chip--accent {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.gf-chip--plain {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text);
+  font-family: var(--sources-mono);
+  font-weight: 600;
+}
+
+.gf-code {
+  padding: 0.02rem 0.4rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.3rem;
+  background-color: var(--color-surface-muted);
+  color: var(--color-heading);
+  font-family: var(--sources-mono);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+
+.gf-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.8rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.gf-button:hover {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.gf-button svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.gf-button:focus-visible,
+.gf-link:focus-visible,
+.gf-copy:focus-visible,
+.gf-tabs__tab:focus-visible,
+.gf-request__head:focus-visible,
+.gf-sample:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.gf-link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* The connection: the edge says in colour what the words say - set up and read, or not. */
+.gf-connection {
+  border-top: 3px solid var(--color-border-strong);
+}
+
+.gf-connection[data-state="configured"] {
+  border-top-color: var(--color-ok);
+}
+
+.gf-connection[data-state="inspect_only"] {
+  border-top-color: var(--color-warn);
+}
+
+.gf-connection__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+}
+
+.gf-host {
+  color: var(--color-heading);
+  font-family: var(--sources-mono);
+  font-size: 0.92rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.gf-connection__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-inline-start: auto;
+}
+
+.gf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.8rem 1.3rem;
+  margin: 0;
+}
+
+.gf-grid dt {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.gf-grid dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+  min-width: 0;
+  margin: 0.15rem 0 0;
+  color: var(--color-heading);
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.gf-run {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+}
+
+.gf-alert,
+.gf-ok,
+.gf-empty,
+.gf-hint,
+.gf-note {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.65;
+}
+
+.gf-alert {
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--color-error);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-error-surface);
+  color: var(--color-error);
+}
+
+.gf-ok {
+  padding: 0.5rem 0.8rem;
+  border: 1px solid var(--color-ok);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-ok-surface);
+  color: var(--color-ok);
+  font-weight: 600;
+}
+
+.gf-empty {
+  padding: 0.6rem 0.8rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+
+.gf-hint,
+.gf-note {
+  color: var(--color-text-muted);
+}
+
+.gf-note {
+  font-size: 0.8rem;
+}
+
+/* Not set up, or set up only to look: what to write, and where. */
+.gf-setup {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+}
+
+.gf-setup h4 {
+  margin: 0;
+  color: var(--color-heading);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.gf-setup ol,
+.gf-setup p {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.87rem;
+  line-height: 1.9;
+}
+
+.gf-setup ol {
+  padding-inline-start: 1.3rem;
+}
+
+.gf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.gf-table th {
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--color-border-strong);
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-align: start;
+}
+
+.gf-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: middle;
+}
+
+.gf-table td .gf-muted {
+  margin-inline-start: 0.5rem;
+}
+
+.gf-panelcheck {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.gf-panelcheck li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.gf-fieldlist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gf-fieldlist li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.12rem 0.3rem 0.12rem 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-muted);
+}
+
+/* The requests, in two kinds: what the sync reads, and what the wider check reads. */
+.gf-phase {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.gf-phase__title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  padding-block-end: 0.4rem;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-heading);
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.gf-phase__lead {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.84rem;
+  line-height: 1.65;
+}
+
+.gf-requests {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gf-request {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+}
+
+.gf-request__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.5fr) auto auto;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+  width: 100%;
+  padding: 0.6rem 0.85rem;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.gf-request__head:hover {
+  background-color: var(--color-surface-muted);
+}
+
+.gf-request__head:focus-visible {
+  outline-offset: -2px;
+}
+
+.gf-request__chevron {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--color-text-muted);
+  transition: transform 160ms ease;
+}
+
+.gf-request__head[aria-expanded="true"] .gf-request__chevron {
+  transform: rotate(180deg);
+}
+
+.gf-request__what {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.gf-request__what strong {
+  color: var(--color-heading);
+  font-size: 0.9rem;
+}
+
+.gf-request__path {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  color: var(--color-text);
+  font-family: var(--sources-mono);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.gf-request__end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+}
+
+.gf-request__meta {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.05rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gf-request__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.8rem 1rem 1rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.gf-tabs {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.gf-tabs__tab {
+  margin-bottom: -1px;
+  padding: 0.35rem 0.85rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gf-tabs__tab:hover {
+  color: var(--color-heading);
+}
+
+.gf-tabs__tab[aria-selected="true"] {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-heading);
+}
+
+.gf-tabs__tab:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The answer itself, and the request that was sent: the JSON of ServiceNow's output box, in the same
+   monospace and the same marking of names (`.sn-query__output-body`, `.sn-json__key`). */
+.gf-raw {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-muted);
+}
+
+.gf-raw__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 0.82rem;
+}
+
+.gf-raw__bar .gf-button:first-of-type {
+  margin-inline-start: auto;
+}
+
+.gf-raw__cut {
+  color: var(--color-warn);
+  font-weight: 600;
+}
+
+.gf-raw__body {
+  max-height: 26rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-muted);
+}
+
+.gf-raw .gf-raw__body {
+  border: 0;
+  border-radius: 0;
+}
+
+/* What an answer holds, laid out to be read. */
+.gf-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.gf-view__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.3rem 0 0;
+  color: var(--color-heading);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.gf-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.6rem 1.3rem;
+  margin: 0;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-muted);
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.gf-facts li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.gf-facts__label {
+  color: var(--color-text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.gf-facts__value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--color-heading);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.gf-mono {
+  font-family: var(--sources-mono);
+  font-size: 0.82rem;
+}
+
+.gf-copy {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.gf-copy:hover {
+  border-color: var(--color-accent-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.gf-copy svg {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.gf-panels,
+.gf-vars,
+.gf-dashboards,
+.gf-fields,
+.gf-panel__queries {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gf-panel {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+}
+
+.gf-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+}
+
+.gf-panel__id {
+  min-width: 2rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.gf-panel__title {
+  color: var(--color-heading);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.gf-panel__sub {
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+}
+
+.gf-panel__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.9rem;
+  margin-top: 0.35rem;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+.gf-panel__queries {
+  margin-top: 0.55rem;
+}
+
+/* The fields of a frame: pills in a row, as in the list of every field Grafana returned. */
+.gf-fields {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.5rem;
+}
+
+.gf-fields li {
+  gap: 0.35rem;
+  padding: 0.12rem 0.3rem 0.12rem 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-muted);
+}
+
+.gf-panel__queries li,
+.gf-vars li,
+.gf-dashboards li,
+.gf-fields li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  font-size: 0.84rem;
+}
+
+.gf-vars li,
+.gf-dashboards li {
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+}
+
+.gf-panel__queries code,
+.gf-vars code {
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text);
+  font-family: var(--sources-mono);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.gf-result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+}
+
+.gf-result__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+  color: var(--color-heading);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.gf-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed var(--color-border);
+}
+
+.gf-frame__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.8rem;
+  font-size: 0.86rem;
+}
+
+/* Identifiers and values are Latin: the columns run left to right, in the order of the fields. */
+.gf-sample {
+  max-height: 16rem;
+  direction: ltr;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.gf-sample table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--sources-mono);
+  font-size: 0.78rem;
+}
+
+.gf-sample th,
+.gf-sample td {
+  padding: 0.28rem 0.6rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.gf-sample th {
+  position: sticky;
+  top: 0;
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-weight: 700;
+}
+
+.gf-null {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.gf-sample__more {
+  margin: 0;
+  padding: 0.45rem 0.65rem;
+  color: var(--color-text-muted);
+  direction: rtl;
+  font-family: inherit;
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+/* A narrow window: the request's row folds to two lines, the table's columns shrink. */
+@media (max-width: 60rem) {
+  .gf-request__head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .gf-request__path,
+  .gf-request__end,
+  .gf-request__meta {
+    grid-column: 2;
+  }
+
+  .gf-request__meta {
+    align-items: flex-start;
+  }
+
+  .pg-head,
+  .pg-row__main {
+    grid-template-columns: minmax(0, 1fr) 5.5rem 8rem;
+  }
+}

@@ -66,6 +66,12 @@ class TestGlobalCadence:
         per-domain intervals are listed explicitly, which means adding a fourth
         domain interval - or, far more importantly, a per-dataset one - still
         fails here rather than slipping past.
+
+        One more is listed on purpose (2026-11-21): how often the wider look at
+        Grafana - every dashboard the token sees, every panel's own query - is
+        repeated. It is not a dataset's cadence and not a second schedule for
+        the same read: it is a diagnostic that asks many times what the sync
+        asks once, so it runs a day apart where the sync runs minutes apart.
         """
         interval_fields = {name for name in Settings.model_fields if "interval" in name}
 
@@ -78,7 +84,8 @@ class TestGlobalCadence:
             "servicenow_sync_interval_minutes",
             "whatsapp_monitor_interval_minutes",
             "grafana_sync_interval_minutes",
-        }, "one interval per domain, and no others"
+            "grafana_inspection_interval_hours",
+        }, "one interval per domain, one for the diagnostic look at Grafana, and no others"
 
     def test_no_dataset_has_an_interval_of_its_own(self) -> None:
         """Named datasets must not appear in any interval setting."""

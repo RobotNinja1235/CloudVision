@@ -149,9 +149,9 @@ class TestSynchronisationSettings:
 
         example = Path(__file__).resolve().parents[3] / ".env.example"
         line = next(
-            row
+            row.removeprefix("# ")
             for row in example.read_text(encoding="utf-8").splitlines()
-            if row.startswith("SERVICENOW_SYNC_INTERVAL_MINUTES=")
+            if row.removeprefix("# ").startswith("SERVICENOW_SYNC_INTERVAL_MINUTES=")
         )
 
         assert line.split("=", 1)[1].strip() == "60"

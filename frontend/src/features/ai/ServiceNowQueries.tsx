@@ -1,15 +1,23 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { useDatabaseTables, useServiceNowOutput, useServiceNowQueries } from "@/api/sessions";
+import type { UseQueryResult } from "@tanstack/react-query";
+
+import { useServiceNowOutput } from "@/api/sessions";
 import { useAppTimeZone } from "@/api/uiConfig";
 import { copyText } from "@/components/copyText";
-import { ModalDialog } from "@/components/ModalDialog";
-import type { GeneralSyncTable, ServiceNowQuery, ServiceNowQueryRules } from "@/types/sessions";
+import type {
+  GeneralSyncTable,
+  ServiceNowQueries,
+  ServiceNowQuery,
+  ServiceNowQueryRules,
+} from "@/types/sessions";
 
-import { DatabaseTablesPanel } from "./DatabaseTablesPanel";
 import { GeneralSyncSummary, StatusChip } from "./GeneralSyncPanel";
 import { tableSentence } from "./generalSyncWords";
-import { KEY_LINE, formatBytes, indentJson } from "./jsonText";
+import { formatBytes, indentJson } from "./jsonText";
+import { CheckIcon, ChevronIcon, CopyIcon, Json, Svg, type IconProps } from "./queriesKit";
+import { formatClock, formatWhen, rowsLabel, zoneName } from "./queriesFormat";
+import { CONFIRMATION_MS, FAILURE_MS, type CopyState } from "./useCopy";
 import { splitAddress } from "./queryAddress";
 
 /**
@@ -413,70 +421,7 @@ function CadenceGuide({
   );
 }
 
-// --- marks -------------------------------------------------------------------------------------
-
-interface IconProps {
-  className?: string;
-}
-
-function Svg({ className, children }: IconProps & { children: React.ReactNode }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      focusable="false"
-    >
-      {children}
-    </svg>
-  );
-}
-
-/**
- * A console: a window with a prompt in it. Not the chain of the link beside it (that opens the
- * instance) and not the cylinder of the popup (that is where the data lives) - this one is the
- * request itself, the thing typed and sent.
- */
-function QueryIcon({ className }: IconProps) {
-  return (
-    <Svg className={className}>
-      <rect x="3" y="4.5" width="18" height="15" rx="2.6" />
-      <path d="M3 9.5h18" />
-      <path d="M7.4 13l2.5 1.9-2.5 1.9" />
-      <path d="M12.6 16.8h4" />
-    </Svg>
-  );
-}
-
-function CopyIcon({ className }: IconProps) {
-  return (
-    <Svg className={className}>
-      <rect x="9" y="9" width="11" height="11" rx="2.2" />
-      <path d="M5 15V6.2C5 5.5 5.5 5 6.2 5H15" />
-    </Svg>
-  );
-}
-
-function CheckIcon({ className }: IconProps) {
-  return (
-    <Svg className={className}>
-      <path d="M5 12.5l4.5 4.5L19 7.5" />
-    </Svg>
-  );
-}
-
-function ChevronIcon({ className }: IconProps) {
-  return (
-    <Svg className={className}>
-      <path d="M6 9.5l6 6 6-6" />
-    </Svg>
-  );
-}
+// --- marks -----------------------------------------------------------------------------------
 
 function InfoIcon({ className }: IconProps) {
   return (
@@ -493,15 +438,6 @@ function ClockIcon({ className }: IconProps) {
     <Svg className={className}>
       <circle cx="12" cy="12" r="8.6" />
       <path d="M12 7.4V12l3 1.9" />
-    </Svg>
-  );
-}
-
-function RefreshIcon({ className }: IconProps) {
-  return (
-    <Svg className={className}>
-      <path d="M20 11a8 8 0 1 0-2.3 5.7" />
-      <path d="M20 5v6h-6" />
     </Svg>
   );
 }
@@ -527,52 +463,6 @@ function Breakable({ text }: { text: string }) {
 }
 
 // --- one table ---------------------------------------------------------------------------------
-
-/** Day-month-year and a clock, the way the rest of the product writes a time, in `timeZone`. */
-function formatWhen(
-  value: string | null,
-  timeZone: string,
-): { short: string; long: string } | null {
-  if (!value) {
-    return null;
-  }
-  const when = new Date(value);
-  if (Number.isNaN(when.getTime())) {
-    return null;
-  }
-  const date = when.toLocaleDateString("he-IL", {
-    timeZone,
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-  const time = when.toLocaleTimeString("he-IL", { timeZone, hour: "2-digit", minute: "2-digit" });
-  return {
-    short: `${date} ${time}`,
-    long: when.toLocaleString("he-IL", { timeZone, dateStyle: "medium", timeStyle: "medium" }),
-  };
-}
-
-/** The name of a zone for a reader: Israel's own is said as the clock they know. */
-function zoneName(timeZone: string): string {
-  return timeZone === "Asia/Jerusalem" ? "שעון ישראל" : timeZone;
-}
-
-/** The clock alone: "16:06", in `timeZone`. */
-function formatClock(value: string | null, timeZone: string): string | null {
-  if (!value) {
-    return null;
-  }
-  const when = new Date(value);
-  if (Number.isNaN(when.getTime())) {
-    return null;
-  }
-  return when.toLocaleTimeString("he-IL", { timeZone, hour: "2-digit", minute: "2-digit" });
-}
-
-function rowsLabel(count: number): string {
-  return count === 1 ? "רשומה אחת" : `${count} רשומות`;
-}
 
 /**
  * How the request ended, and what the answer held.
@@ -654,39 +544,6 @@ function Outcome({
     );
   }
   return <>{part === "status" ? statusChips : chips}</>;
-}
-
-/** How long a confirmation stays, and how long a failure does (it carries an instruction). */
-const CONFIRMATION_MS = 1800;
-const FAILURE_MS = 6000;
-
-type CopyState = "idle" | "done" | "failed";
-
-/** The answer, indented, with the name of each member marked. */
-function Json({ text }: { text: string }) {
-  const lines = text.split("\n");
-  return (
-    <>
-      {lines.map((line, index) => {
-        const member = KEY_LINE.exec(line);
-        return (
-          <Fragment key={index}>
-            {member ? (
-              <>
-                {member[1]}
-                <span className="sn-json__key">{member[2]}</span>
-                {member[3]}
-                {member[4]}
-              </>
-            ) : (
-              line
-            )}
-            {index < lines.length - 1 ? "\n" : null}
-          </Fragment>
-        );
-      })}
-    </>
-  );
 }
 
 /**
@@ -1169,25 +1026,40 @@ function GuideMark({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** The three lists of the window: what the hourly pull asks, what the first sync asked, what the database holds. */
-type Category = "hourly" | "general" | "database";
+/**
+ * The two lists ServiceNow has in the sources window: what the hourly pull asks, and what the first
+ * sync (the general one) asked. The database the rows end up in is a source of its own now
+ * ("Postgres DB"), no longer a third list here (the owner, 2026-11-21).
+ */
+export type ServiceNowCategory = "hourly" | "general";
 
-const CATEGORY_LABELS: Record<Category, string> = {
+const CATEGORY_LABELS: Record<ServiceNowCategory, string> = {
   hourly: "סנכרון שעתי",
   general: "סנכרון כללי",
-  database: "טבלאות מהDB",
 };
 
-const CATEGORY_ORDER: Category[] = ["hourly", "general", "database"];
+const CATEGORY_ORDER: ServiceNowCategory[] = ["hourly", "general"];
 
-export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
-  const titleId = useId();
-  const [category, setCategory] = useState<Category>("hourly");
+/**
+ * ServiceNow's side of the sources window: the two lists, each table with the last GET that left for it.
+ *
+ * What is around it - the header, the choice of source, the refresh - is `SourcesDialog`'s. The query
+ * is the dialog's too, so that the refresh in the header asks again for what is on show, and the
+ * list the reader chose stays chosen when they look at another source and come back.
+ */
+export function ServiceNowPane({
+  query,
+  category,
+  onCategory,
+}: {
+  query: UseQueryResult<ServiceNowQueries>;
+  category: ServiceNowCategory;
+  onCategory: (category: ServiceNowCategory) => void;
+}) {
+  const paneId = useId();
   const [all, setAll] = useState({ on: false, presses: 0 });
   const expandAll = all.on;
-  const query = useServiceNowQueries(true);
   const data = query.data;
-  const databaseTables = useDatabaseTables(category === "database");
   const timeZone = useAppTimeZone();
   const updated = query.dataUpdatedAt
     ? formatWhen(new Date(query.dataUpdatedAt).toISOString(), timeZone)
@@ -1262,33 +1134,7 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
       : null;
 
   return (
-    <ModalDialog titleId={titleId} onClose={onClose} className="sn-queries">
-      <header className="sn-queries__header">
-        {/* First, so on a page that reads right to left it is the rightmost thing in the header. */}
-        <button type="button" className="sn-queries__close" aria-label="סגירה" onClick={onClose}>
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M6 6l12 12M18 6L6 18" />
-          </svg>
-        </button>
-        <div className="sn-queries__heading">
-          <div className="sn-queries__headline">
-            <h2 id={titleId} className="sn-queries__title" tabIndex={-1}>
-              {QUERIES_TITLE}
-            </h2>
-            <p className="sn-queries__lede">הבקשה האחרונה שנשלחה לכל טבלה בServiceNow.</p>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="sn-queries__refresh"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          <RefreshIcon className="sn-queries__refresh-icon" />
-          {query.isFetching ? "מרענן…" : "רענון"}
-        </button>
-      </header>
-
+    <>
       <div className="sn-tabs" role="tablist" aria-label="קטגוריות של הבקשות">
         {CATEGORY_ORDER.map((name, index) => {
           const selected = category === name;
@@ -1297,21 +1143,19 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
               ? data
                 ? asked.length
                 : null
-              : name === "general"
-                ? (data?.general?.tables.length ?? (data ? 0 : null))
-                : (databaseTables.data?.total_tables ?? null);
+              : (data?.general?.tables.length ?? (data ? 0 : null));
           return (
             <button
               key={name}
               type="button"
               role="tab"
-              id={`${titleId}-tab-${name}`}
+              id={`${paneId}-tab-${name}`}
               aria-selected={selected}
-              aria-controls={`${titleId}-panel`}
+              aria-controls={`${paneId}-panel`}
               tabIndex={selected ? 0 : -1}
               className="sn-tabs__tab"
               data-category={name}
-              onClick={() => setCategory(name)}
+              onClick={() => onCategory(name)}
               onKeyDown={(event) => {
                 // The page runs right to left: the left arrow goes on, the right one goes back.
                 const step = event.key === "ArrowLeft" ? 1 : event.key === "ArrowRight" ? -1 : 0;
@@ -1322,8 +1166,8 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
                 const next =
                   CATEGORY_ORDER[(index + step + CATEGORY_ORDER.length) % CATEGORY_ORDER.length];
                 if (next) {
-                  setCategory(next);
-                  document.getElementById(`${titleId}-tab-${next}`)?.focus();
+                  onCategory(next);
+                  document.getElementById(`${paneId}-tab-${next}`)?.focus();
                 }
               }}
             >
@@ -1371,38 +1215,12 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
 
       <div
         className="sn-queries__body"
-        id={`${titleId}-panel`}
+        id={`${paneId}-panel`}
         role="tabpanel"
-        aria-labelledby={`${titleId}-tab-${category}`}
-        aria-busy={
-          (category === "database" ? databaseTables.isFetching : query.isFetching)
-            ? true
-            : undefined
-        }
+        aria-labelledby={`${paneId}-tab-${category}`}
+        aria-busy={query.isFetching ? true : undefined}
       >
-        {category === "database" ? (
-          databaseTables.isPending ? (
-            <div role="status" className="sn-queries__state">
-              <span className="visually-hidden">סופר את הטבלאות…</span>
-              {[0, 1, 2].map((index) => (
-                <span key={index} className="skeleton sn-queries__skeleton" />
-              ))}
-            </div>
-          ) : databaseTables.isError ? (
-            <div role="alert" className="sn-queries__state">
-              לא ניתן לטעון את רשימת הטבלאות.
-              <button
-                type="button"
-                className="panel__retry"
-                onClick={() => void databaseTables.refetch()}
-              >
-                ניסיון נוסף
-              </button>
-            </div>
-          ) : (
-            <DatabaseTablesPanel data={databaseTables.data} />
-          )
-        ) : query.isPending ? (
+        {query.isPending ? (
           <div role="status" className="sn-queries__state">
             <span className="visually-hidden">טוען את הבקשות…</span>
             {[0, 1, 2].map((index) => (
@@ -1435,9 +1253,9 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
             <section
               className="sn-cadence"
               data-cadence="hourly"
-              aria-labelledby={`${titleId}-hourly`}
+              aria-labelledby={`${paneId}-hourly`}
             >
-              <h3 className="sn-cadence__title" id={`${titleId}-hourly`}>
+              <h3 className="sn-cadence__title" id={`${paneId}-hourly`}>
                 בקשות כל שעה
                 <span className="sn-cadence__count">
                   {hourlyGroups.reduce((sum, group) => sum + group.tables.length, 0)}
@@ -1448,9 +1266,9 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
             <section
               className="sn-cadence"
               data-cadence="weekly"
-              aria-labelledby={`${titleId}-weekly`}
+              aria-labelledby={`${paneId}-weekly`}
             >
-              <h3 className="sn-cadence__title" id={`${titleId}-weekly`}>
+              <h3 className="sn-cadence__title" id={`${paneId}-weekly`}>
                 בקשות שבועיות
                 <span className="sn-cadence__count">
                   {weeklyGroups.reduce((sum, group) => sum + group.tables.length, 0)}
@@ -1475,27 +1293,6 @@ export function ServiceNowQueriesDialog({ onClose }: { onClose: () => void }) {
           </>
         ) : null}
       </div>
-    </ModalDialog>
-  );
-}
-
-/**
- * The mark beside the link to the instance: opens the window above.
- *
- * The same size and manner as the link, so the two read as a pair; a button, not a link, because it
- * opens something here rather than going somewhere.
- */
-export function ServiceNowQueriesButton({ onOpen }: { onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      className="knowledge__link knowledge__link--button"
-      aria-label={QUERIES_TITLE}
-      title={QUERIES_TITLE}
-      aria-haspopup="dialog"
-      onClick={onOpen}
-    >
-      <QueryIcon className="knowledge__link-icon" />
-    </button>
+    </>
   );
 }

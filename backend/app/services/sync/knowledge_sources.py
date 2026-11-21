@@ -40,7 +40,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.common import SOURCE_SERVICENOW, SOURCE_WHATSAPP
@@ -101,6 +102,23 @@ class GrafanaDciSourceStatus:
 
 
 @dataclass(frozen=True)
+class PostgresSourceStatus:
+    """CloudVision's own database, where everything above is kept (the owner, 2026-11-21).
+
+    Not a source of knowledge but the place it is stored; the popup says so under a heading of its
+    own. Counts and sizes only, and the planner's estimate of the rows, because the popup is opened
+    often and an exact count of every table is the window's job, not the popup's.
+    """
+
+    status: str
+    database: str | None = None
+    server_version: str | None = None
+    size_bytes: int | None = None
+    tables: int | None = None
+    rows_estimate: int | None = None
+
+
+@dataclass(frozen=True)
 class KnowledgeSourcesStatus:
     """Everything the knowledge-source popup needs, and nothing else."""
 
@@ -108,6 +126,7 @@ class KnowledgeSourcesStatus:
     whatsapp: WhatsAppSourceStatus
     servicenow: ServiceNowSourceStatus
     grafana_dci: GrafanaDciSourceStatus
+    postgres: PostgresSourceStatus
 
 
 def whatsapp_status(session: Session) -> WhatsAppSourceStatus:
@@ -193,6 +212,42 @@ def grafana_dci_status(session: Session) -> GrafanaDciSourceStatus:
     return GrafanaDciSourceStatus(status=STATUS_READY, last_successful_sync_at=last_success)
 
 
+_POSTGRES = text(
+    """
+    SELECT current_database() AS database,
+           current_setting('server_version') AS server_version,
+           pg_database_size(current_database())::bigint AS size_bytes,
+           count(*)::int AS tables,
+           COALESCE(sum(GREATEST(c.reltuples, 0)), 0)::bigint AS rows_estimate
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+    """
+)
+
+
+def postgres_status(session: Session) -> PostgresSourceStatus:
+    """The database as the popup draws it: how many tables, how many rows (about), how big.
+
+    It answers, so it is ready; the one way it is not is the catalogue refusing the question, which
+    is reported as ``not_connected`` rather than raised - the popup is not where a database fault
+    should surface as a broken page.
+    """
+    try:
+        with session.begin_nested():
+            row = session.execute(_POSTGRES).one()
+    except SQLAlchemyError:
+        return PostgresSourceStatus(status=STATUS_NOT_CONNECTED)
+    return PostgresSourceStatus(
+        status=STATUS_READY,
+        database=str(row.database),
+        server_version=str(row.server_version),
+        size_bytes=int(row.size_bytes),
+        tables=int(row.tables),
+        rows_estimate=int(row.rows_estimate),
+    )
+
+
 def _last_successful_run(
     session: Session,
     *,
@@ -224,6 +279,7 @@ def build_status(session: Session, *, servicenow_configured: bool) -> KnowledgeS
         whatsapp=whatsapp_status(session),
         servicenow=servicenow_status(session, configured=servicenow_configured),
         grafana_dci=grafana_dci_status(session),
+        postgres=postgres_status(session),
     )
 
 
@@ -236,10 +292,12 @@ __all__ = [
     "STATUS_READY",
     "GrafanaDciSourceStatus",
     "KnowledgeSourcesStatus",
+    "PostgresSourceStatus",
     "ServiceNowSourceStatus",
     "WhatsAppSourceStatus",
     "build_status",
     "grafana_dci_status",
+    "postgres_status",
     "servicenow_status",
     "whatsapp_status",
 ]

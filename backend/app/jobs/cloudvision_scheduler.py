@@ -91,6 +91,7 @@ from app.services.change_classification.factory import (
     build_classification_service,
 )
 from app.services.classification_memory import ClassificationMemory
+from app.services.dci.inspection import GrafanaInspector
 from app.services.record_facts import feeds_step
 from app.services.record_facts.activity_nature import ActivityNatureService
 from app.services.record_facts.forms import load_mapping
@@ -667,6 +668,13 @@ def describe_jobs(jobs: list[DomainJob], settings: Settings) -> list[dict[str, o
     return described
 
 
+def _build_inspector(settings: Settings) -> GrafanaInspector | None:
+    """The Grafana inspection the scheduler owes, built when first needed."""
+    from app.services.dci.runtime import build_inspector
+
+    return build_inspector(settings)
+
+
 def build_jobs(
     service: ServiceNowSyncService,
     settings: Settings,
@@ -676,7 +684,7 @@ def build_jobs(
     return [
         ServiceNowDomainJob(service),
         WhatsAppDomainJob(monitor, disabled_reason="no_export_directory"),
-        GrafanaDomainJob(settings),
+        GrafanaDomainJob(settings, inspector_factory=_build_inspector),
     ]
 
 
@@ -966,7 +974,7 @@ def main(argv: list[str] | None = None) -> int:
         jobs: list[DomainJob] = [
             servicenow_job,
             WhatsAppDomainJob(monitor, disabled_reason="no_export_directory"),
-            GrafanaDomainJob(settings),
+            GrafanaDomainJob(settings, inspector_factory=_build_inspector),
             *build_activity_children_jobs(stack, settings),
             build_record_facts_job(stack, settings),
         ]

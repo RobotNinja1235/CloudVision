@@ -172,10 +172,12 @@ commands are not held: they are explicit.
 
 ## 6. Where it is seen
 
-* **The window "פרטי בקשות GET לטבלאות בServiceNow"** has three categories: *סנכרון שעתי* (the hourly pull, as
-  it was), *סנכרון כללי* (this: the window the pass read, when it ended, where the hourly sync took over,
-  and for each table the last request the pass sent and how far it came) and *טבלאות מהDB* (the tables of
-  CloudVision's own database with their row counts - names and counts only). The last request of a table is
+* **The window "פרטי בקשות GET לטבלאות בServiceNow"** is the ServiceNow category of the sources window (the
+  mark beside the ServiceNow link in the knowledge-sources popup). It has two lists: *סנכרון שעתי* (the hourly
+  pull, as it was) and *סנכרון כללי* (this: the window the pass read, when it ended, where the hourly sync took
+  over, and for each table the last request the pass sent and how far it came). The window's other two
+  categories are *Grafana* (what Grafana returns) and *Postgres DB* (CloudVision's own database: every
+  table with its rows and what it weighs; it replaced the third list of this window on 2026-11-21). The last request of a table is
   kept per **phase** (`servicenow_last_requests.phase`), so the pass's request and the hourly request of the
   same table are two rows and neither takes the other's place.
 * `python -m app.jobs.cloudvision_doctor` has a "first sync" group: not run (and the rounds wait), loaded

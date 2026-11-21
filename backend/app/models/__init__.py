@@ -57,7 +57,7 @@ from app.models.changeforge import ChangeForgeCutover
 from app.models.classification_memory import ClassificationDecision
 from app.models.company_revision import CompanySearchRevision
 from app.models.correlation import MessageRecordLink
-from app.models.dci import DciLink, DciObservation, DciSite
+from app.models.dci import DciLink, DciObservation, DciSite, GrafanaLastRequest
 from app.models.knowledge import (
     CloudServiceDependency,
     CloudServiceKnowledge,
@@ -164,6 +164,7 @@ __all__ = [
     "DciLink",
     "DciObservation",
     "DciSite",
+    "GrafanaLastRequest",
     "Incident",
     "IncidentFirstResponse",
     "MessageRecordLink",

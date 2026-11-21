@@ -7,6 +7,7 @@ approved must fail before the first record is sent, not on the first request.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -492,6 +493,12 @@ class TestRepositoryExposure:
             for line in lines
             if line.strip() and not line.strip().startswith("#") and "=" in line
         }
+        # A setting the company does not write is in the second part of the file, switched off
+        # ("# NAME=default"): what it says is the default, and it is a placeholder like the rest.
+        for line in lines:
+            switched_off = re.match(r"^# ([A-Z][A-Z0-9_]+)=(.*)$", line)
+            if switched_off:
+                values.setdefault(switched_off.group(1), switched_off.group(2).strip())
 
         assert values["AI_LLM_API_KEY"] == ""
         assert values["AI_LLM_BASE_URL"] == ""
@@ -537,14 +544,20 @@ class TestRepositoryExposure:
             # that is the change this exists to make unnecessary.
             "AI_DEVELOPMENT_DATA_IS_SYNTHETIC",
         ):
-            assert f"\n{name}=" in content, f"{name} missing from .env.example"
+            # Written (the company's lines) or switched off (the defaults): documented either way.
+            assert f"\n{name}=" in content or f"\n# {name}=" in content, (
+                f"{name} missing from .env.example"
+            )
 
     def test_the_embedding_key_is_a_placeholder(self) -> None:
         """A committed template must never carry a credential."""
         from app.core.config import REPO_ROOT
 
         lines = (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
-        assert "EMBEDDING_API_KEY=" in lines
+        assert "# EMBEDDING_API_KEY=" in lines or "EMBEDDING_API_KEY=" in lines
+        for line in lines:
+            written = re.match(r"^#? ?EMBEDDING_API_KEY=.+", line)
+            assert not written, "a key is written in the template"
 
 
 class TestPolicyAndProfileAreOrthogonal:

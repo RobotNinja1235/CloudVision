@@ -24,7 +24,9 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -125,10 +127,77 @@ class DciObservation(Base):
     created_at: Mapped[datetime] = utc_now_column()
 
 
+#: Whose request a ``grafana_last_requests`` row is: the DCI source's own read (the dashboard and
+#: the queries of its panels, every few minutes) or the wider one that reads the whole dashboard
+#: once a day.
+GRAFANA_PHASE_SYNC = "sync"
+GRAFANA_PHASE_INSPECTION = "inspection"
+GRAFANA_PHASES = (GRAFANA_PHASE_SYNC, GRAFANA_PHASE_INSPECTION)
+
+
+class GrafanaLastRequest(Base):
+    """The last request that left for Grafana for one purpose, and what Grafana answered.
+
+    One row per (host, phase, purpose): the DCI sync's read of the dashboard and the whole-dashboard
+    inspection's read of the same dashboard are two rows, so neither takes the other's place, and
+    the table never grows - the next request of a purpose replaces the row.
+
+    It exists so that what Grafana *returns* can be seen (the owner, 2026-11-21): the company's
+    Grafana answers differently from the one the source contract was written against, and the first
+    step to a mapping is looking at the answer. Nothing here is a credential: the token travels in a
+    header, never in the address, and the address and the answer are kept as the client saw them.
+    """
+
+    __tablename__ = "grafana_last_requests"
+    __table_args__ = (
+        CheckConstraint("phase IN ('" + "', '".join(GRAFANA_PHASES) + "')", name="phase_allowed"),
+    )
+
+    #: The Grafana host (no scheme, no path, no credential).
+    source_host: Mapped[str] = mapped_column(String(255), primary_key=True)
+    phase: Mapped[str] = mapped_column(String(16), primary_key=True)
+    #: What the request was for: ``health``, ``search``, ``datasources``, ``dashboard`` or
+    #: ``panel:<id>`` - stable, so the next request of the same purpose replaces this one.
+    purpose: Mapped[str] = mapped_column(String(64), primary_key=True)
+    method: Mapped[str] = mapped_column(String(8), nullable=False)
+    #: The path and query as sent (``/api/search?type=dash-db``); never a host, never a header.
+    request_path: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The JSON body of a POST (the panel's queries), bounded, with any token redacted.
+    request_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(TimestampTZ, nullable=False)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    #: NULL when the request ended without an answer (a timeout, a connection that failed).
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The class of the failure (``timeout``, ``authentication_failed`` ...), or NULL.
+    error_kind: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    #: Grafana's own short message or ours, redacted and bounded.
+    error_message: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    #: How many bytes Grafana answered with.
+    response_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(96), nullable=True)
+    #: What the answer holds, as JSON text: for a dashboard its panels and variables, for a query
+    #: its frames with their fields, types and a few rows. Always kept (it is small); the window's
+    #: list is drawn from it.
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The answer itself, as text: whole when it fits ``GRAFANA_LAST_ANSWER_BYTES``, otherwise its
+    #: first part. NULL: not kept (the setting is 0, or the request ended without an answer).
+    #: Deferred: the list never loads it; the output view asks for it by name.
+    output_text: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
+    output_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+
+
 __all__ = [
     "DCI_LINK_TYPES",
     "DCI_STATUSES",
+    "GRAFANA_PHASES",
+    "GRAFANA_PHASE_INSPECTION",
+    "GRAFANA_PHASE_SYNC",
     "DciLink",
     "DciObservation",
     "DciSite",
+    "GrafanaLastRequest",
 ]

@@ -163,10 +163,56 @@ class TestTheEndpoint:
 
         body = client.get(PATH).json()
 
-        assert set(body) == {"generated_at", "whatsapp", "servicenow", "grafana_dci"}
+        assert set(body) == {"generated_at", "whatsapp", "servicenow", "grafana_dci", "postgres"}
         assert body["whatsapp"]["status"] == "ready"
         assert body["servicenow"]["status"] == "ready"
         assert body["grafana_dci"]["status"] == "not_connected"
+
+    def test_the_database_is_a_source_of_its_own_with_counts_and_a_size(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        seed_everything(factory)
+
+        postgres = client.get(PATH).json()["postgres"]
+
+        assert postgres["status"] == "ready"
+        assert postgres["database"].endswith("test")
+        assert postgres["server_version"].split(".")[0].isdigit()
+        assert postgres["tables"] > 20 and postgres["size_bytes"] > 0
+        assert postgres["rows_estimate"] >= 0
+        assert set(postgres) == {
+            "status",
+            "database",
+            "server_version",
+            "size_bytes",
+            "tables",
+            "rows_estimate",
+        }
+
+    def test_grafana_says_whether_it_is_set_up_but_never_how(
+        self, client: TestClient, factory: sessionmaker[Session]
+    ) -> None:
+        seed_everything(factory)
+
+        grafana = client.get(PATH).json()["grafana_dci"]
+
+        # This deployment holds a token and no address: nothing to look at yet.
+        assert grafana["configured"] is False
+        assert set(grafana) == {"status", "last_successful_sync_at", "configured"}
+
+        def with_an_address() -> Settings:
+            return Settings(  # type: ignore[call-arg]
+                database_url="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+                frontend_origin="http://localhost:5173",
+                grafana_url="https://grafana.example.test",
+                grafana_service_account_token=GRAFANA_TOKEN,
+            )
+
+        client.app.dependency_overrides[get_settings] = with_an_address  # type: ignore[union-attr]
+        body = client.get(PATH).json()
+
+        assert body["grafana_dci"]["configured"] is True
+        assert GRAFANA_TOKEN not in json.dumps(body)
 
     def test_whatsapp_carries_both_dates(
         self, client: TestClient, factory: sessionmaker[Session]

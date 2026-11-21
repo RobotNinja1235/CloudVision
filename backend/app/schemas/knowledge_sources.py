@@ -75,6 +75,24 @@ class GrafanaDciSourceResponse(BaseModel):
         default=None,
         description="Finish time of the most recent successful ingestion, once one exists",
     )
+    configured: bool = Field(
+        default=False,
+        description="Grafana is set up in this deployment: there is something to look at in the "
+        "Grafana category of the sources window, even before the DCI source reads it",
+    )
+
+
+class PostgresSourceResponse(BaseModel):
+    """CloudVision's own database, where what it knows is kept."""
+
+    status: SourceStatus
+    database: str | None = None
+    server_version: str | None = None
+    size_bytes: int | None = None
+    tables: int | None = None
+    rows_estimate: int | None = Field(
+        default=None, description="The planner's estimate, summed: the popup is opened often"
+    )
 
 
 class KnowledgeSourcesResponse(BaseModel):
@@ -84,6 +102,7 @@ class KnowledgeSourcesResponse(BaseModel):
     whatsapp: WhatsAppSourceResponse
     servicenow: ServiceNowSourceResponse
     grafana_dci: GrafanaDciSourceResponse
+    postgres: PostgresSourceResponse
 
 
 class WhatsAppValidationResponse(BaseModel):
@@ -173,6 +192,7 @@ class WhatsAppImportResponse(BaseModel):
 __all__ = [
     "GrafanaDciSourceResponse",
     "KnowledgeSourcesResponse",
+    "PostgresSourceResponse",
     "ServiceNowSourceResponse",
     "SourceStatus",
     "WhatsAppImportResponse",

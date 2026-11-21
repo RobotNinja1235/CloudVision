@@ -5299,9 +5299,10 @@ body {
   font-size: 0.85rem;
 }
 
-/* The three lists of the window: what the hourly pull asks, what the first sync asked, what the
-   database holds (2026-11-10). A strip of tabs under the header; the chosen one is underlined in the
-   accent. Only tokens of the page, so the dark theme needs nothing of its own. */
+/* The lists of ServiceNow in the window: what the hourly pull asks and what the first sync asked
+   (2026-11-10; the database became a source of its own on 2026-11-21, see sources.css). A strip of tabs
+   under the choice of source; the chosen one is underlined in the accent. Only tokens of the page, so
+   the dark theme needs nothing of its own. */
 .sn-tabs {
   display: flex;
   gap: 0.2rem;
@@ -5397,115 +5398,6 @@ body {
   min-width: 5.5rem;
   color: var(--color-text-muted);
   font-weight: 700;
-}
-
-/* The tables of the database: a name and a number, a row each. */
-.sn-dbtables {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-
-.sn-dbtables__lead,
-.sn-dbtables__sub {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: 0.85rem;
-}
-
-.sn-dbtables__bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem 1rem;
-}
-
-.sn-dbtables__total {
-  color: var(--color-heading);
-  font-size: 0.92rem;
-  font-weight: 700;
-}
-
-.sn-dbtables__filter {
-  flex: 1 1 12rem;
-  max-width: 20rem;
-}
-
-.sn-dbtables__filter input {
-  width: 100%;
-  padding: 0.3rem 0.7rem;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
-  background-color: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.85rem;
-}
-
-.sn-dbtables__order {
-  display: inline-flex;
-  margin-inline-start: auto;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-}
-
-.sn-dbtables__order button {
-  padding: 0.25rem 0.8rem;
-  border: 0;
-  background: none;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.sn-dbtables__order button[aria-pressed="true"] {
-  background-color: var(--color-accent);
-  color: var(--color-surface);
-}
-
-.sn-dbtables__list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-  /* A wide gap between two cells, so a number is read with the name under the same line. */
-  gap: 0.35rem 3rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* The count sits right beside its table's name (the owner: "ולידם את מספר הרשומות"), not at the far
-   end of the cell: next to the name of the table it belongs to. */
-.sn-dbtables__row {
-  display: flex;
-  align-items: baseline;
-  justify-content: flex-start;
-  gap: 1rem;
-  padding: 0.3rem 0.1rem;
-  border-bottom: 1px solid var(--color-border);
-  font-size: 0.85rem;
-}
-
-.sn-dbtables__name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--color-heading);
-  font-size: 0.82rem;
-}
-
-.sn-dbtables__rows {
-  flex: 0 0 auto;
-  color: var(--color-heading);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.sn-dbtables__rows--empty,
-.sn-dbtables__rows--unknown {
-  color: var(--color-text-muted);
-  font-weight: 500;
 }
 
 .sn-queries__note {
@@ -9000,16 +8892,22 @@ html.modal-open {
   color: #b3201f;
 }
 
-/* The arrows stand at the two sides of the page, outside the dialog, level with its
-   middle: the one on the right goes to the previous activity, the one on the left to
-   the next, as a reader of Hebrew turns pages. */
+/* The arrows stand at the two sides of the page, outside the dialog: the one on the right goes to
+   the previous record, the one on the left to the next, as a reader of Hebrew turns pages.
+
+   They stay where they are whichever record is open (2026-11-21). The dialog hangs from a fixed
+   distance below the top of the window and is as tall as its record, so the middle of *this* dialog
+   moves from one record to the next - and the arrows, level with it, moved under the reader's pointer
+   at every step. They are level with the middle of the dialog at its least height instead, which is
+   the same height for every record (the dialog is never lower than that), so the pointer that stepped
+   once can step again without moving. */
 .coord-dialog {
   position: relative;
 }
 
 .coord-dialog__side {
   position: absolute;
-  top: 50%;
+  top: calc(min((100vh - 4.6rem) / var(--record-zoom), 46rem / var(--record-zoom)) / 2);
   z-index: 1;
   display: inline-flex;
   align-items: center;

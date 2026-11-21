@@ -7,6 +7,8 @@ import { App } from "@/App";
 import { initTheme } from "@/features/theme/theme";
 import { createQueryClient } from "@/queryClient";
 import "@/styles/global.css";
+// The sources window beyond ServiceNow (Grafana, Postgres DB) and the choice between them.
+import "@/styles/sources.css";
 // After the global sheet, and scoped to the three dashboards it styles: see its header.
 import "@/styles/dashboards.css";
 // The chip and the tile in the corners of a chart card: classes of their own, on every dashboard.

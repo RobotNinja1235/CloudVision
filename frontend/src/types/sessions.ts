@@ -67,6 +67,22 @@ export interface ServiceNowSourceState {
 export interface GrafanaDciSourceState {
   status: SourceStatus;
   last_successful_sync_at: string | null;
+  /**
+   * Grafana has an address and a token: there is something to look at in the Grafana category of
+   * the sources window, even before the DCI source reads it. Absent from an older backend.
+   */
+  configured?: boolean;
+}
+
+/** CloudVision's own database, where what it knows is kept: counts and a size, no row. */
+export interface PostgresSourceState {
+  status: SourceStatus;
+  database: string | null;
+  server_version: string | null;
+  size_bytes: number | null;
+  tables: number | null;
+  /** The planner's estimate, summed: the popup is opened often. */
+  rows_estimate: number | null;
 }
 
 export interface KnowledgeSources {
@@ -74,6 +90,8 @@ export interface KnowledgeSources {
   whatsapp: WhatsAppSourceState;
   servicenow: ServiceNowSourceState;
   grafana_dci: GrafanaDciSourceState;
+  /** Absent from an older backend. */
+  postgres?: PostgresSourceState;
 }
 
 /**
@@ -203,21 +221,277 @@ export interface GeneralSync {
   tables: GeneralSyncTable[];
 }
 
-/** A table of CloudVision's own database and how many rows it holds: names and counts only. */
-export interface DatabaseTableCount {
+/** What a table of CloudVision's database is for, by its name (the window owns the words). */
+export type PostgresFamily =
+  | "servicenow_mirror"
+  | "servicenow_sync"
+  | "activity"
+  | "derived"
+  | "search_ai"
+  | "whatsapp"
+  | "dci"
+  | "organization"
+  | "system"
+  | "other";
+
+/** One table: its rows, what they weigh, and how it is looked after. */
+export interface PostgresTable {
   name: string;
+  family: PostgresFamily;
   /** null: the table could not be counted. */
   rows: number | null;
   /** The count is the planner's estimate: the exact one took too long. */
   approximate: boolean;
+  /** The rows themselves, without large values and indexes. */
+  heap_bytes: number;
+  /** The large values PostgreSQL keeps apart (long text, JSON). */
+  toast_bytes: number;
+  index_bytes: number;
+  /** Rows, large values and indexes together. */
+  total_bytes: number;
+  columns: number;
+  indexes: number;
+  /** Rows deleted or replaced and not yet reclaimed; null when the statistics hold none. */
+  dead_rows: number | null;
+  last_vacuum: string | null;
+  last_analyze: string | null;
+  comment: string | null;
 }
 
-export interface DatabaseTables {
+export interface PostgresExtension {
+  name: string;
+  version: string;
+}
+
+export interface PostgresOverview {
   generated_at: string;
   database: string;
+  schema_name: string;
+  server_version: string;
+  started_at: string | null;
+  /** The whole database on disk. */
+  size_bytes: number;
+  /** Sessions open on this database right now. */
+  connections: number;
+  max_connections: number | null;
+  extensions: PostgresExtension[];
+  /** The migration the database is at. */
+  migration: string | null;
   total_tables: number;
   total_rows: number;
-  tables: DatabaseTableCount[];
+  /** What the tables take, indexes included. */
+  tables_bytes: number;
+  index_bytes: number;
+  tables: PostgresTable[];
+}
+
+/** No address or no token / both, but no dashboard and panels / all. */
+export type GrafanaState = "not_configured" | "inspect_only" | "configured";
+
+export interface GrafanaConfig {
+  state: GrafanaState;
+  /** The settings still missing for the DCI source (names only). */
+  missing: string[];
+  /** A setting written wrongly: the message names it, never its value. */
+  invalid: string | null;
+  host: string | null;
+  url: string | null;
+  dashboard_uid: string | null;
+  dashboard_url: string | null;
+  panel_ids: number[];
+  site_variable: string | null;
+  /** Which returned field carries which fact (role: field). */
+  fields: Record<string, string>;
+  sync_interval_minutes: number;
+  inspection_interval_hours: number;
+  /** `GRAFANA_LAST_ANSWER_BYTES` is above 0. */
+  keeps_answers: boolean;
+  answer_bytes: number;
+}
+
+export interface GrafanaRun {
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  records_seen: number;
+  error_kind: string | null;
+  error: string | null;
+  trigger: string | null;
+}
+
+/** A field of a frame: free-form on purpose, the backend bounds it. */
+export interface GrafanaSummaryField {
+  name: string | null;
+  type: string | null;
+  labels: string[];
+}
+
+export interface GrafanaFrame {
+  name: string | null;
+  ref_id: string | null;
+  fields: GrafanaSummaryField[];
+  rows: number;
+  sample: Record<string, string | number | boolean | null>[];
+}
+
+export interface GrafanaQueryResult {
+  ref_id: string | null;
+  status: number | null;
+  error: string | null;
+  frames_total: number;
+  frames: GrafanaFrame[];
+  legacy: boolean;
+}
+
+export interface GrafanaPanelSummary {
+  id: number | null;
+  type: string | null;
+  title: string | null;
+  datasource: string | null;
+  queries: number;
+  hidden_queries: number;
+  parent: number | null;
+  children: number;
+  query_details: {
+    ref_id: string | null;
+    datasource: string | null;
+    text: string | null;
+    hidden: boolean;
+  }[];
+}
+
+export interface GrafanaVariableSummary {
+  name: string | null;
+  type: string | null;
+  label: string | null;
+  query: string | null;
+  options: number;
+  current: string | null;
+}
+
+/** What an answer holds, by what it was an answer to (`kind`). */
+export type GrafanaSummary =
+  | {
+      kind: "dashboard";
+      uid: string | null;
+      title: string | null;
+      version: number | null;
+      tags: (string | null)[];
+      folder: string | null;
+      url: string | null;
+      updated: string | null;
+      refresh: string | null;
+      time_from: string | null;
+      time_to: string | null;
+      panel_count: number;
+      panels: GrafanaPanelSummary[];
+      variables: GrafanaVariableSummary[];
+    }
+  | {
+      kind: "query";
+      asked: (string | null)[];
+      results: GrafanaQueryResult[];
+      frames_total: number;
+      rows_total: number;
+    }
+  | {
+      kind: "search";
+      dashboards_total: number;
+      folders_total: number;
+      dashboards: {
+        uid: string | null;
+        title: string | null;
+        folder: string | null;
+        tags: (string | null)[];
+        url: string | null;
+      }[];
+    }
+  | {
+      kind: "datasources";
+      total: number;
+      items: { name: string | null; type: string | null; uid: string | null; default: boolean }[];
+    }
+  | { kind: "health"; version: string | null; database: string | null; commit: string | null }
+  | { kind: "error"; status: number; message: string | null; json: boolean }
+  | { kind: "not_json"; status: number }
+  | { kind: "no_answer" }
+  | { kind: "not_asked" }
+  | { kind: "other"; json_type: string; keys?: string[]; length?: number };
+
+export type GrafanaPhase = "sync" | "inspection";
+
+/** One request that left for Grafana, how it ended, and a summary of what came back. */
+export interface GrafanaCapture {
+  phase: GrafanaPhase;
+  /** `health`, `search`, `datasources`, `dashboard` or `panel:<id>`. */
+  purpose: string;
+  method: string;
+  /** The path and query as sent; never a host, never a header. */
+  path: string;
+  requested_at: string;
+  elapsed_ms: number;
+  attempts: number;
+  status_code: number | null;
+  error_kind: string | null;
+  error_message: string | null;
+  response_bytes: number | null;
+  content_type: string | null;
+  /** The JSON body of a POST (the panel's queries). */
+  request_json: string | null;
+  has_output: boolean;
+  output_bytes: number | null;
+  output_truncated: boolean;
+  summary: GrafanaSummary;
+}
+
+export interface GrafanaContractRow {
+  role: string;
+  field: string;
+  required: boolean;
+  found: boolean;
+  seen_in: string[];
+}
+
+export interface GrafanaFieldSeen {
+  name: string;
+  type: string | null;
+  seen_in: string[];
+}
+
+export interface GrafanaPanelCheck {
+  id: number;
+  /** On the dashboard? null when the dashboard was not read. */
+  found: boolean | null;
+  title: string | null;
+}
+
+export interface GrafanaOverview {
+  generated_at: string;
+  config: GrafanaConfig;
+  sync: { last_run: GrafanaRun | null; last_success_at: string | null };
+  inventory: { sites: number; links: number; last_observation_at: string | null };
+  inspection: {
+    last_at: string | null;
+    next_at: string | null;
+    panels_asked: number;
+    panels_not_asked: number;
+  };
+  captures: GrafanaCapture[];
+  configured_panels: GrafanaPanelCheck[];
+  contract: GrafanaContractRow[];
+  fields_seen: GrafanaFieldSeen[];
+}
+
+/** The answer to one request, as much of it as was kept. */
+export interface GrafanaOutput {
+  phase: GrafanaPhase;
+  purpose: string;
+  requested_at: string;
+  output: string | null;
+  output_bytes: number | null;
+  /** How many bytes Grafana answered with (more than were kept?). */
+  response_bytes: number | null;
+  truncated: boolean;
 }
 
 export interface ServiceNowQueries {

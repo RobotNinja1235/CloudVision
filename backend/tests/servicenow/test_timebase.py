@@ -245,7 +245,7 @@ class TestTheSettings:
     def test_z14_the_example_environment_file_says_what_the_code_defaults_to(self) -> None:
         example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
         listed = dict(
-            re.findall(r"^(APP_TIMEZONE|SERVICENOW_\w*(?:TIMEZONE|ZONE))=(.*)$", example, re.M)
+            re.findall(r"^#? ?(APP_TIMEZONE|SERVICENOW_\w*(?:TIMEZONE|ZONE))=(.*)$", example, re.M)
         )
         fields = Settings.model_fields
 

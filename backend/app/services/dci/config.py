@@ -30,6 +30,67 @@ class DciConfigurationError(ValueError):
         self.missing = missing
 
 
+def validated_base_url(raw: str | None) -> str:
+    """The Grafana address, as the client may use it: http(s), a host, no credential, no query.
+
+    Raises :class:`DciConfigurationError` (naming the setting, never the value). The one rule for
+    the source's configuration and for the access that inspection runs on.
+    """
+    base_url = (raw or "").strip().rstrip("/")
+    parts = urlsplit(base_url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise DciConfigurationError("GRAFANA_URL must be an http(s) URL")
+    if parts.username or parts.password or parts.query:
+        # Credentials belong in the token setting, and a query string on a
+        # base URL would be silently appended to every call.
+        raise DciConfigurationError("GRAFANA_URL must not carry credentials or a query")
+    return base_url
+
+
+@dataclass(frozen=True)
+class GrafanaAccess:
+    """Where Grafana is and as whom to ask - and nothing else.
+
+    Enough to read what Grafana holds (``python -m app.jobs.grafana_inspect``): an address and a
+    token. It names no dashboard and no panel, so it is how an operator who does not yet know them
+    finds them. The DCI source needs more (:class:`DciSourceConfig`).
+    """
+
+    base_url: str
+    token: str
+    timeout_seconds: float
+
+    def __repr__(self) -> str:  # never the token
+        return f"GrafanaAccess(host={self.host!r})"
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self.base_url).hostname or "unknown"
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> GrafanaAccess:
+        missing: list[str] = []
+        raw = (settings.grafana_url or "").strip()
+        token = (
+            settings.grafana_service_account_token.get_secret_value().strip()
+            if settings.grafana_service_account_token
+            else ""
+        )
+        if not raw:
+            missing.append("GRAFANA_URL")
+        if not token:
+            missing.append("GRAFANA_SERVICE_ACCOUNT_TOKEN")
+        if missing:
+            raise DciConfigurationError(
+                "Grafana is not configured: " + ", ".join(missing), missing=tuple(missing)
+            )
+        return cls(
+            base_url=validated_base_url(raw),
+            token=token,
+            timeout_seconds=settings.grafana_request_timeout_seconds,
+        )
+
+
 @dataclass(frozen=True)
 class DciSourceConfig:
     base_url: str
@@ -84,13 +145,7 @@ class DciSourceConfig:
             # but it is a configuration that does not say what was meant.
             raise DciConfigurationError("GRAFANA_DCI_PANEL_IDS names a panel more than once")
 
-        parts = urlsplit(base_url)
-        if parts.scheme not in {"http", "https"} or not parts.hostname:
-            raise DciConfigurationError("GRAFANA_URL must be an http(s) URL")
-        if parts.username or parts.password or parts.query:
-            # Credentials belong in the token setting, and a query string on a
-            # base URL would be silently appended to every call.
-            raise DciConfigurationError("GRAFANA_URL must not carry credentials or a query")
+        base_url = validated_base_url(base_url)
 
         fields = parse_pairs(settings.grafana_dci_fields, setting="GRAFANA_DCI_FIELDS")
         unknown_roles = set(fields) - set(REQUIRED_ROLES) - set(OPTIONAL_ROLES)
@@ -164,5 +219,7 @@ __all__ = [
     "REQUIRED_ROLES",
     "DciConfigurationError",
     "DciSourceConfig",
+    "GrafanaAccess",
     "parse_pairs",
+    "validated_base_url",
 ]
