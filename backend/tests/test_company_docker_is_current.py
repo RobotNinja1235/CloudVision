@@ -28,7 +28,8 @@ TEMPLATE = (REPO_ROOT / "docker" / "company.env.example").read_text(encoding="ut
 GUIDE = (REPO_ROOT / "docs" / "operations" / "COMPANY_DOCKER.he.md").read_text(encoding="utf-8")
 DOCKERIGNORE = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
 
-#: Read by docker-compose itself (to build the database and the address), not by the application.
+#: Read by docker-compose itself (to build the database and the address), or by the TLS library of
+#: the runtime (SSL_CERT_FILE: the company's own certificate authority), not by the application.
 COMPOSE_LEVEL = {
     "POSTGRES_PASSWORD",
     "POSTGRES_DB",
@@ -38,6 +39,7 @@ COMPOSE_LEVEL = {
     "CLOUDVISION_IMAGE",
     "FORWARDED_ALLOW_IPS",
     "API_WORKERS",
+    "SSL_CERT_FILE",
 }
 
 #: What the code looks for in the repository only on a developer's machine: the process records, the
@@ -113,6 +115,39 @@ class TestTheSettingsTemplate:
     def test_the_compose_file_builds_the_database_address_itself(self) -> None:
         assert "DATABASE_URL" not in re.findall(r"^#?\s*([A-Z_]+)=", TEMPLATE, re.MULTILINE)
         assert "DATABASE_URL: postgresql+psycopg://" in COMPOSE
+
+
+class TestTheCompanysCertificateAuthority:
+    """The company's own authority reaches the containers by one folder and one setting.
+
+    The AI gateway answers with a certificate the company issued, and the TLS library of the image
+    trusts only the public authorities it carries unless SSL_CERT_FILE names a file. The folder is
+    mounted for every service of the image; the setting stays off until the operator writes it.
+    """
+
+    MOUNT = re.search(r"^\s*- \./ca:/etc/cloudvision/ca:(\S+)$", COMPOSE, re.MULTILINE)
+
+    def test_one_read_only_folder_is_shared_with_every_service_of_the_image(self) -> None:
+        assert self.MOUNT is not None, "the compose file no longer mounts ./ca"
+        # Read only, and a shared SELinux label: three containers mount it, and a capital "Z"
+        # would hand the folder to the last one that starts and take it from the others.
+        assert set(self.MOUNT.group(1).split(",")) == {"ro", "z"}
+        # It sits in the block every service inherits, above `services:`, not in one service.
+        inherited = re.split(r"^services:", COMPOSE, maxsplit=1, flags=re.MULTILINE)[0]
+        assert self.MOUNT.group(0) in inherited
+
+    def test_the_template_names_a_file_inside_that_folder_and_keeps_it_off(self) -> None:
+        off = re.search(r"^# SSL_CERT_FILE=(\S+)$", TEMPLATE, re.MULTILINE)
+
+        assert off is not None
+        assert off.group(1) == "/etc/cloudvision/ca/company-ca.pem"
+        # An empty SSL_CERT_FILE is not "no file": the TLS library would try to load it.
+        assert not re.search(r"^SSL_CERT_FILE=", TEMPLATE, re.MULTILINE)
+
+    def test_the_guide_says_the_same_folder_and_file(self) -> None:
+        assert "SSL_CERT_FILE=/etc/cloudvision/ca/company-ca.pem" in GUIDE
+        assert "ca/company-ca.pem" in GUIDE
+        assert "mkdir -p ca" in GUIDE
 
 
 class TestTheImageHoldsWhatTheCodeReads:

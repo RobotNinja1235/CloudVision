@@ -1,6 +1,7 @@
 # CloudVision on the company's servers: the image (docker build, or docker load) and its PostgreSQL.
 #
 #   cp docker/company.env.example .env            # then write the company's values in .env
+#   mkdir -p ca                                   # the company's certificate authority goes here (see below)
 #   docker compose -f docker-compose.company.yml up -d
 #
 # Four services, one image:
@@ -27,6 +28,13 @@ x-cloudvision: &cloudvision
   volumes:
     # The WhatsApp exports folder, shared by the API (which receives an export) and the scheduler.
     - input-export:/opt/cloudvision/input-export
+    # The company's own certificate authority, read only. When the AI gateway, ServiceNow or Grafana
+    # answer with a certificate the company issued, put the authority's file in the folder ./ca (next
+    # to this file) as company-ca.pem and write SSL_CERT_FILE=/etc/cloudvision/ca/company-ca.pem in
+    # .env. Until that line is written the folder is not read, so it may stay empty - but it has to
+    # exist. The lower-case "z" is deliberate: three containers share this folder, and a capital "Z"
+    # would give it to the last one that starts (SELinux).
+    - ./ca:/etc/cloudvision/ca:ro,z
   logging:
     driver: json-file
     options:
